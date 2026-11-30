@@ -9,6 +9,17 @@ use tracing::{debug, error};
 
 const MAX_OPTIMISTIC_LOCK_RETRIES: usize = 5;
 
+/// Returns a fixed, non-sensitive classification for a [`PersistenceError`] safe for structured logs.
+#[must_use]
+pub const fn persistence_error_category(err: &PersistenceError) -> &'static str {
+    match err {
+        PersistenceError::OptimisticLockError => "optimistic_lock",
+        PersistenceError::ConnectionError(_) => "connection",
+        PersistenceError::DeserializationError(_) => "deserialization",
+        PersistenceError::UnknownError(_) => "unknown",
+    }
+}
+
 /// Extension trait for queries that need mutable access to views.
 ///
 /// While [`GenericQuery`](cqrs_es::persist::GenericQuery) handles the common "load-update-save" cycle automatically,
@@ -72,7 +83,7 @@ where
             error!(
                 view_id = %self.view_id,
                 event_count = events.len(),
-                error = %err,
+                error_category = persistence_error_category(&err),
                 "ListAllQuery failed to apply events to list view"
             );
         }
@@ -345,5 +356,116 @@ mod tests {
         let err = query.apply_events("list", &batch).await.unwrap_err();
         assert!(matches!(err, PersistenceError::UnknownError(_)));
         assert_eq!(repo.updates.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn persistence_error_category_returns_fixed_non_sensitive_labels() {
+        assert_eq!(
+            persistence_error_category(&PersistenceError::OptimisticLockError),
+            "optimistic_lock"
+        );
+        assert_eq!(
+            persistence_error_category(&PersistenceError::ConnectionError("secret-conn".into())),
+            "connection"
+        );
+        assert_eq!(
+            persistence_error_category(&PersistenceError::DeserializationError("Bearer secret-token".into())),
+            "deserialization"
+        );
+        assert_eq!(
+            persistence_error_category(&PersistenceError::UnknownError("secret-detail".into())),
+            "unknown"
+        );
+    }
+
+    #[tokio::test]
+    async fn list_all_query_dispatch_error_logs_only_category_without_leaking_secrets() {
+        use std::fmt::Write as _;
+        use std::sync::Mutex;
+        use tracing::instrument::WithSubscriber as _;
+
+        struct CorruptListRepo;
+
+        impl ViewRepository<CounterView, TestAggregate> for CorruptListRepo {
+            fn load(
+                &self,
+                _view_id: &str,
+            ) -> impl std::future::Future<Output = Result<Option<CounterView>, PersistenceError>> {
+                std::future::ready(Ok(None))
+            }
+
+            fn load_with_context(
+                &self,
+                _view_id: &str,
+            ) -> impl std::future::Future<Output = Result<Option<(CounterView, ViewContext)>, PersistenceError>>
+            {
+                std::future::ready(Err(PersistenceError::DeserializationError(
+                    "invalid type: string \"Bearer list-secret-token\", expected map".into(),
+                )))
+            }
+
+            fn update_view(
+                &self,
+                _view: CounterView,
+                _context: ViewContext,
+            ) -> impl std::future::Future<Output = Result<(), PersistenceError>> {
+                std::future::ready(Ok(()))
+            }
+        }
+
+        struct CapturingSubscriber(Arc<Mutex<Vec<String>>>);
+
+        struct FieldRecorder(String);
+
+        impl tracing::field::Visit for FieldRecorder {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                let _ = write!(self.0, "{}={value:?} ", field.name());
+            }
+        }
+
+        impl tracing::Subscriber for CapturingSubscriber {
+            fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+                true
+            }
+
+            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+                tracing::span::Id::from_u64(1)
+            }
+
+            fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+            fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+            fn event(&self, event: &tracing::Event<'_>) {
+                let mut recorder = FieldRecorder(String::new());
+                event.record(&mut recorder);
+                self.0.lock().unwrap().push(recorder.0);
+            }
+
+            fn enter(&self, _: &tracing::span::Id) {}
+
+            fn exit(&self, _: &tracing::span::Id) {}
+        }
+
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = CapturingSubscriber(captured.clone());
+        let query = ListAllQuery::<_, CounterView, TestAggregate>::new(Arc::new(CorruptListRepo), "all-items");
+        let event = EventEnvelope {
+            aggregate_id: "agg-1".to_string(),
+            sequence: 1,
+            payload: TestEvent,
+            metadata: HashMap::new(),
+        };
+
+        Query::dispatch(&query, "agg-1", &[event])
+            .with_subscriber(subscriber)
+            .await;
+
+        let logs = captured.lock().unwrap().join("\n");
+        assert!(logs.contains("ListAllQuery failed to apply events to list view"));
+        assert!(logs.contains("view_id=all-items"));
+        assert!(logs.contains("event_count=1"));
+        assert!(logs.contains("error_category=\"deserialization\""));
+        assert!(!logs.contains("list-secret-token"));
     }
 }

@@ -18,7 +18,7 @@ use shared_kernel::{
         persist::{GenericQuery, PersistenceError},
         AggregateError, Query,
     },
-    custom_queries::ListAllQuery,
+    custom_queries::{persistence_error_category, ListAllQuery},
     event_bus::EventBusHandle,
     view_repository::SoftDeletable as _,
 };
@@ -193,7 +193,10 @@ impl EventPublishingContextBuilder {
 
         let mut publisher_query = GenericQuery::new(views.event_publisher.clone());
         publisher_query.use_error_handler(Box::new(|err| {
-            tracing::error!(error = %err, "EventPublisher GenericQuery failed to update view");
+            tracing::error!(
+                error_category = persistence_error_category(&err),
+                "EventPublisher GenericQuery failed to update view"
+            );
         }));
 
         let mut queries: Vec<Box<dyn Query<EventPublisher>>> = vec![
@@ -1146,5 +1149,80 @@ mod tests {
 
         assert_eq!(context.supervisor.active_count(), 0);
         assert!(!context.supervisor.is_active("pub-stale-view"));
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn generic_query_load_with_context_error_logs_only_category_without_leaking_row_secrets() {
+        struct CorruptLoadWithContextRepo<V>(std::marker::PhantomData<V>);
+
+        impl<V> ViewRepository<V, EventPublisher> for CorruptLoadWithContextRepo<V>
+        where
+            V: shared_kernel::cqrs_es::View<EventPublisher>,
+        {
+            fn load(&self, _view_id: &str) -> impl std::future::Future<Output = Result<Option<V>, PersistenceError>> {
+                std::future::ready(Ok(None))
+            }
+
+            fn load_with_context(
+                &self,
+                _view_id: &str,
+            ) -> impl std::future::Future<Output = Result<Option<(V, ViewContext)>, PersistenceError>> {
+                std::future::ready(Err(PersistenceError::DeserializationError(
+                    "invalid type: string \"Bearer query-secret-token\", expected map".into(),
+                )))
+            }
+
+            fn update_view(
+                &self,
+                _view: V,
+                _context: ViewContext,
+            ) -> impl std::future::Future<Output = Result<(), PersistenceError>> {
+                std::future::ready(Ok(()))
+            }
+        }
+
+        let pub_repo = Arc::new(BoxedViewRepository::new(Box::new(CorruptLoadWithContextRepo::<
+            EventPublisherView,
+        >(std::marker::PhantomData))));
+        let list_repo = Arc::new(BoxedViewRepository::new(Box::new(MemViewRepository::<
+            EventPublisherListView,
+            EventPublisher,
+        >::default())));
+        let known = KnownEventTypes::with_event_types(["test.query.secret.event"]);
+
+        let context = EventPublishingContextBuilder::new()
+            .with_views(EventPublisherViewRepositories::new(pub_repo, list_repo))
+            .with_event_bus(EventBusHandle::new(16))
+            .with_known_event_types(known)
+            .build(&InMemoryStore)
+            .await
+            .unwrap();
+
+        context
+            .event_publisher
+            .execute_with_metadata(
+                "pub-secret-row",
+                EventPublisherCommand::CreateEventPublisher {
+                    id: "pub-secret-row".to_string(),
+                    name: "Secret Row".to_string(),
+                    description: None,
+                    enabled: false,
+                    filter: EventPublisherFilter {
+                        types: vec!["test.query.secret.event".to_string()],
+                    },
+                    config: EventPublisherConfig::Http(HttpPublisherConfig {
+                        target_url: "https://example.test/webhook".to_string(),
+                        headers: None,
+                    }),
+                },
+                HashMap::new(),
+            )
+            .await
+            .unwrap();
+
+        assert!(logs_contain("EventPublisher GenericQuery failed to update view"));
+        assert!(logs_contain("error_category=\"deserialization\""));
+        assert!(!logs_contain("query-secret-token"));
     }
 }
