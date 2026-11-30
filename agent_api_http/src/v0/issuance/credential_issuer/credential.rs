@@ -276,7 +276,7 @@ pub mod tests {
     use agent_issuance::services::IssuanceServices;
     use agent_issuance::state::IssuanceState;
     use agent_secret_manager::service::Service;
-    use agent_shared::config::{set_config, Events, TEST_STATUS_LIST_ID};
+    use agent_shared::config::TEST_STATUS_LIST_ID;
     use agent_store::in_memory::InMemory;
     use axum::{
         body::Body,
@@ -502,20 +502,23 @@ pub mod tests {
         let external_server = if with_external_server {
             let external_server = MockServer::start().await;
 
-            let target_url = format!("{}/ssi-events-subscriber", &external_server.uri());
+            let target_url = format!("{}/ssi-events-subscriber", external_server.uri());
 
-            set_config().enable_event_publisher_http(0);
-            set_config().set_event_publisher_http_target_url(0, target_url.clone());
-            set_config().set_event_publisher_http_target_events(
-                0,
-                Events {
-                    types: vec!["com.impierce.unicore.issuance.credential.request_verified".to_string()],
-                },
+            drop(
+                bc_event_publishing::infrastructure::http::HttpEventPublisherWorker::new_allowing_local_network(
+                    "test-pub".to_string(),
+                    &bc_event_publishing::domain::event_publisher::config::EventPublisherFilter {
+                        types: vec!["com.impierce.unicore.issuance.credential.request_verified".to_string()],
+                    },
+                    bc_event_publishing::domain::event_publisher::config::HttpPublisherConfig {
+                        target_url,
+                        headers: None,
+                    },
+                    &event_bus,
+                )
+                .unwrap()
+                .spawn(),
             );
-
-            if let Some(publisher) = agent_event_publisher_http::HttpEventPublisher::from_config(&event_bus) {
-                publisher.spawn();
-            }
             Some(external_server)
         } else {
             None
