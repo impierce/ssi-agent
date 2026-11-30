@@ -491,6 +491,9 @@ impl HttpPublisherConfig {
     #[must_use]
     pub fn redacted(&self) -> Self {
         Self {
+            // TODO: Consider whether capability-style webhook URLs (with secrets in the path or
+            // query string) need optional redaction/preservation on update, without breaking UI
+            // inspection and editing of normal webhook paths.
             target_url: self.target_url.clone(),
             headers: self.headers.as_ref().map(|headers| {
                 headers
