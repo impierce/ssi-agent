@@ -11,7 +11,9 @@ use axum::{
     Router,
 };
 use bc_event_publishing::application::{
-    command::EventPublishingCommand, query::EventPublishingQuery, service::EventPublishingContext,
+    command::EventPublishingCommand,
+    query::{EventPublishingQuery, EventPublishingQueryError},
+    service::EventPublishingContext,
     views::EventPublishingView,
 };
 use chrono::{DateTime, Utc};
@@ -107,12 +109,19 @@ impl EventsState {
             .map_err(IntoApiErrorExt::into_api_error)
     }
 
-    pub(crate) async fn query_unchecked(&self, query: EventPublishingQuery) -> Result<EventPublishingView, ApiError> {
+    pub(crate) async fn query_committed_publisher(&self, id: String) -> Result<EventPublishingView, ApiError> {
         let context = self.event_publishing_context()?;
         context
-            .handle_query(query)
+            .handle_query(EventPublishingQuery::GetEventPublisherById { id })
             .await
-            .map_err(IntoApiErrorExt::into_api_error)
+            .map_err(|err| match err {
+                EventPublishingQueryError::NotFound(_) => ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
+                    .title("Unexpected Error")
+                    .type_url(crate::error::type_url("unexpected#unexpected-error"))
+                    .message("Committed event publisher view could not be loaded")
+                    .finish(),
+                other => other.into_api_error(),
+            })
     }
 
     #[allow(clippy::result_large_err)]
@@ -1111,8 +1120,197 @@ mod tests {
             .uri(format!("/v0/get-event-publisher-by-id/{pub_id}"))
             .body(axum::body::Body::empty())
             .unwrap();
-        let get_deleted_resp = tower::ServiceExt::oneshot(app, get_deleted_req).await.unwrap();
+        let get_deleted_resp = tower::ServiceExt::oneshot(app.clone(), get_deleted_req).await.unwrap();
         assert_eq!(get_deleted_resp.status(), axum::http::StatusCode::NOT_FOUND);
+
+        // 7. Excessive HTTP headers (> MAX_HTTP_HEADERS) are rejected with 422
+        let too_many_headers: serde_json::Map<String, serde_json::Value> = (0
+            ..=bc_event_publishing::domain::event_publisher::config::MAX_HTTP_HEADERS)
+            .map(|i| (format!("x-header-{i}"), json!(format!("val-{i}"))))
+            .collect();
+        let too_many_req = axum::http::Request::builder()
+            .method("POST")
+            .uri("/v0/create-event-publisher")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                serde_json::to_vec(&json!({
+                    "name": "Too Many Headers",
+                    "filter": {
+                        "types": ["com.impierce.unicore.issuance.credential.issued"]
+                    },
+                    "config": {
+                        "publisherType": "http",
+                        "targetUrl": "https://subscriber.example.org/events",
+                        "headers": too_many_headers
+                    }
+                }))
+                .unwrap(),
+            ))
+            .unwrap();
+        let too_many_resp = tower::ServiceExt::oneshot(app, too_many_req).await.unwrap();
+        assert_eq!(too_many_resp.status(), axum::http::StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[tokio::test]
+    async fn test_committed_create_and_update_return_500_when_view_projection_fails() {
+        use bc_event_publishing::{
+            application::{
+                builder::EventPublishingContextBuilder,
+                views::{
+                    event_publisher::EventPublisherView, event_publisher_list::EventPublisherListView,
+                    EventPublisherViewRepositories,
+                },
+            },
+            domain::event_publisher::{aggregate::EventPublisher, services::KnownEventTypes},
+        };
+        use shared_kernel::{
+            cqrs_es::persist::{PersistenceError, ViewContext, ViewRepository},
+            test_utils::in_memory::{InMemoryStore, MemViewRepository},
+            view_repository::BoxedViewRepository,
+        };
+
+        struct FailingWritePublisherViewRepo;
+
+        impl ViewRepository<EventPublisherView, EventPublisher> for FailingWritePublisherViewRepo {
+            fn load(
+                &self,
+                _view_id: &str,
+            ) -> impl std::future::Future<Output = Result<Option<EventPublisherView>, PersistenceError>> {
+                std::future::ready(Ok(None))
+            }
+
+            fn load_with_context(
+                &self,
+                _view_id: &str,
+            ) -> impl std::future::Future<Output = Result<Option<(EventPublisherView, ViewContext)>, PersistenceError>>
+            {
+                std::future::ready(Ok(None))
+            }
+
+            fn update_view(
+                &self,
+                _view: EventPublisherView,
+                _context: ViewContext,
+            ) -> impl std::future::Future<Output = Result<(), PersistenceError>> {
+                std::future::ready(Err(PersistenceError::ConnectionError("view write failed".into())))
+            }
+        }
+
+        let pub_repo = Arc::new(BoxedViewRepository::new(Box::new(FailingWritePublisherViewRepo)));
+        let list_repo = Arc::new(BoxedViewRepository::new(Box::new(MemViewRepository::<
+            EventPublisherListView,
+            EventPublisher,
+        >::default())));
+        let views = EventPublisherViewRepositories::new(pub_repo, list_repo);
+        let bus_handle = EventBusHandle::new(32);
+        let known_events = KnownEventTypes::with_event_types(["com.impierce.unicore.issuance.credential.issued"]);
+
+        let context = EventPublishingContextBuilder::new()
+            .with_views(views)
+            .with_event_bus(bus_handle.clone())
+            .with_known_event_types(known_events)
+            .build(&InMemoryStore)
+            .await
+            .unwrap();
+
+        let state = Arc::new(EventsState::from(bus_handle).with_event_publishing(Arc::new(context)));
+        let app = publishers_router(state);
+
+        // 1. Committed create whose GenericQuery view write fails must return 500, never 404.
+        let create_req = axum::http::Request::builder()
+            .method("POST")
+            .uri("/v0/create-event-publisher")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                serde_json::to_vec(&json!({
+                    "name": "Committed Publisher",
+                    "enabled": false,
+                    "filter": {
+                        "types": ["com.impierce.unicore.issuance.credential.issued"]
+                    },
+                    "config": {
+                        "publisherType": "http",
+                        "targetUrl": "https://subscriber.example.org/events"
+                    }
+                }))
+                .unwrap(),
+            ))
+            .unwrap();
+        let create_resp = tower::ServiceExt::oneshot(app.clone(), create_req).await.unwrap();
+        assert_eq!(create_resp.status(), axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+        let create_problem = crate::error::tests::into_json_value(create_resp).await;
+        assert_eq!(create_problem["title"], "Unexpected Error");
+        assert!(create_problem["type"]
+            .as_str()
+            .is_some_and(|t| t.ends_with("problem-details/unexpected#unexpected-error")));
+
+        // The event committed and the list projection succeeded, exposing the committed publisher ID.
+        let list_resp = tower::ServiceExt::oneshot(
+            app.clone(),
+            axum::http::Request::builder()
+                .method("GET")
+                .uri("/v0/get-event-publisher-list")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(list_resp.status(), axum::http::StatusCode::OK);
+        let list_bytes = axum::body::to_bytes(list_resp.into_body(), usize::MAX).await.unwrap();
+        let list_json: serde_json::Value = serde_json::from_slice(&list_bytes).unwrap();
+        let committed_id = list_json[0]["id"].as_str().expect("committed publisher id").to_string();
+
+        // 2. Committed update whose per-publisher view is missing must also return 500, never 404.
+        let update_req = axum::http::Request::builder()
+            .method("POST")
+            .uri("/v0/update-event-publisher")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                serde_json::to_vec(&json!({
+                    "id": committed_id,
+                    "name": "Updated Name"
+                }))
+                .unwrap(),
+            ))
+            .unwrap();
+        let update_resp = tower::ServiceExt::oneshot(app.clone(), update_req).await.unwrap();
+        assert_eq!(update_resp.status(), axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+        let update_problem = crate::error::tests::into_json_value(update_resp).await;
+        assert_eq!(update_problem["title"], "Unexpected Error");
+        assert!(update_problem["type"]
+            .as_str()
+            .is_some_and(|t| t.ends_with("problem-details/unexpected#unexpected-error")));
+
+        // 3. Updating a genuinely non-existent publisher still returns 404 from the aggregate.
+        let missing_update_req = axum::http::Request::builder()
+            .method("POST")
+            .uri("/v0/update-event-publisher")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                serde_json::to_vec(&json!({
+                    "id": "does-not-exist",
+                    "name": "Missing"
+                }))
+                .unwrap(),
+            ))
+            .unwrap();
+        let missing_update_resp = tower::ServiceExt::oneshot(app.clone(), missing_update_req)
+            .await
+            .unwrap();
+        assert_eq!(missing_update_resp.status(), axum::http::StatusCode::NOT_FOUND);
+
+        // 4. Direct GET by ID still returns 404 when the view does not exist.
+        let get_resp = tower::ServiceExt::oneshot(
+            app,
+            axum::http::Request::builder()
+                .method("GET")
+                .uri(format!("/v0/get-event-publisher-by-id/{committed_id}"))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(get_resp.status(), axum::http::StatusCode::NOT_FOUND);
     }
 
     #[cfg(feature = "allow-localhost")]

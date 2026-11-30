@@ -193,7 +193,7 @@ pub mod tests {
             .mount(&mock_server)
             .await;
 
-        let target_url = format!("{}/ssi-events-subscriber", &mock_server.uri());
+        let target_url = format!("{}/ssi-events-subscriber", mock_server.uri());
 
         let event_bus = shared_kernel::event_bus::EventBusHandle::new(1024);
         drop(
@@ -208,6 +208,7 @@ pub mod tests {
                 },
                 &event_bus,
             )
+            .unwrap()
             .spawn(),
         );
 

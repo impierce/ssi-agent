@@ -4,7 +4,8 @@
 //! `publisherType` marker; a shared enum field would let every payload match the first branch.
 
 use bc_event_publishing::domain::event_publisher::config::{
-    redact_url_for_logging, EventPublisherConfig, HttpPublisherConfig, NatsPublisherConfig, REDACTED_HEADER_VALUE,
+    redact_url_for_logging, EventPublisherConfig, HttpPublisherConfig, NatsPublisherConfig, MAX_HTTP_HEADERS,
+    REDACTED_HEADER_VALUE,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -33,10 +34,26 @@ pub struct HttpEventPublisherConfigDto {
     /// `Content-Type: application/cloudevents+json`.
     #[schema(min_length = 1, example = "https://example.test/webhooks/unicore")]
     pub target_url: String,
-    /// Optional HTTP headers attached to every outgoing webhook request.
+    /// Optional HTTP headers attached to every outgoing webhook request (at most 64 headers).
     /// Header values are redacted as `"****"` in query responses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(schema_with = http_headers_schema)]
     pub headers: Option<BTreeMap<String, String>>,
+}
+
+fn http_headers_schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+    use utoipa::openapi::schema::{Schema, SchemaType, Type};
+
+    let mut schema = <BTreeMap<String, String> as utoipa::PartialSchema>::schema();
+    if let utoipa::openapi::RefOr::T(Schema::Object(object)) = &mut schema {
+        object.schema_type = SchemaType::from_iter([Type::Object, Type::Null]);
+        object.description = Some(format!(
+            "Optional HTTP headers attached to every outgoing webhook request (at most {MAX_HTTP_HEADERS} headers).\n\
+             Header values are redacted as `\"{REDACTED_HEADER_VALUE}\"` in query responses."
+        ));
+        object.max_properties = Some(MAX_HTTP_HEADERS);
+    }
+    schema
 }
 
 impl std::fmt::Debug for HttpEventPublisherConfigDto {
@@ -232,5 +249,18 @@ mod tests {
             let round_tripped = EventPublisherConfigDto::from(domain);
             assert_eq!(round_tripped, dto);
         }
+    }
+
+    #[test]
+    fn http_headers_schema_documents_max_properties_and_nullability() {
+        use bc_event_publishing::domain::event_publisher::config::MAX_HTTP_HEADERS;
+
+        let schema = serde_json::to_value(<HttpEventPublisherConfigDto as utoipa::PartialSchema>::schema()).unwrap();
+        let headers = &schema["properties"]["headers"];
+        assert_eq!(headers["type"], serde_json::json!(["object", "null"]));
+        assert_eq!(headers["maxProperties"], serde_json::json!(MAX_HTTP_HEADERS));
+        assert!(headers["description"]
+            .as_str()
+            .is_some_and(|desc| desc.contains(&MAX_HTTP_HEADERS.to_string())));
     }
 }

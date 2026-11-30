@@ -3,10 +3,7 @@ use crate::{
     v0::events::{config::EventPublisherConfigDto, queries::get_event_publisher_by_id::EventPublisherDto, EventsState},
 };
 use axum::{extract::State, http::StatusCode, Json};
-use bc_event_publishing::{
-    application::query::EventPublishingQuery,
-    domain::event_publisher::{command::EventPublisherCommand, config::EventPublisherFilter},
-};
+use bc_event_publishing::domain::event_publisher::{command::EventPublisherCommand, config::EventPublisherFilter};
 use http_api_problem::ApiError;
 use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
@@ -38,7 +35,8 @@ pub struct UpdateEventPublisherRequest {
 /// Update an Event Publisher
 ///
 /// Updates the name, description, event subscription filter, or transport configuration of an existing
-/// event publisher. If the publisher is currently active, its background worker is replaced immediately.
+/// event publisher. If the publisher is currently active and its filter or transport configuration
+/// changes, its background worker is replaced immediately.
 #[utoipa::path(
     post,
     path = "/update-event-publisher",
@@ -95,9 +93,7 @@ pub async fn update_event_publisher(
         )
         .await?;
 
-    let view = state
-        .query_unchecked(EventPublishingQuery::GetEventPublisherById { id })
-        .await?;
+    let view = state.query_committed_publisher(id).await?;
 
     Ok((StatusCode::OK, Json(EventPublisherDto::try_from(view)?)))
 }

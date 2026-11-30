@@ -40,6 +40,12 @@ impl EventPublisherView {
         self.config = self.config.map(|config| config.redacted());
         self
     }
+
+    /// Returns `true` if this view represents an active (non-deleted) publisher matching `aggregate_id`.
+    #[must_use]
+    pub(crate) fn is_healthy_for(&self, aggregate_id: &str) -> bool {
+        !self.is_deleted() && self.id == aggregate_id
+    }
 }
 
 impl View<EventPublisher> for EventPublisherView {
@@ -72,6 +78,9 @@ impl View<EventPublisher> for EventPublisherView {
                 config,
                 occurred_at,
             } => {
+                if !self.is_healthy_for(&event.aggregate_id) {
+                    return;
+                }
                 self.name.clone_from(name);
                 self.description.clone_from(description);
                 self.enabled = *enabled;
@@ -84,12 +93,18 @@ impl View<EventPublisher> for EventPublisherView {
                 config,
                 occurred_at,
             } => {
+                if !self.is_healthy_for(&event.aggregate_id) {
+                    return;
+                }
                 self.enabled = true;
                 self.filter.clone_from(filter);
                 self.config = Some(config.clone());
                 self.last_modified_at = *occurred_at;
             }
             EventPublisherEvent::EventPublisherDeactivated { occurred_at } => {
+                if !self.is_healthy_for(&event.aggregate_id) {
+                    return;
+                }
                 self.enabled = false;
                 self.last_modified_at = *occurred_at;
             }
@@ -106,5 +121,66 @@ impl View<EventPublisher> for EventPublisherView {
 impl SoftDeletable for EventPublisherView {
     fn is_deleted(&self) -> bool {
         matches!(self.view_status, Status::None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::event_publisher::config::HttpPublisherConfig;
+    use chrono::Utc;
+    use std::collections::{BTreeMap, HashMap};
+
+    #[test]
+    fn non_created_events_do_not_mutate_uncreated_or_deleted_publisher_view() {
+        let now = Utc::now();
+        let mut headers = BTreeMap::new();
+        headers.insert(
+            "authorization".to_string(),
+            "Bearer secret-should-not-persist".to_string(),
+        );
+        let filter = EventPublisherFilter {
+            types: vec!["test.zombie.view".to_string()],
+        };
+        let config = EventPublisherConfig::Http(HttpPublisherConfig {
+            target_url: "https://example.test/hook".to_string(),
+            headers: Some(headers),
+        });
+
+        let mut view = EventPublisherView::default();
+        for (sequence, payload) in [
+            (
+                2,
+                EventPublisherEvent::EventPublisherUpdated {
+                    name: "Zombie".to_string(),
+                    description: Some("Should not be written".to_string()),
+                    enabled: true,
+                    filter: filter.clone(),
+                    config: config.clone(),
+                    occurred_at: now,
+                },
+            ),
+            (
+                3,
+                EventPublisherEvent::EventPublisherActivated {
+                    filter,
+                    config,
+                    occurred_at: now,
+                },
+            ),
+            (4, EventPublisherEvent::EventPublisherDeactivated { occurred_at: now }),
+        ] {
+            view.update(&EventEnvelope {
+                aggregate_id: "pub-uncreated".to_string(),
+                sequence,
+                payload,
+                metadata: HashMap::new(),
+            });
+            assert!(view.is_deleted());
+            assert_eq!(view.id, "");
+            assert_eq!(view.name, "");
+            assert!(view.config.is_none());
+            assert!(!view.enabled);
+        }
     }
 }

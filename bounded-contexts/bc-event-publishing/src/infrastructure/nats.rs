@@ -264,17 +264,21 @@ mod tests {
             Duration::from_millis(10),
         );
 
-        tokio::time::sleep(Duration::from_millis(70)).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while !(logs_contain("Failed to connect NATS event publisher worker; retrying")
+            && logs_contain("NATS event publisher worker still unable to connect; retrying"))
+        {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for NATS worker initial error and debug retry logs"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         assert!(
             !handle.is_finished(),
             "Resilient worker should stay alive retrying when broker is unreachable"
         );
         handle.abort();
-
-        assert!(logs_contain("Failed to connect NATS event publisher worker; retrying"));
-        assert!(logs_contain(
-            "NATS event publisher worker still unable to connect; retrying"
-        ));
         logs_assert(|lines: &[&str]| {
             let error_count = lines.iter().filter(|line| line.contains("ERROR")).count();
             if error_count == 1 {

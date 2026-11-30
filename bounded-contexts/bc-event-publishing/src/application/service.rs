@@ -16,7 +16,7 @@ use shared_kernel::{
     async_trait,
     authorization::Caller,
     command_handler::{self, CommandHandler},
-    view_repository::{load_by_id, SoftDeletable as _},
+    view_repository::load_by_id,
 };
 
 #[derive(Clone)]
@@ -28,7 +28,9 @@ pub struct EventPublishingContext {
 
 impl EventPublishingContext {
     async fn load_event_publisher(&self, id: &str) -> Result<Option<EventPublisherView>, EventPublishingQueryError> {
-        Ok(load_by_id(self.views.event_publisher.as_ref(), id).await?)
+        Ok(load_by_id(self.views.event_publisher.as_ref(), id)
+            .await?
+            .filter(|view| view.is_healthy_for(id)))
     }
 
     async fn event_publisher_by_id(&self, id: &str) -> Result<EventPublishingView, EventPublishingQueryError> {
@@ -71,9 +73,9 @@ impl ApplicationContext for EventPublishingContext {
                 match self.views.event_publisher_list.load(EVENT_PUBLISHER_LIST_VIEW_ID).await {
                     Ok(Some(view)) => {
                         let mut items: Vec<_> = view
-                            .into_values()
-                            .filter(|v| !v.is_deleted())
-                            .map(EventPublisherView::redacted)
+                            .into_entries()
+                            .filter(|(id, v)| v.is_healthy_for(id))
+                            .map(|(_, v)| v.redacted())
                             .collect();
                         items.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
                         Ok(EventPublishingView::EventPublisherList(items))
@@ -109,6 +111,7 @@ mod tests {
         domain::event_publisher::{
             command::EventPublisherCommand,
             config::{EventPublisherConfig, EventPublisherFilter, HttpPublisherConfig, REDACTED_HEADER_VALUE},
+            services::KnownEventTypes,
         },
     };
     use shared_kernel::{
@@ -121,6 +124,28 @@ mod tests {
         matchers::{header, method, path},
         Mock, MockServer, ResponseTemplate,
     };
+
+    async fn wait_for_request_count(mock_server: &MockServer, expected: usize, timeout: Duration) {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            if let Some(requests) = mock_server.received_requests().await {
+                if requests.len() >= expected {
+                    assert_eq!(
+                        requests.len(),
+                        expected,
+                        "received more requests ({}) than expected ({expected})",
+                        requests.len()
+                    );
+                    return;
+                }
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for {expected} request(s)"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
 
     #[tokio::test]
     #[allow(clippy::too_many_lines)]
@@ -140,6 +165,9 @@ mod tests {
         let context = EventPublishingContextBuilder::new()
             .with_views(views.clone())
             .with_event_bus(event_bus.clone())
+            .with_known_event_types(KnownEventTypes::with_event_types([
+                "com.impierce.unicore.issuance.credential.issued",
+            ]))
             .with_allow_local_network(true)
             .build(&InMemoryStore)
             .await
@@ -201,8 +229,7 @@ mod tests {
             "com.impierce.unicore.issuance.credential.issued",
             "/services/credential",
         ));
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        assert_eq!(mock_server.received_requests().await.unwrap().len(), 1);
+        wait_for_request_count(&mock_server, 1, Duration::from_secs(2)).await;
 
         // 2. Deactivate publisher -> stops worker immediately
         context
@@ -237,7 +264,7 @@ mod tests {
             "com.impierce.unicore.issuance.credential.issued",
             "/services/credential",
         ));
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        wait_for_request_count(&mock_server, 2, Duration::from_secs(2)).await;
         mock_server.verify().await;
 
         // 4. Startup hydration from existing views starts active workers
@@ -299,6 +326,9 @@ mod tests {
         let context = EventPublishingContextBuilder::new()
             .with_views(views.clone())
             .with_event_bus(event_bus.clone())
+            .with_known_event_types(KnownEventTypes::with_event_types([
+                "com.impierce.unicore.issuance.credential.issued",
+            ]))
             .with_allow_local_network(true)
             .build(&InMemoryStore)
             .await
@@ -364,7 +394,7 @@ mod tests {
             "com.impierce.unicore.issuance.credential.issued",
             "/services/credential",
         ));
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        wait_for_request_count(&mock_server, 1, Duration::from_secs(2)).await;
         drop(hydrated_supervisor);
 
         // 3. Activate via command on original context -> delivers to /v1
@@ -382,7 +412,7 @@ mod tests {
             "com.impierce.unicore.issuance.credential.issued",
             "/services/credential",
         ));
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        wait_for_request_count(&mock_server, 2, Duration::from_secs(2)).await;
 
         // 4. Deactivate, update target_url to /v2 while paused, then activate -> delivers to /v2
         context
@@ -428,8 +458,60 @@ mod tests {
             "com.impierce.unicore.issuance.credential.issued",
             "/services/credential",
         ));
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        wait_for_request_count(&mock_server, 3, Duration::from_secs(2)).await;
 
         mock_server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn query_by_id_and_list_both_ignore_mismatched_id_views() {
+        use crate::application::views::{event_publisher::Status, event_publisher_list::EventPublisherListView};
+        use shared_kernel::cqrs_es::persist::ViewContext;
+
+        let views = EventPublisherViewRepositories::from_factory(&InMemoryStore);
+        let corrupt = EventPublisherView {
+            id: "wrong-id".to_string(),
+            name: "Corrupt".to_string(),
+            enabled: true,
+            view_status: Status::Configured,
+            ..Default::default()
+        };
+        views
+            .event_publisher
+            .update_view(corrupt.clone(), ViewContext::new("pub-corrupt".to_string(), 0))
+            .await
+            .unwrap();
+        let mut list = EventPublisherListView::default();
+        list.insert("pub-corrupt".to_string(), corrupt);
+        views
+            .event_publisher_list
+            .update_view(list, ViewContext::new(EVENT_PUBLISHER_LIST_VIEW_ID.to_string(), 0))
+            .await
+            .unwrap();
+
+        let context = EventPublishingContextBuilder::new()
+            .with_views(views)
+            .with_event_bus(EventBusHandle::new(16))
+            .build(&InMemoryStore)
+            .await
+            .unwrap();
+
+        assert!(matches!(
+            context
+                .handle_query(EventPublishingQuery::GetEventPublisherById {
+                    id: "pub-corrupt".to_string(),
+                })
+                .await,
+            Err(EventPublishingQueryError::NotFound(_))
+        ));
+
+        let EventPublishingView::EventPublisherList(items) = context
+            .handle_query(EventPublishingQuery::GetEventPublisherList)
+            .await
+            .unwrap()
+        else {
+            panic!("expected list view");
+        };
+        assert_eq!(items.len(), 0);
     }
 }

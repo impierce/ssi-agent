@@ -103,7 +103,7 @@ mod tests {
         command::EventPublisherCommand::UpdateEventPublisher,
         config::{HttpPublisherConfig, REDACTED_HEADER_VALUE},
         event::{apply::event_publisher_created::tests::created_http_event, EventPublisherEvent},
-        services::EventPublisherDomainServices,
+        services::{EventPublisherDomainServices, KnownEventTypes},
     };
     use rstest::rstest;
     use shared_kernel::cqrs_es::test::TestFramework;
@@ -116,7 +116,10 @@ mod tests {
         let mut redacted_headers = BTreeMap::new();
         redacted_headers.insert("authorization".to_string(), REDACTED_HEADER_VALUE.to_string());
 
-        let events = TestFramework::<EventPublisher>::with(EventPublisherDomainServices::default())
+        let services = EventPublisherDomainServices::new(KnownEventTypes::with_event_types([
+            "com.impierce.unicore.issuance.credential.issued",
+        ]));
+        let events = TestFramework::<EventPublisher>::with(services.clone())
             .given(vec![created_http_event.clone()])
             .when(UpdateEventPublisher {
                 name: Some("Updated CRM Webhook".to_string()),
@@ -157,7 +160,7 @@ mod tests {
         }
 
         // Unchanged update emits no events
-        let no_events = TestFramework::<EventPublisher>::with(EventPublisherDomainServices::default())
+        let no_events = TestFramework::<EventPublisher>::with(services)
             .given(vec![created_http_event])
             .when(UpdateEventPublisher {
                 name: Some("CRM Webhook".to_string()),

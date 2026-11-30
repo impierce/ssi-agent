@@ -7,6 +7,13 @@ use url::{Host, Url};
 /// to preserve an existing secret header value without re-transmitting it.
 pub const REDACTED_HEADER_VALUE: &str = "****";
 
+/// Maximum number of custom HTTP headers allowed on an HTTP event publisher.
+///
+/// Kept conservatively below `http::HeaderMap`'s internal limits (24,576 usable slots /
+/// ~6,554 hash-collision cap) while reserving capacity for publisher-managed headers such as
+/// `Content-Type`.
+pub const MAX_HTTP_HEADERS: usize = 64;
+
 /// Identifies the transport mechanism of an event publisher configuration.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, utoipa::ToSchema)]
 #[serde(rename_all = "kebab-case")]
@@ -112,7 +119,7 @@ pub(crate) fn is_globally_routable(ip: IpAddr) -> bool {
             if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
                 return false;
             }
-            if let Some(ipv4) = ip.to_ipv4() {
+            if let Some(ipv4) = ip.to_ipv4_mapped() {
                 return is_globally_routable(IpAddr::V4(ipv4));
             }
             let segments = ip.segments();
@@ -152,7 +159,7 @@ pub(crate) fn is_local_network(ip: IpAddr) -> bool {
             if ip.is_loopback() {
                 return true;
             }
-            if let Some(ipv4) = ip.to_ipv4() {
+            if let Some(ipv4) = ip.to_ipv4_mapped() {
                 return is_local_network(IpAddr::V4(ipv4));
             }
             let first = ip.segments()[0];
@@ -335,6 +342,8 @@ pub enum InvalidPublisherConfig {
     InvalidHeaderName { name: String, reason: String },
     #[error("Invalid HTTP header value for `{name}`: {reason}")]
     InvalidHeaderValue { name: String, reason: String },
+    #[error("Too many HTTP headers: {count} configured, maximum allowed is {max}")]
+    TooManyHeaders { count: usize, max: usize },
     #[error(
         "Cannot preserve existing HTTP headers when changing target URL origin; provide explicit `headers` or `{{}}` to clear them"
     )]
@@ -492,20 +501,43 @@ impl HttpPublisherConfig {
         }
     }
 
-    /// Converts the configured headers into a [`reqwest::header::HeaderMap`].
-    #[must_use]
-    pub fn header_map(&self) -> HeaderMap {
-        let mut map = HeaderMap::new();
-        if let Some(headers) = &self.headers {
-            for (name, value) in headers {
-                if let (Ok(header_name), Ok(header_value)) =
-                    (HeaderName::from_bytes(name.as_bytes()), HeaderValue::from_str(value))
-                {
-                    map.insert(header_name, header_value);
+    /// Converts the configured headers into a [`reqwest::header::HeaderMap`], enforcing
+    /// [`MAX_HTTP_HEADERS`] and skipping invalid or publisher-managed headers (`Content-Type`,
+    /// `Content-Length`, `Host`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InvalidPublisherConfig::TooManyHeaders`] if more than [`MAX_HTTP_HEADERS`]
+    /// headers are configured or if inserting into the [`HeaderMap`] reaches its internal
+    /// capacity limit.
+    pub fn try_header_map(&self) -> Result<HeaderMap, InvalidPublisherConfig> {
+        let Some(headers) = &self.headers else {
+            return Ok(HeaderMap::new());
+        };
+
+        if headers.len() > MAX_HTTP_HEADERS {
+            return Err(InvalidPublisherConfig::TooManyHeaders {
+                count: headers.len(),
+                max: MAX_HTTP_HEADERS,
+            });
+        }
+
+        let mut map = HeaderMap::with_capacity(headers.len() + 1);
+        for (name, value) in headers {
+            if let (Ok(header_name), Ok(header_value)) =
+                (HeaderName::from_bytes(name.as_bytes()), HeaderValue::from_str(value))
+            {
+                if matches!(header_name, CONTENT_TYPE | CONTENT_LENGTH | HOST) {
+                    continue;
                 }
+                map.try_insert(header_name, header_value)
+                    .map_err(|_| InvalidPublisherConfig::TooManyHeaders {
+                        count: headers.len(),
+                        max: MAX_HTTP_HEADERS,
+                    })?;
             }
         }
-        map
+        Ok(map)
     }
 }
 
@@ -529,6 +561,13 @@ fn normalize_http_headers(
         None => Ok(None),
         Some(map) if map.is_empty() => Ok(None),
         Some(map) => {
+            if map.len() > MAX_HTTP_HEADERS {
+                return Err(InvalidPublisherConfig::TooManyHeaders {
+                    count: map.len(),
+                    max: MAX_HTTP_HEADERS,
+                });
+            }
+
             let mut normalized_headers = BTreeMap::new();
             for (name, value) in map {
                 let trimmed_name = name.trim();
@@ -1471,5 +1510,133 @@ mod tests {
             "sources": ["/services/issuance"]
         });
         assert!(serde_json::from_value::<EventPublisherFilter>(json).is_err());
+    }
+
+    #[test]
+    fn http_config_enforces_max_http_headers_in_normalize_and_try_header_map() {
+        let make_headers = |count: usize| -> BTreeMap<String, String> {
+            (0..count)
+                .map(|i| (format!("x-header-{i}"), format!("secret-value-{i}")))
+                .collect()
+        };
+
+        let at_limit = HttpPublisherConfig {
+            target_url: "https://example.test/webhook".to_string(),
+            headers: Some(make_headers(MAX_HTTP_HEADERS)),
+        }
+        .normalized()
+        .unwrap();
+        assert_eq!(at_limit.headers.as_ref().unwrap().len(), MAX_HTTP_HEADERS);
+        let header_map = at_limit.try_header_map().unwrap();
+        assert_eq!(header_map.len(), MAX_HTTP_HEADERS);
+
+        let over_limit = HttpPublisherConfig {
+            target_url: "https://example.test/webhook".to_string(),
+            headers: Some(make_headers(MAX_HTTP_HEADERS + 1)),
+        };
+
+        let map_err = over_limit.try_header_map().unwrap_err();
+        assert_eq!(
+            map_err,
+            InvalidPublisherConfig::TooManyHeaders {
+                count: MAX_HTTP_HEADERS + 1,
+                max: MAX_HTTP_HEADERS,
+            }
+        );
+        assert!(!map_err.to_string().contains("secret-value-"));
+
+        let norm_err = over_limit.normalized().unwrap_err();
+        assert_eq!(
+            norm_err,
+            InvalidPublisherConfig::TooManyHeaders {
+                count: MAX_HTTP_HEADERS + 1,
+                max: MAX_HTTP_HEADERS,
+            }
+        );
+        assert!(!norm_err.to_string().contains("secret-value-"));
+
+        // Unnormalized config containing reserved headers skips them in try_header_map.
+        let mut with_reserved = BTreeMap::new();
+        with_reserved.insert("x-allowed".to_string(), "ok".to_string());
+        with_reserved.insert("content-type".to_string(), "text/plain".to_string());
+        with_reserved.insert("content-length".to_string(), "999".to_string());
+        with_reserved.insert("host".to_string(), "evil.example.test".to_string());
+        let reserved_map = HttpPublisherConfig {
+            target_url: "https://example.test/webhook".to_string(),
+            headers: Some(with_reserved),
+        }
+        .try_header_map()
+        .unwrap();
+        assert_eq!(reserved_map.len(), 1);
+        assert_eq!(reserved_map.get("x-allowed").unwrap(), "ok");
+        assert!(reserved_map.get(CONTENT_TYPE).is_none());
+        assert!(reserved_map.get(CONTENT_LENGTH).is_none());
+        assert!(reserved_map.get(HOST).is_none());
+    }
+
+    #[test]
+    fn ipv6_classification_allows_mapped_and_loopback_and_rejects_deprecated_ipv4_compatible() {
+        let parse = |s: &str| s.parse::<IpAddr>().unwrap();
+
+        // IPv4-mapped IPv6 preserves public vs local classification.
+        assert!(is_globally_routable(parse("::ffff:93.184.216.34")));
+        assert!(!is_local_network(parse("::ffff:93.184.216.34")));
+        assert!(!is_globally_routable(parse("::ffff:127.0.0.1")));
+        assert!(is_local_network(parse("::ffff:127.0.0.1")));
+        assert!(!is_globally_routable(parse("::ffff:10.0.0.1")));
+        assert!(is_local_network(parse("::ffff:10.0.0.1")));
+        assert!(!is_globally_routable(parse("::ffff:169.254.169.254")));
+        assert!(!is_local_network(parse("::ffff:169.254.169.254")));
+
+        // IPv6 loopback (`::1`, also written `::0.0.0.1`) remains local-network only.
+        assert!(!is_globally_routable(parse("::1")));
+        assert!(is_local_network(parse("::1")));
+
+        // Deprecated IPv4-compatible IPv6 (`::a.b.c.d`) is rejected for both global and local targets.
+        for deprecated in [
+            "::93.184.216.34",
+            "::127.0.0.1",
+            "::10.0.0.1",
+            "::192.168.1.1",
+            "::169.254.169.254",
+        ] {
+            let ip = parse(deprecated);
+            assert!(
+                !is_globally_routable(ip),
+                "expected deprecated IPv4-compatible `{deprecated}` to be non-global"
+            );
+            assert!(
+                !is_local_network(ip),
+                "expected deprecated IPv4-compatible `{deprecated}` to be non-local"
+            );
+
+            for allow_local in [false, true] {
+                assert!(
+                    HttpPublisherConfig {
+                        target_url: format!("http://[{deprecated}]/webhook"),
+                        headers: None,
+                    }
+                    .normalized_with_local_network(allow_local)
+                    .is_err(),
+                    "expected `{deprecated}` to be rejected with allow_local={allow_local}"
+                );
+            }
+        }
+
+        // URL-level check: mapped loopback/private still permitted when allow_local_network=true.
+        for mapped_local in ["http://[::ffff:127.0.0.1]:8080/hook", "http://[::ffff:10.0.0.5]/hook"] {
+            assert!(HttpPublisherConfig {
+                target_url: mapped_local.to_string(),
+                headers: None,
+            }
+            .normalized_with_local_network(false)
+            .is_err());
+            assert!(HttpPublisherConfig {
+                target_url: mapped_local.to_string(),
+                headers: None,
+            }
+            .normalized_with_local_network(true)
+            .is_ok());
+        }
     }
 }

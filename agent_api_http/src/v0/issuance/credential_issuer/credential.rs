@@ -502,7 +502,7 @@ pub mod tests {
         let external_server = if with_external_server {
             let external_server = MockServer::start().await;
 
-            let target_url = format!("{}/ssi-events-subscriber", &external_server.uri());
+            let target_url = format!("{}/ssi-events-subscriber", external_server.uri());
 
             drop(
                 bc_event_publishing::infrastructure::http::HttpEventPublisherWorker::new_allowing_local_network(
@@ -516,6 +516,7 @@ pub mod tests {
                     },
                     &event_bus,
                 )
+                .unwrap()
                 .spawn(),
             );
             Some(external_server)

@@ -114,6 +114,15 @@ mod tests {
                 StatusCode::UNPROCESSABLE_ENTITY,
                 Some("events#invalid-event-publisher-configuration"),
             ),
+            (
+                CreateEventPublisherError::InvalidConfiguration(InvalidPublisherConfig::TooManyHeaders {
+                    count: 65,
+                    max: 64,
+                })
+                .into(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Some("events#invalid-event-publisher-configuration"),
+            ),
         ]);
     }
 }

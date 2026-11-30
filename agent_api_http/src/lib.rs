@@ -843,6 +843,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial]
     #[tracing_test::traced_test]
     async fn event_publisher_routes_are_logged_without_leaking_secrets() {
         use bc_event_publishing::{

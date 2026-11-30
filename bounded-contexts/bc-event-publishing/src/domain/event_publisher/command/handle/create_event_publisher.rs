@@ -81,7 +81,10 @@ mod tests {
     #[rstest]
     #[traced_test]
     fn creating_an_http_publisher_succeeds(publisher_id: String, http_config: EventPublisherConfig) {
-        let events = TestFramework::<EventPublisher>::with(EventPublisherDomainServices::default())
+        let services = EventPublisherDomainServices::new(KnownEventTypes::with_event_types([
+            "com.impierce.unicore.issuance.credential.issued",
+        ]));
+        let events = TestFramework::<EventPublisher>::with(services)
             .given_no_previous_events()
             .when(CreateEventPublisher {
                 id: publisher_id.clone(),
@@ -126,7 +129,10 @@ mod tests {
     #[rstest]
     #[traced_test]
     fn creating_with_invalid_url_or_unknown_event_is_rejected(publisher_id: String, http_config: EventPublisherConfig) {
-        TestFramework::<EventPublisher>::with(EventPublisherDomainServices::default())
+        let known_services = EventPublisherDomainServices::new(KnownEventTypes::with_event_types([
+            "com.impierce.unicore.issuance.credential.issued",
+        ]));
+        TestFramework::<EventPublisher>::with(known_services.clone())
             .given_no_previous_events()
             .when(CreateEventPublisher {
                 id: publisher_id.clone(),
@@ -149,9 +155,6 @@ mod tests {
                 .into(),
             );
 
-        let known_services = EventPublisherDomainServices::new(KnownEventTypes::with_event_types([
-            "com.impierce.unicore.issuance.credential.issued",
-        ]));
         TestFramework::<EventPublisher>::with(known_services)
             .given_no_previous_events()
             .when(CreateEventPublisher {

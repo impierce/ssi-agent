@@ -3059,7 +3059,8 @@ paths:
       summary: Update an Event Publisher
       description: |-
         Updates the name, description, event subscription filter, or transport configuration of an existing
-        event publisher. If the publisher is currently active, its background worker is replaced immediately.
+        event publisher. If the publisher is currently active and its filter or transport configuration
+        changes, its background worker is replaced immediately.
       operationId: update_event_publisher
       requestBody:
         content:
@@ -5449,12 +5450,13 @@ components:
           - object
           - 'null'
           description: |-
-            Optional HTTP headers attached to every outgoing webhook request.
+            Optional HTTP headers attached to every outgoing webhook request (at most 64 headers).
             Header values are redacted as `"****"` in query responses.
           additionalProperties:
             type: string
           propertyNames:
             type: string
+          maxProperties: 64
         publisherType:
           $ref: '#/components/schemas/HttpEventPublisherType'
         targetUrl:

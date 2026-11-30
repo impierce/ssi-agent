@@ -2,7 +2,10 @@ use crate::{
     application::{
         service::EventPublishingContext,
         supervisor::EventPublisherSupervisor,
-        views::{event_publisher_list::EVENT_PUBLISHER_LIST_VIEW_ID, EventPublisherViewRepositories},
+        views::{
+            event_publisher_list::{EventPublisherListQuery, EVENT_PUBLISHER_LIST_VIEW_ID},
+            EventPublisherViewRepositories,
+        },
     },
     domain::event_publisher::{
         aggregate::EventPublisher,
@@ -18,19 +21,19 @@ use shared_kernel::{
         persist::{GenericQuery, PersistenceError},
         AggregateError, Query,
     },
-    custom_queries::{persistence_error_category, ListAllQuery},
+    custom_queries::persistence_error_category,
     event_bus::EventBusHandle,
     view_repository::SoftDeletable as _,
 };
 use std::{collections::HashMap, sync::Arc};
 use tokio::sync::Mutex;
 
-/// Keeps the aggregate load, event write, view projections, and [`EventPublisherSupervisor`]
-/// worker transitions serialized within one process so concurrent commands cannot dispatch
-/// out of order to `ListAllQuery` or `EventPublisherSupervisor`.
+/// Keeps the aggregate load, event write, [`EventPublisherSupervisor`] worker transitions, and
+/// view projections serialized within one process so concurrent commands cannot dispatch out of
+/// order to `EventPublisherSupervisor` or `EventPublisherListQuery`.
 ///
 /// Execution runs inside a spawned task holding the owned mutex guard so caller/HTTP
-/// cancellation cannot abort post-commit view updates or supervisor transitions.
+/// cancellation cannot abort post-commit supervisor transitions or view updates.
 struct SerializedEventPublisherHandler {
     inner: CommandHandler<EventPublisher>,
     execution: Arc<Mutex<()>>,
@@ -134,8 +137,8 @@ impl EventPublishingContextBuilder {
     /// by cross-checking entries in the persisted
     /// [`EventPublisherListView`](crate::application::views::event_publisher_list::EventPublisherListView)
     /// against their authoritative per-publisher views. Corrupt per-publisher rows
-    /// (`PersistenceError::DeserializationError`) are logged and skipped rather than falling back
-    /// to potentially stale list entries.
+    /// (`PersistenceError::DeserializationError` or mismatched IDs) are logged and skipped rather
+    /// than falling back to potentially stale list entries.
     ///
     /// # Errors
     ///
@@ -157,18 +160,27 @@ impl EventPublishingContextBuilder {
         if let Some(list_view) = views.event_publisher_list.load(EVENT_PUBLISHER_LIST_VIEW_ID).await? {
             for (id, list_entry) in list_view.into_entries() {
                 match views.event_publisher.load(&id).await {
-                    Ok(Some(view)) if !view.is_deleted() => {
-                        let freshest = if list_entry.last_modified_at > view.last_modified_at {
+                    Ok(Some(view)) if view.is_healthy_for(&id) => {
+                        let freshest = if list_entry.is_healthy_for(&id)
+                            && list_entry.config.is_some()
+                            && list_entry.last_modified_at > view.last_modified_at
+                        {
                             list_entry
                         } else {
                             view
                         };
                         authoritative_views.push(freshest);
                     }
-                    Ok(Some(_)) => {
+                    Ok(Some(view)) if view.is_deleted() => {
                         tracing::debug!(
                             publisher_id = %id,
                             "Skipping soft-deleted event publisher present in stale list view during startup hydration"
+                        );
+                    }
+                    Ok(Some(_)) => {
+                        tracing::error!(
+                            publisher_id = %id,
+                            "Skipping corrupt event publisher view with mismatched ID during startup hydration"
                         );
                     }
                     Ok(None) => {
@@ -199,13 +211,17 @@ impl EventPublishingContextBuilder {
             );
         }));
 
+        // Register supervisor before read-model queries so worker transitions happen immediately
+        // after event commit without waiting on view-store I/O, while keeping `publisher_query`
+        // before `EventPublisherListQuery` so list recovery can read the updated per-publisher row.
         let mut queries: Vec<Box<dyn Query<EventPublisher>>> = vec![
+            Box::new(supervisor.clone()),
             Box::new(publisher_query),
-            Box::new(ListAllQuery::new(
+            Box::new(EventPublisherListQuery::new(
                 views.event_publisher_list.clone(),
+                views.event_publisher.clone(),
                 EVENT_PUBLISHER_LIST_VIEW_ID,
             )),
-            Box::new(supervisor.clone()),
         ];
         queries.extend(self.extra_queries);
 
@@ -743,6 +759,7 @@ mod tests {
         let context = EventPublishingContextBuilder::new()
             .with_views(views.clone())
             .with_event_bus(event_bus.clone())
+            .with_known_event_types(KnownEventTypes::with_event_types(["test.cancel.event"]))
             .with_allow_local_network(true)
             .add_query(Box::new(CompletionSignalQuery {
                 target_id: "pub-cancel".to_string(),
@@ -753,7 +770,7 @@ mod tests {
             .unwrap();
 
         // Cancel (drop) the caller's future once the event is committed and GenericQuery enters
-        // update_view (before ListAllQuery and EventPublisherSupervisor).
+        // update_view (after EventPublisherSupervisor and before EventPublisherListQuery).
         {
             let create_fut = context.event_publisher.execute_with_metadata(
                 "pub-cancel",
@@ -768,12 +785,21 @@ mod tests {
             }
         }
 
-        assert!(!context.supervisor.is_active("pub-cancel"));
+        // Supervisor runs before read-model queries, so the worker is already active while view
+        // persistence is still blocked.
+        assert!(context.supervisor.is_active("pub-cancel"));
+        assert!(views.event_publisher.load("pub-cancel").await.unwrap().is_none());
+        assert!(views
+            .event_publisher_list
+            .load(EVENT_PUBLISHER_LIST_VIEW_ID)
+            .await
+            .unwrap()
+            .is_none());
 
         release.notify_one();
         tokio::time::timeout(Duration::from_secs(2), completed.notified())
             .await
-            .expect("detached post-commit task should finish views and supervisor dispatch");
+            .expect("detached post-commit task should finish views and extra queries");
 
         assert!(context.supervisor.is_active("pub-cancel"));
         assert!(views.event_publisher.load("pub-cancel").await.unwrap().is_some());
@@ -834,6 +860,7 @@ mod tests {
         let context = EventPublishingContextBuilder::new()
             .with_views(EventPublisherViewRepositories::new(pub_repo, list_repo))
             .with_event_bus(EventBusHandle::new(16))
+            .with_known_event_types(KnownEventTypes::with_event_types(["test.order.event"]))
             .add_query(Box::new(RecordingQuery {
                 target_id: "pub-order".to_string(),
                 events: Arc::clone(&recorded_events),
@@ -914,6 +941,7 @@ mod tests {
         let context = EventPublishingContextBuilder::new()
             .with_views(views)
             .with_event_bus(EventBusHandle::new(32))
+            .with_known_event_types(KnownEventTypes::with_event_types(["test.reconcile.event"]))
             .build(&InMemoryStore)
             .await
             .unwrap();
@@ -1224,5 +1252,298 @@ mod tests {
         assert!(logs_contain("EventPublisher GenericQuery failed to update view"));
         assert!(logs_contain("error_category=\"deserialization\""));
         assert!(!logs_contain("query-secret-token"));
+    }
+
+    #[tokio::test]
+    async fn startup_hydration_ignores_zombie_list_entry_with_newer_timestamp() {
+        let mock_server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/healthy"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+
+        let views = EventPublisherViewRepositories::from_factory(&InMemoryStore);
+        let created_at = Utc::now();
+        let zombie_timestamp = created_at + chrono::Duration::seconds(30);
+        let filter = EventPublisherFilter {
+            types: vec!["test.zombie.hydration".to_string()],
+        };
+        let healthy_url = format!("{}/healthy", mock_server.uri());
+
+        // Seed a zombie list entry (`Status::None`, empty `id`) whose `last_modified_at` is newer
+        // than the healthy per-publisher view.
+        let mut zombie_list = EventPublisherListView::default();
+        zombie_list.insert(
+            "pub-healthy".to_string(),
+            EventPublisherView {
+                id: String::new(),
+                enabled: false,
+                view_status: Status::None,
+                last_modified_at: zombie_timestamp,
+                ..Default::default()
+            },
+        );
+        views
+            .event_publisher_list
+            .update_view(
+                zombie_list,
+                ViewContext::new(EVENT_PUBLISHER_LIST_VIEW_ID.to_string(), 0),
+            )
+            .await
+            .unwrap();
+        views
+            .event_publisher
+            .update_view(
+                test_view("pub-healthy", healthy_url, true, Status::Configured, filter, created_at),
+                ViewContext::new("pub-healthy".to_string(), 0),
+            )
+            .await
+            .unwrap();
+
+        let event_bus = EventBusHandle::new(32);
+        let context = EventPublishingContextBuilder::new()
+            .with_views(views)
+            .with_event_bus(event_bus.clone())
+            .with_allow_local_network(true)
+            .build(&InMemoryStore)
+            .await
+            .unwrap();
+
+        assert_eq!(context.supervisor.active_count(), 1);
+        assert!(context.supervisor.is_active("pub-healthy"));
+
+        event_bus.publish(CloudEvent::new("test.zombie.hydration", "/services/test"));
+        wait_for_request_path(&mock_server, "/healthy", Duration::from_secs(2)).await;
+        mock_server.verify().await;
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn startup_hydration_skips_persisted_view_with_too_many_headers_and_starts_valid_publishers() {
+        use crate::domain::event_publisher::config::MAX_HTTP_HEADERS;
+        use std::collections::BTreeMap;
+
+        let mock_server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/valid"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+
+        let views = EventPublisherViewRepositories::from_factory(&InMemoryStore);
+        let now = Utc::now();
+        let filter = EventPublisherFilter {
+            types: vec!["test.excessive.headers".to_string()],
+        };
+        let valid_url = format!("{}/valid", mock_server.uri());
+        let invalid_url = "https://hooks.example.test/cap/secret-hydration-path?token=secret-hydration-query";
+
+        let excessive_headers: BTreeMap<String, String> = (0..=MAX_HTTP_HEADERS)
+            .map(|i| (format!("x-header-{i}"), format!("secret-hydration-val-{i}")))
+            .collect();
+        let mut invalid_view = test_view(
+            "pub-excessive",
+            invalid_url.to_string(),
+            true,
+            Status::Configured,
+            filter.clone(),
+            now,
+        );
+        invalid_view.config = Some(EventPublisherConfig::Http(HttpPublisherConfig {
+            target_url: invalid_url.to_string(),
+            headers: Some(excessive_headers),
+        }));
+        let valid_view = test_view("pub-valid", valid_url, true, Status::Configured, filter, now);
+
+        let mut list = EventPublisherListView::default();
+        list.insert("pub-excessive".to_string(), invalid_view.clone());
+        list.insert("pub-valid".to_string(), valid_view.clone());
+        views
+            .event_publisher_list
+            .update_view(list, ViewContext::new(EVENT_PUBLISHER_LIST_VIEW_ID.to_string(), 0))
+            .await
+            .unwrap();
+        views
+            .event_publisher
+            .update_view(invalid_view, ViewContext::new("pub-excessive".to_string(), 0))
+            .await
+            .unwrap();
+        views
+            .event_publisher
+            .update_view(valid_view, ViewContext::new("pub-valid".to_string(), 0))
+            .await
+            .unwrap();
+
+        let event_bus = EventBusHandle::new(32);
+        let context = EventPublishingContextBuilder::new()
+            .with_views(views)
+            .with_event_bus(event_bus.clone())
+            .with_allow_local_network(true)
+            .build(&InMemoryStore)
+            .await
+            .unwrap();
+
+        assert_eq!(context.supervisor.active_count(), 1);
+        assert!(!context.supervisor.is_active("pub-excessive"));
+        assert!(context.supervisor.is_active("pub-valid"));
+        assert!(logs_contain("error_category=\"too_many_headers\""));
+        assert!(!logs_contain("secret-hydration-val-"));
+        assert!(!logs_contain("secret-hydration-path"));
+        assert!(!logs_contain("secret-hydration-query"));
+
+        event_bus.publish(CloudEvent::new("test.excessive.headers", "/services/test"));
+        wait_for_request_path(&mock_server, "/valid", Duration::from_secs(2)).await;
+        mock_server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn list_projection_recovers_missed_create_from_per_publisher_view_on_update() {
+        let views = EventPublisherViewRepositories::from_factory(&InMemoryStore);
+        let context = EventPublishingContextBuilder::new()
+            .with_views(views.clone())
+            .with_event_bus(EventBusHandle::new(16))
+            .with_known_event_types(KnownEventTypes::with_event_types(["test.missed.create"]))
+            .build(&InMemoryStore)
+            .await
+            .unwrap();
+
+        context
+            .event_publisher
+            .execute_with_metadata(
+                "pub-rec",
+                create_http_command("pub-rec", "test.missed.create", "https://example.test/v1".to_string()),
+                HashMap::new(),
+            )
+            .await
+            .unwrap();
+
+        // Simulate `EventPublisherCreated` having failed to persist in the list view by wiping
+        // the list view while leaving `views.event_publisher` intact.
+        let (_, list_ctx) = views
+            .event_publisher_list
+            .load_with_context(EVENT_PUBLISHER_LIST_VIEW_ID)
+            .await
+            .unwrap()
+            .unwrap();
+        views
+            .event_publisher_list
+            .update_view(EventPublisherListView::default(), list_ctx)
+            .await
+            .unwrap();
+
+        context
+            .event_publisher
+            .execute_with_metadata(
+                "pub-rec",
+                EventPublisherCommand::UpdateEventPublisher {
+                    name: Some("Recovered Name".to_string()),
+                    description: None,
+                    filter: None,
+                    config: None,
+                },
+                HashMap::new(),
+            )
+            .await
+            .unwrap();
+
+        let list = views
+            .event_publisher_list
+            .load(EVENT_PUBLISHER_LIST_VIEW_ID)
+            .await
+            .unwrap()
+            .expect("list view should exist");
+        let recovered = list
+            .into_entries()
+            .find(|(id, _)| id == "pub-rec")
+            .expect("list view should recover entry from per-publisher view")
+            .1;
+        assert_eq!(recovered.id, "pub-rec");
+        assert_eq!(recovered.name, "Recovered Name");
+        assert_eq!(recovered.view_status, Status::Configured);
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn startup_hydration_skips_mismatched_per_publisher_id_and_configless_newer_list_entry() {
+        let mock_server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/legit"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/hijack"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&mock_server)
+            .await;
+
+        let views = EventPublisherViewRepositories::from_factory(&InMemoryStore);
+        let now = Utc::now();
+        let newer = now + chrono::Duration::seconds(30);
+        let filter = EventPublisherFilter {
+            types: vec!["test.mismatch.hydration".to_string()],
+        };
+        let legit_url = format!("{}/legit", mock_server.uri());
+        let hijack_url = format!("{}/hijack", mock_server.uri());
+
+        let legit_view = test_view(
+            "pub-legit",
+            legit_url.clone(),
+            true,
+            Status::Configured,
+            filter.clone(),
+            now,
+        );
+        // Newer list entry for `pub-legit` that is missing `config` must not shadow the healthy per-publisher view.
+        let mut configless_newer_list_entry = legit_view.clone();
+        configless_newer_list_entry.config = None;
+        configless_newer_list_entry.last_modified_at = newer;
+
+        // Per-publisher row stored under key `pub-corrupt-id` whose payload claims `id = "pub-legit"`
+        // must be skipped rather than overwriting `pub-legit`'s worker.
+        let mut mismatched_id_view = test_view("pub-legit", hijack_url, true, Status::Configured, filter, now);
+        mismatched_id_view.name = "Hijack".to_string();
+
+        let mut list = EventPublisherListView::default();
+        list.insert("pub-legit".to_string(), configless_newer_list_entry);
+        list.insert("pub-corrupt-id".to_string(), mismatched_id_view.clone());
+        views
+            .event_publisher_list
+            .update_view(list, ViewContext::new(EVENT_PUBLISHER_LIST_VIEW_ID.to_string(), 0))
+            .await
+            .unwrap();
+        views
+            .event_publisher
+            .update_view(legit_view, ViewContext::new("pub-legit".to_string(), 0))
+            .await
+            .unwrap();
+        views
+            .event_publisher
+            .update_view(mismatched_id_view, ViewContext::new("pub-corrupt-id".to_string(), 0))
+            .await
+            .unwrap();
+
+        let event_bus = EventBusHandle::new(32);
+        let context = EventPublishingContextBuilder::new()
+            .with_views(views)
+            .with_event_bus(event_bus.clone())
+            .with_allow_local_network(true)
+            .build(&InMemoryStore)
+            .await
+            .unwrap();
+
+        assert_eq!(context.supervisor.active_count(), 1);
+        assert!(context.supervisor.is_active("pub-legit"));
+        assert!(!context.supervisor.is_active("pub-corrupt-id"));
+        assert!(logs_contain("mismatched ID"));
+
+        event_bus.publish(CloudEvent::new("test.mismatch.hydration", "/services/test"));
+        wait_for_request_path(&mock_server, "/legit", Duration::from_secs(2)).await;
+        mock_server.verify().await;
     }
 }

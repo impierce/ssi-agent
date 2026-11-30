@@ -98,10 +98,9 @@ impl KnownEventTypes {
                 ..Default::default()
             };
 
-            let matches_known = known_guard.is_empty()
-                || known_guard
-                    .iter()
-                    .any(|event_type| filter.matches_event_type(event_type));
+            let matches_known = known_guard
+                .iter()
+                .any(|event_type| filter.matches_event_type(event_type));
 
             if !matches_known {
                 return Err(InvalidEventTypes::UnknownEventType(trimmed));
@@ -172,6 +171,18 @@ impl EventPublisherDomainServices {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_known_event_types_fails_closed() {
+        let known = KnownEventTypes::empty();
+        for pattern in ["*", "com.impierce.unicore.issuance.*", "issuance.credential.issued"] {
+            assert_eq!(
+                known.validate_and_normalize(vec![pattern.to_string()]).unwrap_err(),
+                InvalidEventTypes::UnknownEventType(pattern.to_string()),
+                "empty KnownEventTypes must reject `{pattern}`"
+            );
+        }
+    }
 
     #[test]
     fn poisoned_rwlock_still_enforces_known_event_types() {

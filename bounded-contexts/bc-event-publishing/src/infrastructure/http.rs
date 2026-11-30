@@ -1,5 +1,6 @@
 use crate::domain::event_publisher::config::{
-    is_ip_allowed, validate_http_target_url, EventPublisherFilter, HttpPublisherConfig,
+    is_ip_allowed, validate_http_target_url, EventPublisherFilter, HttpPublisherConfig, InvalidPublisherConfig,
+    MAX_HTTP_HEADERS,
 };
 use reqwest::header::{HeaderValue, CONTENT_TYPE};
 use shared_kernel::event_bus::{BusEventStream, EventBus, EventBusError, EventBusHandle};
@@ -9,6 +10,27 @@ use url::Url;
 
 /// Default timeout for outgoing HTTP webhook requests.
 pub const DEFAULT_WEBHOOK_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Errors returned when constructing an [`HttpEventPublisherWorker`].
+#[derive(Debug, thiserror::Error)]
+pub enum HttpEventPublisherWorkerError {
+    #[error(transparent)]
+    InvalidConfig(#[from] InvalidPublisherConfig),
+    #[error("failed to build HTTP event publisher client: {0}")]
+    ClientBuild(#[from] reqwest::Error),
+}
+
+impl HttpEventPublisherWorkerError {
+    /// Returns a fixed, non-sensitive error category suitable for structured logs.
+    #[must_use]
+    pub const fn category(&self) -> &'static str {
+        match self {
+            Self::InvalidConfig(InvalidPublisherConfig::TooManyHeaders { .. }) => "too_many_headers",
+            Self::InvalidConfig(_) => "invalid_config",
+            Self::ClientBuild(_) => "client_build",
+        }
+    }
+}
 
 fn validate_resolved_addrs(addrs: &[SocketAddr], allow_local_network: bool) -> Result<(), String> {
     if addrs.is_empty() {
@@ -60,35 +82,36 @@ pub struct HttpEventPublisherWorker {
 impl HttpEventPublisherWorker {
     /// Creates a new `HttpEventPublisherWorker` with the default request timeout (10s).
     ///
-    /// Subscribes immediately to `event_bus` upon creation so no events published after
-    /// this call are missed.
+    /// Subscribes to `event_bus` only after validating headers and building the HTTP client so
+    /// failed construction never creates an orphaned subscription and successful construction does
+    /// not miss events published after this call returns.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if the underlying TLS/HTTP client backend fails to initialize.
-    #[must_use]
+    /// Returns [`HttpEventPublisherWorkerError`] if the configured headers exceed
+    /// [`MAX_HTTP_HEADERS`] or if the underlying TLS/HTTP client backend fails to initialize.
     pub fn new(
         id: String,
         filter: &EventPublisherFilter,
         config: HttpPublisherConfig,
         event_bus: &EventBusHandle,
-    ) -> Self {
+    ) -> Result<Self, HttpEventPublisherWorkerError> {
         Self::with_timeout(id, filter, config, event_bus, DEFAULT_WEBHOOK_TIMEOUT)
     }
 
     /// Creates a new `HttpEventPublisherWorker` with a custom request timeout.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if the underlying TLS/HTTP client backend fails to initialize.
-    #[must_use]
+    /// Returns [`HttpEventPublisherWorkerError`] if the configured headers exceed
+    /// [`MAX_HTTP_HEADERS`] or if the underlying TLS/HTTP client backend fails to initialize.
     pub fn with_timeout(
         id: String,
         filter: &EventPublisherFilter,
         config: HttpPublisherConfig,
         event_bus: &EventBusHandle,
         timeout: Duration,
-    ) -> Self {
+    ) -> Result<Self, HttpEventPublisherWorkerError> {
         Self::with_options(
             id,
             filter,
@@ -102,17 +125,17 @@ impl HttpEventPublisherWorker {
     /// Creates a new `HttpEventPublisherWorker` that permits local-network targets (`127.0.0.1`,
     /// `::1`, `localhost`, RFC 1918 / ULA) for wiremock-backed integration tests.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if the underlying TLS/HTTP client backend fails to initialize.
+    /// Returns [`HttpEventPublisherWorkerError`] if the configured headers exceed
+    /// [`MAX_HTTP_HEADERS`] or if the underlying TLS/HTTP client backend fails to initialize.
     #[cfg(any(test, feature = "test-utils"))]
-    #[must_use]
     pub fn new_allowing_local_network(
         id: String,
         filter: &EventPublisherFilter,
         config: HttpPublisherConfig,
         event_bus: &EventBusHandle,
-    ) -> Self {
+    ) -> Result<Self, HttpEventPublisherWorkerError> {
         Self::with_options(id, filter, config, event_bus, DEFAULT_WEBHOOK_TIMEOUT, true)
     }
 
@@ -123,18 +146,18 @@ impl HttpEventPublisherWorker {
         event_bus: &EventBusHandle,
         timeout: Duration,
         allow_local_network: bool,
-    ) -> Self {
-        let stream: BusEventStream = if filter.types.is_empty() {
-            Box::pin(tokio_stream::empty())
-        } else {
-            event_bus.subscribe(filter.to_event_filter())
-        };
-
-        let mut default_headers = config.header_map();
+    ) -> Result<Self, HttpEventPublisherWorkerError> {
+        let header_count = config.headers.as_ref().map_or(0, std::collections::BTreeMap::len);
+        let mut default_headers = config.try_header_map()?;
         // CloudEvents JSON format envelope media type:
         // https://github.com/cloudevents/spec/blob/v1.0.2/cloudevents/formats/json-format.md#3-envelope
         // Inserted after custom headers so publisher headers cannot override Content-Type.
-        default_headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/cloudevents+json"));
+        default_headers
+            .try_insert(CONTENT_TYPE, HeaderValue::from_static("application/cloudevents+json"))
+            .map_err(|_| InvalidPublisherConfig::TooManyHeaders {
+                count: header_count,
+                max: MAX_HTTP_HEADERS,
+            })?;
 
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -143,21 +166,26 @@ impl HttpEventPublisherWorker {
             .dns_resolver(Arc::new(VettingDnsResolver { allow_local_network }))
             .default_headers(default_headers)
             .timeout(timeout)
-            .build()
-            .expect("failed to build HTTP event publisher reqwest::Client");
+            .build()?;
 
         let target_host = Url::parse(&config.target_url)
             .ok()
             .and_then(|parsed| parsed.host_str().map(str::to_owned));
 
-        Self {
+        let stream: BusEventStream = if filter.types.is_empty() {
+            Box::pin(tokio_stream::empty())
+        } else {
+            event_bus.subscribe(filter.to_event_filter())
+        };
+
+        Ok(Self {
             id,
             client,
             target_url: config.target_url,
             target_host,
             allow_local_network,
             stream,
-        }
+        })
     }
 
     /// Runs the HTTP event publisher delivery loop until the stream closes or the task is aborted.
@@ -264,6 +292,22 @@ mod tests {
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
+    async fn wait_for_request_count(mock_server: &MockServer, expected: usize, timeout: Duration) {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            if let Some(requests) = mock_server.received_requests().await {
+                if requests.len() >= expected {
+                    return;
+                }
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for {expected} request(s)"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
     #[tokio::test]
     async fn http_worker_publishes_matching_events_with_cloudevents_content_type_and_headers() {
         let mock_server = MockServer::start().await;
@@ -296,7 +340,8 @@ mod tests {
             },
             config,
             &event_bus,
-        );
+        )
+        .unwrap();
         let handle = worker.spawn();
 
         // 1. Non-matching event -> not forwarded
@@ -311,7 +356,7 @@ mod tests {
         let matching_id = matching.id.clone();
         event_bus.publish(matching);
 
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        wait_for_request_count(&mock_server, 1, Duration::from_secs(2)).await;
         mock_server.verify().await;
 
         let received = mock_server.received_requests().await.unwrap();
@@ -350,11 +395,13 @@ mod tests {
             &event_bus,
             Duration::from_millis(50),
             true,
-        );
+        )
+        .unwrap();
         let handle = worker.spawn();
 
         event_bus.publish(CloudEvent::new("test.error.event", "https://example.test/test"));
-        tokio::time::sleep(Duration::from_millis(120)).await;
+        wait_for_request_count(&mock_server, 1, Duration::from_secs(2)).await;
+        tokio::time::sleep(Duration::from_millis(80)).await;
 
         assert!(!handle.is_finished());
         handle.abort();
@@ -392,11 +439,13 @@ mod tests {
             },
             config,
             &event_bus,
-        );
+        )
+        .unwrap();
         let handle = worker.spawn();
 
         event_bus.publish(CloudEvent::new("test.redirect.event", "https://example.test/test"));
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        wait_for_request_count(&mock_server, 1, Duration::from_secs(2)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
 
         mock_server.verify().await;
         handle.abort();
@@ -404,6 +453,7 @@ mod tests {
 
     #[tokio::test]
     #[traced_test]
+    #[allow(clippy::too_many_lines)]
     async fn http_worker_logs_never_leak_capability_paths_or_query_secrets() {
         let mock_server = MockServer::start().await;
 
@@ -435,6 +485,7 @@ mod tests {
             },
             &event_bus,
         )
+        .unwrap()
         .spawn();
 
         let warn_handle = HttpEventPublisherWorker::new_allowing_local_network(
@@ -446,6 +497,7 @@ mod tests {
             },
             &event_bus,
         )
+        .unwrap()
         .spawn();
 
         let err_handle = HttpEventPublisherWorker::with_options(
@@ -459,6 +511,7 @@ mod tests {
             Duration::from_millis(100),
             true,
         )
+        .unwrap()
         .spawn();
 
         let ipv6_err_handle = HttpEventPublisherWorker::with_options(
@@ -472,6 +525,7 @@ mod tests {
             Duration::from_millis(100),
             true,
         )
+        .unwrap()
         .spawn();
 
         let blocked_handle = HttpEventPublisherWorker::with_options(
@@ -486,10 +540,24 @@ mod tests {
             Duration::from_millis(100),
             false,
         )
+        .unwrap()
         .spawn();
 
         event_bus.publish(CloudEvent::new("test.log.event", "https://example.test/test"));
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        wait_for_request_count(&mock_server, 2, Duration::from_secs(2)).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while !(logs_contain("pub-ok")
+            && logs_contain("pub-warn")
+            && logs_contain("pub-conn-err")
+            && logs_contain("pub-ipv6-conn-err")
+            && logs_contain("pub-ssrf-blocked"))
+        {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for worker logs"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
 
         mock_server.verify().await;
         ok_handle.abort();
@@ -541,6 +609,7 @@ mod tests {
             Duration::from_millis(200),
             false,
         )
+        .unwrap()
         .spawn();
 
         let localhost_worker = HttpEventPublisherWorker::with_options(
@@ -554,6 +623,7 @@ mod tests {
             Duration::from_millis(200),
             false,
         )
+        .unwrap()
         .spawn();
 
         let userinfo_worker = HttpEventPublisherWorker::with_options(
@@ -567,6 +637,7 @@ mod tests {
             Duration::from_millis(200),
             true,
         )
+        .unwrap()
         .spawn();
 
         event_bus.publish(CloudEvent::new("test.ssrf.event", "https://example.test/test"));
@@ -576,6 +647,75 @@ mod tests {
         loopback_worker.abort();
         localhost_worker.abort();
         userinfo_worker.abort();
+    }
+
+    #[tokio::test]
+    async fn http_worker_rejects_excessive_headers_without_panicking() {
+        let event_bus = EventBusHandle::new(16);
+        let headers: BTreeMap<String, String> = (0..=MAX_HTTP_HEADERS)
+            .map(|i| (format!("x-header-{i}"), format!("secret-header-{i}")))
+            .collect();
+
+        let Err(err) = HttpEventPublisherWorker::new_allowing_local_network(
+            "pub-too-many-headers".to_string(),
+            &EventPublisherFilter {
+                types: vec!["test.headers.event".to_string()],
+            },
+            HttpPublisherConfig {
+                target_url: "https://example.test/webhook".to_string(),
+                headers: Some(headers),
+            },
+            &event_bus,
+        ) else {
+            panic!("expected excessive headers to fail worker construction");
+        };
+
+        assert_eq!(err.category(), "too_many_headers");
+        assert!(matches!(
+            err,
+            HttpEventPublisherWorkerError::InvalidConfig(InvalidPublisherConfig::TooManyHeaders {
+                count,
+                max: MAX_HTTP_HEADERS,
+            }) if count == MAX_HTTP_HEADERS + 1
+        ));
+        assert!(!err.to_string().contains("secret-header-"));
+
+        // Exactly MAX_HTTP_HEADERS custom headers plus the publisher-managed Content-Type succeeds.
+        let mock_server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/at-limit"))
+            .and(header("content-type", "application/cloudevents+json"))
+            .and(header("x-header-0", "val-0"))
+            .and(header(
+                format!("x-header-{}", MAX_HTTP_HEADERS - 1).as_str(),
+                format!("val-{}", MAX_HTTP_HEADERS - 1).as_str(),
+            ))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+
+        let at_limit_headers: BTreeMap<String, String> = (0..MAX_HTTP_HEADERS)
+            .map(|i| (format!("x-header-{i}"), format!("val-{i}")))
+            .collect();
+        let worker = HttpEventPublisherWorker::new_allowing_local_network(
+            "pub-max-headers".to_string(),
+            &EventPublisherFilter {
+                types: vec!["test.headers.event".to_string()],
+            },
+            HttpPublisherConfig {
+                target_url: format!("{}/at-limit", mock_server.uri()),
+                headers: Some(at_limit_headers),
+            },
+            &event_bus,
+        )
+        .unwrap()
+        .spawn();
+
+        event_bus.publish(CloudEvent::new("test.headers.event", "https://example.test/test"));
+        wait_for_request_count(&mock_server, 1, Duration::from_secs(2)).await;
+        mock_server.verify().await;
+        worker.abort();
     }
 
     #[tokio::test]
@@ -675,10 +815,11 @@ mod tests {
             },
             &event_bus,
         )
+        .unwrap()
         .spawn();
 
         event_bus.publish(CloudEvent::new("test.localhost.event", "https://example.test/test"));
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        wait_for_request_count(&mock_server, 1, Duration::from_secs(2)).await;
 
         mock_server.verify().await;
         worker.abort();
@@ -710,13 +851,14 @@ mod tests {
                 },
                 &event_bus,
             )
+            .unwrap()
             .spawn();
 
             event_bus.publish(CloudEvent::new(
                 "test.allow_localhost.event",
                 "https://example.test/test",
             ));
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            wait_for_request_count(&mock_server, 1, Duration::from_secs(2)).await;
 
             mock_server.verify().await;
             worker.abort();
