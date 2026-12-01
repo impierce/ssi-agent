@@ -22,6 +22,16 @@ No received credential offer exists for the supplied ID. Retrieve the offer firs
 
 The credential offer has already been accepted or rejected. An offer can only be accepted or rejected while it is pending.
 
+## Credential Offer Not Acceptable
+
+The credential offer has been rejected, or its credentials have been received, so it cannot be accepted again. Only
+answered while the holder context runs on EventSourcingDB (see [Configuration](../configuration/CONFIGURATION.md#eventsourcingdb-for-the-holder-context)).
+
+## Credential Offer Already Received
+
+A credential offer has already been received under this ID. UniCore chooses a new ID for every offer it receives, so
+this only occurs while the holder context runs on EventSourcingDB and two receipts race for one ID.
+
 ## Credential Offer Not Accepted
 
 The credential offer must be accepted before its credentials can be requested. Accept the offer, then retry the credential request.

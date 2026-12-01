@@ -63,7 +63,6 @@ pub use agent_library::state::LibraryState;
 pub use agent_verification::state::VerificationState;
 
 use agent_authorization::authorization_state;
-use agent_holder::holder_state;
 use agent_identity::identity_state;
 use agent_issuance::issuance_state;
 use agent_library::library_state;
@@ -164,6 +163,17 @@ pub async fn run() -> io::Result<()> {
 }
 
 pub async fn state(subject: Arc<Subject>) -> io::Result<ApplicationState> {
+    let holder_services = Arc::new(HolderServices::new(subject.clone()));
+    state_with_holder_services(subject, holder_services).await
+}
+
+/// [`state`], with the holder context on `holder_services`, for tests whose credential issuers run on `127.0.0.1` over
+/// plain `http`, which the wallet of [`HolderServices::new`] refuses.
+#[doc(hidden)]
+pub async fn state_with_holder_services(
+    subject: Arc<Subject>,
+    holder_services: Arc<HolderServices>,
+) -> io::Result<ApplicationState> {
     agent_shared::config::warn_deprecated_settings();
     let identity_services = |holder_state: &Arc<HolderState>| {
         Arc::new(IdentityServices {
@@ -173,7 +183,6 @@ pub async fn state(subject: Arc<Subject>) -> io::Result<ApplicationState> {
     };
     let authorization_services = Arc::new(AuthorizationServices::new(subject.clone()));
     let issuance_services = Arc::new(IssuanceServices::new(subject.clone()));
-    let holder_services = Arc::new(HolderServices::new(subject.clone()));
     let verification_services = Arc::new(VerificationServices::new(subject.clone()));
 
     let event_bus = shared_kernel::event_bus::EventBusHandle::default();
@@ -222,7 +231,7 @@ pub async fn state(subject: Arc<Subject>) -> io::Result<ApplicationState> {
                 VerificationAuthorizationAdapter::new(verification_state.clone()),
             ));
 
-            let holder_state = Arc::new(holder_state(&builder, holder_services, &event_bus).await);
+            let holder_state = Arc::new(holder_state(&builder, holder_services, &event_bus).await?);
             let event_publishing_context =
                 build_event_publishing_context(&builder, &event_bus, known_event_types.clone()).await?;
 
@@ -282,7 +291,7 @@ pub async fn state(subject: Arc<Subject>) -> io::Result<ApplicationState> {
                 VerificationAuthorizationAdapter::new(verification_state.clone()),
             ));
 
-            let holder_state = Arc::new(holder_state(&builder, holder_services, &event_bus).await);
+            let holder_state = Arc::new(holder_state(&builder, holder_services, &event_bus).await?);
             let event_publishing_context =
                 build_event_publishing_context(&builder, &event_bus, known_event_types.clone()).await?;
 
@@ -333,7 +342,7 @@ pub async fn state(subject: Arc<Subject>) -> io::Result<ApplicationState> {
                 VerificationAuthorizationAdapter::new(verification_state.clone()),
             ));
 
-            let holder_state = Arc::new(holder_state(&InMemory, holder_services, &event_bus).await);
+            let holder_state = Arc::new(holder_state(&InMemory, holder_services, &event_bus).await?);
             let event_publishing_context =
                 build_event_publishing_context(&InMemory, &event_bus, known_event_types.clone()).await?;
 
@@ -403,6 +412,34 @@ pub async fn state(subject: Arc<Subject>) -> io::Result<ApplicationState> {
         event_verification,
         readiness,
     })
+}
+
+/// The holder context: on the EventSourcingDB of the configuration, if it names one, or else on `builder`, like every
+/// other context.
+async fn holder_state<CCB: CqrsComponentBuilder>(
+    builder: &CCB,
+    services: Arc<HolderServices>,
+    event_bus: &shared_kernel::event_bus::EventBusHandle,
+) -> io::Result<HolderState> {
+    let Some(eventsourcingdb) = config().eventsourcingdb.clone() else {
+        return Ok(agent_holder::holder_state(builder, services, event_bus).await);
+    };
+    let source = eventsourcingdb
+        .source
+        .unwrap_or_else(|| config().public_url.to_string());
+    info!(
+        host = eventsourcingdb.url.host_str(),
+        "Holder context runs on EventSourcingDB"
+    );
+    let client = bc_holder::facade::Client::new(eventsourcingdb.url, eventsourcingdb.api_token);
+    let holder = bc_holder::facade::Holder::start(client, source, services)
+        .await
+        .map_err(|error| {
+            io::Error::other(format!(
+                "Failed to start the holder context on EventSourcingDB: {error}"
+            ))
+        })?;
+    Ok(HolderState::new(Arc::new(holder)))
 }
 
 async fn build_event_publishing_context<F>(

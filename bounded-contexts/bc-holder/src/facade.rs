@@ -19,7 +19,7 @@ use crate::received_offer::{
 use crate::subjects::{HOLDER_CREDENTIALS, PRESENTATIONS, RECEIVED_OFFERS};
 use crate::Id;
 use agent_holder::services::HolderServices;
-use architecturekit::eventsourcingdb::{Client, Event as StoredEvent};
+use architecturekit::eventsourcingdb::Event as StoredEvent;
 use architecturekit::{
     decode, wait_caught_up, wait_for_written, CancellationToken, CaughtUpError, Decider, Event as _, EventSchema,
     Events, ExecuteError, NotCaughtUp, ProjectionOptions, ProjectionRun, RegisterSchemasError, Revisioned, Store,
@@ -27,6 +27,9 @@ use architecturekit::{
 };
 use std::convert::Infallible;
 use std::fmt;
+
+/// The client of the database the holder context runs on.
+pub use architecturekit::eventsourcingdb::Client;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;

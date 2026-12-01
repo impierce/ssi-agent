@@ -134,6 +134,7 @@ dependencies = [
  "async-trait",
  "axum",
  "bc-event-publishing",
+ "bc-holder",
  "chrono",
  "identity-kit",
  "jsonwebtoken",

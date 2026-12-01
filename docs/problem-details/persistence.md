@@ -29,3 +29,31 @@ schema mismatch—often resulting from changes in the event format without suppo
 ### Resolution
 
 Because data migration is currently not supported in UniCore, the only resolution is to reset the event store by wiping the existing data.
+
+## Event Verification Failed
+
+Only while the holder context runs on EventSourcingDB. An event read from the database does not match its hash. This
+may point to a change of the stored events outside UniCore.
+
+### Resolution
+
+Stop writing to the affected context and investigate the database. Do not retry the operation.
+
+## Outcome Unknown
+
+Only while the holder context runs on EventSourcingDB. The connection to the database failed while events were written,
+so it is not known whether they were stored.
+
+### Resolution
+
+Read the resource the request was about before trying again: retrying a request that was carried out can carry it out
+twice.
+
+## Read Model Behind
+
+Only while the holder context runs on EventSourcingDB. The request was carried out, but the read model that answers with
+its result did not show it within 5 seconds.
+
+### Resolution
+
+Do not repeat the request. Read the resource again a little later.

@@ -307,6 +307,53 @@ event_store:
   connection_string: postgresql://user:password@database:5432/demo
 ```
 
+### EventSourcingDB for the holder context
+
+The holder context, the credentials and presentations your organisation holds itself, can run on
+[EventSourcingDB](https://www.eventsourcingdb.io) instead of the event store. This is a technical preview: every other
+context stays on the event store. Without this section, the holder context runs on the event store like every other
+context. Neither profile sets it.
+
+| Environment variable                    | `config.yaml`               |
+| --------------------------------------- | --------------------------- |
+| `UNICORE__EVENTSOURCINGDB__URL`         | `eventsourcingdb.url`       |
+| `UNICORE__EVENTSOURCINGDB__API_TOKEN`   | `eventsourcingdb.api_token` |
+| `UNICORE__EVENTSOURCINGDB__SOURCE`      | `eventsourcingdb.source`    |
+
+#### Values
+
+##### `url`
+
+The base URL of EventSourcingDB's HTTP API. Required in the section.
+
+##### `api_token`
+
+The API token of EventSourcingDB. Required in the section. It is redacted in the [current
+configuration](#inspecting-the-current-configuration) and in the log.
+
+##### `source`
+
+The source every holder event is written with. Defaults to `public_url`.
+
+#### Behaviour
+
+- At startup, UniCore registers the schemas of the holder's event types, then rebuilds the holder's read models in
+  memory from all of its events, and only serves requests once they have caught up. Startup takes longer as the events
+  grow. UniCore does not start if EventSourcingDB cannot be reached or refuses a schema.
+- The holder's events are not in the event store, so switching between the two does not carry them over.
+- The holder routes answer as on the event store, with the exceptions listed in `model/BEHAVIOUR-CHANGES.md` of the
+  repository: a few new problem types ([holder](../problem-details/holder.md),
+  [persistence](../problem-details/persistence.md)), and refusals of accepting an offer that has been rejected or
+  completed, or that offers several credential configurations.
+
+#### Example
+
+```yaml
+eventsourcingdb:
+  url: http://eventsourcingdb:3000
+  source: https://unicore.example.org
+```
+
 ### Maximum request body size
 
 The maximum size, in bytes, of an HTTP request body. A larger request is rejected with `413 Payload Too Large` ([problem details](../problem-details/request.md#payload-too-large)) before its body is read in full. The default of 2 MiB fits every request UniCore expects; raise it only if legitimate requests, such as large batches of credentials, exceed it.

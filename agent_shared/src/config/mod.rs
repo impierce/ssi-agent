@@ -114,6 +114,9 @@ pub struct ApplicationConfiguration {
             connection_string: None
         }")]
     pub event_store: EventStoreConfig,
+    /// The EventSourcingDB the holder context runs on. Absent, it runs on `event_store` like every other context.
+    #[config(default)]
+    pub eventsourcingdb: Option<EventSourcingDbConfig>,
     #[config(
         development_default = r#"{
             Url::parse(&format!("http://localhost:3033")).unwrap()
@@ -517,6 +520,18 @@ pub struct EventStoreConfig {
     pub type_: EventStoreType,
     #[serde(serialize_with = "redact")]
     pub connection_string: Option<String>,
+}
+
+/// An EventSourcingDB, on which the holder context runs instead of the event store.
+#[skip_serializing_none]
+#[derive(Debug, Deserialize, Clone, Serialize)]
+pub struct EventSourcingDbConfig {
+    /// The base URL of its HTTP API.
+    pub url: Url,
+    #[serde(serialize_with = "redact")]
+    pub api_token: String,
+    /// The source of every event written, the public URL of the instance if absent.
+    pub source: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Clone, Eq, PartialEq, Default, Serialize)]
@@ -972,6 +987,9 @@ mod tests {
                     event_store:
                         type: "mongodb"
                         connection_string: "mongodb://user:db-password@localhost:27017"
+                    eventsourcingdb:
+                        url: "http://localhost:3000"
+                        api_token: "eventsourcingdb-token"
                     secret_manager:
                         stronghold_password: "stronghold-password"
                 "#,
@@ -983,12 +1001,21 @@ mod tests {
         let config = ApplicationConfiguration::load(provisioned_config, ApplicationProfile::Development).unwrap();
         let redacted = config.redacted().to_string();
 
-        for secret in ["dev-api-key", "db-password", "stronghold-password"] {
+        for secret in [
+            "dev-api-key",
+            "db-password",
+            "stronghold-password",
+            "eventsourcingdb-token",
+        ] {
             assert!(!redacted.contains(secret), "`{secret}` in {redacted}");
         }
 
         let redacted = config.redacted();
         assert_eq!(redacted["public_url"], json!(config.public_url.as_str()));
+        assert_eq!(
+            redacted["eventsourcingdb"],
+            json!({ "url": "http://localhost:3000/", "api_token": "<REDACTED>" })
+        );
     }
 
     #[test]
