@@ -597,6 +597,11 @@ pub struct CredentialConfiguration {
     pub credential_metadata: CredentialMetadata,
     #[serde(default)]
     pub authorization: Authorization,
+    /// The algorithm credentials of this configuration are signed with, and the only one it advertises. Without one,
+    /// the preferred signing algorithm.
+    #[serde(default)]
+    #[schema(schema_with = crate::signing_algorithms::credential_signing_algorithm_schema)]
+    pub signing_algorithm: Option<identity_kit::jose::JwsAlgorithm>,
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq, utoipa::ToSchema)]

@@ -1430,3 +1430,59 @@ async fn test_display_update_with_empty_name_then_title_update_uses_new_title() 
         Some("https://example.com/logo.png".to_string())
     );
 }
+
+/// The `credential_signing_alg_values_supported` of the credential configuration a published template with
+/// `signing_algorithm` registers.
+async fn advertised_signing_algorithms(
+    signing_algorithm: Option<identity_kit::jose::JwsAlgorithm>,
+) -> Vec<oid4vci::credential_issuer::credential_configurations_supported::AlgIdentifier> {
+    let (issuance, _library, projection) = setup().await;
+    let template_id = "my-template";
+    let mut event = create_test_event_template_created(
+        template_id,
+        vec!["VerifiableCredential".to_string()],
+        DataModel::W3CVcDataModelV2_0,
+        "My Credential".to_string(),
+        None,
+        Status::Published,
+    );
+    let TemplateEvent::TemplateCreated {
+        signing_algorithm: event_signing_algorithm,
+        ..
+    } = &mut event.payload
+    else {
+        unreachable!()
+    };
+    *event_signing_algorithm = signing_algorithm;
+
+    projection.dispatch(template_id, &[event]).await;
+
+    query_handler(SERVER_CONFIG_ID, &issuance.query.server_config)
+        .await
+        .unwrap()
+        .unwrap()
+        .credential_issuer_metadata
+        .credential_configurations_supported[template_id]
+        .credential_signing_alg_values_supported
+        .clone()
+}
+
+#[tokio::test]
+async fn credential_configuration_advertises_the_templates_signing_algorithm() {
+    let advertised = advertised_signing_algorithms(Some(identity_kit::jose::JwsAlgorithm::MlDsa65)).await;
+
+    assert_eq!(
+        serde_json::to_value(advertised).unwrap(),
+        serde_json::json!(["ML-DSA-65"])
+    );
+}
+
+#[tokio::test]
+async fn credential_configuration_without_an_algorithm_advertises_the_preferred_one() {
+    let advertised = advertised_signing_algorithms(None).await;
+
+    assert_eq!(
+        serde_json::to_value(advertised).unwrap(),
+        serde_json::json!([serde_json::to_value(agent_shared::config::get_preferred_signing_algorithm()).unwrap()])
+    );
+}

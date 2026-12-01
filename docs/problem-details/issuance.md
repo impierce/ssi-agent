@@ -283,6 +283,14 @@ This error occurs when a template is used for a public offer but its schema cont
 - If the credential content must remain dynamic, use a regular offer flow instead of a public offer.
 
 
+## No Signing Key For Algorithm
+
+This error occurs when a credential is issued from a template whose signing algorithm has no signing key in the organisation's DID document for the preferred DID method. The message names the algorithm and the DID method. No credential is issued. Add a key of that algorithm to the document with `add-key-to-document` and select it with `select-signing-key`, or change the template's signing algorithm.
+
+## Unsupported Signing Algorithm For Format
+
+This error occurs when a credential is issued from a template whose signing algorithm its credential format can't be signed with, such as a `jwt_vc_json` credential with an ML-DSA algorithm. The message names the algorithm and the format. No credential is issued. Use a template that issues SD-JWT VCs, or change the template's signing algorithm.
+
 ## No Status List Entry
 
 This error occurs when a status update (`PATCH /v0/credentials/{credential_id}`) finds no status list entry for the
