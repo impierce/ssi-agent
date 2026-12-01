@@ -17,6 +17,8 @@ members = [
 
     "shared-kernel",
 
+    "model-conformance",
+
     "bounded-contexts/bc-event-publishing",
 
     "infrastructure/stores/mongodb",

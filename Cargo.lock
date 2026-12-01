@@ -220,6 +220,7 @@ dependencies = [
  "jsonwebtoken",
  "lazy_static",
  "mime",
+ "model-conformance",
  "names",
  "oid4vc-core",
  "oid4vci",
@@ -4212,6 +4213,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "model-conformance"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "serde_norway",
 ]
 
 [[package]]

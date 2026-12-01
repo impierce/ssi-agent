@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod conformance;
 pub mod credential;
 pub mod offer;
 pub mod presentation;

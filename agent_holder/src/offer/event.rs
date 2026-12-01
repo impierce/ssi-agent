@@ -6,9 +6,9 @@ use oid4vci::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use strum::Display;
+use strum::{Display, VariantNames};
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Display)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Display, VariantNames)]
 pub enum OfferEvent {
     CredentialOfferReceived {
         received_offer_id: String,

@@ -1,0 +1,291 @@
+//! Layer 1: the commands and events of an aggregate in the model are the variants of its command and event enums in
+//! the code, no more and no fewer.
+
+use crate::model::{Metadata, Model, Source, AGGREGATE_TYPE, EVENT_TYPE, RUST_TYPE};
+use std::collections::BTreeMap;
+
+/// What the code says about one aggregate.
+#[derive(Debug, Clone, Copy)]
+pub struct Inventory<'a> {
+    pub bounded_context: &'a str,
+    /// The name of the aggregate in the model.
+    pub aggregate: &'a str,
+    /// `Aggregate::TYPE`.
+    pub aggregate_type: &'a str,
+    /// The full path of the aggregate type, e.g. `std::any::type_name::<Offer>()`.
+    pub aggregate_rust_type: &'a str,
+    /// The full path of the command enum.
+    pub command_enum: &'a str,
+    /// The variant names of the command enum.
+    pub command_variants: &'a [&'a str],
+    /// The full path of the event enum.
+    pub event_enum: &'a str,
+    /// The variant names of the event enum.
+    pub event_variants: &'a [&'a str],
+}
+
+/// Every way the model and `inventory` disagree, one line each; empty if they agree.
+#[must_use]
+pub fn check_inventory(model: &Model, inventory: &Inventory<'_>) -> Vec<String> {
+    let Inventory {
+        bounded_context,
+        aggregate,
+        ..
+    } = *inventory;
+    let mut problems = Vec::new();
+
+    match model.aggregate(bounded_context, aggregate) {
+        Ok(found) => {
+            expect_annotation(
+                &mut problems,
+                &format!("aggregate `{aggregate}`"),
+                &found.source,
+                &found.metadata,
+                AGGREGATE_TYPE,
+                inventory.aggregate_type,
+            );
+            expect_annotation(
+                &mut problems,
+                &format!("aggregate `{aggregate}`"),
+                &found.source,
+                &found.metadata,
+                RUST_TYPE,
+                inventory.aggregate_rust_type,
+            );
+        }
+        Err(error) => problems.push(error.0),
+    }
+
+    let commands = model
+        .commands_of(bounded_context, aggregate)
+        .map(|command| (command.name.as_str(), &command.metadata, &command.source));
+    compare(
+        &mut problems,
+        "command",
+        inventory.command_enum,
+        inventory.command_variants,
+        commands,
+        |_, _, _, _| {},
+    );
+
+    let events = model
+        .events_of(bounded_context, aggregate)
+        .map(|event| (event.name.as_str(), &event.metadata, &event.source));
+    compare(
+        &mut problems,
+        "event",
+        inventory.event_enum,
+        inventory.event_variants,
+        events,
+        |problems, name, metadata, variant| {
+            match metadata.annotations.get(EVENT_TYPE) {
+            Some(event_type) if event_type == variant => {}
+            Some(event_type) => problems.push(format!(
+                "event `{name}`: `{EVENT_TYPE}` is `{event_type}`, but its variant `{variant}` is persisted as `{variant}`"
+            )),
+            None => problems.push(format!("event `{name}` has no `{EVENT_TYPE}` annotation")),
+        }
+        },
+    );
+
+    problems
+}
+
+/// Panics with every way the model and `inventory` disagree.
+///
+/// # Panics
+///
+/// If they disagree.
+pub fn assert_inventory(model: &Model, inventory: &Inventory<'_>) {
+    let problems = check_inventory(model, inventory);
+    assert!(
+        problems.is_empty(),
+        "model and code disagree on aggregate `{}` of `{}`:\n  - {}",
+        inventory.aggregate,
+        inventory.bounded_context,
+        problems.join("\n  - ")
+    );
+}
+
+fn expect_annotation(
+    problems: &mut Vec<String>,
+    what: &str,
+    source: &Source,
+    metadata: &Metadata,
+    key: &str,
+    expected: &str,
+) {
+    match metadata.annotations.get(key) {
+        Some(value) if value == expected => {}
+        Some(value) => problems.push(format!(
+            "{what} ({source}): `{key}` is `{value}`, the code has `{expected}`"
+        )),
+        None => problems.push(format!(
+            "{what} ({source}) has no `{key}` annotation, the code has `{expected}`"
+        )),
+    }
+}
+
+fn compare<'a>(
+    problems: &mut Vec<String>,
+    kind: &str,
+    enum_path: &str,
+    code_variants: &[&str],
+    model_items: impl Iterator<Item = (&'a str, &'a Metadata, &'a Source)>,
+    mut check_item: impl FnMut(&mut Vec<String>, &str, &Metadata, &str),
+) {
+    let mut in_model: BTreeMap<String, String> = BTreeMap::new();
+    for (name, metadata, source) in model_items {
+        let Some(rust_type) = metadata.annotations.get(RUST_TYPE) else {
+            problems.push(format!("{kind} `{name}` ({source}) has no `{RUST_TYPE}` annotation"));
+            continue;
+        };
+        let (path, variant) = rust_type.rsplit_once("::").unwrap_or(("", rust_type.as_str()));
+        if path != enum_path {
+            problems.push(format!(
+                "{kind} `{name}`: `{RUST_TYPE}` `{rust_type}` is not a variant of `{enum_path}`"
+            ));
+        }
+        if let Some(other) = in_model.insert(variant.to_string(), name.to_string()) {
+            problems.push(format!(
+                "{kind}s `{other}` and `{name}` of the model both stand for `{variant}`"
+            ));
+        }
+        check_item(problems, name, metadata, variant);
+    }
+
+    for variant in code_variants {
+        if !in_model.contains_key(*variant) {
+            problems.push(format!(
+                "{kind} variant `{enum_path}::{variant}` is in the code but not in the model"
+            ));
+        }
+    }
+    for (variant, name) in &in_model {
+        if !code_variants.contains(&variant.as_str()) {
+            problems.push(format!(
+                "{kind} `{name}` is in the model as `{variant}`, but `{enum_path}` has no such variant"
+            ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    const MODEL: &str = r"
+kind: aggregate
+name: lamp
+scope: { domain: home, boundedContext: lighting }
+metadata:
+  annotations:
+    unicore.rust-type: lighting::Lamp
+    unicore.aggregate-type: lamp
+---
+kind: command
+name: switch-on
+scope: { domain: home, boundedContext: lighting, aggregate: lamp }
+metadata:
+  annotations:
+    unicore.rust-type: lighting::LampCommand::SwitchOn
+---
+kind: command
+name: dim
+scope: { domain: home, boundedContext: lighting, aggregate: lamp }
+metadata:
+  annotations:
+    unicore.rust-type: lighting::LampCommand::Dim
+---
+kind: event
+name: switched-on
+scope: { domain: home, boundedContext: lighting, aggregate: lamp }
+metadata:
+  annotations:
+    unicore.rust-type: lighting::LampEvent::SwitchedOn
+    unicore.event-type: SwitchedOn
+";
+
+    fn model(text: &str) -> Model {
+        let mut model = Model::default();
+        model.add_file(Path::new("lamp.esdm.yaml"), text).unwrap();
+        model
+    }
+
+    fn inventory<'a>(commands: &'a [&'a str], events: &'a [&'a str]) -> Inventory<'a> {
+        Inventory {
+            bounded_context: "lighting",
+            aggregate: "lamp",
+            aggregate_type: "lamp",
+            aggregate_rust_type: "lighting::Lamp",
+            command_enum: "lighting::LampCommand",
+            command_variants: commands,
+            event_enum: "lighting::LampEvent",
+            event_variants: events,
+        }
+    }
+
+    #[test]
+    fn accepts_a_matching_inventory() {
+        assert_eq!(
+            check_inventory(&model(MODEL), &inventory(&["Dim", "SwitchOn"], &["SwitchedOn"])),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn names_what_is_missing_on_which_side() {
+        let problems = check_inventory(&model(MODEL), &inventory(&["SwitchOn", "SwitchOff"], &["SwitchedOn"]));
+
+        assert_eq!(
+            problems,
+            [
+                "command variant `lighting::LampCommand::SwitchOff` is in the code but not in the model",
+                "command `dim` is in the model as `Dim`, but `lighting::LampCommand` has no such variant",
+            ]
+        );
+    }
+
+    #[test]
+    fn checks_event_type_and_aggregate_type() {
+        let text = MODEL
+            .replace("unicore.event-type: SwitchedOn", "unicore.event-type: TurnedOn")
+            .replace("unicore.aggregate-type: lamp", "unicore.aggregate-type: light");
+        let problems = check_inventory(&model(&text), &inventory(&["Dim", "SwitchOn"], &["SwitchedOn"]));
+
+        assert_eq!(
+            problems,
+            [
+                "aggregate `lamp` (lamp.esdm.yaml, document 1): `unicore.aggregate-type` is `light`, the code has `lamp`",
+                "event `switched-on`: `unicore.event-type` is `TurnedOn`, but its variant `SwitchedOn` is persisted as `SwitchedOn`",
+            ]
+        );
+    }
+
+    #[test]
+    fn refuses_a_variant_of_another_enum_and_a_missing_annotation() {
+        let text = MODEL
+            .replace("lighting::LampCommand::Dim", "lighting::OtherCommand::Dim")
+            .replace("    unicore.rust-type: lighting::LampEvent::SwitchedOn\n", "");
+        let problems = check_inventory(&model(&text), &inventory(&["Dim", "SwitchOn"], &["SwitchedOn"]));
+
+        assert_eq!(
+            problems,
+            [
+                "command `dim`: `unicore.rust-type` `lighting::OtherCommand::Dim` is not a variant of `lighting::LampCommand`",
+                "event `switched-on` (lamp.esdm.yaml, document 4) has no `unicore.rust-type` annotation",
+                "event variant `lighting::LampEvent::SwitchedOn` is in the code but not in the model",
+            ]
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "command variant `lighting::LampCommand::SwitchOff` is in the code but not in the model")]
+    fn assert_inventory_panics_with_the_problems() {
+        assert_inventory(
+            &model(MODEL),
+            &inventory(&["Dim", "SwitchOn", "SwitchOff"], &["SwitchedOn"]),
+        );
+    }
+}
