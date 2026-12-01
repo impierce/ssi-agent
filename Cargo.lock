@@ -72,6 +72,7 @@ dependencies = [
  "axum-macros",
  "base64 0.22.1",
  "bc-event-publishing",
+ "bc-holder",
  "chrono",
  "cqrs-es",
  "flate2",

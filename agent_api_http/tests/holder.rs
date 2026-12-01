@@ -1,4 +1,10 @@
+//! The holder routes, against both adapters of the holder context from one test body each: `cqrs_es` on the
+//! in-memory event store, and, with the feature `docker-tests`, `eventsourcingdb` on a real `EventSourcingDB` of each
+//! test's own (`bc_holder::test_database`).
+
 use agent_api_http::v0::holder::router;
+#[cfg(feature = "docker-tests")]
+use agent_holder::state::HolderState;
 use agent_holder::{holder_state, services::HolderServices};
 use agent_secret_manager::service::Service as _;
 use agent_store::in_memory::InMemory;
@@ -10,8 +16,11 @@ use axum::{
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use http::StatusCode;
 use serde_json::{json, Value};
-use serial_test::serial;
-use std::sync::Arc;
+use shared_kernel::authorization::{
+    AuthorizationChecker, AuthorizationError, AuthorizationOperation, AuthorizationRequest, Caller,
+};
+use std::ops::Deref;
+use std::sync::{Arc, Mutex};
 use tower::ServiceExt;
 use wiremock::{
     matchers::{method, path},
@@ -20,11 +29,105 @@ use wiremock::{
 
 const CREDENTIAL_CONFIGURATION_ID: &str = "badge";
 
-async fn setup() -> Router {
-    let state = holder_state(&InMemory, HolderServices::default().await, &Default::default()).await;
-
-    router(Arc::new(state))
+/// The adapter of the holder context a test runs against.
+#[derive(Clone, Copy)]
+enum Backend {
+    CqrsEs,
+    #[cfg(feature = "docker-tests")]
+    EventSourcingDb,
 }
+
+/// The holder routes, and what they run on for as long as the test runs.
+struct TestApp {
+    router: Router,
+    #[cfg(feature = "docker-tests")]
+    _database: Option<bc_holder::test_database::Database>,
+}
+
+impl Deref for TestApp {
+    type Target = Router;
+
+    fn deref(&self) -> &Router {
+        &self.router
+    }
+}
+
+/// The holder routes on `backend`, with every call authorized by `authorization_checker`, if any.
+async fn setup_with(backend: Backend, authorization_checker: Option<Arc<dyn AuthorizationChecker>>) -> TestApp {
+    let services = HolderServices::default().await;
+    #[cfg(feature = "docker-tests")]
+    let mut database = None;
+    let mut state = match backend {
+        Backend::CqrsEs => holder_state(&InMemory, services, &Default::default()).await,
+        #[cfg(feature = "docker-tests")]
+        Backend::EventSourcingDb => {
+            let started = bc_holder::test_database::Database::start().await;
+            let holder = tokio::time::timeout(
+                std::time::Duration::from_secs(30),
+                bc_holder::facade::Holder::start(started.client(), "https://unicore.test", services),
+            )
+            .await
+            .expect("the read models catch up in time")
+            .expect("the holder context starts");
+            database = Some(started);
+            HolderState::new(Arc::new(holder))
+        }
+    };
+    if let Some(authorization_checker) = authorization_checker {
+        state.authorization_checker = authorization_checker;
+    }
+
+    TestApp {
+        router: router(Arc::new(state)),
+        #[cfg(feature = "docker-tests")]
+        _database: database,
+    }
+}
+
+async fn setup(backend: Backend) -> TestApp {
+    setup_with(backend, None).await
+}
+
+/// Runs each test body against both adapters: `cqrs_es::<test>` and `eventsourcingdb::<test>`.
+macro_rules! on_both_adapters {
+    ($($test:ident),* $(,)?) => {
+        mod cqrs_es {
+            $(
+                #[tokio::test]
+                #[serial_test::serial]
+                async fn $test() {
+                    super::$test(super::Backend::CqrsEs).await;
+                }
+            )*
+        }
+
+        #[cfg(feature = "docker-tests")]
+        mod eventsourcingdb {
+            $(
+                #[tokio::test]
+                #[serial_test::serial]
+                async fn $test() {
+                    super::$test(super::Backend::EventSourcingDb).await;
+                }
+            )*
+        }
+    };
+}
+
+on_both_adapters!(
+    credentials_can_be_stored_and_presented,
+    unknown_holder_resources_return_not_found,
+    an_undecodable_credential_is_rejected,
+    empty_collections_are_listed_as_empty_arrays,
+    invalid_credential_offers_are_rejected,
+    a_credential_offer_from_an_unreachable_issuer_is_not_stored,
+    a_received_offer_can_be_rejected_once,
+    accepting_an_offer_stores_the_issued_credential,
+    accepting_an_offer_of_an_sd_jwt_credential_is_refused,
+    every_call_is_authorized_as_before_the_port,
+    accepting_a_rejected_offer,
+    accepting_an_offer_of_several_configurations,
+);
 
 /// An unsigned JWT: the holder only decodes a credential's claims when storing it.
 fn credential_jwt(name: &str) -> String {
@@ -75,20 +178,33 @@ async fn mock_issuer() -> MockServer {
 
 /// An issuer whose credential endpoint answers with `credential`.
 async fn mock_issuer_issuing(credential: String) -> MockServer {
+    mock_issuer_of(&[CREDENTIAL_CONFIGURATION_ID], credential).await
+}
+
+/// An issuer that supports the credential configurations `configuration_ids` and whose credential endpoint answers
+/// with `credential`.
+async fn mock_issuer_of(configuration_ids: &[&str], credential: String) -> MockServer {
     let mock_server = MockServer::start().await;
     let uri = mock_server.uri();
+    let configurations: serde_json::Map<String, Value> = configuration_ids
+        .iter()
+        .map(|configuration_id| {
+            (
+                (*configuration_id).to_string(),
+                json!({
+                    "format": "jwt_vc_json",
+                    "credential_definition": { "type": ["VerifiableCredential"] }
+                }),
+            )
+        })
+        .collect();
 
     Mock::given(method("GET"))
         .and(path("/.well-known/openid-credential-issuer"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "credential_issuer": uri,
             "credential_endpoint": format!("{uri}/credential"),
-            "credential_configurations_supported": {
-                CREDENTIAL_CONFIGURATION_ID: {
-                    "format": "jwt_vc_json",
-                    "credential_definition": { "type": ["VerifiableCredential"] }
-                }
-            }
+            "credential_configurations_supported": configurations
         })))
         .mount(&mock_server)
         .await;
@@ -125,9 +241,15 @@ async fn mock_issuer_issuing(credential: String) -> MockServer {
 
 /// Receives a credential offer from `credential_issuer` and returns the ID of the received offer.
 async fn receive_offer(app: &Router, credential_issuer: &str) -> String {
+    receive_offer_of(app, credential_issuer, &[CREDENTIAL_CONFIGURATION_ID]).await
+}
+
+/// Receives a credential offer of `configuration_ids` from `credential_issuer` and returns the ID of the received
+/// offer.
+async fn receive_offer_of(app: &Router, credential_issuer: &str, configuration_ids: &[&str]) -> String {
     let credential_offer = json!({
         "credential_issuer": credential_issuer,
-        "credential_configuration_ids": [CREDENTIAL_CONFIGURATION_ID],
+        "credential_configuration_ids": configuration_ids,
         "grants": {
             "urn:ietf:params:oauth:grant-type:pre-authorized_code": { "pre-authorized_code": "code" }
         }
@@ -144,10 +266,8 @@ async fn receive_offer(app: &Router, credential_issuer: &str) -> String {
         .to_string()
 }
 
-#[tokio::test]
-#[serial]
-async fn credentials_can_be_stored_and_presented() {
-    let app = setup().await;
+async fn credentials_can_be_stored_and_presented(backend: Backend) {
+    let app = setup(backend).await;
 
     let (status, credential) = post(
         &app,
@@ -188,10 +308,8 @@ async fn credentials_can_be_stored_and_presented() {
     assert_eq!(status, StatusCode::OK);
 }
 
-#[tokio::test]
-#[serial]
-async fn unknown_holder_resources_return_not_found() {
-    let app = setup().await;
+async fn unknown_holder_resources_return_not_found(backend: Backend) {
+    let app = setup(backend).await;
 
     for uri in [
         "/v0/holder/credentials/unknown",
@@ -216,20 +334,16 @@ async fn unknown_holder_resources_return_not_found() {
     }
 }
 
-#[tokio::test]
-#[serial]
-async fn an_undecodable_credential_is_rejected() {
-    let app = setup().await;
+async fn an_undecodable_credential_is_rejected(backend: Backend) {
+    let app = setup(backend).await;
 
     let (status, _) = post(&app, "/v0/holder/credentials", json!({ "credential": "not-a-jwt" })).await;
 
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }
 
-#[tokio::test]
-#[serial]
-async fn empty_collections_are_listed_as_empty_arrays() {
-    let app = setup().await;
+async fn empty_collections_are_listed_as_empty_arrays(backend: Backend) {
+    let app = setup(backend).await;
 
     for uri in [
         "/v0/holder/credentials",
@@ -242,10 +356,8 @@ async fn empty_collections_are_listed_as_empty_arrays() {
     }
 }
 
-#[tokio::test]
-#[serial]
-async fn invalid_credential_offers_are_rejected() {
-    let app = setup().await;
+async fn invalid_credential_offers_are_rejected(backend: Backend) {
+    let app = setup(backend).await;
 
     let (status, _) = get(&app, "/credential_offer").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -254,10 +366,8 @@ async fn invalid_credential_offers_are_rejected() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
-#[tokio::test]
-#[serial]
-async fn a_credential_offer_from_an_unreachable_issuer_is_not_stored() {
-    let app = setup().await;
+async fn a_credential_offer_from_an_unreachable_issuer_is_not_stored(backend: Backend) {
+    let app = setup(backend).await;
     let mock_server = MockServer::start().await;
 
     let credential_offer = json!({
@@ -273,10 +383,8 @@ async fn a_credential_offer_from_an_unreachable_issuer_is_not_stored() {
     assert_eq!(offers, json!([]));
 }
 
-#[tokio::test]
-#[serial]
-async fn a_received_offer_can_be_rejected_once() {
-    let app = setup().await;
+async fn a_received_offer_can_be_rejected_once(backend: Backend) {
+    let app = setup(backend).await;
     let mock_server = mock_issuer().await;
     let offer_id = receive_offer(&app, &mock_server.uri()).await;
 
@@ -295,10 +403,8 @@ async fn a_received_offer_can_be_rejected_once() {
     assert_eq!(status, StatusCode::CONFLICT);
 }
 
-#[tokio::test]
-#[serial]
-async fn accepting_an_offer_stores_the_issued_credential() {
-    let app = setup().await;
+async fn accepting_an_offer_stores_the_issued_credential(backend: Backend) {
+    let app = setup(backend).await;
     let mock_server = mock_issuer().await;
     let offer_id = receive_offer(&app, &mock_server.uri()).await;
 
@@ -312,10 +418,8 @@ async fn accepting_an_offer_stores_the_issued_credential() {
     assert_eq!(credentials[0]["data"]["raw"]["credentialSubject"]["name"], "Offered");
 }
 
-#[tokio::test]
-#[serial]
-async fn accepting_an_offer_of_an_sd_jwt_credential_is_refused() {
-    let app = setup().await;
+async fn accepting_an_offer_of_an_sd_jwt_credential_is_refused(backend: Backend) {
+    let app = setup(backend).await;
     let sd_jwt = format!("{}~", credential_jwt("Offered"));
     let mock_server = mock_issuer_issuing(sd_jwt).await;
     let offer_id = receive_offer(&app, &mock_server.uri()).await;
@@ -340,4 +444,179 @@ async fn accepting_an_offer_of_an_sd_jwt_credential_is_refused() {
 
     let (_, credentials) = get(&app, "/v0/holder/credentials").await;
     assert!(credentials.as_array().unwrap().is_empty());
+}
+
+/// B-20: accepting a rejected offer obtains a credential on `cqrs-es`, and is refused on `EventSourcingDB`.
+async fn accepting_a_rejected_offer(backend: Backend) {
+    let app = setup(backend).await;
+    let mock_server = mock_issuer().await;
+    let offer_id = receive_offer(&app, &mock_server.uri()).await;
+    let (status, _) = post(&app, &format!("/v0/holder/offers/{offer_id}/reject"), json!({})).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, body) = post(&app, &format!("/v0/holder/offers/{offer_id}/accept"), json!({})).await;
+
+    let (_, credentials) = get(&app, "/v0/holder/credentials").await;
+    let (_, offer) = get(&app, &format!("/v0/holder/offers/{offer_id}")).await;
+    match backend {
+        Backend::CqrsEs => {
+            assert_eq!(status, StatusCode::CREATED, "{body}");
+            assert_eq!(offer["status"], "CredentialsReceived");
+            assert_eq!(credentials.as_array().unwrap().len(), 1);
+        }
+        #[cfg(feature = "docker-tests")]
+        Backend::EventSourcingDb => {
+            assert_eq!(status, StatusCode::CONFLICT, "{body}");
+            assert!(
+                body["type"]
+                    .as_str()
+                    .is_some_and(|problem_type| problem_type.ends_with("holder#credential-offer-not-acceptable")),
+                "{body}"
+            );
+            assert_eq!(offer["status"], "Rejected");
+            assert_eq!(credentials, json!([]));
+        }
+    }
+}
+
+/// B-21: an offer of several credential configurations is refused with the same problem on both, after it was accepted
+/// on `cqrs-es`, and before on `EventSourcingDB`.
+async fn accepting_an_offer_of_several_configurations(backend: Backend) {
+    let app = setup(backend).await;
+    let configuration_ids = [CREDENTIAL_CONFIGURATION_ID, "certificate"];
+    let mock_server = mock_issuer_of(&configuration_ids, credential_jwt("Offered")).await;
+    let offer_id = receive_offer_of(&app, &mock_server.uri(), &configuration_ids).await;
+
+    let (status, body) = post(&app, &format!("/v0/holder/offers/{offer_id}/accept"), json!({})).await;
+
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
+    assert!(
+        body["type"]
+            .as_str()
+            .is_some_and(|problem_type| problem_type.ends_with("holder#unsupported-batch-credential-request")),
+        "{body}"
+    );
+    let (_, offer) = get(&app, &format!("/v0/holder/offers/{offer_id}")).await;
+    match backend {
+        Backend::CqrsEs => assert_eq!(offer["status"], "Accepted"),
+        #[cfg(feature = "docker-tests")]
+        Backend::EventSourcingDb => assert_eq!(offer["status"], "Pending"),
+    }
+}
+
+/// Allows every call and records what it was asked.
+#[derive(Default)]
+struct RecordingAuthorization {
+    requests: Mutex<Vec<AuthorizationRequest>>,
+}
+
+#[async_trait::async_trait]
+impl AuthorizationChecker for RecordingAuthorization {
+    async fn is_authorized(&self, request: &AuthorizationRequest) -> Result<(), AuthorizationError> {
+        self.requests.lock().unwrap().push(request.clone());
+        Ok(())
+    }
+}
+
+fn command(caller: &Caller, aggregate_id: &str, operation_name: &'static str) -> AuthorizationRequest {
+    AuthorizationRequest {
+        caller: caller.clone(),
+        operation: AuthorizationOperation::Command {
+            aggregate_id: aggregate_id.to_string(),
+            resource_id: None,
+            operation_name,
+        },
+    }
+}
+
+fn query(caller: &Caller, resource_id: Option<&str>, operation_name: &'static str) -> AuthorizationRequest {
+    AuthorizationRequest {
+        caller: caller.clone(),
+        operation: AuthorizationOperation::Query {
+            resource_id: resource_id.map(str::to_string),
+            operation_name,
+        },
+    }
+}
+
+/// Every route asks the authorization checker the same questions, in the same order, with the same operation names, as
+/// the handlers did before the port: the steps of the accept flow and the reads after a command as internal
+/// operations, and the public credential offer endpoint nothing.
+async fn every_call_is_authorized_as_before_the_port(backend: Backend) {
+    let authorization = Arc::new(RecordingAuthorization::default());
+    let app = setup_with(backend, Some(authorization.clone())).await;
+    let mock_server = mock_issuer().await;
+
+    let offer_id = receive_offer(&app, &mock_server.uri()).await;
+    let (status, offer) = post(&app, &format!("/v0/holder/offers/{offer_id}/accept"), json!({})).await;
+    assert_eq!(status, StatusCode::CREATED, "{offer}");
+    let offered_credential_id = offer["credentials"][0]["holder_credential_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (status, credential) = post(
+        &app,
+        "/v0/holder/credentials",
+        json!({ "credential": credential_jwt("Ferris") }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let credential_id = credential["id"].as_str().unwrap().to_string();
+
+    let (status, presentation) = post(
+        &app,
+        "/v0/holder/presentations",
+        json!({ "credentialIds": [offered_credential_id] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let presentation_id = presentation["id"].as_str().unwrap().to_string();
+
+    for uri in [
+        format!("/v0/holder/presentations/{presentation_id}/signed"),
+        format!("/v0/holder/presentations/{presentation_id}"),
+        "/v0/holder/presentations".to_string(),
+        format!("/v0/holder/credentials/{credential_id}"),
+        "/v0/holder/credentials".to_string(),
+        format!("/v0/holder/offers/{offer_id}"),
+    ] {
+        let (status, _) = get(&app, &uri).await;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+    }
+    let (status, _) = post(&app, &format!("/v0/holder/offers/{offer_id}/reject"), json!({})).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let (actor, internal) = (Caller::Anonymous, Caller::Internal);
+    let offer_id = offer_id.as_str();
+    let presentation_id = presentation_id.as_str();
+    assert_eq!(
+        *authorization.requests.lock().unwrap(),
+        [
+            query(&actor, None, "holder.offers.list"),
+            // Accepting the offer.
+            query(&actor, Some(offer_id), "holder.offers.get"),
+            command(&actor, offer_id, "holder.offers.accept"),
+            command(&internal, offer_id, "holder.offers.credential_request.send"),
+            query(&internal, Some(offer_id), "holder.offers.get"),
+            command(&internal, &offered_credential_id, "holder.credentials.add"),
+            query(&internal, Some(offer_id), "holder.offers.get"),
+            // Adding a credential.
+            command(&actor, &credential_id, "holder.credentials.add"),
+            query(&internal, Some(&credential_id), "holder.credentials.get"),
+            // Creating a presentation.
+            query(&actor, Some(&offered_credential_id), "holder.credentials.get"),
+            command(&actor, presentation_id, "holder.presentations.create"),
+            query(&internal, Some(presentation_id), "holder.presentations.get"),
+            // Reading.
+            query(&actor, Some(presentation_id), "holder.presentations.get"),
+            query(&actor, Some(presentation_id), "holder.presentations.get"),
+            query(&actor, None, "holder.presentations.list"),
+            query(&actor, Some(&credential_id), "holder.credentials.get"),
+            query(&actor, None, "holder.credentials.list"),
+            query(&actor, Some(offer_id), "holder.offers.get"),
+            // Rejecting the offer, which is refused.
+            command(&actor, offer_id, "holder.offers.reject"),
+        ]
+    );
 }
