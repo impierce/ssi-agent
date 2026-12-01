@@ -20,6 +20,7 @@ members = [
     "model-conformance",
 
     "bounded-contexts/bc-event-publishing",
+    "bounded-contexts/bc-holder",
 
     "infrastructure/stores/mongodb",
     "infrastructure/adapters/kms-aws",

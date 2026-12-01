@@ -1,0 +1,115 @@
+//! The presentation: a presentation of holder credentials, signed by the holder. Subject
+//! `/holder/presentation/{presentation_id}`.
+
+use crate::schema::PresentationJwt;
+use crate::subjects::PRESENTATIONS;
+use crate::{Dependencies, Id, Refusal};
+use agent_holder::credential::signed::SignedCredential;
+use agent_holder::presentation::aggregate::presentation_claims;
+use agent_holder::presentation::error::PresentationError::{
+    self, InvalidUrlError, KeyIdError, MissingIdentifierError, SerializationError, SigningError,
+};
+use agent_shared::config::{get_preferred_did_method, get_preferred_signing_algorithm};
+use architecturekit::{Command, Decider, Event, Events, Precondition, State, Subject};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use identity_kit::{did::Did, vc::Jwt};
+use oid4vc_core::{Sign as _, Subject as _};
+use serde::{Deserialize, Serialize};
+
+/// Named `created` in the model, so its type is `...presentation.created`.
+#[derive(Clone, Debug, Serialize, Deserialize, Event)]
+#[event(type = "com.impierce.unicore.holder.presentation.created")]
+pub struct PresentationCreated {
+    pub presentation_id: String,
+    pub signed_presentation: PresentationJwt,
+}
+
+#[derive(Clone, Debug, Events)]
+pub enum PresentationEvent {
+    Created(PresentationCreated),
+}
+
+/// No decision on a presentation depends on earlier events.
+#[derive(Clone, Debug, Default)]
+pub struct Presentation;
+
+impl State for Presentation {
+    type Event = PresentationEvent;
+
+    fn evolve(self, event: &PresentationEvent) -> Self {
+        match event {
+            PresentationEvent::Created(_) => self,
+        }
+    }
+}
+
+/// Signs a presentation of the given credentials with the holder's preferred DID method and signing algorithm.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreatePresentation {
+    pub presentation_id: Id,
+    pub signed_credentials: Vec<SignedCredential>,
+}
+
+/// As is, a presentation created again under the same ID replaces the earlier one; the decision reads no state.
+impl Command for CreatePresentation {
+    fn subject(&self) -> Subject {
+        PRESENTATIONS.build(&[&self.presentation_id])
+    }
+
+    fn preconditions(&self) -> Vec<Precondition> {
+        vec![Precondition::unconditionally()]
+    }
+}
+
+#[must_use]
+pub fn create_presentation(
+    dependencies: &Dependencies,
+) -> Decider<CreatePresentation, Presentation, Refusal<PresentationError>> {
+    let services = dependencies.services.clone();
+    Decider::new(move |command: CreatePresentation, _presentation: Presentation| {
+        let services = services.clone();
+        async move {
+            let holder = &services.holder;
+            let did_method = get_preferred_did_method().to_string();
+            let algorithm = get_preferred_signing_algorithm();
+            let holder_did: Did = holder
+                .identifier(&did_method, algorithm)
+                .await
+                .map_err(|error| MissingIdentifierError(error.to_string()))?
+                .parse()
+                .map_err(|error: identity_kit::did::DidError| InvalidUrlError(error.to_string()))?;
+            let (mut claims, typ) = presentation_claims(holder_did, command.signed_credentials)?;
+            claims.nbf = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()
+                .and_then(|now| i64::try_from(now.as_secs()).ok());
+
+            let kid = holder.key_id(&did_method, algorithm).await.ok_or(KeyIdError)?;
+            let header = jsonwebtoken::Header {
+                alg: algorithm,
+                typ: Some(typ.to_string()),
+                kid: Some(kid),
+                ..Default::default()
+            };
+            let message = [encode(&header)?, encode(&claims)?].join(".");
+            let signature = holder
+                .sign(&message, &did_method, algorithm)
+                .await
+                .map_err(|error| SigningError(error.to_string()))?;
+            let jwt = Jwt::new(format!("{message}.{}", URL_SAFE_NO_PAD.encode(signature)))
+                .map_err(|error| SerializationError(error.to_string()))?;
+
+            Ok(vec![PresentationEvent::Created(PresentationCreated {
+                presentation_id: command.presentation_id.into(),
+                signed_presentation: PresentationJwt(jwt),
+            })])
+        }
+    })
+}
+
+fn encode(value: &impl Serialize) -> Result<String, PresentationError> {
+    serde_json::to_vec(value)
+        .map(|json| URL_SAFE_NO_PAD.encode(json))
+        .map_err(|error| SerializationError(error.to_string()))
+}
