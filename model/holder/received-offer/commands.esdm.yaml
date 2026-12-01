@@ -38,10 +38,6 @@ constraints:
       The credential issuer metadata is fetched from the offer's `credential_issuer`, and the event carries its
       credential configurations for the offered `credential_configuration_ids`. If the metadata cannot be fetched,
       nothing is published (`OfferError::CredentialIssuerMetadataRetrievalError`).
-  - name: not-limited-to-new-offers
-    rule: >-
-      The command is not refused for an offer that was already received; the received credential offer and
-      credential configurations replace the earlier ones.
 metadata:
   annotations:
     unicore.rust-type: agent_holder::offer::command::OfferCommand::ReceiveCredentialOffer

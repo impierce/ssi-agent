@@ -139,7 +139,9 @@ scenarios:
         credentials: []
 
   - name: read-offer-received-again
-    description: A second receipt under the same ID replaces the offer and keeps the status and the token response.
+    description: >-
+      A second receipt under the same ID is refused now (`received-once`); events written before may hold one. It
+      replaces the offer and keeps the status and the token response.
     given:
       - boundedContext: holder
         aggregate: received-offer

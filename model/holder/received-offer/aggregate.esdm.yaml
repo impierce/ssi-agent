@@ -43,6 +43,10 @@ invariants:
       An offer can be accepted or rejected only after it has been received
       (`OfferError::MissingCredentialOfferError`). An offer that was never received has the status `Pending`, so its
       credentials are not requested either (`accepted-before-credential-request`).
+  - name: received-once
+    rule: >-
+      An offer is received only once under its ID. A second receipt is refused before the issuer is called
+      (`OfferError::CredentialOfferAlreadyReceivedError`).
   - name: open-for-acceptance
     rule: >-
       An offer is accepted only while its status is `Pending`, or `Accepted` to retry a flow that failed after

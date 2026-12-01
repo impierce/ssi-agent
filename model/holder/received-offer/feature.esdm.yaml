@@ -116,6 +116,26 @@ scenarios:
       rejection:
         invariant: pre-authorized-code-grant
 
+  - name: receive-offer-again
+    given:
+      - event: credential-offer-received
+        data: *received
+    when:
+      command: receive-credential-offer
+      actor: credential-issuer
+      data:
+        received_offer_id: offer-1
+        credential_offer:
+          credential_offer:
+            credential_issuer: <credential issuer URL>
+            credential_configuration_ids: [badge]
+            grants:
+              "urn:ietf:params:oauth:grant-type:pre-authorized_code":
+                "pre-authorized_code": code-1
+    then:
+      rejection:
+        invariant: received-once
+
   - name: accept-rejected-offer
     given:
       - event: credential-offer-received

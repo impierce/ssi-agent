@@ -82,6 +82,30 @@ fn known_differences() -> Vec<KnownDifference> {
             "B-21",
             accepted_with_token(),
         ),
+        KnownDifference::events(
+            RECEIVED_OFFER,
+            "receive-offer-again",
+            "B-22",
+            [(
+                "credential-offer-received",
+                json!({
+                    "received_offer_id": "offer-1",
+                    "credential_offer": {
+                        "credential_issuer": "<credential issuer URL>",
+                        "credential_configuration_ids": ["badge"],
+                        "grants": {
+                            "urn:ietf:params:oauth:grant-type:pre-authorized_code": { "pre-authorized_code": "code-1" }
+                        },
+                    },
+                    "credential_configurations": {
+                        "badge": {
+                            "format": "jwt_vc_json",
+                            "credential_definition": { "type": ["VerifiableCredential"] },
+                        },
+                    },
+                }),
+            )],
+        ),
     ]
 }
 

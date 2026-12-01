@@ -71,8 +71,8 @@ async fn start(database: &Database, services: &Arc<HolderServices>) -> Holder {
     .expect("the holder context starts")
 }
 
-/// Receives an offer, accepts it as the HTTP API does, refuses to reject it or accept it again then, and presents the
-/// credential it brought. The written events carry the subject, the type and the source of the decisions.
+/// Receives an offer, accepts it as the HTTP API does, refuses to reject it, accept it or receive it again then, and
+/// presents the credential it brought. The written events carry the subject, the type and the source of the decisions.
 #[tokio::test]
 async fn holds_credentials_of_accepted_offers() {
     let database = Database::start().await;
@@ -135,6 +135,16 @@ async fn holds_credentials_of_accepted_offers() {
             )))
         ),
         "{accepted_again:?}"
+    );
+    let received_again = holder
+        .receive_credential_offer(receive(&received_offer_id, &issuer_url))
+        .await;
+    assert!(
+        matches!(
+            received_again,
+            Err(ExecuteError::Decider(OfferError::CredentialOfferAlreadyReceivedError))
+        ),
+        "{received_again:?}"
     );
     let unknown = holder.accept_credential_offer(id()).await;
     assert!(

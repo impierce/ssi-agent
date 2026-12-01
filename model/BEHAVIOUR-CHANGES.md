@@ -58,6 +58,24 @@ Each entry is fixed in `bc-holder` only. `agent_holder` keeps the behaviour unde
   `get_authorization_server_metadata`. Keep the check of `SendCredentialRequest`.
 - **Scenarios:** `accept-offer-of-several-configurations`
 
+### B-22: An offer is received only once under its ID
+
+- **Type:** bug fix
+- **Before:** receiving an offer under an ID that already has one fetches the offer and the issuer metadata again and
+  writes a second `credential-offer-received`. It replaces the credential offer and credential configurations and
+  keeps status, token response and credentials. The API generates the ID, so this is reached only by a caller that
+  reuses one.
+- **After:** it is refused with `OfferError::CredentialOfferAlreadyReceivedError` (category `Domain`), before the offer
+  is fetched by reference or the issuer metadata is fetched. Nothing is written. The command declares "state as
+  read" instead of "unconditionally", so of two receipts under one new ID at the same time, one fails with
+  `Transient::Conflict` instead of replacing the other.
+- **Why it is a bug:** an accepted or completed offer silently gets another offer and other configurations beside its
+  token response and credentials.
+- **Fix in `agent_holder`:** in `agent_holder/src/offer/aggregate.rs`, `Offer::handle`, branch
+  `ReceiveCredentialOffer`: refuse first if `self.credential_offer` is set. A new variant of `OfferError`, and its
+  status code in `agent_api_http/src/v0/holder/error.rs`.
+- **Scenarios:** `receive-offer-again`
+
 ## Commands and errors
 
 | ID | Before (`agent_holder`) | After (`bc-holder`) | Where | Source |

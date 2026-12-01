@@ -43,6 +43,8 @@ pub enum OfferError {
     UnsupportedCredentialFormatError,
     #[error("The received credential is invalid: {0}")]
     InvalidCredentialError(String),
+    #[error("A Credential Offer has already been received under this ID")]
+    CredentialOfferAlreadyReceivedError,
     #[error(
         "The Credential Offer has been rejected or its credentials have been received, and cannot be accepted anymore"
     )]
@@ -68,6 +70,7 @@ impl Categorized for OfferError {
             | BatchCredentialRequestError
             | UnsupportedCredentialFormatError
             | InvalidCredentialError(_)
+            | CredentialOfferAlreadyReceivedError
             | CredentialOfferNotAcceptableError => Some(Category::Domain),
             CredentialOfferByReferenceRetrievalError
             | CredentialIssuerMetadataRetrievalError

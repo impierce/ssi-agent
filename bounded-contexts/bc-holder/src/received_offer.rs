@@ -4,12 +4,12 @@
 use crate::data::{CredentialConfiguration, CredentialOffer, OfferStatus, ReceivedCredential, TokenResponse};
 use crate::error::OfferError::{
     self, AuthorizationServerMetadataRetrievalError, BatchCredentialRequestError,
-    CredentialIssuerMetadataRetrievalError, CredentialOfferByReferenceRetrievalError,
-    CredentialOfferNotAcceptableError, CredentialOfferStatusNotAcceptedError, CredentialOfferStatusNotPendingError,
-    CredentialResponseError, InvalidCredentialError, MissingCredentialConfigurationError,
-    MissingCredentialConfigurationsError, MissingCredentialOfferError, MissingPreAuthorizedCodeError,
-    MissingTokenEndpointError, MissingTokenResponseError, TokenResponseError, UnsupportedCredentialFormatError,
-    UnsupportedDeferredCredentialResponseError,
+    CredentialIssuerMetadataRetrievalError, CredentialOfferAlreadyReceivedError,
+    CredentialOfferByReferenceRetrievalError, CredentialOfferNotAcceptableError, CredentialOfferStatusNotAcceptedError,
+    CredentialOfferStatusNotPendingError, CredentialResponseError, InvalidCredentialError,
+    MissingCredentialConfigurationError, MissingCredentialConfigurationsError, MissingCredentialOfferError,
+    MissingPreAuthorizedCodeError, MissingTokenEndpointError, MissingTokenResponseError, TokenResponseError,
+    UnsupportedCredentialFormatError, UnsupportedDeferredCredentialResponseError,
 };
 use crate::subjects::RECEIVED_OFFERS;
 use crate::Id;
@@ -132,24 +132,29 @@ pub struct ReceiveCredentialOffer {
     pub credential_offer: oid4vci::credential_offer::CredentialOffer,
 }
 
-/// As is, an offer received again replaces the earlier one, and the decision reads no state, so nothing is
-/// required of the subject. The ID is a new UUID anyway.
+/// The decider refuses an offer received before (`OfferError::CredentialOfferAlreadyReceivedError`), so the decision
+/// depends on the state read: a subject without events must still be pristine when the event is written. A receipt
+/// that loses that race fails with a conflict instead of replacing the other one.
 impl Command for ReceiveCredentialOffer {
     fn subject(&self) -> Subject {
         subject(&self.received_offer_id)
     }
 
     fn preconditions(&self) -> Vec<Precondition> {
-        vec![Precondition::unconditionally()]
+        vec![Precondition::on_state_read()]
     }
 }
 
-/// Fetches the offer if it is sent by reference, and the issuer's metadata, through the wallet of `services`.
+/// Fetches the offer if it is sent by reference, and the issuer's metadata, through the wallet of `services`, unless
+/// an offer was received under the ID before.
 #[must_use]
 pub fn receive_credential_offer(services: Arc<HolderServices>) -> ReceivedOfferDecider<ReceiveCredentialOffer> {
-    Decider::new(move |command: ReceiveCredentialOffer, _offer: ReceivedOffer| {
+    Decider::new(move |command: ReceiveCredentialOffer, offer: ReceivedOffer| {
         let services = Arc::clone(&services);
         async move {
+            if offer.credential_offer.is_some() {
+                return Err(CredentialOfferAlreadyReceivedError);
+            }
             let wallet = &services.wallet;
             let credential_offer = match command.credential_offer {
                 oid4vci::credential_offer::CredentialOffer::CredentialOfferUri(uri) => wallet
@@ -423,10 +428,21 @@ mod tests {
         Id::new("offer-1").unwrap()
     }
 
-    /// Commands that decide on the state guard it; receiving decides on nothing it reads.
+    /// Every command decides on the state it reads, and guards it.
     #[test]
     fn commands_declare_their_preconditions() {
         let on_state_read = vec![Precondition::on_state_read()];
+        assert_eq!(
+            ReceiveCredentialOffer {
+                received_offer_id: id(),
+                credential_offer: serde_json::from_value(serde_json::json!({
+                    "credential_offer_uri": "https://issuer.example/offer"
+                }))
+                .unwrap(),
+            }
+            .preconditions(),
+            on_state_read
+        );
         assert_eq!(
             AcceptCredentialOffer {
                 received_offer_id: id()
@@ -473,6 +489,30 @@ mod tests {
     async fn services() -> Arc<HolderServices> {
         use agent_secret_manager::service::Service as _;
         HolderServices::default().await
+    }
+
+    #[tokio::test]
+    async fn refuses_a_second_receipt_before_calling_the_issuer() {
+        let received = received_from_unreachable_issuer(&["badge"]).await;
+        let ReceivedOfferEvent::CredentialOfferReceived(CredentialOfferReceived { credential_offer, .. }) = &received
+        else {
+            unreachable!()
+        };
+        let again = ReceiveCredentialOffer {
+            received_offer_id: id(),
+            credential_offer: oid4vci::credential_offer::CredentialOffer::CredentialOffer(Box::new(
+                credential_offer.parameters().clone(),
+            )),
+        };
+
+        given(&receive_credential_offer(services().await), [received.clone()])
+            .when(again.clone())
+            .await
+            .then_failed(CredentialOfferAlreadyReceivedError);
+        given(&receive_credential_offer(services().await), [])
+            .when(again)
+            .await
+            .then_failed(CredentialIssuerMetadataRetrievalError);
     }
 
     #[tokio::test]
