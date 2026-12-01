@@ -14,6 +14,7 @@ use cqrs_es::{event_sink::EventSink, Aggregate};
 use identity_kit::jose::{JwsHeader, Signer as _};
 use identity_kit::sd_jwt_vc::{Confirmation, SdJwtBuilder, SdJwtCredentialV2, SdJwtVcBuilder, SdJwtVcClaims};
 use identity_kit::status_list::{StatusListRef, StatusListToken, StatusType};
+use identity_kit::vc::Timestamp;
 use jsonwebtoken::Header;
 use oid4vc_core::{jwt, Subject as _};
 use oid4vci::credential_format_profiles::ietf_sd_jwt_vc::dc_sd_jwt::{DcSdJwt, DcSdJwtParameters};
@@ -373,9 +374,14 @@ impl Aggregate for Credential {
                             credential_data,
                             jti,
                             iss,
-                            DateTime::from_timestamp(iat, 0).ok_or(InvalidCredentialDataError)?,
+                            Timestamp::from_unix_seconds(iat).ok_or(InvalidCredentialDataError)?,
                             status_claim,
-                            self.expires_at,
+                            self.expires_at
+                                .map(|expires_at| {
+                                    Timestamp::from_unix_seconds(expires_at.timestamp())
+                                        .ok_or(InvalidExpirationDateError)
+                                })
+                                .transpose()?,
                             holder_kid,
                         )
                         .await?
@@ -951,9 +957,9 @@ async fn sign_dc_sd_jwt(
     credential_data: serde_json::Value,
     jti: Url,
     iss: Url,
-    iat: DateTime<Utc>,
+    iat: Timestamp,
     status_claim: identity_kit::status_list::Status,
-    expires_at: Option<DateTime<Utc>>,
+    expires_at: Option<Timestamp>,
     holder_kid: Option<String>,
 ) -> Result<serde_json::Value, CredentialError> {
     let signer = sd_jwt_signer(issuer).await?;
@@ -1641,8 +1647,8 @@ pub mod credential_tests {
         });
         let jti = url::Url::parse("urn:uuid:123e4567-e89b-12d3-a456-426614174000").unwrap();
         let iss = Url::parse("https://example.com/issuer").unwrap();
-        let iat = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
-        let expires_at = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        let iat = Timestamp::from_unix_seconds(1_700_000_000).unwrap();
+        let expires_at = Timestamp::from_unix_seconds(1_800_000_000).unwrap();
         let status_claim = identity_kit::status_list::Status::status_list(StatusListRef::new(
             "https://example.com/status-lists/0",
             TESTINDEX as u64,

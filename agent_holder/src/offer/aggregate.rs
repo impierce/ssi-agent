@@ -799,7 +799,11 @@ pub mod tests {
         credential_configurations_supported: HashMap<String, CredentialConfigurationsSupportedObject>,
     ) {
         let services = HolderServices::default().await;
-        let sd_jwt = issue_vc_sd_jwt(&services.holder, chrono::Utc::now() + chrono::Days::new(1)).await;
+        let sd_jwt = issue_vc_sd_jwt(
+            &services.holder,
+            identity_kit::vc::Timestamp::now() + std::time::Duration::from_secs(24 * 60 * 60),
+        )
+        .await;
 
         let events = send_credential_request(
             services,
@@ -830,7 +834,11 @@ pub mod tests {
         credential_configurations_supported: HashMap<String, CredentialConfigurationsSupportedObject>,
     ) {
         let services = HolderServices::default().await;
-        let sd_jwt = issue_vc_sd_jwt(&services.holder, chrono::Utc::now() + chrono::Days::new(1)).await;
+        let sd_jwt = issue_vc_sd_jwt(
+            &services.holder,
+            identity_kit::vc::Timestamp::now() + std::time::Duration::from_secs(24 * 60 * 60),
+        )
+        .await;
 
         let error = send_credential_request(
             services,

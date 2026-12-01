@@ -90,9 +90,8 @@ pub(crate) const SD_JWT: &str = concat!(
 #[cfg(test)]
 pub(crate) async fn issue_vc_sd_jwt(
     holder: &agent_secret_manager::subject::Subject,
-    valid_until: chrono::DateTime<chrono::Utc>,
+    valid_until: identity_kit::vc::Timestamp,
 ) -> SdJwt {
-    use chrono::TimeZone as _;
     use identity_kit::{
         did::Did,
         sd_jwt_vc::SdJwtCredentialV2Builder,
@@ -105,7 +104,7 @@ pub(crate) async fn issue_vc_sd_jwt(
     let kid = holder.key_id("did:key", algorithm).await.unwrap();
     let credential = CredentialV2::new(did.clone(), Subject::new(did).with_property("name", "Example LLC"))
         .with_type("OrganizationCredential")
-        .with_valid_from(chrono::Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap())
+        .with_valid_from("2024-01-01T00:00:00Z".parse().unwrap())
         .with_valid_until(valid_until);
     SdJwtCredentialV2Builder::new(credential)
         .with_kid(kid)

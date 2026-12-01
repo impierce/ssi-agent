@@ -229,7 +229,11 @@ pub mod presentation_tests {
     #[tokio::test]
     async fn test_create_presentation_of_sd_jwt_credentials(presentation_id: String) {
         let services = HolderServices::default().await;
-        let sd_jwt = issue_vc_sd_jwt(&services.holder, chrono::Utc::now() + chrono::Days::new(1)).await;
+        let sd_jwt = issue_vc_sd_jwt(
+            &services.holder,
+            identity_kit::vc::Timestamp::now() + std::time::Duration::from_secs(24 * 60 * 60),
+        )
+        .await;
         let holder = services
             .holder
             .identifier("did:key", jsonwebtoken::Algorithm::EdDSA)
@@ -276,7 +280,11 @@ pub mod presentation_tests {
         signed_credentials: Vec<OfferCredential>,
     ) {
         let services = HolderServices::default().await;
-        let sd_jwt = issue_vc_sd_jwt(&services.holder, chrono::Utc::now() + chrono::Days::new(1)).await;
+        let sd_jwt = issue_vc_sd_jwt(
+            &services.holder,
+            identity_kit::vc::Timestamp::now() + std::time::Duration::from_secs(24 * 60 * 60),
+        )
+        .await;
         let mut credentials: Vec<_> = signed_credentials.into_iter().map(|c| c.credential).collect();
         credentials.push(SignedCredential::SdJwt(sd_jwt));
 

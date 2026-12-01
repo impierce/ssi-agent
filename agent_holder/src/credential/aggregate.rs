@@ -165,7 +165,11 @@ pub mod credential_tests {
     #[tokio::test]
     async fn test_add_vc_sd_jwt_credential(holder_credential_id: String, received_offer_id: String) {
         let services = HolderServices::default().await;
-        let sd_jwt = issue_vc_sd_jwt(&services.holder, chrono::Utc::now() + chrono::Days::new(1)).await;
+        let sd_jwt = issue_vc_sd_jwt(
+            &services.holder,
+            identity_kit::vc::Timestamp::now() + std::time::Duration::from_secs(24 * 60 * 60),
+        )
+        .await;
         let raw = serde_json::to_value(
             identity_kit::sd_jwt_vc::SdJwtCredentialV2::from_sd_jwt(sd_jwt.clone())
                 .unwrap()
@@ -203,7 +207,10 @@ pub mod credential_tests {
         let services = HolderServices::default().await;
         let mut sd_jwt = issue_vc_sd_jwt(
             &services.holder,
-            chrono::Utc::now() + chrono::Duration::days(days_valid),
+            identity_kit::vc::Timestamp::from_unix_seconds(
+                identity_kit::vc::Timestamp::now().unix_seconds() + days_valid * 24 * 60 * 60,
+            )
+            .unwrap(),
         )
         .await;
         if forged {

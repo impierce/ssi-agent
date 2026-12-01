@@ -3439,13 +3439,11 @@ checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 [[package]]
 name = "identity-kit"
 version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bb6a8bdddf4dd715fa3e21119b1199a1107be87a687284d72f72b5917f97563e"
+source = "git+https://github.com/impierce/identity-kit?branch=feat%2Fml-dsa#31dd89f3064754f2a3734f047b7abc669283c887"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
  "bs58",
- "chrono",
  "ed25519-dalek 3.0.0",
  "getrandom 0.4.3",
  "indexmap 2.14.2",
@@ -3459,6 +3457,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "thiserror 2.0.21",
+ "time",
  "tokio",
  "url",
  "utoipa",
@@ -8033,7 +8032,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]

@@ -4,16 +4,16 @@ use crate::{
     state::LINKED_VERIFIABLE_PRESENTATION_SERVICE_ID,
 };
 use agent_secret_manager::signer::SubjectSigner;
-use chrono::{DateTime, TimeDelta, Utc};
 use cqrs_es::{event_sink::EventSink, Aggregate};
 use identity_kit::{
     did::{DidUrl, Service as DocumentService, VerificationMethod},
     domain_linkage::{self, DomainLinkageConfiguration, DomainLinkageCredentialBuilder},
     linked_vp,
+    vc::Timestamp,
 };
 use jsonwebtoken::Algorithm;
 use serde::{Deserialize, Serialize};
-use std::{str::FromStr as _, sync::Arc};
+use std::{str::FromStr as _, sync::Arc, time::Duration};
 use tracing::debug;
 use url::Url;
 
@@ -53,14 +53,16 @@ impl Service {
         !self.is_deleted && (self.service.is_some() || !self.presentations.is_empty())
     }
 
-    pub fn needs_renewal(&self, now: DateTime<Utc>) -> bool {
+    /// Whether this active Linked Domains service links no DID, or has a credential without an expiration or expiring
+    /// within the renewal window from `now`.
+    pub fn needs_renewal(&self, now: Timestamp) -> bool {
         if !self.is_active() {
             return false;
         }
         let Some(ServiceResource::LinkedDomains(configuration)) = &self.resource else {
             return false;
         };
-        let threshold = now + TimeDelta::days(LINKED_DOMAINS_RENEWAL_WINDOW_DAYS);
+        let threshold = now.saturating_add(days(LINKED_DOMAINS_RENEWAL_WINDOW_DAYS.unsigned_abs()));
         configuration.linked_dids.is_empty()
             || configuration.entries().any(|(_, linkage)| {
                 linkage
@@ -170,6 +172,10 @@ fn linked_domains_service(service_id: &str, origins: &[Url]) -> Result<DocumentS
         .map_err(|err| ServiceError::ServiceBuilderError(err.to_string()))
 }
 
+fn days(count: u64) -> Duration {
+    Duration::from_secs(count * 24 * 60 * 60)
+}
+
 /// Issues one Domain Linkage Credential per (origin, verification method) pair — each credential
 /// claims exactly one origin, so linking N domains with M signing keys publishes N×M credentials —
 /// and pairs them with the `LinkedDomains` service entry naming every origin.
@@ -181,14 +187,14 @@ async fn issue_linked_domains(
     service_id: &str,
     verification_methods: Vec<VerificationMethod>,
     origins: &[Url],
-    issuance_date: DateTime<Utc>,
+    issuance_date: Timestamp,
 ) -> Result<(DocumentService, ServiceResource), ServiceError> {
     use ServiceError::*;
 
     let subject = &services.subject;
     let expiration_date = issuance_date
         // TODO: make this configurable
-        .checked_add_signed(TimeDelta::days(LINKED_DOMAINS_VALIDITY_DAYS.into()))
+        .checked_add(days(LINKED_DOMAINS_VALIDITY_DAYS.into()))
         .ok_or(InvalidTimestampError)?;
 
     let mut configuration = DomainLinkageConfiguration::new();
@@ -1132,11 +1138,11 @@ pub mod test_utils {
         ServiceResource::LinkedDomains(configuration)
     }
 
-    pub fn issuance_date() -> DateTime<Utc> {
-        DateTime::UNIX_EPOCH
+    pub fn issuance_date() -> Timestamp {
+        Timestamp::UNIX_EPOCH
     }
 
-    pub fn expiration_date() -> DateTime<Utc> {
-        issuance_date() + TimeDelta::days(365)
+    pub fn expiration_date() -> Timestamp {
+        issuance_date() + super::days(365)
     }
 }
