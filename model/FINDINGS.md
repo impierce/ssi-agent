@@ -42,7 +42,7 @@ Found by running the scenarios against the code. The model now states what the c
 | Draft claimed | Code does |
 | --- | --- |
 | A credential request for an offer that was never received is refused for the missing offer. | It is refused for its status: an unknown offer has the default status `Pending` (`CredentialOfferStatusNotAcceptedError`). |
-| The status of a credential with a status claim is always checked when it is added. | The status is not checked, and the credential is kept, if the claim names no status list or the status list token cannot be fetched or read. |
+| The status of a credential with a status claim is always checked when it is added. | The rule is narrower; see the invariant `credential-status-valid` of `holder-credential`. |
 | A credential configuration of format `jwt_vc_json` needs only its `format`. | It also needs `credential_definition`; without it the event does not deserialize. |
 
 ## 3. Findings in the as-is behaviour
@@ -60,7 +60,6 @@ Found by running the scenarios against the code. The model now states what the c
 | A failed nonce request is ignored and the credential is requested without a nonce. | `SendCredentialRequest` |
 | Receiving is not limited to new offers; a second receipt under the same ID replaces the first. Not reachable through the API, which generates the ID. | `ReceiveCredentialOffer` |
 | The offer keeps the received credentials, which duplicates `holder-credential`. | `Offer::credentials`, with a TODO in the code |
-| The access token of the issuer is recorded in an event. | `TokenResponseReceived` |
 | Three checks cannot fail for an accepted offer: missing token response, missing credential configurations, and an offer of no configuration (the type is non-empty). | `SendCredentialRequest` |
 | The aggregate's own state never holds its ID; only the view sets it. | `Offer::apply` |
 | A received offer never ends on its own: it does not expire, and no command removes it. A pending offer stays pending. | no such command |
@@ -69,9 +68,6 @@ Found by running the scenarios against the code. The model now states what the c
 
 | Finding | Where |
 | --- | --- |
-| The issuer signature of a credential JWT is not verified when it is added; that of a `vc+sd-jwt` credential is. | `AddCredential`, stated in the API description |
-| A credential whose status cannot be determined is kept (see section 2). | `AddCredential` |
-| The status of a credential is checked once, when it is added, and not again. | `AddCredential`, the only caller of the status check |
 | The same credential can be added any number of times, each time under a new ID. | `AddCredential`, no check against kept credentials |
 | No command removes a holder credential. | no such command |
 
@@ -79,7 +75,6 @@ Found by running the scenarios against the code. The model now states what the c
 
 | Finding | Where |
 | --- | --- |
-| A presentation is not bound to a verifier: the command takes neither an audience nor a nonce. | `CreatePresentation` |
 | A request without credential IDs is not refused before the presentation is built. Not checked what the builder does with it. | handler of `POST /holder/presentations`, `presentation_claims` |
 | No command removes a presentation. | no such command |
 
@@ -141,23 +136,22 @@ Events to discuss:
 | --- | --- | --- |
 | Authorization | `OAuth2AuthorizationRequestCreated` | a session that matters only until consent or expiry |
 | Authorization | `OAuth2AuthorizationRequestExpired` | written only when someone acts on a request after its deadline; follows from `expires_at` |
-| Authorization | `AuthorizationCodeCreated`, `AuthorizationCodeRedeemed` | a single-use code valid for 10 minutes; its ID is the code |
+| Authorization | `AuthorizationCodeCreated`, `AuthorizationCodeRedeemed` | a single-use code valid for 10 minutes |
 | Authorization | `AccessTokenIssued` | the token is a signed JWT carrying the same data |
-| Holder | `TokenResponseReceived` | protocol step; carries the issuer's access token |
+| Holder | `TokenResponseReceived` | protocol step of the accept flow |
 | Holder | `CredentialResponseReceived` | carries the credential that `CredentialAdded` records again |
 | Identity | `ConnectionSynced` | result of a repeated sync; to check how often it is written |
 | Issuance | `NonceGenerated`, `NonceRedeemed` | a short-lived nonce |
 | Issuance | `FormUrlEncodedCredentialOfferCreated` | another representation of the offer |
 | Issuance | `CredentialRequestVerified` | protocol step before the credential response |
-| Issuance | `TxCodeGenerated` | carries the transaction code |
+| Issuance | `TxCodeGenerated` | a short-lived value for one offer |
 | Issuance | `StatusListCreated`, `IndexAdded`, `IndexUpdated` | each carries the whole status list, which follows from the credentials' status |
 | Verification | `FormUrlEncodedAuthorizationRequestCreated` | another representation of the request |
 | Verification | `AuthorizationRequestObjectSigned` | the signed form of the request |
 
-Also kept for a second pass: what the kept events carry. Several hold secrets, personal data or full snapshots,
-for example pre-authorized codes, recipient email addresses, presented tokens and the whole DID document on every
-change. `ConsentGranted` and `ConsentRejected` carry only an ID and a status, so they say nothing without the
-request event before them.
+Also kept for a second pass: what the kept events carry. Several hold full snapshots, for example the whole DID
+document on every change. `ConsentGranted` and `ConsentRejected` carry only an ID and a status, so they say nothing
+without the request event before them.
 
 ## 6. Decisions
 
