@@ -11,6 +11,7 @@ on:
       - next
       - beta
       - alpha
+      - foundation
 
 jobs:
   check-licenses:
