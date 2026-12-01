@@ -7,6 +7,9 @@ differs from the code, where the first draft of the model was wrong, and what th
 - **How the model is checked:** `model-conformance` and `agent_holder/src/conformance.rs` compare names with the
   code and run every scenario against the aggregates.
 - **Rule:** the model describes the code as it is. A finding listed here is not fixed by changing the model.
+- **Findings stay in the code for now:** the current work does not refine business logic. Gaps and mistakes are
+  recorded in section 3 and left as they are.
+- **Decisions:** section 6 lists every decision the modelling forced, with the alternative not taken.
 
 ## 1. Where the model differs from the code
 
@@ -60,6 +63,7 @@ Found by running the scenarios against the code. The model now states what the c
 | The access token of the issuer is recorded in an event. | `TokenResponseReceived` |
 | Three checks cannot fail for an accepted offer: missing token response, missing credential configurations, and an offer of no configuration (the type is non-empty). | `SendCredentialRequest` |
 | The aggregate's own state never holds its ID; only the view sets it. | `Offer::apply` |
+| A received offer never ends on its own: it does not expire, and no command removes it. A pending offer stays pending. | no such command |
 
 ### Holder credentials
 
@@ -67,6 +71,17 @@ Found by running the scenarios against the code. The model now states what the c
 | --- | --- |
 | The issuer signature of a credential JWT is not verified when it is added; that of a `vc+sd-jwt` credential is. | `AddCredential`, stated in the API description |
 | A credential whose status cannot be determined is kept (see section 2). | `AddCredential` |
+| The status of a credential is checked once, when it is added, and not again. | `AddCredential`, the only caller of the status check |
+| The same credential can be added any number of times, each time under a new ID. | `AddCredential`, no check against kept credentials |
+| No command removes a holder credential. | no such command |
+
+### Presentations
+
+| Finding | Where |
+| --- | --- |
+| A presentation is not bound to a verifier: the command takes neither an audience nor a nonce. | `CreatePresentation` |
+| A request without credential IDs is not refused before the presentation is built. Not checked what the builder does with it. | handler of `POST /holder/presentations`, `presentation_claims` |
+| No command removes a presentation. | no such command |
 
 ### Across the context
 
@@ -93,6 +108,8 @@ Found by running the scenarios against the code. The model now states what the c
 - **Base branch:** `next` is a release branch of semantic-release, so this work is based on `foundation`.
 
 ## 5. Event review (in progress, nothing decided)
+
+Not applied to any code. It is a list of questions, kept here until they are decided.
 
 Question: which of the 102 recorded events belong in the history, and which only record a step of a protocol
 exchange?
@@ -141,3 +158,47 @@ Also kept for a second pass: what the kept events carry. Several hold secrets, p
 for example pre-authorized codes, recipient email addresses, presented tokens and the whole DID document on every
 change. `ConsentGranted` and `ConsentRejected` carry only an ID and a status, so they say nothing without the
 request event before them.
+
+## 6. Decisions
+
+Decisions the modelling forced, and what was chosen. "Team" marks a decision of the maintainers; the others were
+made while writing the model and can be revisited.
+
+### Scope and rules
+
+| Question | Decision | Alternative not taken | By |
+| --- | --- | --- | --- |
+| Which context first? | `holder`: small, and it still has external systems, read models and a flow across aggregates. | `issuance`, the core, with 7 aggregates | Team |
+| Describe the code as it is, or as it should be? | As it is. Where model and code disagree, the model is changed. | Model the intended behaviour | Team |
+| Fix findings while modelling? | No. They are recorded in section 3. | Fix as found | Team |
+| Which base branch? | `foundation`. | `next`, a release branch of semantic-release | Team |
+
+### Modelling
+
+| Question | Decision | Alternative not taken | Why |
+| --- | --- | --- | --- |
+| How are events named? | Kebab-case of the Rust name; the aggregate's name is dropped where the event would repeat it. The Rust name is an annotation. | Keep every name and accept the linter's warning | The linter cannot be configured. |
+| How are aggregates named? | By their persisted aggregate type (`received_offer`, `holder_credential`). | By the struct (`Offer`, `Credential`) | The struct names clash with those of `issuance`. |
+| How is an aggregate identified? | `generated`, `uuid`. | `state` with an ID field | `Offer` never stores its ID in its state. |
+| How is a refused command expressed? | As an invariant of the aggregate, with the error variant in its rule. | none | ESDM allows a rejection only by a named invariant. |
+| What about rules on a command's input? | Phrased as invariants over the kept state, for example "a kept credential is decodable". | Constraints without scenarios | They are the main rules of `holder-credential` and need scenarios. |
+| What about failures of external calls? | Constraints on the command, without scenarios. | Invariants such as "issuer reachable" | They are not rules over state. |
+| What about checks that cannot fail? | One constraint (`defensive-state-checks`), no invariant and no scenario. | An invariant each | A scenario for them cannot be reached through events. |
+| How is the accept flow in the HTTP handler modelled? | Two policies, described as "as is, not a subscriber", at most once. | Leave it out, or a process manager | The flow is real behaviour; it keeps no state of its own. |
+| One read model or two per aggregate? | One, with two queries. | One per view | ESDM describes what a read model exposes, not how it is stored. |
+| Which actors? | `api-client` for the management API, `credential-issuer` for the public offer endpoint. | Roles | `holder` allows every caller. To revisit with a context that checks permissions. |
+| How deep are payload schemas? | OpenID4VCI structures are open objects with the properties the model refers to. | Full schemas | The code's OpenAPI description leaves them open too. |
+| How do scenarios name signed values? | Placeholders in angle brackets; the test supplies real values and fails on an unknown placeholder. | Real tokens in the model | Tokens are long, expire, and depend on test keys. |
+
+### Checking the model against the code
+
+| Question | Decision | Alternative not taken | Why |
+| --- | --- | --- | --- |
+| Where does the loader live? | A crate of its own, `model-conformance`, without a dependency on the CQRS framework. | Inside each context | All contexts reuse it. |
+| Where do the holder tests live? | Unit tests in `agent_holder` (`conformance.rs`). | An integration test | They reuse the fake issuer and signed credentials of the existing tests. |
+| How is a rejection matched? | By the error variant the invariant's rule names. | A hand-written table from error to invariant | One place to maintain. |
+| How is event data compared? | Exactly: `null` only matches `null`, absent only absent, arrays in order. | Treat `null` and absent alike | The events serialize `None` as `null`; the OpenID4VCI types leave it out. |
+| May the tests change production code? | Only `strum::VariantNames` on the command and event enums. | none | Needed to list variants. |
+| May the tests change test helpers? | The fake issuer takes its answers as parameters and gained a `/token` route. | A second fake issuer | Existing tests are unchanged otherwise. |
+| What fails the lint job? | Errors. Warnings are reported. | `--warnings-as-errors` | Warnings of later contexts are meant to become a backlog. |
+| Which ESDM version? | 0.15.0, with its schemas in `model/schemas`. | Latest at run time | Reproducible runs. |
