@@ -3,7 +3,7 @@ use agent_shared::{
     config::{get_preferred_did_method, get_preferred_signing_algorithm},
     handlers::public_query_handler,
 };
-use identity_kit::status_list::StatusListToken;
+use identity_kit::{jose::JwsAlgorithm, status_list::StatusListToken};
 
 use crate::{credential::aggregate::get_status_list_url, state::IssuanceState, status_list::error::StatusListError};
 
@@ -33,13 +33,11 @@ impl TokenStatusListService {
             status_list.list,
         );
 
-        let signer = SubjectSigner::new(
-            state.subject.clone(),
-            get_preferred_did_method().to_string(),
-            get_preferred_signing_algorithm(),
-        )
-        .await
-        .ok_or(StatusListError::JwtEncodeError)?;
+        let alg =
+            JwsAlgorithm::try_from(get_preferred_signing_algorithm()).map_err(|_| StatusListError::JwtEncodeError)?;
+        let signer = SubjectSigner::new(state.subject.clone(), get_preferred_did_method(), alg)
+            .await
+            .ok_or(StatusListError::JwtEncodeError)?;
 
         let status_list_jwt = status_list_token
             .sign(&signer)

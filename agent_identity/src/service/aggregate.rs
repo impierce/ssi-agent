@@ -11,9 +11,8 @@ use identity_kit::{
     linked_vp,
     vc::Timestamp,
 };
-use jsonwebtoken::Algorithm;
 use serde::{Deserialize, Serialize};
-use std::{str::FromStr as _, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 use tracing::debug;
 use url::Url;
 
@@ -206,11 +205,11 @@ async fn issue_linked_domains(
                 .public_key_jwk()
                 .and_then(|jwk| jwk.alg())
                 .ok_or_else(|| MissingVerificationMethodAlgorithm(verification_method_id.to_string()))?;
-            let algorithm =
-                Algorithm::from_str(alg).map_err(|_| UnsupportedVerificationMethodAlgorithm(alg.to_string()))?;
+            let alg = alg
+                .parse()
+                .map_err(|_| UnsupportedVerificationMethodAlgorithm(alg.to_string()))?;
 
-            let signer = SubjectSigner::for_method(subject.clone(), verification_method_id.clone(), algorithm)
-                .ok_or_else(|| UnsupportedVerificationMethodAlgorithm(alg.to_string()))?;
+            let signer = SubjectSigner::for_method(subject.clone(), verification_method_id.clone(), alg);
             let credential = DomainLinkageCredentialBuilder::new(
                 verification_method_id.did().clone(),
                 origin,
