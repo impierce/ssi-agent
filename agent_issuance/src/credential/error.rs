@@ -1,4 +1,6 @@
 use agent_library::json_schema_validation::JsonSchemaError;
+use agent_shared::config::SupportedDidMethod;
+use identity_kit::jose::JwsAlgorithm;
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -24,6 +26,21 @@ pub enum CredentialError {
     KeyIdError,
     #[error("The credential has no status list entry, or not the one the update names: it has not been issued yet, it was signed outside UniCore, or it was signed again meanwhile")]
     NoStatusListEntry,
+    /// The key of the verification method failed to sign.
     #[error("Failed to sign the credential: {0}")]
     SigningError(String),
+    /// The document of the preferred DID method has no signing key for the credential's algorithm, so nothing signs it;
+    /// no other algorithm signs instead.
+    #[error("The `{did_method}` document has no signing key for {algorithm}")]
+    NoSigningKeyForAlgorithm {
+        algorithm: JwsAlgorithm,
+        did_method: SupportedDidMethod,
+    },
+    /// The credential's format can't be signed with its algorithm, such as `jwt_vc_json` with ML-DSA; nothing is signed
+    /// and no other algorithm signs instead.
+    #[error("A `{format}` credential can't be signed with {algorithm}")]
+    UnsupportedSigningAlgorithmForFormat {
+        algorithm: JwsAlgorithm,
+        format: &'static str,
+    },
 }
