@@ -159,7 +159,9 @@ fn advertised_credential_signing_algorithms(server_config: &ServerConfigView) ->
 
 #[tokio::test]
 #[serial_test::serial]
-async fn reinitialization_advertises_only_the_preferred_signing_algorithm_for_credentials() {
+/// A configuration's credential signing algorithm is its template's: templates derive their configurations again at
+/// startup, so initialization leaves it.
+async fn reinitialization_keeps_the_credential_signing_algorithm_of_each_configuration() {
     let state = initialized_state().await;
     let preferred = get_preferred_signing_algorithm();
     let previously_preferred = get_all_enabled_signing_algorithms_supported()
@@ -201,6 +203,6 @@ async fn reinitialization_advertises_only_the_preferred_signing_algorithm_for_cr
     initialize(&state).await.unwrap();
     assert_eq!(
         advertised_credential_signing_algorithms(&server_config(&state).await),
-        vec![alg(preferred); 2]
+        vec![alg(previously_preferred); 2]
     );
 }
