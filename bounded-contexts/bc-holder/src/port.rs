@@ -97,6 +97,7 @@ fn offer_error(error: OfferError) -> HolderError {
         InvalidCredentialError(reason) => TheirOfferError::InvalidCredentialError(reason),
         CredentialOfferAlreadyReceivedError => return HolderError::OfferAlreadyReceived,
         CredentialOfferNotAcceptableError => return HolderError::OfferNotAcceptable,
+        CredentialTooLargeError => return HolderError::CredentialTooLarge,
     })
 }
 
@@ -105,6 +106,7 @@ fn credential_error(error: CredentialError) -> HolderError {
         CredentialError::CredentialDecodingError => TheirCredentialError::CredentialDecodingError,
         CredentialError::InvalidCredential(reason) => TheirCredentialError::InvalidCredential(reason),
         CredentialError::InvalidCredentialStatus => TheirCredentialError::InvalidCredentialStatus,
+        CredentialError::CredentialTooLarge => return HolderError::CredentialTooLarge,
     })
 }
 
@@ -117,6 +119,7 @@ fn presentation_error(error: PresentationError) -> HolderError {
         PresentationError::SigningError(reason) => TheirPresentationError::SigningError(reason),
         PresentationError::KeyIdError => TheirPresentationError::KeyIdError,
         PresentationError::MixedCredentialFormatsError => TheirPresentationError::MixedCredentialFormatsError,
+        PresentationError::PresentationTooLargeError => return HolderError::PresentationTooLarge,
     })
 }
 

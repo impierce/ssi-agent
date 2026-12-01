@@ -127,6 +127,7 @@ on_both_adapters!(
     every_call_is_authorized_as_before_the_port,
     accepting_a_rejected_offer,
     accepting_an_offer_of_several_configurations,
+    adding_a_credential_too_large_for_an_event,
 );
 
 /// An unsigned JWT: the holder only decodes a credential's claims when storing it.
@@ -501,6 +502,38 @@ async fn accepting_an_offer_of_several_configurations(backend: Backend) {
         Backend::CqrsEs => assert_eq!(offer["status"], "Accepted"),
         #[cfg(feature = "docker-tests")]
         Backend::EventSourcingDb => assert_eq!(offer["status"], "Pending"),
+    }
+}
+
+/// B-27: a credential of about 40 KiB is kept on `cqrs-es`, and refused on `EventSourcingDB`, whose events may take at
+/// most 64 KiB, before anything is written.
+async fn adding_a_credential_too_large_for_an_event(backend: Backend) {
+    let app = setup(backend).await;
+
+    let (status, body) = post(
+        &app,
+        "/v0/holder/credentials",
+        json!({ "credential": credential_jwt(&"a".repeat(30 * 1024)) }),
+    )
+    .await;
+
+    let (_, credentials) = get(&app, "/v0/holder/credentials").await;
+    match backend {
+        Backend::CqrsEs => {
+            assert_eq!(status, StatusCode::CREATED, "{body}");
+            assert_eq!(credentials.as_array().unwrap().len(), 1);
+        }
+        #[cfg(feature = "docker-tests")]
+        Backend::EventSourcingDb => {
+            assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
+            assert!(
+                body["type"]
+                    .as_str()
+                    .is_some_and(|problem_type| problem_type.ends_with("holder#credential-too-large")),
+                "{body}"
+            );
+            assert_eq!(credentials, json!([]));
+        }
     }
 }
 

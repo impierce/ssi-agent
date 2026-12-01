@@ -178,6 +178,12 @@ pub enum HolderError {
     /// Only `bc-holder` refuses it (B-22).
     #[error("A Credential Offer has already been received under this ID")]
     OfferAlreadyReceived,
+    /// Only `bc-holder` refuses it (B-27): its event would exceed the size limit of `EventSourcingDB`.
+    #[error("The credential is too large to be kept")]
+    CredentialTooLarge,
+    /// Only `bc-holder` refuses it (B-27): its event would exceed the size limit of `EventSourcingDB`.
+    #[error("The presentation is too large to be kept")]
+    PresentationTooLarge,
     /// A resource the request names does not exist.
     #[error("Not found")]
     NotFound,

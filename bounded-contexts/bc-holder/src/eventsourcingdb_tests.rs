@@ -517,3 +517,189 @@ async fn commands_answer_without_waiting_for_a_read_model_that_lags() {
         .unwrap();
     assert!(read.credentials.is_empty());
 }
+
+/// An unsigned credential JWT whose subject's name is `name`: adding one decodes its claims without its signature.
+fn credential_named(name: &str) -> String {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    let encode = |value: Value| URL_SAFE_NO_PAD.encode(value.to_string());
+    format!(
+        "{}.{}.c2lnbmF0dXJl",
+        encode(json!({ "alg": "EdDSA", "typ": "JWT" })),
+        encode(json!({
+            "vc": {
+                "@context": ["https://www.w3.org/2018/credentials/v1"],
+                "type": ["VerifiableCredential"],
+                "issuer": "did:example:issuer",
+                "issuanceDate": "2010-01-01T00:00:00Z",
+                "credentialSubject": { "name": name },
+            }
+        }))
+    )
+}
+
+fn add(credential: &str) -> crate::holder_credential::AddCredential {
+    crate::holder_credential::AddCredential {
+        holder_credential_id: id(),
+        received_offer_id: None,
+        credential: credential.parse().unwrap(),
+    }
+}
+
+/// An event may take at most 64 KiB. A credential is kept twice in `credential-added`, as itself and decoded, so one
+/// of about 40 KiB is refused when it is added, and when the issuer sends it for an accepted offer, before anything is
+/// written. The offer stays `Accepted`, and the issued credential is lost.
+#[tokio::test]
+async fn a_credential_too_large_to_be_added_is_refused_before_anything_is_written() {
+    let database = Database::start().await;
+    let services = HolderServices::default().await;
+    let credential = credential_named(&"a".repeat(30 * 1024));
+    assert!(
+        (40 * 1024..63 * 1024).contains(&credential.len()),
+        "{}",
+        credential.len()
+    );
+    let issuer_url = issuer(&credential).await;
+    let holder = start(&database, &services).await;
+
+    let added = holder.add_credential(add(&credential)).await;
+    assert!(
+        matches!(
+            added,
+            Err(ExecuteError::Decider(crate::error::CredentialError::CredentialTooLarge))
+        ),
+        "{added:?}"
+    );
+
+    let received_offer_id = id();
+    holder
+        .receive_credential_offer(receive(&received_offer_id, &issuer_url))
+        .await
+        .unwrap();
+    let accepted = holder.accept_credential_offer(received_offer_id.clone()).await;
+    assert!(
+        matches!(
+            accepted,
+            Err(AcceptError::Offer(ExecuteError::Decider(
+                OfferError::CredentialTooLargeError
+            )))
+        ),
+        "{accepted:?}"
+    );
+    let offer = holder.load_received_offer(&received_offer_id).await.unwrap();
+    assert_eq!(offer.status, OfferStatus::Accepted);
+    assert!(offer.credentials.is_empty());
+}
+
+/// A credential of about 63 KiB and more does not even fit into `credential-response-received`; it is refused the
+/// same way.
+#[tokio::test]
+async fn a_credential_too_large_for_its_response_is_refused_the_same_way() {
+    let database = Database::start().await;
+    let services = HolderServices::default().await;
+    let credential = credential_named(&"a".repeat(48 * 1024));
+    assert!(credential.len() > 63 * 1024, "{}", credential.len());
+    let issuer_url = issuer(&credential).await;
+    let holder = start(&database, &services).await;
+
+    let received_offer_id = id();
+    holder
+        .receive_credential_offer(receive(&received_offer_id, &issuer_url))
+        .await
+        .unwrap();
+    let accepted = holder.accept_credential_offer(received_offer_id.clone()).await;
+    assert!(
+        matches!(
+            accepted,
+            Err(AcceptError::Offer(ExecuteError::Decider(
+                OfferError::CredentialTooLargeError
+            )))
+        ),
+        "{accepted:?}"
+    );
+    let offer = holder.load_received_offer(&received_offer_id).await.unwrap();
+    assert_eq!(offer.status, OfferStatus::Accepted);
+}
+
+/// A presentation carries its credentials, so one of credentials that are kept one by one may not fit. It is refused
+/// before it is written.
+#[tokio::test]
+async fn a_presentation_too_large_to_be_kept_is_refused() {
+    let database = Database::start().await;
+    let services = HolderServices::default().await;
+    let holder = start(&database, &services).await;
+
+    let credential = credential_named(&"a".repeat(20 * 1024));
+    holder.add_credential(add(&credential)).await.unwrap();
+    let created = holder
+        .create_presentation(CreatePresentation {
+            presentation_id: id(),
+            signed_credentials: vec![credential.parse().unwrap(), credential.parse().unwrap()],
+        })
+        .await;
+    assert!(
+        matches!(
+            created,
+            Err(ExecuteError::Decider(
+                crate::error::PresentationError::PresentationTooLargeError
+            ))
+        ),
+        "{created:?}"
+    );
+}
+
+/// The check is never more lenient than the database: of credentials ever larger, each is either kept or refused by
+/// the check, never by the database, and the largest one kept comes within a few hundred bytes of the limit. Its
+/// name is of `<`, which the database stores as an escape of six bytes.
+#[tokio::test]
+async fn the_size_check_keeps_what_the_database_takes() {
+    let database = Database::start().await;
+    let services = HolderServices::default().await;
+    let holder = start(&database, &services).await;
+    let size = crate::size::EventSize::new(SOURCE);
+
+    let (mut fits, mut refused) = (1, 16 * 1024);
+    while refused - fits > 1 {
+        let length = usize::midpoint(fits, refused);
+        let command = add(&credential_named(&"<".repeat(length)));
+        let subject = architecturekit::Command::subject(&command);
+        match holder.add_credential(command).await {
+            Ok(written) => {
+                let added = architecturekit::decode::<crate::holder_credential::CredentialAdded>(&written[0])
+                    .unwrap()
+                    .data;
+                assert!(size.bytes(&subject, &added) <= crate::size::MAX_EVENT_BYTES);
+                fits = length;
+            }
+            Err(ExecuteError::Decider(crate::error::CredentialError::CredentialTooLarge)) => refused = length,
+            Err(error) => panic!("refused by the database at a name of {length} bytes: {error:?}"),
+        }
+    }
+    let command = add(&credential_named(&"<".repeat(fits)));
+    let subject = architecturekit::Command::subject(&command);
+    // Without the check, the database refuses an event over the limit, as a permanent failure.
+    let too_large = database
+        .client()
+        .write_events(
+            vec![EventCandidate::builder()
+                .source(SOURCE.to_string())
+                .subject(subject.to_string())
+                .ty(crate::holder_credential::CredentialAdded::EVENT_TYPE.to_string())
+                .data(json!({ "raw": "a".repeat(crate::size::MAX_EVENT_BYTES) }))
+                .build()],
+            vec![],
+        )
+        .await;
+    assert!(
+        format!("{too_large:?}").contains("errors/event-too-large"),
+        "{too_large:?}"
+    );
+    let written = holder.add_credential(command).await.unwrap();
+    let added = architecturekit::decode::<crate::holder_credential::CredentialAdded>(&written[0])
+        .unwrap()
+        .data;
+    assert!(
+        size.bytes(&subject, &added) > crate::size::MAX_EVENT_BYTES - 64,
+        "{}",
+        size.bytes(&subject, &added)
+    );
+}

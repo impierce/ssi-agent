@@ -2,7 +2,10 @@
 //! `/holder/holder-credential/{holder_credential_id}`.
 
 use crate::data::{Credential, CredentialData};
-use crate::error::CredentialError::{self, CredentialDecodingError, InvalidCredential, InvalidCredentialStatus};
+use crate::error::CredentialError::{
+    self, CredentialDecodingError, CredentialTooLarge, InvalidCredential, InvalidCredentialStatus,
+};
+use crate::size::EventSize;
 use crate::subjects::HOLDER_CREDENTIALS;
 use crate::Id;
 use agent_holder::credential::signed::{verify_sd_jwt_credential, SdJwtCredentialError, SignedCredential};
@@ -64,11 +67,16 @@ impl Command for AddCredential {
 }
 
 /// Verifies a `vc+sd-jwt` credential with the keys of `services`, and checks the status of a credential with a
-/// status claim at the host of its status list, which the status claim names.
+/// status claim at the host of its status list, which the status claim names. A credential whose event would not fit
+/// into the database (`size`) is refused before its status is checked.
 #[must_use]
-pub fn add_credential(services: Arc<HolderServices>) -> Decider<AddCredential, HolderCredential, CredentialError> {
+pub fn add_credential(
+    services: Arc<HolderServices>,
+    size: EventSize,
+) -> Decider<AddCredential, HolderCredential, CredentialError> {
     Decider::new(move |command: AddCredential, _credential: HolderCredential| {
         let services = Arc::clone(&services);
+        let size = size.clone();
         async move {
             let (raw, status_claim) = match &command.credential {
                 SignedCredential::Jwt(jwt) => {
@@ -96,6 +104,17 @@ pub fn add_credential(services: Arc<HolderServices>) -> Decider<AddCredential, H
                 }
             };
 
+            let subject = command.subject();
+            let added = CredentialAdded {
+                holder_credential_id: command.holder_credential_id.into(),
+                received_offer_id: command.received_offer_id,
+                credential: Credential::new(command.credential),
+                data: CredentialData { raw },
+            };
+            if !size.fits(&subject, &added) {
+                return Err(CredentialTooLarge);
+            }
+
             if let Some(status_claim) = status_claim {
                 CredentialStatusChecker {
                     key_resolver: services.holder.clone(),
@@ -105,12 +124,7 @@ pub fn add_credential(services: Arc<HolderServices>) -> Decider<AddCredential, H
                 .map_err(|_| InvalidCredentialStatus)?;
             }
 
-            Ok(vec![HolderCredentialEvent::CredentialAdded(CredentialAdded {
-                holder_credential_id: command.holder_credential_id.into(),
-                received_offer_id: command.received_offer_id,
-                credential: Credential::new(command.credential),
-                data: CredentialData { raw },
-            })])
+            Ok(vec![HolderCredentialEvent::CredentialAdded(added)])
         }
     })
 }

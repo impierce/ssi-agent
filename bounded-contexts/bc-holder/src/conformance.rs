@@ -14,6 +14,7 @@ use crate::received_offer::{
     accept_credential_offer, receive_credential_offer, reject_credential_offer, send_credential_request,
     ReceivedOfferEvent,
 };
+use crate::size::EventSize;
 use crate::subjects::{HOLDER_CREDENTIALS, PRESENTATIONS, RECEIVED_OFFERS};
 use agent_holder::services::HolderServices;
 use agent_holder::test_utils::{
@@ -109,6 +110,11 @@ fn now() -> chrono::DateTime<chrono::Utc> {
     chrono::DateTime::from_timestamp(1_767_225_600, 0).unwrap()
 }
 
+/// The size limit of the events of a store with the source of the database tests.
+fn size() -> EventSize {
+    EventSize::new("https://unicore.test")
+}
+
 /// Runs the scenarios of one aggregate, by the names of the model.
 pub(crate) struct Adapter {
     pub(crate) aggregate: &'static str,
@@ -133,7 +139,7 @@ impl ScenarioAdapter for Adapter {
                     "send-credential-request" => {
                         let generate_id = || GENERATED_HOLDER_CREDENTIAL_ID.to_string();
                         decide(
-                            &send_credential_request(Arc::clone(services), generate_id),
+                            &send_credential_request(Arc::clone(services), generate_id, size()),
                             history,
                             data,
                         )
@@ -145,11 +151,11 @@ impl ScenarioAdapter for Adapter {
             }
             (HOLDER_CREDENTIAL, "add-credential") => {
                 let history = typed_events::<HolderCredentialEvent>(aggregate, history)?;
-                decide(&add_credential(Arc::clone(services)), history, data).await
+                decide(&add_credential(Arc::clone(services), size()), history, data).await
             }
             (PRESENTATION, "create-presentation") => {
                 let history = typed_events::<PresentationEvent>(aggregate, history)?;
-                decide(&create_presentation(Arc::clone(services), now), history, data).await
+                decide(&create_presentation(Arc::clone(services), now, size()), history, data).await
             }
             (aggregate, command) => Err(format!("no command `{command}` of `{aggregate}`")),
         }

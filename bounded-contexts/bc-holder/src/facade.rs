@@ -18,6 +18,7 @@ use crate::received_offer::{
     AcceptCredentialOffer, CredentialResponseReceived, ReceiveCredentialOffer, ReceivedOfferDecider,
     ReceivedOfferEvent, RejectCredentialOffer, SendCredentialRequest,
 };
+use crate::size::EventSize;
 use crate::subjects::{HOLDER_CREDENTIALS, PRESENTATIONS, RECEIVED_OFFERS};
 use crate::Id;
 use agent_holder::services::HolderServices;
@@ -172,6 +173,8 @@ impl Holder {
         source: impl Into<String>,
         services: Arc<HolderServices>,
     ) -> Result<Self, StartError> {
+        let source = source.into();
+        let size = EventSize::new(&source);
         let store = Store::builder(client, source).reconnect_observer(log_reconnect).build();
         store
             .register_schemas(schemas())
@@ -207,12 +210,14 @@ impl Holder {
             deciders: Deciders {
                 receive_credential_offer: receive_credential_offer(Arc::clone(&services)),
                 accept_credential_offer: accept_credential_offer(Arc::clone(&services)),
-                send_credential_request: send_credential_request(Arc::clone(&services), || {
-                    uuid::Uuid::new_v4().to_string()
-                }),
+                send_credential_request: send_credential_request(
+                    Arc::clone(&services),
+                    || uuid::Uuid::new_v4().to_string(),
+                    size.clone(),
+                ),
                 reject_credential_offer: reject_credential_offer(),
-                add_credential: add_credential(Arc::clone(&services)),
-                create_presentation: create_presentation(services, chrono::Utc::now),
+                add_credential: add_credential(Arc::clone(&services), size.clone()),
+                create_presentation: create_presentation(services, chrono::Utc::now, size),
             },
             received_offers,
             credentials: holder_credentials,

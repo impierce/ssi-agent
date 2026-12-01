@@ -36,6 +36,7 @@ pub mod presentation;
 pub mod projections;
 pub mod queries;
 pub mod received_offer;
+pub mod size;
 
 pub use id::Id;
 

@@ -19,6 +19,10 @@ publishes:
 actors:
   - api-client
 constraints:
+  - name: presentation-fits-an-event
+    rule: >-
+      Nothing is published if the event would exceed the size of an event of EventSourcingDB, 64 KiB as stored
+      (`PresentationError::PresentationTooLargeError`). The presentation carries its credentials.
   - name: credentials-resolved-by-api
     rule: >-
       `create_presentation` of the holder port, which the handler of `POST /holder/presentations` calls, takes

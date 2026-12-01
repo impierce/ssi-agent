@@ -209,6 +209,18 @@ impl IntoApiErrorExt for HolderError {
                 .message("A credential offer has already been received under this ID.")
                 .source(self)
                 .finish(),
+            HolderError::CredentialTooLarge => ApiError::builder(StatusCode::NOT_IMPLEMENTED)
+                .title("Credential Too Large")
+                .type_url(type_url("holder#credential-too-large"))
+                .message("The credential is too large to be kept.")
+                .source(self)
+                .finish(),
+            HolderError::PresentationTooLarge => ApiError::builder(StatusCode::NOT_IMPLEMENTED)
+                .title("Presentation Too Large")
+                .type_url(type_url("holder#presentation-too-large"))
+                .message("The presentation is too large to be kept.")
+                .source(self)
+                .finish(),
             HolderError::NotFound => ApiError::new(StatusCode::NOT_FOUND),
             HolderError::MissingResult => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
             HolderError::Store(error) => error.into_api_error(),
@@ -511,6 +523,16 @@ mod tests {
                 OfferAlreadyReceived,
                 StatusCode::CONFLICT,
                 Some("holder#credential-offer-already-received"),
+            ),
+            (
+                CredentialTooLarge,
+                StatusCode::NOT_IMPLEMENTED,
+                Some("holder#credential-too-large"),
+            ),
+            (
+                PresentationTooLarge,
+                StatusCode::NOT_IMPLEMENTED,
+                Some("holder#presentation-too-large"),
             ),
             (NotFound, StatusCode::NOT_FOUND, None),
             (MissingResult, StatusCode::INTERNAL_SERVER_ERROR, None),

@@ -49,6 +49,8 @@ pub enum OfferError {
         "The Credential Offer has been rejected or its credentials have been received, and cannot be accepted anymore"
     )]
     CredentialOfferNotAcceptableError,
+    #[error("The received credential is too large to be kept")]
+    CredentialTooLargeError,
 }
 
 /// - `Domain`: the offer or what the issuer offers or sends does not allow it; asking again unchanged will not help.
@@ -71,7 +73,8 @@ impl Categorized for OfferError {
             | UnsupportedCredentialFormatError
             | InvalidCredentialError(_)
             | CredentialOfferAlreadyReceivedError
-            | CredentialOfferNotAcceptableError => Some(Category::Domain),
+            | CredentialOfferNotAcceptableError
+            | CredentialTooLargeError => Some(Category::Domain),
             CredentialOfferByReferenceRetrievalError
             | CredentialIssuerMetadataRetrievalError
             | AuthorizationServerMetadataRetrievalError => Some(Category::Transient),
@@ -91,6 +94,8 @@ pub enum CredentialError {
     InvalidCredential(String),
     #[error("Credential status invalid")]
     InvalidCredentialStatus,
+    #[error("The credential is too large to be kept")]
+    CredentialTooLarge,
 }
 
 /// Every refusal is about the credential handed in. A status list token that cannot be fetched or read is no refusal:
@@ -117,16 +122,18 @@ pub enum PresentationError {
     KeyIdError,
     #[error("A presentation holds either credential JWTs or `vc+sd-jwt` credentials, not both")]
     MixedCredentialFormatsError,
+    #[error("The presentation is too large to be kept")]
+    PresentationTooLargeError,
 }
 
-/// Mixing formats is a refusal; a missing identifier or key is a matter of the configuration; signing may use a
+/// Mixing formats and a presentation too large to be kept are refusals; a missing identifier or key is a matter of the configuration; signing may use a
 /// remote key manager, which may be reachable later.
 impl Categorized for PresentationError {
     fn category(&self) -> Option<Category> {
         #[allow(clippy::enum_glob_use, reason = "an exhaustive match on every variant")]
         use PresentationError::*;
         match self {
-            MixedCredentialFormatsError => Some(Category::Domain),
+            MixedCredentialFormatsError | PresentationTooLargeError => Some(Category::Domain),
             SigningError(_) => Some(Category::Transient),
             SerializationError(_)
             | PresentationBuilderError(_)

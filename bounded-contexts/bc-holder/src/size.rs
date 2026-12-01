@@ -1,0 +1,74 @@
+//! The size limit of an event in `EventSourcingDB`: at most 64 KiB as the database stores it, including its hash.
+//! The limit is fixed; a larger event is refused with `event-too-large` and none of the events of its write is
+//! stored. The deciders that write values of unbounded size, a credential or a presentation, check with
+//! [`EventSize`] before they decide, so that a value that cannot be kept is refused with an error of its own instead
+//! of failing the write.
+
+use architecturekit::{Event, Subject};
+use serde::Serialize;
+
+/// The most an event may take as `EventSourcingDB` stores it, including its hash.
+pub const MAX_EVENT_BYTES: usize = 64 * 1024;
+
+/// What the database adds to an event besides its data, source, subject and type: its ID, time, hashes and the
+/// names of its fields. Measured as 348 bytes with `EventSourcingDB` 1.3.0 for an event ID of one digit; the rest
+/// covers longer IDs.
+const ADDED_BYTES: usize = 512;
+
+/// Whether an event fits into the database, for events written with one source.
+#[derive(Clone, Debug)]
+pub struct EventSize {
+    source_bytes: usize,
+}
+
+impl EventSize {
+    /// For the events of a store that writes them with `source`.
+    #[must_use]
+    pub fn new(source: &str) -> Self {
+        Self {
+            source_bytes: source.len(),
+        }
+    }
+
+    /// Whether `event` on `subject` fits into the database.
+    #[must_use]
+    pub fn fits<E: Event + Serialize>(&self, subject: &Subject, event: &E) -> bool {
+        self.bytes(subject, event) <= MAX_EVENT_BYTES
+    }
+
+    /// How many bytes `event` on `subject` takes as stored, at most.
+    #[must_use]
+    pub fn bytes<E: Event + Serialize>(&self, subject: &Subject, event: &E) -> usize {
+        stored_json_bytes(event) + self.source_bytes + subject.as_str().len() + E::EVENT_TYPE.len() + ADDED_BYTES
+    }
+}
+
+/// The length of `value` as JSON the way the database stores it: as `serde_json` writes it, but with `<`, `>` and `&`
+/// written as escapes of six bytes, as Go's `encoding/json` does, and likewise U+2028 and U+2029.
+fn stored_json_bytes(value: &impl Serialize) -> usize {
+    // Serializing the data of an event cannot fail: the store serializes it the same way when it writes it.
+    let json = serde_json::to_string(value).unwrap_or_default();
+    let escaped: usize = json
+        .chars()
+        .map(|character| match character {
+            '<' | '>' | '&' => 5,
+            '\u{2028}' | '\u{2029}' => 3,
+            _ => 0,
+        })
+        .sum();
+    json.len() + escaped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn counts_the_escapes_of_go() {
+        assert_eq!(stored_json_bytes(&json!({ "x": "a" })), 9);
+        assert_eq!(stored_json_bytes(&json!({ "x": "<" })), 14);
+        assert_eq!(stored_json_bytes(&json!({ "x": "\u{2028}" })), 14);
+        assert_eq!(stored_json_bytes(&json!({ "x": "é" })), 10);
+    }
+}

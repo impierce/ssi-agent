@@ -1,21 +1,25 @@
 //! The received offer: a credential offer delivered to the holder, from its receipt to the credentials obtained for
 //! it or its rejection. Subject `/holder/received-offer/{received_offer_id}`.
 
+use crate::data::CredentialData;
 use crate::data::{CredentialConfiguration, CredentialOffer, OfferStatus, ReceivedCredential, TokenResponse};
 use crate::error::OfferError::{
     self, AuthorizationServerMetadataRetrievalError, BatchCredentialRequestError,
     CredentialIssuerMetadataRetrievalError, CredentialOfferAlreadyReceivedError,
     CredentialOfferByReferenceRetrievalError, CredentialOfferNotAcceptableError, CredentialOfferStatusNotAcceptedError,
-    CredentialOfferStatusNotPendingError, CredentialResponseError, InvalidCredentialError,
+    CredentialOfferStatusNotPendingError, CredentialResponseError, CredentialTooLargeError, InvalidCredentialError,
     MissingCredentialConfigurationError, MissingCredentialConfigurationsError, MissingCredentialOfferError,
     MissingPreAuthorizedCodeError, MissingTokenEndpointError, MissingTokenResponseError, TokenResponseError,
     UnsupportedCredentialFormatError, UnsupportedDeferredCredentialResponseError,
 };
-use crate::subjects::RECEIVED_OFFERS;
+use crate::holder_credential::CredentialAdded;
+use crate::size::EventSize;
+use crate::subjects::{HOLDER_CREDENTIALS, RECEIVED_OFFERS};
 use crate::Id;
 use agent_holder::credential::signed::{verify_sd_jwt_credential, SdJwtCredentialError, SignedCredential};
 use agent_holder::services::HolderServices;
 use architecturekit::{Command, Decider, Event, Events, Precondition, State, Subject};
+use oid4vc_core::utils::jwt::get_unverified_jwt_claims;
 use oid4vci::credential_offer::{CredentialOfferParameters, Grants};
 use oid4vci::credential_response::CredentialResponseType;
 use oid4vci::token_request::TokenRequest;
@@ -291,13 +295,19 @@ impl Command for SendCredentialRequest {
 /// `services`. The holder credential ID of a received credential comes from `generate_id`, which is called once per
 /// decision, before the decision, as a clock would be read. The credential request uses the access token, so the
 /// decision must not be repeated either.
+///
+/// A received credential that could not be kept, since its `credential-response-received` or the `credential-added`
+/// of the accept flow would not fit into the database (`size`), is refused before anything is written. The issuer
+/// has issued it all the same.
 #[must_use]
 pub fn send_credential_request(
     services: Arc<HolderServices>,
     generate_id: impl Fn() -> String + Send + Sync + 'static,
+    size: EventSize,
 ) -> ReceivedOfferDecider<SendCredentialRequest> {
     Decider::new(move |command: SendCredentialRequest, offer: ReceivedOffer| {
         let services = Arc::clone(&services);
+        let size = size.clone();
         let holder_credential_id = generate_id();
         async move {
             if offer.status != OfferStatus::Accepted {
@@ -320,70 +330,93 @@ pub fn send_credential_request(
                 .as_ref()
                 .ok_or(MissingCredentialConfigurationsError)?;
 
-            let credentials = match credential_offer.credential_configuration_ids.as_slice() {
-                [] => vec![],
-                [credential_configuration_id] => {
-                    let nonce = match &credential_issuer_metadata.nonce_endpoint {
-                        Some(nonce_endpoint) => wallet.get_nonce(nonce_endpoint.clone()).await.ok(),
-                        None => None,
-                    };
-                    let with_anonymous_access = authorization_server_metadata
-                        .pre_authorized_grant_anonymous_access_supported
-                        .unwrap_or(false);
-                    let credential_configuration = credential_configurations
-                        .get(credential_configuration_id)
-                        .ok_or(MissingCredentialConfigurationError)?;
-                    let credential_response = wallet
-                        .get_credential(
-                            credential_issuer_metadata,
-                            token_response.token_response(),
-                            nonce,
-                            credential_configuration_id.clone(),
-                            credential_configuration.configuration(),
-                            with_anonymous_access,
-                        )
-                        .await
-                        .map_err(|_| CredentialResponseError)?;
-                    let credential = match credential_response.credential {
-                        CredentialResponseType::Immediate { credentials, .. } => {
-                            let credential = credentials
-                                .first()
-                                .ok_or(CredentialResponseError)?
-                                .credential
-                                .parse::<SignedCredential>()
-                                .map_err(|_| UnsupportedCredentialFormatError)?;
-                            if let SignedCredential::SdJwt(sd_jwt) = &credential {
-                                verify_sd_jwt_credential(sd_jwt, &*services.holder).await.map_err(
-                                    |error| match error {
-                                        SdJwtCredentialError::UnsupportedFormat(_) => UnsupportedCredentialFormatError,
-                                        SdJwtCredentialError::Invalid(reason) => InvalidCredentialError(reason),
-                                    },
-                                )?;
-                            }
-                            credential
-                        }
-                        CredentialResponseType::Deferred { .. } => {
-                            return Err(UnsupportedDeferredCredentialResponseError)
-                        }
-                    };
-                    vec![ReceivedCredential {
-                        holder_credential_id,
-                        credential: crate::data::Credential::new(credential),
-                    }]
-                }
-                _batch => return Err(BatchCredentialRequestError),
+            let [credential_configuration_id] = credential_offer.credential_configuration_ids.as_slice() else {
+                return Err(BatchCredentialRequestError);
             };
+            let nonce = match &credential_issuer_metadata.nonce_endpoint {
+                Some(nonce_endpoint) => wallet.get_nonce(nonce_endpoint.clone()).await.ok(),
+                None => None,
+            };
+            let with_anonymous_access = authorization_server_metadata
+                .pre_authorized_grant_anonymous_access_supported
+                .unwrap_or(false);
+            let credential_configuration = credential_configurations
+                .get(credential_configuration_id)
+                .ok_or(MissingCredentialConfigurationError)?;
+            let credential_response = wallet
+                .get_credential(
+                    credential_issuer_metadata,
+                    token_response.token_response(),
+                    nonce,
+                    credential_configuration_id.clone(),
+                    credential_configuration.configuration(),
+                    with_anonymous_access,
+                )
+                .await
+                .map_err(|_| CredentialResponseError)?;
+            let (credential, raw) = received_credential(credential_response.credential, &services).await?;
+            // The accept flow keeps the credential as `credential-added`. A credential it cannot decode is refused
+            // there, as before.
+            if let Some(raw) = raw {
+                let added = CredentialAdded {
+                    holder_credential_id: holder_credential_id.clone(),
+                    received_offer_id: Some(command.received_offer_id.to_string()),
+                    credential: credential.clone(),
+                    data: CredentialData { raw },
+                };
+                if !size.fits(&HOLDER_CREDENTIALS.build(&[&holder_credential_id]), &added) {
+                    return Err(CredentialTooLargeError);
+                }
+            }
+            let credentials = vec![ReceivedCredential {
+                holder_credential_id,
+                credential,
+            }];
             debug!(count = credentials.len(), "Received credentials");
 
-            Ok(vec![ReceivedOfferEvent::CredentialResponseReceived(
-                CredentialResponseReceived {
-                    received_offer_id: command.received_offer_id.into(),
-                    status: OfferStatus::CredentialsReceived,
-                    credentials,
-                },
-            )])
+            let received = CredentialResponseReceived {
+                received_offer_id: command.received_offer_id.to_string(),
+                status: OfferStatus::CredentialsReceived,
+                credentials,
+            };
+            if !size.fits(&command.subject(), &received) {
+                return Err(CredentialTooLargeError);
+            }
+            Ok(vec![ReceivedOfferEvent::CredentialResponseReceived(received)])
         }
     })
+}
+
+/// The first credential of an immediate credential response, verified if it is a `vc+sd-jwt` credential, with its
+/// decoded content as `credential-added` keeps it, if it can be decoded.
+async fn received_credential(
+    response: CredentialResponseType,
+    services: &HolderServices,
+) -> Result<(crate::data::Credential, Option<serde_json::Value>), OfferError> {
+    let CredentialResponseType::Immediate { credentials, .. } = response else {
+        return Err(UnsupportedDeferredCredentialResponseError);
+    };
+    let credential = credentials
+        .first()
+        .ok_or(CredentialResponseError)?
+        .credential
+        .parse::<SignedCredential>()
+        .map_err(|_| UnsupportedCredentialFormatError)?;
+    let raw = match &credential {
+        SignedCredential::SdJwt(sd_jwt) => {
+            let verified = verify_sd_jwt_credential(sd_jwt, &*services.holder)
+                .await
+                .map_err(|error| match error {
+                    SdJwtCredentialError::UnsupportedFormat(_) => UnsupportedCredentialFormatError,
+                    SdJwtCredentialError::Invalid(reason) => InvalidCredentialError(reason),
+                })?;
+            serde_json::to_value(verified.credential()).ok()
+        }
+        SignedCredential::Jwt(jwt) => get_unverified_jwt_claims(&serde_json::json!(jwt))
+            .ok()
+            .and_then(|claims| claims.get("vc").cloned()),
+    };
+    Ok((crate::data::Credential::new(credential), raw))
 }
 
 /// Rejects a received offer that has not been accepted.

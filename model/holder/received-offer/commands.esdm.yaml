@@ -121,6 +121,11 @@ constraints:
       Further credentials of the response are dropped.
   - name: holder-credential-id-generated
     rule: The event names the received credential by a newly generated UUID, its `holder_credential_id`.
+  - name: credential-fits-an-event
+    rule: >-
+      Nothing is published if the event, or the `credential-added` of the received credential that keeps it, would
+      exceed the size of an event of EventSourcingDB, 64 KiB as stored (`OfferError::CredentialTooLargeError`). The
+      issuer has issued the credential all the same.
   - name: defensive-state-checks
     rule: >-
       The command is refused if the offer has no token response (`OfferError::MissingTokenResponseError`), no

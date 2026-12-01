@@ -29,8 +29,8 @@ answered while the holder context runs on EventSourcingDB (see [Configuration](.
 
 ## Credential Offer Already Received
 
-A credential offer has already been received under this ID. UniCore chooses a new ID for every offer it receives, so
-this only occurs while the holder context runs on EventSourcingDB and two receipts race for one ID.
+A credential offer has already been received under this ID. Only refused while the holder context runs on
+EventSourcingDB. UniCore chooses a new ID for every offer it receives, so the HTTP API does not answer with it.
 
 ## Credential Offer Not Accepted
 
@@ -84,6 +84,12 @@ The issuer returned a deferred credential response. UniCore does not yet support
 
 The requested flow requires a batch credential request. UniCore does not yet support requesting multiple credentials in one request.
 
+## Credential Too Large
+
+The credential, or the credential the issuer sent, is too large to be kept: an event of EventSourcingDB may take at most
+64 KiB, and the holder keeps a credential together with its decoded content. Only answered while the holder context
+runs on EventSourcingDB. A credential the issuer sent is lost: it was issued, but nothing of it is kept.
+
 ## Unsupported Credential Format
 
 The issuer sent a credential in a format other than a credential JWT or a VCDM 2.0 credential secured with SD-JWT (`vc+sd-jwt`). UniCore does not store other formats, such as SD-JWT VCs (`dc+sd-jwt`), in this holder flow.
@@ -115,3 +121,9 @@ UniCore could not sign the presentation with the holder's key. Verify the holder
 ## Mixed Credential Formats
 
 The presentation names both credential JWTs and `vc+sd-jwt` credentials. A presentation holds credential JWTs (a VCDM 1.1 presentation) or `vc+sd-jwt` credentials (a VCDM 2.0 presentation), not both; create one presentation per format.
+
+## Presentation Too Large
+
+The signed presentation would be too large to be kept: an event of EventSourcingDB may take at most 64 KiB, and a
+presentation carries its credentials. Only answered while the holder context runs on EventSourcingDB. Present fewer
+credentials at once.

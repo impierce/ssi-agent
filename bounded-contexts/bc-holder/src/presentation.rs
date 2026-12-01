@@ -3,8 +3,10 @@
 
 use crate::data::PresentationJwt;
 use crate::error::PresentationError::{
-    self, InvalidUrlError, KeyIdError, MissingIdentifierError, SerializationError, SigningError,
+    self, InvalidUrlError, KeyIdError, MissingIdentifierError, PresentationTooLargeError, SerializationError,
+    SigningError,
 };
+use crate::size::EventSize;
 use crate::subjects::PRESENTATIONS;
 use crate::Id;
 use agent_holder::credential::signed::SignedCredential;
@@ -66,16 +68,19 @@ impl Command for CreatePresentation {
 }
 
 /// Signs with the keys of `services`. The presentation is valid from `now`, which is read once per decision, before
-/// the decision.
+/// the decision. A presentation whose event would not fit into the database (`size`) is refused.
 #[must_use]
 pub fn create_presentation(
     services: Arc<HolderServices>,
     now: impl Fn() -> DateTime<Utc> + Send + Sync + 'static,
+    size: EventSize,
 ) -> Decider<CreatePresentation, Presentation, PresentationError> {
     Decider::new(move |command: CreatePresentation, _presentation: Presentation| {
         let services = Arc::clone(&services);
+        let size = size.clone();
         let not_before = now().timestamp();
         async move {
+            let subject = command.subject();
             let holder = &services.holder;
             let did_method = get_preferred_did_method().to_string();
             let algorithm = get_preferred_signing_algorithm();
@@ -103,10 +108,14 @@ pub fn create_presentation(
             let jwt = Jwt::new(format!("{message}.{}", URL_SAFE_NO_PAD.encode(signature)))
                 .map_err(|error| SerializationError(error.to_string()))?;
 
-            Ok(vec![PresentationEvent::Created(PresentationCreated {
+            let created = PresentationCreated {
                 presentation_id: command.presentation_id.into(),
                 signed_presentation: PresentationJwt::new(jwt),
-            })])
+            };
+            if !size.fits(&subject, &created) {
+                return Err(PresentationTooLargeError);
+            }
+            Ok(vec![PresentationEvent::Created(created)])
         }
     })
 }
