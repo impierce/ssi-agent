@@ -9,7 +9,8 @@ differs from the code, where the first draft of the model was wrong, and what th
 - **Rule:** the model describes the code as it is. A finding listed here is not fixed by changing the model.
 - **Findings stay in the code for now:** the current work does not refine business logic. Gaps and mistakes are
   recorded in section 3 and left as they are.
-- **Decisions:** section 6 lists every decision the modelling forced, with the alternative not taken.
+- **Decisions:** section 6 lists every decision the modelling forced, with the alternative not taken. Section 7
+  lists those of the `bc-holder` spike.
 
 ## 1. Where the model differs from the code
 
@@ -202,3 +203,30 @@ made while writing the model and can be revisited.
 | May the tests change test helpers? | The fake issuer takes its answers as parameters and gained a `/token` route. | A second fake issuer | Existing tests are unchanged otherwise. |
 | What fails the lint job? | Errors. Warnings are reported. | `--warnings-as-errors` | Warnings of later contexts are meant to become a backlog. |
 | Which ESDM version? | 0.15.0, with its schemas in `model/schemas`. | Latest at run time | Reproducible runs. |
+
+## 7. Decisions of the `bc-holder` spike
+
+`bounded-contexts/bc-holder` implements the holder context a second time, on ArchitectureKit, next to `agent_holder`.
+It is a technical spike: the behaviour is the as-is behaviour, findings of section 3 included, and the same 20
+scenarios are its acceptance test. None of these decisions is final.
+
+| Question | Decision | Alternative not taken | Why |
+| --- | --- | --- | --- |
+| Replace `agent_holder` or build next to it? | A new crate next to it; `agent_holder` and the application are unchanged. | Port in place | Both implementations run the same scenarios. |
+| What is reused from `agent_holder`? | Services, `SignedCredential`, the error enums, verification helpers and the view types. | Copies | Responses of the API would keep their shape. |
+| Which subjects? | `/holder/<aggregate>/<id>` with the aggregate names of the model, for example `/holder/received-offer/{id}`. | Plural or flat subjects | The whole context can be read as one tree. |
+| Which event types? | `com.impierce.unicore.holder.<aggregate>.<event>` in kebab-case, without a version suffix. | snake_case as in the integration events | The type follows from the model's names and stays distinct from integration events. |
+| Which source? | One per store, meant to be the public URL of the instance. | One per context | Not wired into the application yet. |
+| Where do calls to the credential issuer happen? | Inside the decider, through dependencies it captures. | Before the decider, in the facade | As is: the aggregate makes these calls today. |
+| May a command be retried after a conflict? | No, the store runs without conflict retries. | Retries | A retry would repeat the token request, which redeems the pre-authorized code. |
+| Which precondition per command? | "State as read" for accept, credential request and reject; none for receive, add credential and create presentation. | "Subject must exist" for commands on a received offer | As is: the latter three read no state. The existence check stays in the decider so the error is the one the model names. |
+| How do the existing errors fit? | A wrapper sorts each variant into a category: refused by a rule, temporary, permanent, or outcome unknown. | New error types | A failed token or credential request is "outcome unknown": the issuer may have acted already. |
+| What do events carry? | The same data as today, including the ID and status the subject and type already express. | Leaner events | The scenarios compare event data exactly. |
+| How are IDs and time obtained? | IDs from an injected generator; time from the clock. | The `test_utils` feature switches of `agent_holder` | No conditional compilation in the new crate. |
+| How are types of other crates described in event schemas? | Thin wrappers with hand-written schemas. | Derived schemas | The derive cannot describe types of other crates. |
+| Where is the accept flow? | In the facade, in one call, as the HTTP handler does it today. | Subscribers to events | As is (see the two policies in the model). |
+| How are the read models stored? | In memory, rebuilt from the events at start. | A database | Decided by the team for a start. |
+| How do the database tests start EventSourcingDB? | With the workspace's own container tooling, behind the `docker-tests` feature. | ArchitectureKit's container support | Its container dependency conflicts with the workspace's. |
+
+Not verified: nothing ran against a real EventSourcingDB, because its image could not be pulled where the spike was
+written. The database tests compile but have never run.
