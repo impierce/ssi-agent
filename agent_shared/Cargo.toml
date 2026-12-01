@@ -34,7 +34,7 @@ serde_with.workspace = true
 strum = { version = "0.26", features = ["derive"] }
 temp-env = "0.3"
 thiserror.workspace = true
-time = { version = "0.3" }
+time = { version = "0.3", features = ["formatting"] }
 tracing.workspace = true
 url.workspace = true
 utoipa.workspace = true
