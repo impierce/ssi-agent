@@ -1,39 +1,51 @@
 //! Runs the scenarios of the model of the `holder` bounded context under `model/holder` against the deciders of this
-//! crate, with the given-when-then support of `ArchitectureKit`. The fixtures, the fake issuer and the status list
-//! host are those of `agent_holder`'s `test_utils`, which its own conformance tests use as well.
+//! crate, with the given-when-then support of `ArchitectureKit`, and those of its read models against the projections
+//! and queries of this crate. The fixtures, the fake issuer and the status list host are those of `agent_holder`'s
+//! `test_utils`, which its own conformance tests use as well.
+//!
+//! The model describes this crate, so no scenario is listed as a known difference here.
 
 use crate::event_types;
 use crate::holder_credential::{add_credential, HolderCredentialEvent};
 use crate::presentation::{create_presentation, PresentationEvent};
+use crate::projections::{HolderCredentials, Presentations, ReceivedOffers};
+use crate::queries;
 use crate::received_offer::{
     accept_credential_offer, receive_credential_offer, reject_credential_offer, send_credential_request,
     ReceivedOfferEvent,
 };
+use crate::subjects::{HOLDER_CREDENTIALS, PRESENTATIONS, RECEIVED_OFFERS};
 use agent_holder::services::HolderServices;
-use agent_holder::test_utils::{holder_credential_fixtures, presentation_fixtures, received_offer_fixtures};
+use agent_holder::test_utils::{
+    holder_credential_fixtures, presentation_fixtures, read_model_fixtures, received_offer_fixtures,
+};
 use agent_secret_manager::service::Service as _;
-use architecturekit::testing::given;
-use architecturekit::{Command, Decider, Events, ExecuteError, State};
+use architecturekit::testing::{given, project, stored_events_at};
+use architecturekit::{Command, Decider, Events, ExecuteError, Projection, State, Subject, SubjectScheme};
 use model_conformance::scenario::error_variant;
-use model_conformance::{run_features, Fixtures, Message, Model, Outcome, ScenarioAdapter};
-use serde::de::DeserializeOwned;
+use model_conformance::{
+    run_features, run_read_model_features, Fixtures, Message, Model, Outcome, ReadModelAdapter, ScenarioAdapter,
+    ScopedMessage,
+};
+use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::fmt::Debug;
 use std::sync::Arc;
 
 const HOLDER: &str = "holder";
-const RECEIVED_OFFER: &str = "received-offer";
-const HOLDER_CREDENTIAL: &str = "holder-credential";
-const PRESENTATION: &str = "presentation";
+pub(crate) const RECEIVED_OFFER: &str = "received-offer";
+pub(crate) const HOLDER_CREDENTIAL: &str = "holder-credential";
+pub(crate) const PRESENTATION: &str = "presentation";
 const AGGREGATES: [&str; 3] = [RECEIVED_OFFER, HOLDER_CREDENTIAL, PRESENTATION];
+const READ_MODELS: [&str; 3] = ["received-offers", "holder-credentials", "presentations"];
 
-fn model() -> Model {
+pub(crate) fn model() -> Model {
     Model::load().unwrap()
 }
 
 /// The typed events of `aggregate` for the `given` events of a scenario, named as the model names them.
-fn typed_events<E: Events>(aggregate: &str, messages: Vec<Message>) -> Result<Vec<E>, String> {
+pub(crate) fn typed_events<E: Events>(aggregate: &str, messages: Vec<Message>) -> Result<Vec<E>, String> {
     messages
         .into_iter()
         .map(|message| {
@@ -90,7 +102,7 @@ where
 }
 
 /// The holder credential ID that `send-credential-request` generates in the scenarios.
-const GENERATED_HOLDER_CREDENTIAL_ID: &str = "holder-credential-1";
+pub(crate) const GENERATED_HOLDER_CREDENTIAL_ID: &str = "holder-credential-1";
 
 /// Presentations are valid from this time on in the scenarios.
 fn now() -> chrono::DateTime<chrono::Utc> {
@@ -98,9 +110,9 @@ fn now() -> chrono::DateTime<chrono::Utc> {
 }
 
 /// Runs the scenarios of one aggregate, by the names of the model.
-struct Adapter {
-    aggregate: &'static str,
-    services: Arc<HolderServices>,
+pub(crate) struct Adapter {
+    pub(crate) aggregate: &'static str,
+    pub(crate) services: Arc<HolderServices>,
 }
 
 impl ScenarioAdapter for Adapter {
@@ -158,14 +170,140 @@ async fn run(aggregate: &'static str, services: Arc<HolderServices>, fixtures: &
     .assert_conforms();
 }
 
+/// The read models of this crate after `given`, each event projected on the subject its data names, and the
+/// answer to `query`, as the HTTP API would answer with it.
+struct ProjectionsAdapter {
+    read_model: &'static str,
+}
+
+/// Projects `given`, events of `aggregate` whose ID is their data's `id_field`, onto `projection`, one event after
+/// the other, each on the subject of `scheme` for its ID.
+async fn project_all<P, E>(
+    projection: &P,
+    aggregate: &str,
+    id_field: &str,
+    scheme: &SubjectScheme,
+    given: Vec<ScopedMessage>,
+) -> Result<(), String>
+where
+    P: Projection<Event = E>,
+    P::Error: Debug,
+    E: Events,
+{
+    for (event_id, scoped) in (0_u32..).zip(given) {
+        if scoped.aggregate.as_deref() != Some(aggregate) {
+            return Err(format!("event `{}` is not one of `{aggregate}`", scoped.event.name));
+        }
+        let id = scoped.event.data[id_field]
+            .as_str()
+            .ok_or_else(|| format!("event `{}` has no `{id_field}`", scoped.event.name))?;
+        let subject: Subject = scheme.build(&[id]);
+        let events = typed_events::<E>(aggregate, vec![scoped.event])?;
+        project(
+            projection,
+            stored_events_at(&subject, event_id, chrono::Utc::now(), events),
+        )
+        .await
+        .map_err(|error| format!("{error:?}"))?;
+    }
+    Ok(())
+}
+
+fn parameter<'a>(query: &'a Message, name: &str) -> Result<&'a str, String> {
+    query.data[name]
+        .as_str()
+        .ok_or_else(|| format!("query `{}` without the parameter `{name}`", query.name))
+}
+
+fn to_json(value: impl Serialize) -> Result<Value, String> {
+    serde_json::to_value(value).map_err(|error| error.to_string())
+}
+
+impl ReadModelAdapter for ProjectionsAdapter {
+    async fn query(&self, given: Vec<ScopedMessage>, query: Message) -> Result<Value, String> {
+        use agent_holder::credential::aggregate::Credential as CredentialView;
+        use agent_holder::offer::aggregate::Offer as OfferView;
+        use agent_holder::presentation::aggregate::Presentation as PresentationView;
+
+        match (self.read_model, query.name.as_str()) {
+            ("received-offers", name) => {
+                let offers = ReceivedOffers::default();
+                project_all(&offers, RECEIVED_OFFER, "received_offer_id", &RECEIVED_OFFERS, given).await?;
+                match name {
+                    "get-all-holder-credential-offers" => {
+                        let Ok(items) = queries::received_offers(&offers.view).await;
+                        to_json(items.into_iter().map(OfferView::from).collect::<Vec<_>>())
+                    }
+                    "get-holder-offer-by-id" => {
+                        let Ok(item) = queries::received_offer(&offers.view, parameter(&query, "offer_id")?).await;
+                        to_json(item.map(OfferView::from))
+                    }
+                    other => Err(format!("no query `{other}` of `received-offers`")),
+                }
+            }
+            ("holder-credentials", name) => {
+                let credentials = HolderCredentials::default();
+                project_all(
+                    &credentials,
+                    HOLDER_CREDENTIAL,
+                    "holder_credential_id",
+                    &HOLDER_CREDENTIALS,
+                    given,
+                )
+                .await?;
+                match name {
+                    "get-all-holder-credentials" => {
+                        let Ok(items) = queries::holder_credentials(&credentials.view).await;
+                        to_json(items.into_iter().map(CredentialView::from).collect::<Vec<_>>())
+                    }
+                    "get-holder-credential-by-id" => {
+                        let Ok(item) =
+                            queries::holder_credential(&credentials.view, parameter(&query, "credential_id")?).await;
+                        to_json(item.map(CredentialView::from))
+                    }
+                    other => Err(format!("no query `{other}` of `holder-credentials`")),
+                }
+            }
+            ("presentations", name) => {
+                let presentations = Presentations::default();
+                project_all(&presentations, PRESENTATION, "presentation_id", &PRESENTATIONS, given).await?;
+                match name {
+                    "get-all-holder-presentations" => {
+                        let Ok(items) = queries::presentations(&presentations.view).await;
+                        to_json(items.into_iter().map(PresentationView::from).collect::<Vec<_>>())
+                    }
+                    "get-holder-presentation-by-id" => {
+                        let Ok(item) =
+                            queries::presentation(&presentations.view, parameter(&query, "presentation_id")?).await;
+                        to_json(item.map(PresentationView::from))
+                    }
+                    "get-signed-holder-presentation" => {
+                        let Ok(signed) =
+                            queries::signed_presentation(&presentations.view, parameter(&query, "presentation_id")?)
+                                .await;
+                        to_json(signed)
+                    }
+                    other => Err(format!("no query `{other}` of `presentations`")),
+                }
+            }
+            (read_model, _) => Err(format!("no read model `{read_model}`")),
+        }
+    }
+}
+
 #[test]
-fn every_holder_aggregate_is_tested() {
+fn every_holder_aggregate_and_read_model_is_tested() {
     let model = model();
     let aggregates: BTreeSet<&str> = model
         .aggregates_of(HOLDER)
         .map(|aggregate| aggregate.name.as_str())
         .collect();
     assert_eq!(aggregates, BTreeSet::from(AGGREGATES));
+    let read_models: BTreeSet<&str> = model
+        .read_models_of(HOLDER)
+        .map(|read_model| read_model.name.as_str())
+        .collect();
+    assert_eq!(read_models, BTreeSet::from(READ_MODELS));
 }
 
 /// The event types of each `Events` enum are those of the events of its aggregate in the model, no more and no
@@ -208,4 +346,32 @@ async fn presentation_behaves_as_modelled() {
     let services = HolderServices::default().await;
     let fixtures = presentation_fixtures(&services.holder).await;
     run(PRESENTATION, services, &fixtures).await;
+}
+
+async fn read_model_answers_as_modelled(read_model: &'static str) {
+    run_read_model_features(
+        &model(),
+        HOLDER,
+        read_model,
+        &read_model_fixtures(read_model),
+        &[],
+        &ProjectionsAdapter { read_model },
+    )
+    .await
+    .assert_conforms();
+}
+
+#[tokio::test]
+async fn received_offers_answer_as_modelled() {
+    read_model_answers_as_modelled("received-offers").await;
+}
+
+#[tokio::test]
+async fn holder_credentials_answer_as_modelled() {
+    read_model_answers_as_modelled("holder-credentials").await;
+}
+
+#[tokio::test]
+async fn presentations_answer_as_modelled() {
+    read_model_answers_as_modelled("presentations").await;
 }

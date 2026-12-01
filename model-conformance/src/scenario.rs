@@ -1,7 +1,8 @@
 //! Layer 2: the scenarios of the features of an aggregate run against the code and end as their `then` says.
 //!
 //! An adapter runs one scenario against the code (see [`ScenarioAdapter`]); [`run_features`] runs every scenario of
-//! an aggregate's features through it and compares the outcome with the scenario's `then`.
+//! an aggregate's features through it and compares the outcome with the scenario's `then`, or, for a scenario listed
+//! as a [`KnownDifference`] of the code, with the documented outcome.
 //!
 //! # Placeholders
 //!
@@ -27,6 +28,7 @@
 //! A rejection matches when the invariant the scenario names, looked up on the aggregate in the model, names the
 //! error variant the code returned in its rule text, in backticks: `` `OfferError::MissingCredentialOfferError` ``.
 
+use crate::differences::{Deviation, KnownDifference};
 use crate::model::{Command, Feature, Model, Scenario, Then};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -117,29 +119,42 @@ impl Fixtures {
         self
     }
 
-    fn get(&self, placeholder: &str) -> Result<&Fixture, String> {
+    pub(crate) fn get(&self, placeholder: &str) -> Result<&Fixture, String> {
         self.0
             .get(placeholder)
             .ok_or_else(|| format!("no fixture for the placeholder `{placeholder}`"))
     }
+
+    pub(crate) fn placeholders(&self) -> impl Iterator<Item = &str> {
+        self.0.keys().map(String::as_str)
+    }
 }
 
-/// A scenario the test does not run, and why.
-pub type Skip<'a> = (&'a str, &'a str);
-
-/// The result of running the features of one aggregate.
+/// The result of running the features of one aggregate or read model.
 #[derive(Debug, Default)]
 pub struct Report {
     pub bounded_context: String,
-    pub aggregate: String,
+    /// The aggregate or read model, e.g. "aggregate `received-offer`".
+    pub unit: String,
     /// The scenarios run, passed or not.
     pub ran: Vec<String>,
+    /// The scenarios not run, each with the entry and the reason its known difference gives.
     pub skipped: Vec<(String, String)>,
+    /// The scenarios run against a documented outcome instead of their `then`, each with its entry.
+    pub deviated: Vec<(String, String)>,
     /// Each failure, prefixed with the scenario it belongs to, if any.
     pub failures: Vec<String>,
 }
 
 impl Report {
+    pub(crate) fn new(bounded_context: &str, unit: String) -> Self {
+        Self {
+            bounded_context: bounded_context.to_string(),
+            unit,
+            ..Self::default()
+        }
+    }
+
     /// Panics with every failure.
     ///
     /// # Panics
@@ -148,34 +163,111 @@ impl Report {
     pub fn assert_conforms(&self) {
         assert!(
             self.failures.is_empty(),
-            "the code does not behave as the model of aggregate `{}` of `{}` says ({} of {} scenarios run, {} skipped):\n\n{}",
-            self.aggregate,
+            "the code does not behave as the model of {} of `{}` says, or as its known differences say ({} of {} scenarios run, {} with a documented difference, {} not run):\n\n{}",
+            self.unit,
             self.bounded_context,
             self.ran.len(),
             self.ran.len() + self.skipped.len(),
+            self.deviated.len(),
             self.skipped.len(),
             self.failures.join("\n\n")
         );
     }
+
+    /// Decides for `scenario` whether to run it, given its known difference: a known difference that cannot be
+    /// expressed is recorded as skipped, and one without a reason fails.
+    pub(crate) fn runs(&mut self, scenario: &str, difference: Option<&KnownDifference>) -> bool {
+        match difference {
+            Some(KnownDifference {
+                entry,
+                outcome: Deviation::NotExpressible(reason),
+                ..
+            }) => {
+                if reason.trim().is_empty() {
+                    self.failures
+                        .push(format!("scenario `{scenario}` ({entry}): not run, without a reason"));
+                }
+                self.skipped.push((scenario.to_string(), format!("{entry}: {reason}")));
+                false
+            }
+            Some(KnownDifference { entry, .. }) => {
+                self.ran.push(scenario.to_string());
+                self.deviated.push((scenario.to_string(), (*entry).to_string()));
+                true
+            }
+            None => {
+                self.ran.push(scenario.to_string());
+                true
+            }
+        }
+    }
+
+    /// Fails for every known difference of `unit` whose scenario is not in `seen`, and for every fixture no
+    /// scenario or known difference uses.
+    pub(crate) fn finish(
+        &mut self,
+        unit: &str,
+        differences: &[KnownDifference],
+        seen: &BTreeSet<&str>,
+        fixtures: &Fixtures,
+        used: &BTreeSet<&str>,
+    ) {
+        for difference in differences.iter().filter(|difference| difference.unit == unit) {
+            if !seen.contains(difference.scenario) {
+                self.failures.push(format!(
+                    "scenario `{}` is listed as a known difference ({}), but no feature of `{unit}` has it",
+                    difference.scenario, difference.entry
+                ));
+            }
+        }
+        for placeholder in fixtures.placeholders() {
+            if !used.contains(placeholder) {
+                self.failures
+                    .push(format!("the fixture `{placeholder}` is used by no scenario"));
+            }
+        }
+    }
 }
 
-/// Runs every scenario of the features of `aggregate` of `bounded_context` through `adapter`, but those in `skip`.
+/// The known difference of `scenario` of `unit`, if there is one.
+pub(crate) fn difference_of<'a>(
+    differences: &'a [KnownDifference],
+    unit: &str,
+    scenario: &str,
+) -> Option<&'a KnownDifference> {
+    differences
+        .iter()
+        .find(|difference| difference.unit == unit && difference.scenario == scenario)
+}
+
+/// Collects the placeholders of the outcome of a known difference.
+pub(crate) fn collect_deviation_placeholders<'a>(deviation: &'a Deviation, placeholders: &mut BTreeSet<&'a str>) {
+    match deviation {
+        Deviation::Events(events) => {
+            for event in events {
+                collect_value_placeholders(&event.data, placeholders);
+            }
+        }
+        Deviation::Result(result) => collect_value_placeholders(result, placeholders),
+        Deviation::Rejected(_) | Deviation::NotExpressible(_) => {}
+    }
+}
+
+/// Runs every scenario of the features of `aggregate` of `bounded_context` through `adapter`. A scenario listed in
+/// `differences` for `aggregate` is checked against its documented outcome instead of its `then`, and fails if the
+/// code behaves as the model says; one whose difference cannot be expressed is not run.
 ///
-/// Fails, besides failing scenarios, if the aggregate has no feature, a skipped scenario does not exist or is skipped
-/// without a reason, or a fixture is used by no scenario.
+/// Fails, besides failing scenarios, if the aggregate has no feature, a known difference names a scenario it does not
+/// have, or a fixture is used by no scenario.
 pub async fn run_features(
     model: &Model,
     bounded_context: &str,
     aggregate: &str,
     fixtures: &Fixtures,
-    skip: &[Skip<'_>],
+    differences: &[KnownDifference],
     adapter: &impl ScenarioAdapter,
 ) -> Report {
-    let mut report = Report {
-        bounded_context: bounded_context.to_string(),
-        aggregate: aggregate.to_string(),
-        ..Report::default()
-    };
+    let mut report = Report::new(bounded_context, format!("aggregate `{aggregate}`"));
     let features: Vec<&Feature> = model.features_of(bounded_context, aggregate).collect();
     if features.is_empty() {
         report.failures.push(format!(
@@ -193,17 +285,23 @@ pub async fn run_features(
                     .push(format!("scenario `{}`: the name is used twice", scenario.name));
             }
             collect_placeholders(scenario, &mut used);
-            if let Some((_, reason)) = skip.iter().find(|(name, _)| *name == scenario.name) {
-                if reason.trim().is_empty() {
-                    report
-                        .failures
-                        .push(format!("scenario `{}`: skipped without a reason", scenario.name));
-                }
-                report.skipped.push((scenario.name.clone(), (*reason).to_string()));
+            let difference = difference_of(differences, aggregate, &scenario.name);
+            if let Some(difference) = difference {
+                collect_deviation_placeholders(&difference.outcome, &mut used);
+            }
+            if !report.runs(&scenario.name, difference) {
                 continue;
             }
-            report.ran.push(scenario.name.clone());
-            let problems = run_scenario(model, bounded_context, aggregate, scenario, fixtures, adapter).await;
+            let problems = run_scenario(
+                model,
+                bounded_context,
+                aggregate,
+                scenario,
+                difference,
+                fixtures,
+                adapter,
+            )
+            .await;
             if !problems.is_empty() {
                 report.failures.push(format!(
                     "scenario `{}` ({}):\n  - {}",
@@ -215,20 +313,7 @@ pub async fn run_features(
         }
     }
 
-    for (name, _) in skip {
-        if !seen.contains(name) {
-            report.failures.push(format!(
-                "scenario `{name}` is skipped, but no feature of `{aggregate}` has it"
-            ));
-        }
-    }
-    for placeholder in fixtures.0.keys() {
-        if !used.contains(placeholder.as_str()) {
-            report
-                .failures
-                .push(format!("the fixture `{placeholder}` is used by no scenario"));
-        }
-    }
+    report.finish(aggregate, differences, &seen, fixtures, &used);
     report
 }
 
@@ -237,6 +322,7 @@ async fn run_scenario(
     bounded_context: &str,
     aggregate: &str,
     scenario: &Scenario,
+    difference: Option<&KnownDifference>,
     fixtures: &Fixtures,
     adapter: &impl ScenarioAdapter,
 ) -> Vec<String> {
@@ -278,17 +364,29 @@ async fn run_scenario(
             return problems;
         }
     };
-    if let Then::Events(events) = &scenario.then {
-        let mut placeholders = BTreeSet::new();
-        for (index, event) in events.iter().enumerate() {
-            if !known_events.contains(event.event.as_str()) {
-                problems.push(format!("then[{index}]: the model has no event `{}`", event.event));
-            }
-            collect_value_placeholders(&event.data, &mut placeholders);
+    let documented = match difference.map(|difference| &difference.outcome) {
+        Some(Deviation::Events(events)) => Some(Then::Events(events.clone())),
+        Some(Deviation::Rejected(_)) | None => None,
+        Some(Deviation::Result(_) | Deviation::NotExpressible(_)) => {
+            return vec!["the known difference is no outcome of a command".to_string()]
         }
-        for placeholder in placeholders {
-            if let Err(problem) = fixtures.get(placeholder) {
-                problems.push(format!("then: {problem}"));
+    };
+    for (label, then) in [
+        ("then", Some(&scenario.then)),
+        ("known difference", documented.as_ref()),
+    ] {
+        if let Some(Then::Events(events)) = then {
+            let mut placeholders = BTreeSet::new();
+            for (index, event) in events.iter().enumerate() {
+                if !known_events.contains(event.event.as_str()) {
+                    problems.push(format!("{label}[{index}]: the model has no event `{}`", event.event));
+                }
+                collect_value_placeholders(&event.data, &mut placeholders);
+            }
+            for placeholder in placeholders {
+                if let Err(problem) = fixtures.get(placeholder) {
+                    problems.push(format!("{label}: {problem}"));
+                }
             }
         }
     }
@@ -301,15 +399,60 @@ async fn run_scenario(
         Err(problem) => return vec![format!("the adapter failed: {problem}")],
     };
 
-    check_outcome(model, bounded_context, aggregate, scenario, command, outcome, fixtures)
+    let check = |then: &Then, outcome: Outcome| {
+        check_outcome(model, bounded_context, aggregate, then, command, outcome, fixtures)
+    };
+    let as_modelled = check(&scenario.then, outcome.clone());
+    match difference {
+        None => as_modelled,
+        Some(difference) => check_difference(difference, documented.as_ref(), outcome, &as_modelled, check),
+    }
 }
 
-/// Every way `outcome` differs from the `then` of `scenario`.
+/// Every way `outcome` differs from what `difference` documents, whose events are `documented`, given the problems
+/// `as_modelled` of comparing it with the scenario's `then`, which must not be none.
+fn check_difference(
+    difference: &KnownDifference,
+    documented: Option<&Then>,
+    outcome: Outcome,
+    as_modelled: &[String],
+    check: impl Fn(&Then, Outcome) -> Vec<String>,
+) -> Vec<String> {
+    if as_modelled.is_empty() {
+        return vec![format!(
+            "listed as a known difference ({}), but the code behaves as the model says",
+            difference.entry
+        )];
+    }
+    let as_documented = match (&difference.outcome, documented) {
+        (Deviation::Rejected(expected), _) => match outcome {
+            Outcome::Rejected { error } if error == *expected => vec![],
+            Outcome::Rejected { error } => vec![format!("refused with `{error}`, not with `{expected}`")],
+            Outcome::Events(published) => {
+                let names: Vec<&str> = published.iter().map(|event| event.name.as_str()).collect();
+                vec![format!("published {names:?} instead of refusing with `{expected}`")]
+            }
+        },
+        (_, Some(then)) => check(then, outcome),
+        (_, None) => vec![],
+    };
+    as_documented
+        .into_iter()
+        .map(|problem| {
+            format!(
+                "the code does not show the outcome of its known difference ({}): {problem}",
+                difference.entry
+            )
+        })
+        .collect()
+}
+
+/// Every way `outcome` differs from `then`.
 fn check_outcome(
     model: &Model,
     bounded_context: &str,
     aggregate: &str,
-    scenario: &Scenario,
+    then: &Then,
     command: &Command,
     outcome: Outcome,
     fixtures: &Fixtures,
@@ -326,7 +469,7 @@ fn check_outcome(
         }
     }
 
-    match (&scenario.then, outcome) {
+    match (then, outcome) {
         (Then::Events(expected), Outcome::Events(published)) => {
             let expected_names: Vec<&str> = expected.iter().map(|event| event.event.as_str()).collect();
             let published_names: Vec<&str> = published.iter().map(|event| event.name.as_str()).collect();
@@ -403,7 +546,7 @@ fn collect_placeholders<'a>(scenario: &'a Scenario, placeholders: &mut BTreeSet<
     }
 }
 
-fn collect_value_placeholders<'a>(value: &'a Value, placeholders: &mut BTreeSet<&'a str>) {
+pub(crate) fn collect_value_placeholders<'a>(value: &'a Value, placeholders: &mut BTreeSet<&'a str>) {
     match value {
         Value::String(text) => {
             if let Some(placeholder) = as_placeholder(text) {
@@ -421,7 +564,7 @@ fn collect_value_placeholders<'a>(value: &'a Value, placeholders: &mut BTreeSet<
 }
 
 /// `value` with each placeholder replaced by its fixture value.
-fn substitute(value: &Value, fixtures: &Fixtures, path: &str) -> Result<Value, String> {
+pub(crate) fn substitute(value: &Value, fixtures: &Fixtures, path: &str) -> Result<Value, String> {
     Ok(match value {
         Value::String(text) => {
             if let Some(placeholder) = as_placeholder(text) {
@@ -467,7 +610,7 @@ fn substitute(value: &Value, fixtures: &Fixtures, path: &str) -> Result<Value, S
 }
 
 /// Adds to `problems` every difference between the data `expected` by the model and the data `actual` of the code.
-fn compare(expected: &Value, actual: &Value, fixtures: &Fixtures, path: &str, problems: &mut Vec<String>) {
+pub(crate) fn compare(expected: &Value, actual: &Value, fixtures: &Fixtures, path: &str, problems: &mut Vec<String>) {
     match (expected, actual) {
         (Value::String(text), _) if as_placeholder(text).is_some() => match fixtures.get(text) {
             Ok(Fixture::Value(value)) => compare_literally(value, actual, path, problems),
@@ -670,8 +813,8 @@ scenarios:
         }
     }
 
-    fn run(model: &Model, fixtures: &Fixtures, skip: &[Skip<'_>], lamp: &Lamp) -> Report {
-        block_on(run_features(model, "lighting", "lamp", fixtures, skip, lamp))
+    fn run(model: &Model, fixtures: &Fixtures, differences: &[KnownDifference], lamp: &Lamp) -> Report {
+        block_on(run_features(model, "lighting", "lamp", fixtures, differences, lamp))
     }
 
     #[test]
@@ -780,33 +923,114 @@ scenarios:
     }
 
     #[test]
-    fn skips_only_listed_scenarios_with_a_reason() {
+    fn does_not_run_a_difference_that_cannot_be_expressed() {
         let report = run(
             &model(MODEL),
             &fixtures(),
-            &[("switch-on-missing", "cannot be run"), ("switch-off", "gone")],
+            &[
+                KnownDifference::not_expressible("lamp", "switch-on-missing", "B-1", "cannot be run"),
+                KnownDifference::not_expressible("lamp", "switch-off", "B-2", "gone"),
+                KnownDifference::not_expressible("switch", "switch-on", "B-3", "another unit"),
+            ],
             &Lamp::default(),
         );
 
         assert_eq!(report.ran, ["switch-on"]);
         assert_eq!(
             report.skipped,
-            [("switch-on-missing".to_string(), "cannot be run".to_string())]
+            [("switch-on-missing".to_string(), "B-1: cannot be run".to_string())]
         );
         assert_eq!(
             report.failures,
-            ["scenario `switch-off` is skipped, but no feature of `lamp` has it"]
+            ["scenario `switch-off` is listed as a known difference (B-2), but no feature of `lamp` has it"]
         );
 
         let report = run(
             &model(MODEL),
             &fixtures(),
-            &[("switch-on-missing", " ")],
+            &[KnownDifference::not_expressible(
+                "lamp",
+                "switch-on-missing",
+                "B-1",
+                " ",
+            )],
             &Lamp::default(),
         );
         assert_eq!(
             report.failures,
-            ["scenario `switch-on-missing`: skipped without a reason"]
+            ["scenario `switch-on-missing` (B-1): not run, without a reason"]
+        );
+    }
+
+    #[test]
+    fn checks_a_known_difference_against_its_documented_outcome() {
+        let switched_on = json!({ "lamp_id": "lamp-1", "dimmed_to": null, "switched_at": "<time of switching>" });
+        let lamp = Lamp {
+            error: "LampError::Broken",
+            ..Lamp::default()
+        };
+        let differences = [KnownDifference::rejected(
+            "lamp",
+            "switch-on-missing",
+            "B-1",
+            "LampError::Broken",
+        )];
+        let report = run(&model(MODEL), &fixtures(), &differences, &lamp);
+        assert_eq!(report.failures, Vec::<String>::new());
+        assert_eq!(report.deviated, [("switch-on-missing".to_string(), "B-1".to_string())]);
+
+        let differences = [KnownDifference::rejected(
+            "lamp",
+            "switch-on-missing",
+            "B-1",
+            "LampError::Melted",
+        )];
+        let report = run(&model(MODEL), &fixtures(), &differences, &lamp);
+        assert_eq!(
+            report.failures[0].lines().nth(1).unwrap(),
+            "  - the code does not show the outcome of its known difference (B-1): refused with `LampError::Broken`, not with `LampError::Melted`"
+        );
+
+        let differences = [KnownDifference::events(
+            "lamp",
+            "switch-on",
+            "B-2",
+            [("switched-on", switched_on)],
+        )];
+        let report = run(&model(MODEL), &fixtures(), &differences, &Lamp::default());
+        assert_eq!(
+            report.failures[0].lines().nth(1).unwrap(),
+            "  - listed as a known difference (B-2), but the code behaves as the model says"
+        );
+    }
+
+    #[test]
+    fn a_known_difference_of_events_compares_their_data() {
+        let lamp = Lamp {
+            data: json!({ "lamp_id": "lamp-1", "dimmed_to": 50, "switched_at": 1700 }),
+            ..Lamp::default()
+        };
+        let dimmed = |dimmed_to: u32| {
+            [KnownDifference::events(
+                "lamp",
+                "switch-on",
+                "B-2",
+                [(
+                    "switched-on",
+                    json!({ "lamp_id": "lamp-1", "dimmed_to": dimmed_to, "switched_at": "<time of switching>" }),
+                )],
+            )]
+        };
+
+        let report = run(&model(MODEL), &fixtures(), &dimmed(50), &lamp);
+        assert_eq!(report.failures, Vec::<String>::new());
+
+        let report = run(&model(MODEL), &fixtures(), &dimmed(40), &lamp);
+        assert!(
+            report.failures[0]
+                .contains("(B-2): then[0] `switched-on`/dimmed_to: the model expects 40, the code has 50"),
+            "{:#?}",
+            report.failures
         );
     }
 

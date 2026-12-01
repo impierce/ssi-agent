@@ -1,5 +1,5 @@
-//! Reads the ESDM model under `model/`: the aggregates, commands, events and aggregate features, with the
-//! `unicore.*` annotations that link them to the code.
+//! Reads the ESDM model under `model/`: the aggregates, commands, events, queries, read models and the features of
+//! aggregates and read models, with the `unicore.*` annotations that link them to the code.
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -48,6 +48,7 @@ pub struct Scope {
     pub domain: Option<String>,
     pub bounded_context: Option<String>,
     pub aggregate: Option<String>,
+    pub read_model: Option<String>,
 }
 
 impl Scope {
@@ -94,7 +95,24 @@ pub struct Event {
     pub source: Source,
 }
 
-/// A feature of an aggregate. Features of other consistency units are not read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Query {
+    pub name: String,
+    pub scope: Scope,
+    /// The read model the query reads.
+    pub read_model: String,
+    pub source: Source,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReadModel {
+    pub name: String,
+    pub scope: Scope,
+    pub source: Source,
+}
+
+/// A feature of an aggregate. Features of read models are [`ReadModelFeature`]s; those of other consistency units
+/// are not read.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Feature {
     pub name: String,
@@ -167,6 +185,54 @@ impl<'de> Deserialize<'de> for Then {
     }
 }
 
+/// A feature of a read model.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReadModelFeature {
+    pub name: String,
+    pub scope: Scope,
+    pub scenarios: Vec<ReadModelScenario>,
+    pub source: Source,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ReadModelScenario {
+    pub name: String,
+    pub description: Option<String>,
+    #[serde(default)]
+    pub given: Vec<ScopedEventData>,
+    pub when: QueryWhen,
+    pub then: ReadModelThen,
+}
+
+/// An event of a read-model scenario, by its bounded context, its aggregate if it has one, and its model name.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ScopedEventData {
+    pub bounded_context: String,
+    pub aggregate: Option<String>,
+    pub event: String,
+    #[serde(default)]
+    pub data: Value,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct QueryWhen {
+    pub query: String,
+    #[serde(default)]
+    pub parameters: Value,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub enum ReadModelThen {
+    /// The answer of the query.
+    Result(Value),
+    /// The content of the read model.
+    ReadModel(Value),
+}
+
 /// The parts of the model the conformance tests read.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Model {
@@ -174,6 +240,9 @@ pub struct Model {
     pub commands: Vec<Command>,
     pub events: Vec<Event>,
     pub features: Vec<Feature>,
+    pub queries: Vec<Query>,
+    pub read_models: Vec<ReadModel>,
+    pub read_model_features: Vec<ReadModelFeature>,
 }
 
 impl Model {
@@ -260,9 +329,9 @@ impl Model {
             publishes: Vec<String>,
         }
         #[derive(Deserialize)]
-        struct FeatureBody {
-            #[serde(default)]
-            scenarios: Vec<Scenario>,
+        #[serde(rename_all = "camelCase")]
+        struct QueryBody {
+            read_model: String,
         }
 
         let at = |error: serde_json::Error| Error(format!("{source}: {error}"));
@@ -270,7 +339,10 @@ impl Model {
         let Some(kind) = header.kind else {
             return Err(Error(format!("{source}: no `kind`")));
         };
-        if !matches!(kind.as_str(), "aggregate" | "command" | "event" | "feature") {
+        if !matches!(
+            kind.as_str(),
+            "aggregate" | "command" | "event" | "feature" | "query" | "read-model"
+        ) {
             return Ok(());
         }
         let name = header
@@ -303,20 +375,56 @@ impl Model {
                 metadata: header.metadata,
                 source,
             }),
-            _ => {
-                // The `when` and `then` of features of other consistency units have other shapes.
-                if header.scope.aggregate.is_none() {
-                    return Ok(());
-                }
-                let body = FeatureBody::deserialize(document)
-                    .map_err(|error| Error(format!("{source}: feature `{name}`: {error}")))?;
-                self.features.push(Feature {
+            "query" => {
+                let body = QueryBody::deserialize(document).map_err(at)?;
+                self.queries.push(Query {
                     name,
                     scope: header.scope,
-                    scenarios: body.scenarios,
+                    read_model: body.read_model,
                     source,
                 });
             }
+            "read-model" => self.read_models.push(ReadModel {
+                name,
+                scope: header.scope,
+                source,
+            }),
+            _ => self.add_feature(document, name, header.scope, source)?,
+        }
+        Ok(())
+    }
+
+    /// Adds a feature of an aggregate or a read model; skips those of other consistency units, whose `when` and
+    /// `then` have other shapes.
+    fn add_feature(&mut self, document: &Value, name: String, scope: Scope, source: Source) -> Result<(), Error> {
+        #[derive(Deserialize)]
+        struct FeatureBody {
+            #[serde(default)]
+            scenarios: Vec<Scenario>,
+        }
+        #[derive(Deserialize)]
+        struct ReadModelFeatureBody {
+            #[serde(default)]
+            scenarios: Vec<ReadModelScenario>,
+        }
+
+        let at = |error: serde_json::Error| Error(format!("{source}: feature `{name}`: {error}"));
+        if scope.read_model.is_some() {
+            let body = ReadModelFeatureBody::deserialize(document).map_err(at)?;
+            self.read_model_features.push(ReadModelFeature {
+                name,
+                scope,
+                scenarios: body.scenarios,
+                source,
+            });
+        } else if scope.aggregate.is_some() {
+            let body = FeatureBody::deserialize(document).map_err(at)?;
+            self.features.push(Feature {
+                name,
+                scope,
+                scenarios: body.scenarios,
+                source,
+            });
         }
         Ok(())
     }
@@ -387,6 +495,47 @@ impl Model {
         self.features
             .iter()
             .filter(move |feature| feature.scope.bounded_context.as_deref() == Some(bounded_context))
+    }
+
+    /// The features of the read model `read_model` of `bounded_context`.
+    pub fn read_model_features_of<'a>(
+        &'a self,
+        bounded_context: &'a str,
+        read_model: &'a str,
+    ) -> impl Iterator<Item = &'a ReadModelFeature> + 'a {
+        self.read_model_features.iter().filter(move |feature| {
+            feature.scope.bounded_context.as_deref() == Some(bounded_context)
+                && feature.scope.read_model.as_deref() == Some(read_model)
+        })
+    }
+
+    /// The read models of `bounded_context`.
+    pub fn read_models_of<'a>(&'a self, bounded_context: &'a str) -> impl Iterator<Item = &'a ReadModel> + 'a {
+        self.read_models
+            .iter()
+            .filter(move |read_model| read_model.scope.bounded_context.as_deref() == Some(bounded_context))
+    }
+
+    /// The queries of `bounded_context`.
+    pub fn queries_of<'a>(&'a self, bounded_context: &'a str) -> impl Iterator<Item = &'a Query> + 'a {
+        self.queries
+            .iter()
+            .filter(move |query| query.scope.bounded_context.as_deref() == Some(bounded_context))
+    }
+
+    /// Whether the model has a scenario named `name` in a feature of an aggregate or read model of `bounded_context`.
+    #[must_use]
+    pub fn has_scenario(&self, bounded_context: &str, name: &str) -> bool {
+        let in_context = |scope: &Scope| scope.bounded_context.as_deref() == Some(bounded_context);
+        self.features
+            .iter()
+            .filter(|feature| in_context(&feature.scope))
+            .any(|feature| feature.scenarios.iter().any(|scenario| scenario.name == name))
+            || self
+                .read_model_features
+                .iter()
+                .filter(|feature| in_context(&feature.scope))
+                .any(|feature| feature.scenarios.iter().any(|scenario| scenario.name == name))
     }
 
     /// The names that link the commands and events of an aggregate to the Rust enum variants they stand for.
@@ -538,6 +687,17 @@ apiVersion: schema.esdm.io/core/v1
 kind: actor
 name: resident
 scope: { domain: home, boundedContext: lighting }
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: lamps
+scope: { domain: home, boundedContext: lighting }
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: all-lamps
+scope: { domain: home, boundedContext: lighting }
+readModel: lamps
 ";
 
     const FEATURE: &str = r"
@@ -573,8 +733,12 @@ kind: feature
 name: lamp-list
 scope: { domain: home, boundedContext: lighting, readModel: lamps }
 scenarios:
-  - name: other-shape
-    when: { query: all-lamps }
+  - name: lamps-switched-on
+    given:
+      - { boundedContext: lighting, aggregate: lamp, event: switched-on, data: { lamp_id: lamp-1 } }
+    when: { query: all-lamps, parameters: {} }
+    then:
+      result: [{ id: lamp-1, on: true }]
 ";
 
     fn model() -> Model {
@@ -591,7 +755,10 @@ scenarios:
         assert_eq!(model.aggregates.len(), 1);
         assert_eq!(model.commands.len(), 1);
         assert_eq!(model.events.len(), 1);
-        assert_eq!(model.features.len(), 1, "the read-model feature is skipped");
+        assert_eq!(model.features.len(), 1, "the read-model feature is read apart");
+        assert_eq!(model.read_model_features.len(), 1);
+        assert_eq!(model.read_models[0].name, "lamps");
+        assert_eq!(model.queries[0].read_model, "lamps");
 
         let aggregate = model.aggregate("lighting", "lamp").unwrap();
         assert_eq!(aggregate.metadata.annotations[AGGREGATE_TYPE], "lamp");
@@ -632,6 +799,34 @@ scenarios:
                 invariant: "lamp-exists".to_string()
             }
         );
+    }
+
+    #[test]
+    fn reads_read_model_scenarios() {
+        let model = model();
+        let feature = model.read_model_features_of("lighting", "lamps").next().unwrap();
+
+        let [scenario] = feature.scenarios.as_slice() else {
+            panic!("one scenario");
+        };
+        assert_eq!(
+            scenario.given,
+            [ScopedEventData {
+                bounded_context: "lighting".to_string(),
+                aggregate: Some("lamp".to_string()),
+                event: "switched-on".to_string(),
+                data: json!({ "lamp_id": "lamp-1" }),
+            }]
+        );
+        assert_eq!(scenario.when.query, "all-lamps");
+        assert_eq!(
+            scenario.then,
+            ReadModelThen::Result(json!([{ "id": "lamp-1", "on": true }]))
+        );
+        assert!(model.has_scenario("lighting", "lamps-switched-on"));
+        assert!(model.has_scenario("lighting", "switch-on"));
+        assert!(!model.has_scenario("lighting", "switch-off"));
+        assert!(!model.has_scenario("kitchen", "switch-on"));
     }
 
     #[test]
@@ -688,7 +883,8 @@ scenarios:
         let sources = (model.aggregates.iter().map(|aggregate| &aggregate.source))
             .chain(model.commands.iter().map(|command| &command.source))
             .chain(model.events.iter().map(|event| &event.source))
-            .chain(model.features.iter().map(|feature| &feature.source));
+            .chain(model.features.iter().map(|feature| &feature.source))
+            .chain(model.read_model_features.iter().map(|feature| &feature.source));
         assert!(sources.into_iter().all(|source| !source.file.starts_with(&schemas)));
     }
 }

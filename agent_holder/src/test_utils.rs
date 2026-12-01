@@ -1,6 +1,9 @@
 //! Test helpers shared by the tests of this crate and by those of `bc-holder`, which implements the same bounded
-//! context: signed test credentials, a fake credential issuer, a status list host and the fixtures of the scenarios
-//! of the model under `model/holder`.
+//! context: signed test credentials, a fake credential issuer, a status list host, the fixtures of the scenarios of
+//! the model under `model/holder`, and an adapter that runs scenarios against the aggregates of this crate
+//! ([`cqrs_adapter`]).
+
+pub mod cqrs_adapter;
 
 use crate::credential::signed::{issue_vc_sd_jwt, with_forged_signature, SD_JWT};
 use agent_secret_manager::subject::Subject;
@@ -251,6 +254,20 @@ pub async fn holder_credential_fixtures(holder: &Subject) -> Fixtures {
         )
         .value("<expired vc+sd-jwt credential>", expired_vc_sd_jwt.to_string())
         .value("<credential JWT with a status claim>", revoked)
+}
+
+/// A credential JWT and a presentation JWT for the read-model scenarios, which only keep and hand them out. Neither
+/// is signed.
+pub const READ_MODEL_CREDENTIAL_JWT: &str = "eyJhbGciOiJFZERTQSJ9.eyJ2YyI6e319.c2lnbmF0dXJl";
+pub const READ_MODEL_PRESENTATION_JWT: &str = "eyJhbGciOiJFZERTQSJ9.eyJ2cCI6e319.c2lnbmF0dXJl";
+
+/// The fixtures of the scenarios of the read model `read_model`: `<credential JWT>` for those of received offers and
+/// holder credentials, `<presentation JWT>` for those of presentations.
+pub fn read_model_fixtures(read_model: &str) -> Fixtures {
+    match read_model {
+        "presentations" => Fixtures::new().value("<presentation JWT>", READ_MODEL_PRESENTATION_JWT),
+        _ => Fixtures::new().value("<credential JWT>", READ_MODEL_CREDENTIAL_JWT),
+    }
 }
 
 /// The fixtures of the `presentation` scenarios. The presentations are checked by their structure, not by their

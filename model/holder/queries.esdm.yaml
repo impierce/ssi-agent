@@ -36,7 +36,7 @@ parameters:
   required: [offer_id]
 result:
   type: object
-  description: The entry of the read model with this ID.
+  description: The entry of the read model with this ID, or `null` if there is none (`404` in the HTTP API).
 actors:
   - api-client
 metadata:
@@ -82,7 +82,7 @@ parameters:
   required: [credential_id]
 result:
   type: object
-  description: The entry of the read model with this ID.
+  description: The entry of the read model with this ID, or `null` if there is none (`404` in the HTTP API).
 actors:
   - api-client
 metadata:
@@ -128,7 +128,7 @@ parameters:
   required: [presentation_id]
 result:
   type: object
-  description: The entry of the read model with this ID.
+  description: The entry of the read model with this ID, or `null` if there is none (`404` in the HTTP API).
 actors:
   - api-client
 metadata:
@@ -151,7 +151,8 @@ parameters:
   required: [presentation_id]
 result:
   type: string
-  description: The signed presentation JWT.
+  description: >-
+    The signed presentation JWT, or `null` if there is no presentation with this ID (`404` in the HTTP API).
 actors:
   - api-client
 metadata:
