@@ -10,19 +10,18 @@ publish = false
 
 [dependencies]
 agent_holder = { path = "../../agent_holder" }
-agent_secret_manager = { path = "../../agent_secret_manager" }
 agent_shared = { path = "../../agent_shared" }
 
 identity-kit.workspace = true
 
 architecturekit = "1.0.2"
 base64.workspace = true
+futures.workspace = true
 jsonwebtoken.workspace = true
 oid4vc-core.workspace = true
 oid4vci.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-thiserror.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 
@@ -39,6 +38,7 @@ jsonschema.workspace = true
 serial_test = "3.0"
 tokio.workspace = true
 url.workspace = true
+uuid.workspace = true
 
 [lints]
 workspace = true

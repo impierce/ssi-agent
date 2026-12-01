@@ -27,6 +27,7 @@ pub mod error;
 pub mod holder_credential;
 pub mod id;
 pub mod presentation;
+pub mod projections;
 pub mod received_offer;
 pub mod schema;
 
