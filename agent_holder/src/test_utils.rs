@@ -1,0 +1,309 @@
+//! Test helpers shared by the tests of this crate and by those of `bc-holder`, which implements the same bounded
+//! context: signed test credentials, a fake credential issuer, a status list host and the fixtures of the scenarios
+//! of the model under `model/holder`.
+
+use crate::credential::signed::{issue_vc_sd_jwt, with_forged_signature, SD_JWT};
+use agent_secret_manager::subject::Subject;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use identity_kit::status_list::{StatusList, StatusListToken, StatusType};
+use identity_kit::vc::{validation::decode_presentation_v2, EnvelopedVc, Jwt, PresentationV2};
+use model_conformance::Fixtures;
+use oid4vc_core::{Sign as _, Subject as _};
+use serde_json::{json, Value};
+use std::sync::Arc;
+use tokio::sync::{Notify, Semaphore};
+use url::Url;
+
+/// The algorithm of every key and signature of the tests.
+pub const ALGORITHM: jsonwebtoken::Algorithm = jsonwebtoken::Algorithm::EdDSA;
+
+/// A JWT of `claims` with the header `typ`, signed by the `did:key` of `holder`.
+pub async fn sign_jwt(holder: &Subject, typ: &str, claims: &Value) -> String {
+    let header = jsonwebtoken::Header {
+        typ: Some(typ.to_string()),
+        kid: holder.key_id("did:key", ALGORITHM).await,
+        ..jsonwebtoken::Header::new(ALGORITHM)
+    };
+    let message = [
+        URL_SAFE_NO_PAD.encode(serde_json::to_vec(&header).unwrap()),
+        URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims).unwrap()),
+    ]
+    .join(".");
+    let signature = holder.sign(&message, "did:key", ALGORITHM).await.unwrap();
+    format!("{message}.{}", URL_SAFE_NO_PAD.encode(signature))
+}
+
+/// A credential JWT issued by the `did:key` of `holder`, whose `vc` claim is the credential the scenarios expect as
+/// `data.raw`, with `status` as its status claim if given.
+pub async fn credential_jwt(holder: &Subject, status: Option<Value>) -> String {
+    let did = holder.identifier("did:key", ALGORITHM).await.unwrap();
+    let mut claims = json!({
+        "iss": did,
+        "sub": did,
+        "nbf": 1_704_067_200,
+        "vc": {
+            "@context": ["https://www.w3.org/2018/credentials/v1"],
+            "type": ["VerifiableCredential"],
+        },
+    });
+    if let Some(status) = status {
+        claims["status"] = status;
+    }
+    sign_jwt(holder, "JWT", &claims).await
+}
+
+/// The header and claims of a JWT, unverified.
+pub fn decode_jwt(value: &Value) -> Result<(Value, Value), String> {
+    let jwt = value.as_str().ok_or("not a string")?;
+    let parts: Vec<&str> = jwt.split('.').collect();
+    let [header, claims, _signature] = parts.as_slice() else {
+        return Err("not a JWT".to_string());
+    };
+    let decode = |part: &str| -> Result<Value, String> {
+        let bytes = URL_SAFE_NO_PAD.decode(part).map_err(|error| error.to_string())?;
+        serde_json::from_slice(&bytes).map_err(|error| error.to_string())
+    };
+    Ok((decode(header)?, decode(claims)?))
+}
+
+fn expect_value(what: &str, actual: &Value, expected: &Value) -> Result<(), String> {
+    if actual == expected {
+        Ok(())
+    } else {
+        Err(format!("{what} is {actual}, not {expected}"))
+    }
+}
+
+/// Holds the answers of a fake issuer's token endpoint until the test releases them, so that a test can act while a
+/// token request is in flight.
+#[derive(Debug)]
+pub struct TokenGate {
+    arrived: Notify,
+    released: Semaphore,
+}
+
+impl Default for TokenGate {
+    fn default() -> Self {
+        Self {
+            arrived: Notify::new(),
+            released: Semaphore::new(0),
+        }
+    }
+}
+
+impl TokenGate {
+    /// Waits until a token request has arrived.
+    pub async fn arrived(&self) {
+        self.arrived.notified().await;
+    }
+
+    /// Lets one token request be answered.
+    pub fn release(&self) {
+        self.released.add_permits(1);
+    }
+
+    async fn pass(&self) {
+        self.arrived.notify_one();
+        self.released.acquire().await.unwrap().forget();
+    }
+}
+
+/// Serves issuer metadata with `credential_configurations_supported`, and answers every token request with
+/// `token_response` and every credential request with `credential_response`.
+pub async fn serve_fake_issuer(
+    credential_configurations_supported: Value,
+    token_response: Value,
+    credential_response: Value,
+) -> Url {
+    serve_issuer(
+        credential_configurations_supported,
+        token_response,
+        credential_response,
+        None,
+    )
+    .await
+}
+
+/// [`serve_fake_issuer`], answering a token request only once `gate` releases it.
+pub async fn serve_fake_issuer_with_token_gate(
+    credential_configurations_supported: Value,
+    token_response: Value,
+    credential_response: Value,
+    gate: Arc<TokenGate>,
+) -> Url {
+    serve_issuer(
+        credential_configurations_supported,
+        token_response,
+        credential_response,
+        Some(gate),
+    )
+    .await
+}
+
+async fn serve_issuer(
+    credential_configurations_supported: Value,
+    token_response: Value,
+    credential_response: Value,
+    gate: Option<Arc<TokenGate>>,
+) -> Url {
+    use axum::{routing::get, routing::post, Json};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let issuer_url: Url = format!("http://{}", listener.local_addr().unwrap()).parse().unwrap();
+    let credential_issuer_metadata = json!({
+        "credential_issuer": issuer_url,
+        "credential_endpoint": issuer_url.join("credential").unwrap(),
+        "credential_configurations_supported": credential_configurations_supported,
+    });
+    let authorization_server_metadata = json!({
+        "issuer": issuer_url,
+        "token_endpoint": issuer_url.join("token").unwrap(),
+    });
+    let router = axum::Router::new()
+        .route(
+            "/.well-known/openid-credential-issuer",
+            get(move || async move { Json(credential_issuer_metadata) }),
+        )
+        .route(
+            "/.well-known/oauth-authorization-server",
+            get(move || async move { Json(authorization_server_metadata) }),
+        )
+        .route(
+            "/token",
+            post(move || async move {
+                if let Some(gate) = gate {
+                    gate.pass().await;
+                }
+                Json(token_response)
+            }),
+        )
+        .route("/credential", post(move || async move { Json(credential_response) }));
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    issuer_url
+}
+
+/// Serves a status list token, signed by `holder`, in which `revoked_index` is `INVALID`, and returns its URI.
+pub async fn serve_status_list(holder: &Subject, revoked_index: u64) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let status_list_uri = format!("http://{}/status_list", listener.local_addr().unwrap());
+    let mut status_list = StatusList::new(1, 16).unwrap();
+    status_list.set(revoked_index, StatusType::INVALID).unwrap();
+    let status_list_token = sign_jwt(
+        holder,
+        StatusListToken::TYP,
+        &serde_json::to_value(StatusListToken::new(&status_list_uri, chrono::Utc::now(), status_list)).unwrap(),
+    )
+    .await;
+    let router = axum::Router::new().route(
+        "/status_list",
+        axum::routing::get(move || async move {
+            (
+                [(axum::http::header::CONTENT_TYPE, StatusListToken::MEDIA_TYPE)],
+                status_list_token,
+            )
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    status_list_uri
+}
+
+/// The fixtures of the `received-offer` scenarios. The issuer is a local server: its metadata lists the credential
+/// configurations `badge` and `diploma`, its authorization server answers every token request with the access token
+/// `token-1`, and its credential endpoint every credential request with `<credential JWT>`. A command that generates
+/// a holder credential ID generates `generated_holder_credential_id`.
+pub async fn received_offer_fixtures(holder: &Subject, generated_holder_credential_id: &str) -> Fixtures {
+    let credential = credential_jwt(holder, None).await;
+    let configuration = json!({
+        "format": "jwt_vc_json",
+        "credential_definition": { "type": ["VerifiableCredential"] },
+    });
+    let issuer_url = serve_fake_issuer(
+        json!({ "badge": configuration, "diploma": configuration }),
+        json!({ "access_token": "token-1", "token_type": "bearer" }),
+        json!({ "credentials": [{ "credential": credential }] }),
+    )
+    .await;
+    Fixtures::new()
+        .value("<credential issuer URL>", issuer_url.as_str().trim_end_matches('/'))
+        .value("<credential JWT>", credential)
+        .value("<generated holder credential ID>", generated_holder_credential_id)
+}
+
+/// The fixtures of the `holder-credential` scenarios. A local server serves a status list token, signed by
+/// `holder`, in which the index of `<credential JWT with a status claim>` is `INVALID`.
+pub async fn holder_credential_fixtures(holder: &Subject) -> Fixtures {
+    const REVOKED_INDEX: u64 = 7;
+
+    let status_list_uri = serve_status_list(holder, REVOKED_INDEX).await;
+    let revoked = credential_jwt(
+        holder,
+        Some(json!({ "status_list": { "idx": REVOKED_INDEX, "uri": status_list_uri } })),
+    )
+    .await;
+    let valid_vc_sd_jwt = issue_vc_sd_jwt(holder, chrono::Utc::now() + chrono::Days::new(1)).await;
+    let expired_vc_sd_jwt = issue_vc_sd_jwt(holder, chrono::Utc::now() - chrono::Days::new(1)).await;
+    Fixtures::new()
+        .value("<credential JWT>", credential_jwt(holder, None).await)
+        .value("<dc+sd-jwt credential>", SD_JWT)
+        .value(
+            "<vc+sd-jwt credential with a forged issuer signature>",
+            with_forged_signature(&valid_vc_sd_jwt).to_string(),
+        )
+        .value("<expired vc+sd-jwt credential>", expired_vc_sd_jwt.to_string())
+        .value("<credential JWT with a status claim>", revoked)
+}
+
+/// The fixtures of the `presentation` scenarios. The presentations are checked by their structure, not by their
+/// signature.
+pub async fn presentation_fixtures(holder: &Subject) -> Fixtures {
+    let holder_did = holder.identifier("did:key", ALGORITHM).await.unwrap();
+    let kid = holder.key_id("did:key", ALGORITHM).await.unwrap();
+    let credential = credential_jwt(holder, None).await;
+    let sd_jwt = issue_vc_sd_jwt(holder, chrono::Utc::now() + chrono::Days::new(1)).await;
+
+    let vcdm_1_1 = {
+        let (holder_did, kid, credential) = (holder_did.clone(), kid.clone(), credential.clone());
+        move |value: &Value| {
+            let (header, claims) = decode_jwt(value)?;
+            expect_value("`typ`", &header["typ"], &json!("JWT"))?;
+            expect_value("`kid`", &header["kid"], &json!(kid))?;
+            expect_value("`iss`", &claims["iss"], &json!(holder_did))?;
+            expect_value("`vp.type`", &claims["vp"]["type"], &json!("VerifiablePresentation"))?;
+            expect_value(
+                "`vp.verifiableCredential`",
+                &claims["vp"]["verifiableCredential"],
+                &json!([credential]),
+            )?;
+            claims["nbf"].as_i64().map(|_| ()).ok_or_else(|| "no `nbf`".to_string())
+        }
+    };
+    let vcdm_2_0 = {
+        let (holder_did, kid, sd_jwt) = (holder_did.clone(), kid.clone(), sd_jwt.clone());
+        move |value: &Value| {
+            let (header, _) = decode_jwt(value)?;
+            expect_value("`kid`", &header["kid"], &json!(kid))?;
+            let jwt: Jwt = serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
+            let decoded = decode_presentation_v2(&jwt).map_err(|error| error.to_string())?;
+            expect_value("`typ`", &json!(decoded.header.typ), &json!(PresentationV2::JWT_TYP))?;
+            expect_value("`iss`", &json!(decoded.claims.iss), &json!(holder_did))?;
+            expect_value(
+                "the holder",
+                &json!(decoded.holder().map(identity_kit::did::Uri::as_str)),
+                &json!(holder_did),
+            )?;
+            if decoded.presentation.verifiable_credential != vec![EnvelopedVc::from_sd_jwt(&sd_jwt)] {
+                return Err("does not envelop exactly the `vc+sd-jwt` credential".to_string());
+            }
+            Ok(())
+        }
+    };
+
+    Fixtures::new()
+        .value("<credential JWT>", credential)
+        .value("<vc+sd-jwt credential>", sd_jwt.to_string())
+        .matcher("<VCDM 1.1 presentation JWT of the credential JWT>", vcdm_1_1)
+        .matcher(
+            "<VCDM 2.0 presentation JWT enveloping the vc+sd-jwt credential>",
+            vcdm_2_0,
+        )
+}

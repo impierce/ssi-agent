@@ -703,51 +703,12 @@ pub mod tests {
 
     /// Serves issuer metadata and answers every credential request with `credential_response`.
     async fn bootstrap_fake_issuer(credential_response: serde_json::Value) -> reqwest::Url {
-        serve_fake_issuer(
+        crate::test_utils::serve_fake_issuer(
             json!(credential_configurations_supported()),
             json!(token_response()),
             credential_response,
         )
         .await
-    }
-
-    /// Serves issuer metadata with `credential_configurations_supported`, and answers every token request with
-    /// `token_response` and every credential request with `credential_response`.
-    pub(crate) async fn serve_fake_issuer(
-        credential_configurations_supported: serde_json::Value,
-        token_response: serde_json::Value,
-        credential_response: serde_json::Value,
-    ) -> reqwest::Url {
-        use axum::{routing::get, routing::post, Json};
-
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let issuer_url: reqwest::Url = format!("http://{}", listener.local_addr().unwrap()).parse().unwrap();
-
-        let credential_issuer_metadata = json!({
-            "credential_issuer": issuer_url,
-            "credential_endpoint": issuer_url.join("credential").unwrap(),
-            "credential_configurations_supported": credential_configurations_supported,
-        });
-        let authorization_server_metadata = json!({
-            "issuer": issuer_url,
-            "token_endpoint": issuer_url.join("token").unwrap(),
-        });
-
-        let router = axum::Router::new()
-            .route(
-                "/.well-known/openid-credential-issuer",
-                get(move || async move { Json(credential_issuer_metadata) }),
-            )
-            .route(
-                "/.well-known/oauth-authorization-server",
-                get(move || async move { Json(authorization_server_metadata) }),
-            )
-            .route("/token", post(move || async move { Json(token_response) }))
-            .route("/credential", post(move || async move { Json(credential_response) }));
-
-        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-
-        issuer_url
     }
 
     /// Sends the credential request of an accepted offer to a local issuer answering with `credential_response`.
