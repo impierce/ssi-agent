@@ -27,7 +27,18 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
+agent_holder = { path = "../../agent_holder", features = ["test_utils"] }
+agent_secret_manager = { path = "../../agent_secret_manager", features = ["test_utils"] }
+agent_shared = { path = "../../agent_shared", features = ["test_utils"] }
+model-conformance = { path = "../../model-conformance" }
+
+architecturekit = { version = "1.0.2", features = ["testing"] }
+axum.workspace = true
+chrono.workspace = true
+jsonschema.workspace = true
+serial_test = "3.0"
+tokio.workspace = true
+url.workspace = true
 
 [lints]
 workspace = true

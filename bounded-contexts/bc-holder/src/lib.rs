@@ -69,3 +69,6 @@ pub mod subjects {
     pub static PRESENTATIONS: LazyLock<SubjectScheme> =
         LazyLock::new(|| SubjectScheme::new("/holder/presentation/{presentation_id}"));
 }
+
+#[cfg(test)]
+mod conformance;
