@@ -468,9 +468,10 @@ impl Aggregate for Credential {
                 credential_id,
                 notification,
             }]),
-            // The status list entry is assigned when UniCore signs the credential for the holder. Before
-            // that, and for credentials signed outside UniCore, there is no entry whose status could change.
-            // A command naming another entry was built from a view read before the credential was signed.
+            // The status list entry is assigned when UniCore signs the credential: when the holder redeems its
+            // offer, or at creation for templates signed at creation. Before that, and for credentials signed
+            // outside UniCore, there is no entry whose status could change. A command naming another entry was
+            // built from a view read before the credential was signed or signed again.
             UpdateCredentialStatus { credential_status, .. }
                 if self.credential_status.status_list_url.is_empty()
                     || credential_status.status_list_url != self.credential_status.status_list_url
