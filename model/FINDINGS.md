@@ -60,6 +60,7 @@ Found by running the scenarios against the code. The model now states what the c
 | A transaction code is never sent with the token request, so an offer that requires one cannot be redeemed. | `AcceptCredentialOffer` (`tx_code: None`) |
 | Only the pre-authorized code grant is supported. | `AcceptCredentialOffer`, with a TODO in the code |
 | Fixed in `bc-holder` (B-21). An offer of several credential configurations is refused only at the credential request, after it was accepted and a token was obtained. | `SendCredentialRequest` |
+| Fixed in `bc-holder` (B-28). An offer whose credential configuration the issuer's metadata does not list is received with no configurations, accepted, and refused only at the credential request; it stays `Accepted` for good. | `SendCredentialRequest` |
 | Only the first credential of an issuer's response is kept; further ones are dropped. | `SendCredentialRequest` |
 | A failed nonce request is ignored and the credential is requested without a nonce. | `SendCredentialRequest` |
 | Fixed in `bc-holder` (B-22). Receiving is not limited to new offers; a second receipt under the same ID replaces the first. Not reachable through the API, which generates the ID. | `ReceiveCredentialOffer` |
@@ -207,7 +208,7 @@ made while writing the model and can be revisited.
 
 `bounded-contexts/bc-holder` implements the holder context a second time, on ArchitectureKit, next to `agent_holder`.
 It is a technical spike: the behaviour is the as-is behaviour, findings of section 3 included, but for the bugs it
-fixes (B-20 to B-22). The 24 aggregate scenarios and 16 read-model scenarios are its acceptance test. The application
+fixes (B-20 to B-22, B-28) and the size limit of its events (B-27). The 25 aggregate scenarios and 16 read-model scenarios are its acceptance test. The application
 runs the holder routes on it when the configuration has an `eventsourcingdb` section, and on `agent_holder` otherwise;
 the holder API tests run against both. None of these decisions is final. Where `bc-holder` behaves differently from
 `agent_holder`, `model/BEHAVIOUR-CHANGES.md` lists it.
@@ -240,7 +241,7 @@ the holder API tests run against both. None of these decisions is final. Where `
 | Which feature gates the database tests? | `docker-tests`, as in the other crates of the workspace. | A new name such as `eventsourcingdb-tests` | One gate name across the workspace; the binary is an opt-in. |
 | Where do the test fixtures live? | In `agent_holder::test_utils`, used by the conformance tests of both crates. | Copies in `bc-holder` | No second copy to keep in step. |
 | How is a second receipt refused (B-22)? | The decider refuses an offer that was received (`CredentialOfferAlreadyReceivedError`); the command declares "state as read", so a receipt racing another one fails with a conflict. | `on_pristine_subject` alone | Its refusal is a conflict, not a refusal by an invariant, so no scenario can express it. |
-| Which errors do the fixes use? | Two new variants of `OfferError`, `CredentialOfferNotAcceptableError` (B-20) and `CredentialOfferAlreadyReceivedError` (B-22), category `Domain`; B-21 keeps `BatchCredentialRequestError`. | Reuse `CredentialOfferStatusNotPendingError` | Its message speaks of rejecting an accepted offer. |
+| Which errors do the fixes use? | Two new variants of `OfferError`, `CredentialOfferNotAcceptableError` (B-20) and `CredentialOfferAlreadyReceivedError` (B-22), category `Domain`; B-21 keeps `BatchCredentialRequestError`, B-28 `MissingCredentialConfigurationError`, now category `Domain`. | Reuse `CredentialOfferStatusNotPendingError` | Its message speaks of rejecting an accepted offer. |
 | In which order does accepting check? | Offer received, then status, then number of configurations, then the calls to the issuer. | Status after the authorization server metadata | A refused offer causes no call to the issuer. |
 | One invariant or two for the number of configurations? | One, `single-credential-configuration`, for accepting and the credential request. | A second invariant for accepting | A rejection is matched by the error variant its invariant names, and both use the same. |
 | Where are the known differences listed? | In `agent_holder/src/conformance.rs`, with the entry ID and the outcome of `agent_holder`; the runner checks that outcome and fails if `agent_holder` behaves as the model says. | A second model for `agent_holder`; skipping the scenarios | The difference stays checked in both directions. |
@@ -307,7 +308,7 @@ Through the HTTP API, with the same binary:
 
 | Test | Verified |
 | --- | --- |
-| `agent_api_http/tests/holder.rs`, `eventsourcingdb::*` (12 tests) | Every holder API test body passes on `bc-holder` as on `agent_holder`, but for the outcomes of B-20 and B-21, which differ as documented; the authorization requests of every route are those of `agent_holder` and of the handlers before the port (also checked against the code before the port). |
+| `agent_api_http/tests/holder.rs`, `eventsourcingdb::*` (12 tests) | Every holder API test body passes on `bc-holder` as on `agent_holder`, but for the outcomes of B-20, B-21, B-27 and B-28, which differ as documented; the authorization requests of every route are those of `agent_holder` and of the handlers before the port (also checked against the code before the port). |
 | `signed_presentation_is_subject_to_authorization_on_eventsourcingdb` | A replaced checker is asked and its refusal answered with `403`. |
 | `agent_application/tests/eventsourcingdb.rs` | The application's real router, with the holder on EventSourcingDB by configuration and the other contexts on the in-memory event store: receive an offer on the public endpoint, accept it, read the credential, create a presentation and read it back, signed too; a second start on the same database rebuilds the offer and the presentation. A database that cannot be reached stops the start, with its cause in the error. |
 

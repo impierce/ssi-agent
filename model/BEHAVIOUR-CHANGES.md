@@ -12,8 +12,8 @@ it. The decisions behind them are in `model/FINDINGS.md`, section 7.
   ArchitectureKit's `httpapi`, which is not used. "Before" is the adapter on `cqrs-es`, "After" the one on `bc-holder`.
 - **Checked over HTTP:** the holder API tests (`agent_api_http/tests/holder.rs`) run every test body against both
   adapters; with `bc-holder` on a real EventSourcingDB (feature `docker-tests`). The tests that expect different
-  outcomes are those of B-20 and B-21. Every route asks the authorization checker the same questions in the same
-  order on both (`every_call_is_authorized_as_before_the_port`), so authorization is no difference.
+  outcomes are those of B-20, B-21, B-27 and B-28. Every route asks the authorization checker the same questions in
+  the same order on both (`every_call_is_authorized_as_before_the_port`), so authorization is no difference.
 - **Type of an entry:** "bug fix" where `bc-holder` fixes a bug of `agent_holder`; "foundation (ArchitectureKit)" or
   "foundation (EventSourcingDB)" where the change follows from them; "choice" where it was decided in the spike.
 - **HTTP status codes:** the adapter on `bc-holder` answers every error the adapter on `cqrs-es` has with the same
@@ -93,6 +93,25 @@ Each entry is fixed in `bc-holder` only. `agent_holder` keeps the behaviour unde
   status code in `agent_api_http/src/v0/holder/error.rs`.
 - **Scenarios:** `receive-offer-again`
 
+### B-28: An offer of a configuration the issuer does not list is refused when it is accepted
+
+- **Type:** bug fix
+- **Before:** an offer whose credential configuration ID the issuer's metadata does not list is received with
+  `credential_configurations: {}`. Accepting it fetches the authorization server metadata and redeems the
+  pre-authorized code. Its credential request is then refused with `OfferError::MissingCredentialConfigurationError`,
+  and the offer stays `Accepted`; every further credential request is refused the same way.
+- **After:** accepting it is refused with `OfferError::MissingCredentialConfigurationError` (category `Domain`),
+  before the issuer is called. Nothing is written; the offer stays `Pending`. The credential request keeps its check,
+  which no offer accepted by `bc-holder` reaches.
+- **Why it is a bug:** the offer can never obtain its credential, yet accepting it uses up the pre-authorized code and
+  leaves an accepted offer behind. The same class as B-21.
+- **Over HTTP:** both answer `422` with the problem type `holder#missing-credential-configuration`; the offer is
+  `Accepted` after it before, and still `Pending` after (test `accepting_an_offer_of_an_unlisted_configuration`).
+- **Fix in `agent_holder`:** in `agent_holder/src/offer/aggregate.rs`, `Offer::handle`, branch
+  `AcceptCredentialOffer`: refuse an offer whose `credential_configurations` lacks its credential configuration ID
+  before `get_authorization_server_metadata`. Keep the check of `SendCredentialRequest`.
+- **Scenarios:** `accept-offer-of-unlisted-configuration`
+
 ## Commands and errors
 
 | ID | Before (`agent_holder`) | After (`bc-holder`) | Where | Type |
@@ -144,8 +163,8 @@ replaces the offer and keeps status and token response in both (`read-offer-rece
 | B-19 | A projection is not involved. | If the database cannot be reached, a projection retries with a delay from 1 second up to 1 minute, and logs each attempt at `warn`; a projection that fails permanently stops, and its read model no longer changes. Neither shows in `/readyz`; commands are still carried out, each after B-7's wait of 5 seconds, and queries answer from the read model as it stands. | `facade.rs` | foundation (ArchitectureKit) |
 | B-24 | The holder's events are in the event store with those of every other context. `verify_persisted_events` checks them at start, and `/readyz` waits for it. | They are in EventSourcingDB, a second database to run, secure and back up. The event store holds none, so switching the configuration does not carry them over, and the verification of persisted events does not cover them; the registered schemas check them on write instead (B-13). | `agent_application` | foundation (EventSourcingDB) |
 | B-25 | Every event is stored with the metadata `timestamp`, `callertype` and, for an actor, `callerid`. | The holder's events carry no caller: EventSourcingDB records the time of each event, not who caused it. | `port.rs`, `facade.rs` | choice |
-| B-26 | `/v0/configuration` shows no such section. | With the holder on EventSourcingDB, it shows `eventsourcingdb` with `url`, `source` and the API token as `<REDACTED>`; startup logs `Holder context runs on EventSourcingDB` at `info` with the host. | `agent_shared` config, `agent_application` | choice |
+| B-26 | `/v0/configuration` shows no such section. | With the holder on EventSourcingDB, it shows `eventsourcingdb` with `url`, `source`, `start_timeout_ms` if set, and the API token as `<REDACTED>`; startup logs `Holder context runs on EventSourcingDB` at `info` with the host. | `agent_shared` config, `agent_application` | choice |
 
 No difference found in: conflict retries (neither implementation retries a conflicting command), the events each
-command writes and their data (the scenarios compare it exactly), and, apart from B-20 to B-22, the refusals of each
-command and the external calls each command makes, in their order.
+command writes and their data (the scenarios compare it exactly), and, apart from B-20 to B-22, B-27 and B-28, the
+refusals of each command and the external calls each command makes, in their order.

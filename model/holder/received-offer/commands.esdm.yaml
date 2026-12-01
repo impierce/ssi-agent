@@ -130,7 +130,8 @@ constraints:
     rule: >-
       The command is refused if the offer has no token response (`OfferError::MissingTokenResponseError`), no
       credential configurations (`OfferError::MissingCredentialConfigurationsError`), or none for the offered
-      identifier (`OfferError::MissingCredentialConfigurationError`). An accepted offer always has the first two.
+      identifier (`OfferError::MissingCredentialConfigurationError`). An accepted offer always has the first two,
+      and accepting refuses an offer without the third (`offered-configuration-listed`).
 metadata:
   annotations:
     unicore.rust-type: agent_holder::offer::command::OfferCommand::SendCredentialRequest

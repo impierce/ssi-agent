@@ -53,11 +53,12 @@ pub enum OfferError {
     CredentialTooLargeError,
 }
 
-/// - `Domain`: the offer or what the issuer offers or sends does not allow it; asking again unchanged will not help.
+/// - `Domain`: the offer or what the issuer offers or sends does not allow it, for example a credential configuration
+///   the issuer's metadata does not list; asking again unchanged will not help.
 /// - `Transient`: the issuer could not be reached before anything was exchanged with it; asking again may help.
 /// - none: the token or credential request failed after it was sent; the issuer may have redeemed the
 ///   pre-authorized code or issued the credential, so asking again may not work the same way.
-/// - `Permanent`: the state of the offer lacks what accepting it always records.
+/// - `Permanent`: the state of the offer lacks what receiving and accepting it always record.
 impl Categorized for OfferError {
     fn category(&self) -> Option<Category> {
         #[allow(clippy::enum_glob_use, reason = "an exhaustive match on every variant")]
@@ -74,14 +75,13 @@ impl Categorized for OfferError {
             | InvalidCredentialError(_)
             | CredentialOfferAlreadyReceivedError
             | CredentialOfferNotAcceptableError
-            | CredentialTooLargeError => Some(Category::Domain),
+            | CredentialTooLargeError
+            | MissingCredentialConfigurationError => Some(Category::Domain),
             CredentialOfferByReferenceRetrievalError
             | CredentialIssuerMetadataRetrievalError
             | AuthorizationServerMetadataRetrievalError => Some(Category::Transient),
             TokenResponseError | CredentialResponseError => None,
-            MissingTokenResponseError | MissingCredentialConfigurationsError | MissingCredentialConfigurationError => {
-                Some(Category::Permanent)
-            }
+            MissingTokenResponseError | MissingCredentialConfigurationsError => Some(Category::Permanent),
         }
     }
 }

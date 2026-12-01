@@ -230,6 +230,30 @@ scenarios:
       rejection:
         invariant: single-credential-configuration
 
+  - name: accept-offer-of-unlisted-configuration
+    description: >-
+      The issuer's metadata did not list the offered configuration when the offer was received. Refused before the
+      issuer is called.
+    given:
+      - event: credential-offer-received
+        data:
+          received_offer_id: offer-1
+          credential_offer:
+            credential_issuer: <credential issuer URL>
+            credential_configuration_ids: [certificate]
+            grants:
+              "urn:ietf:params:oauth:grant-type:pre-authorized_code":
+                "pre-authorized_code": code-1
+          credential_configurations: {}
+    when:
+      command: accept-credential-offer
+      actor: api-client
+      data:
+        received_offer_id: offer-1
+    then:
+      rejection:
+        invariant: offered-configuration-listed
+
   - name: request-credential-for-accepted-offer
     description: >-
       The credential issuer answers the credential request with one credential JWT. `<generated holder credential

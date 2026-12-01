@@ -84,6 +84,12 @@ fn known_differences() -> Vec<KnownDifference> {
         ),
         KnownDifference::events(
             RECEIVED_OFFER,
+            "accept-offer-of-unlisted-configuration",
+            "B-28",
+            accepted_with_token(),
+        ),
+        KnownDifference::events(
+            RECEIVED_OFFER,
             "receive-offer-again",
             "B-22",
             [(

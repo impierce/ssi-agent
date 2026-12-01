@@ -128,6 +128,7 @@ on_both_adapters!(
     accepting_a_rejected_offer,
     accepting_an_offer_of_several_configurations,
     adding_a_credential_too_large_for_an_event,
+    accepting_an_offer_of_an_unlisted_configuration,
 );
 
 /// An unsigned JWT: the holder only decodes a credential's claims when storing it.
@@ -495,6 +496,30 @@ async fn accepting_an_offer_of_several_configurations(backend: Backend) {
         body["type"]
             .as_str()
             .is_some_and(|problem_type| problem_type.ends_with("holder#unsupported-batch-credential-request")),
+        "{body}"
+    );
+    let (_, offer) = get(&app, &format!("/v0/holder/offers/{offer_id}")).await;
+    match backend {
+        Backend::CqrsEs => assert_eq!(offer["status"], "Accepted"),
+        #[cfg(feature = "docker-tests")]
+        Backend::EventSourcingDb => assert_eq!(offer["status"], "Pending"),
+    }
+}
+
+/// B-28: an offer of a configuration the issuer's metadata does not list is refused with the same problem on both,
+/// after it was accepted on `cqrs-es`, and before on `EventSourcingDB`.
+async fn accepting_an_offer_of_an_unlisted_configuration(backend: Backend) {
+    let app = setup(backend).await;
+    let mock_server = mock_issuer().await;
+    let offer_id = receive_offer_of(&app, &mock_server.uri(), &["certificate"]).await;
+
+    let (status, body) = post(&app, &format!("/v0/holder/offers/{offer_id}/accept"), json!({})).await;
+
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(
+        body["type"]
+            .as_str()
+            .is_some_and(|problem_type| problem_type.ends_with("holder#missing-credential-configuration")),
         "{body}"
     );
     let (_, offer) = get(&app, &format!("/v0/holder/offers/{offer_id}")).await;
