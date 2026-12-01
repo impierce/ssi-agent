@@ -135,7 +135,6 @@ dependencies = [
  "bc-event-publishing",
  "chrono",
  "identity-kit",
- "jsonwebtoken",
  "kms-aws",
  "kms-stackit",
  "opentelemetry",
