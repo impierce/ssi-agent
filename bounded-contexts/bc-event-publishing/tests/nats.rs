@@ -1,0 +1,94 @@
+//! Integration test against a NATS server running in Docker (`docker-tests` feature): configured events are
+//! published as `CloudEvents` to the configured subject.
+
+use bc_event_publishing::{
+    domain::event_publisher::config::{EventPublisherFilter, NatsPublisherConfig},
+    infrastructure::nats::NatsEventPublisherWorker,
+};
+use futures::StreamExt as _;
+use serde_json::Value;
+use shared_kernel::event_bus::{CloudEvent, EventBusHandle};
+use std::time::Duration;
+use testcontainers_modules::{
+    nats::Nats,
+    testcontainers::{runners::AsyncRunner, ImageExt},
+};
+
+const SUBJECT: &str = "unicore.offers";
+
+#[tokio::test]
+async fn configured_offer_events_are_published_as_cloud_events() {
+    let container = Nats::default().with_tag("2").start().await.unwrap();
+    let nats_url = format!(
+        "nats://{}:{}",
+        container.get_host().await.unwrap(),
+        container.get_host_port_ipv4(4222).await.unwrap()
+    );
+
+    let event_bus = EventBusHandle::new(100);
+
+    // Spawn the resilient publisher worker against the running NATS container
+    let publisher_handle = NatsEventPublisherWorker::spawn_resilient(
+        "nats-offers".to_string(),
+        &EventPublisherFilter {
+            types: vec!["com.impierce.unicore.issuance.offer.tx_code_generated".to_string()],
+        },
+        NatsPublisherConfig {
+            nats_url: nats_url.clone(),
+            subject: SUBJECT.to_string(),
+        },
+        &event_bus,
+    );
+
+    // Subscribe to NATS subject
+    let client = async_nats::connect(&nats_url).await.unwrap();
+    let mut subscriber = client.subscribe(SUBJECT).await.unwrap();
+    client.flush().await.unwrap();
+
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    // An event that is not configured is not published
+    let unconfigured_event = CloudEvent::new(
+        "com.impierce.unicore.issuance.credential.issued",
+        "https://impierce.com/offer",
+    )
+    .with_subject("offer-1");
+    event_bus.publish(unconfigured_event);
+
+    // The configured event is published
+    let configured_event = CloudEvent::new(
+        "com.impierce.unicore.issuance.offer.tx_code_generated",
+        "https://impierce.com/offer",
+    )
+    .with_subject("offer-1")
+    .with_data(serde_json::json!({
+        "offer_id": "offer-1",
+        "tx_code": "12345",
+        "delivery_options": {
+            "recipient_email": "holder@example.test"
+        }
+    }));
+    let expected_event_id = configured_event.id.clone();
+    event_bus.publish(configured_event);
+
+    let message = tokio::time::timeout(Duration::from_secs(10), subscriber.next())
+        .await
+        .expect("no event was published within 10 seconds")
+        .unwrap();
+    let cloud_event: Value = serde_json::from_slice(&message.payload).unwrap();
+    assert_eq!(
+        cloud_event["type"],
+        "com.impierce.unicore.issuance.offer.tx_code_generated"
+    );
+    assert_eq!(cloud_event["id"], expected_event_id);
+    assert_eq!(cloud_event["data"]["tx_code"], "12345");
+
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), subscriber.next())
+            .await
+            .is_err(),
+        "an event that is not configured was published"
+    );
+
+    publisher_handle.abort();
+}
