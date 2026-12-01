@@ -6,6 +6,7 @@ use agent_identity::{
     state::IdentityState,
 };
 use agent_shared::config::SupportedDidMethod;
+use agent_shared::signing_algorithms::credential_signing_algorithm_schema;
 use axum::{
     extract::State,
     response::{IntoResponse, Response},
@@ -132,8 +133,9 @@ pub struct SelectSigningKeyRequest {
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DeselectSigningKeyRequest {
-    /// The algorithm whose configured key signs again.
-    #[schema(value_type = String, example = "ES256")]
+    /// The algorithm whose configured key signs again. An algorithm without a configured key, such as ML-DSA, has no
+    /// key to sign with afterwards.
+    #[schema(schema_with = credential_signing_algorithm_schema)]
     pub algorithm: JwsAlgorithm,
 }
 
@@ -150,7 +152,7 @@ pub struct RemoveKeyFromDocumentRequest {
 #[serde(rename_all = "camelCase")]
 #[schema(as = SigningKey)]
 pub struct SigningKeyDto {
-    #[schema(value_type = String, example = "ES256")]
+    #[schema(schema_with = credential_signing_algorithm_schema)]
     pub algorithm: JwsAlgorithm,
     /// The verification method that signs now.
     #[schema(value_type = String)]
@@ -280,8 +282,9 @@ pub(crate) async fn post_select_signing_key(
 
 /// Deselect signing key
 ///
-/// Signs with the configured key of the given algorithm again in your organisation's `did:web` document. Deselecting
-/// an algorithm without a selected key is a no-op.
+/// Signs with the configured key of the given algorithm again in your organisation's `did:web` document. An algorithm
+/// without a configured key, such as ML-DSA, has no key to sign with afterwards. Deselecting an algorithm without a
+/// selected key is a no-op.
 #[utoipa::path(
     post,
     path = "/deselect-signing-key",

@@ -4,6 +4,7 @@ use crate::services::IdentityServices;
 use agent_secret_manager::subject::StorageKey;
 use agent_shared::config::SupportedDidMethod;
 use agent_shared::config::{config, get_all_enabled_signing_algorithms_supported};
+use agent_shared::signing_algorithms::CREDENTIAL_SIGNING_ALGORITHMS;
 use cqrs_es::{event_sink::EventSink, Aggregate};
 use identity_kit::did::{
     Context, Did, DidDocument, DidUrl, MethodType, VerificationMaterial, VerificationMethod, VerificationRelationship,
@@ -424,12 +425,10 @@ impl Aggregate for Document {
     }
 }
 
-/// The algorithm the key of `method` names, when UniCore signs with it.
+/// The algorithm the key of `method` names, when UniCore signs with it (see [`CREDENTIAL_SIGNING_ALGORITHMS`]).
 pub(crate) fn key_algorithm(method: &VerificationMethod) -> Option<JwsAlgorithm> {
-    match method.public_key_jwk()?.alg()?.parse().ok()? {
-        alg @ (JwsAlgorithm::ES256 | JwsAlgorithm::EdDSA) => Some(alg),
-        _ => None,
-    }
+    let alg = method.public_key_jwk()?.alg()?.parse().ok()?;
+    CREDENTIAL_SIGNING_ALGORITHMS.contains(&alg).then_some(alg)
 }
 
 impl Document {
@@ -876,6 +875,74 @@ pub mod document_tests {
             })
             .await
             .then_expect_error_message("Only `did:web` documents add public keys");
+    }
+
+    /// The public key of an ML-DSA-65 key, which names its algorithm as an `AKP` key must.
+    async fn ml_dsa_public_key() -> Jwk {
+        use identity_kit::jose::KeyType;
+        use identity_kit::keys::{InMemoryKeyStore, KeySpec, KeyStore as _};
+
+        let store = InMemoryKeyStore::new();
+        let key = store
+            .generate(KeySpec::new(KeyType::Akp, JwsAlgorithm::MlDsa65))
+            .await
+            .unwrap();
+        store.public_jwk(&key).await.unwrap()
+    }
+
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn an_ml_dsa_key_is_refused_in_a_did_key_document() {
+        DocumentTestFramework::with(IdentityServices::default())
+            .given(vec![DocumentEvent::DocumentCreated {
+                document_id: document_id::default(),
+                did_method: SupportedDidMethod::Key,
+                document: DidDocument::new(
+                    "did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz"
+                        .parse()
+                        .unwrap(),
+                ),
+                status: Status::SignAndValidate,
+                with_fixed_algorithm: Some(Algorithm::ES256),
+            }])
+            .when_async(DocumentCommand::AddPublicKey {
+                public_key: Box::new(ml_dsa_public_key().await),
+                key_id: "key-id".to_string(),
+            })
+            .await
+            .then_expect_error_message("Only `did:web` documents add public keys");
+    }
+
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn did_web_document_carries_an_ml_dsa_key() {
+        let public_key = ml_dsa_public_key().await;
+
+        let events = DocumentTestFramework::with(IdentityServices::default())
+            .given(did_web_document())
+            .when_async(DocumentCommand::AddPublicKey {
+                public_key: Box::new(public_key.clone()),
+                key_id: "key-id".to_string(),
+            })
+            .await
+            .inspect_result()
+            .unwrap();
+
+        let [DocumentEvent::PublicKeyAdded {
+            verification_method_id,
+            document,
+            ..
+        }] = events.as_slice()
+        else {
+            panic!("unexpected events: {events:?}");
+        };
+        let thumbprint = public_key.thumbprint_sha256().unwrap();
+        assert_eq!(
+            document
+                .verification_method(verification_method_id)
+                .and_then(VerificationMethod::public_key_jwk),
+            Some(&public_key.with_kid(thumbprint))
+        );
     }
 
     #[serial_test::serial]

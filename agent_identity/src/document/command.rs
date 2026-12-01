@@ -49,7 +49,8 @@ pub enum DocumentCommand {
     SelectSigningKey {
         verification_method_id: DidUrl,
     },
-    /// Signs with the configured issuer key of `algorithm` again. Without a selected method, nothing changes.
+    /// Signs with the configured issuer key of `algorithm` again, or with no key for an algorithm without one. Without a
+    /// selected method, nothing changes.
     DeselectSigningKey {
         algorithm: JwsAlgorithm,
     },
