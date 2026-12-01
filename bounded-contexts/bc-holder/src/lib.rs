@@ -12,7 +12,7 @@
 //!   keeps the type derivable from the model and apart from the snake case integration events. No version suffix:
 //!   the first incompatible change adds `.v2` and an upcaster. See [`event_types`].
 //! - **Source**: the store writes every event with one source, which the application passes in; the spike uses the
-//!   public URL of the `UniCore` instance. The event type already names the bounded
+//!   public URL of the `UniCore` instance (see [`facade::Holder::start`]). The event type already names the bounded
 //!   context.
 //! - **External calls**: a decider calls the credential issuer itself, through [`Dependencies`], which the
 //!   decider's closure captures. `ArchitectureKit` hands a decider only the command and the state. Deciders with
@@ -24,6 +24,7 @@
 
 pub mod dependencies;
 pub mod error;
+pub mod facade;
 pub mod holder_credential;
 pub mod id;
 pub mod presentation;
