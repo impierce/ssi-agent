@@ -480,6 +480,7 @@ mod tests {
                     schema: Box::new(None),
                     schema_properties_attributes: None,
                     holder_authorization: Default::default(),
+                    signing_algorithm: None,
                     origin: None,
                 },
             )

@@ -11,6 +11,7 @@ use agent_library::template::command::TemplateCommand;
 use agent_library::template::error::TemplateError;
 use agent_library::template::origin::TemplateOrigin;
 use agent_shared::config::Authorization;
+use agent_shared::signing_algorithms::credential_signing_algorithm_schema;
 use axum::{
     extract::State,
     response::{IntoResponse, Response},
@@ -18,6 +19,7 @@ use axum::{
 };
 use http_api_problem::ApiError;
 use hyper::{header, StatusCode};
+use identity_kit::jose::JwsAlgorithm;
 use serde::{Deserialize, Serialize};
 use shared_kernel::authorization::Caller;
 use std::{collections::HashMap, sync::Arc};
@@ -42,6 +44,10 @@ pub struct TemplateDto {
     pub status: Status,
     pub visibility: Visibility,
     pub credential_expiration: Expiration,
+    /// The algorithm the template's credentials are signed with; `null` signs them with the preferred signing
+    /// algorithm.
+    #[schema(schema_with = signing_algorithm_schema)]
+    pub signing_algorithm: Option<JwsAlgorithm>,
     pub description: Option<String>,
     pub r#type: Vec<String>,
     pub schema: Option<serde_json::Value>,
@@ -70,6 +76,7 @@ impl From<Template> for TemplateDto {
             status: value.status,
             visibility: value.visibility,
             credential_expiration: value.credential_expiration,
+            signing_algorithm: value.signing_algorithm,
             description: value.description,
             r#type: value.r#type,
             schema: *value.schema,
@@ -93,6 +100,11 @@ pub struct CreateNewTemplateRequestBody {
     pub status: Status,
     pub visibility: Visibility,
     pub credential_expiration: Option<Expiration>,
+    /// The algorithm the template's credentials are signed with. Without one, they are signed with the preferred
+    /// signing algorithm. A template is saved with any of them; issuing fails while the organisation's DID document has
+    /// no signing key for it.
+    #[schema(schema_with = signing_algorithm_schema)]
+    pub signing_algorithm: Option<JwsAlgorithm>,
     pub description: Option<String>,
     pub r#type: Vec<String>,
     pub schema: Option<serde_json::Value>,
@@ -100,6 +112,16 @@ pub struct CreateNewTemplateRequestBody {
     pub holder_authorization: Authorization,
     /// Where the template is imported from, if it is.
     pub origin: Option<TemplateOrigin>,
+}
+
+/// A credential signing algorithm, or `null` for the preferred signing algorithm.
+fn signing_algorithm_schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+    utoipa::openapi::schema::OneOfBuilder::new()
+        .item(credential_signing_algorithm_schema())
+        .item(utoipa::openapi::schema::Object::with_type(
+            utoipa::openapi::schema::Type::Null,
+        ))
+        .into()
 }
 
 /// A template is created as a draft or published; it can only be archived or deleted afterwards.
@@ -156,6 +178,7 @@ pub(crate) async fn create_template(
         status,
         visibility,
         credential_expiration,
+        signing_algorithm,
         description,
         r#type,
         schema,
@@ -183,6 +206,7 @@ pub(crate) async fn create_template(
         schema_properties_attributes: schema_properties_attributes
             .map(|attrs| attrs.into_iter().map(|(k, v)| (k, v.strip_non_removable())).collect()),
         holder_authorization,
+        signing_algorithm,
         origin: origin.map(Box::new),
     };
 
@@ -268,6 +292,7 @@ pub(crate) async fn duplicate_template(
         schema_properties_attributes: original_template.schema_properties_attributes,
         holder_authorization: original_template.holder_authorization,
         // A duplicate is a local copy, not an import.
+        signing_algorithm: original_template.signing_algorithm,
         origin: None,
     };
 
@@ -316,6 +341,11 @@ pub struct UpdateTemplateEndpointRequest {
     pub schema: Option<serde_json::Value>,
     pub schema_properties_attributes: Option<HashMap<String, PropertyAttribute>>,
     pub holder_authorization: Option<Authorization>,
+    /// Replaces the signing algorithm; `null` signs with the preferred signing algorithm again.
+    #[serde(with = "::serde_with::rust::double_option", skip_serializing_if = "Option::is_none")]
+    // Without the `null` default the other fields get: `null` clears the algorithm, an absent one keeps it.
+    #[schema(schema_with = signing_algorithm_schema)]
+    pub signing_algorithm: Option<Option<JwsAlgorithm>>,
     /// Replaces the origin; `null` removes it. Applied after all other fields.
     #[serde(with = "::serde_with::rust::double_option", skip_serializing_if = "Option::is_none")]
     // Without the `null` default the other fields get: `null` removes the origin, an absent one keeps it.
@@ -369,6 +399,7 @@ pub(crate) async fn update_template(
         schema,
         schema_properties_attributes,
         holder_authorization,
+        signing_algorithm,
         origin,
     }): JsonBody<UpdateTemplateEndpointRequest>,
 ) -> Result<Response, ApiError> {
@@ -543,6 +574,21 @@ pub(crate) async fn update_template(
         let command = TemplateCommand::UpdateHolderAuthorization {
             template_id: template_id.clone(),
             holder_authorization,
+        };
+        command_handler(
+            state.authorization_checker.clone(),
+            actor.clone(),
+            &template_id,
+            &state.command.template,
+            command,
+        )
+        .await?;
+    }
+
+    if let Some(signing_algorithm) = signing_algorithm {
+        let command = TemplateCommand::UpdateSigningAlgorithm {
+            template_id: template_id.clone(),
+            signing_algorithm,
         };
         command_handler(
             state.authorization_checker.clone(),
@@ -750,6 +796,7 @@ mod tests {
                 }))),
                 schema_properties_attributes: None,
                 holder_authorization: Authorization::default(),
+                signing_algorithm: None,
                 origin: None,
             },
         )
@@ -839,6 +886,7 @@ mod tests {
             status: Status::Draft,
             visibility: Visibility::Private,
             credential_expiration: Expiration::Never,
+            signing_algorithm: None,
             description: None,
             r#type: vec!["VerifiableCredential".to_string()],
             schema: Box::new(None),
@@ -868,6 +916,7 @@ mod tests {
             status: Status::Draft,
             visibility: Visibility::Private,
             credential_expiration: Expiration::Never,
+            signing_algorithm: None,
             description: None,
             r#type: vec!["VerifiableCredential".to_string()],
             schema: Box::new(None),
@@ -972,6 +1021,7 @@ mod tests {
                 status: Status::Draft,
                 visibility: Visibility::Private,
                 credential_expiration: Some(Expiration::Never),
+                signing_algorithm: None,
                 description: Some("Created description".to_string()),
                 r#type: vec!["EmployeeCredential".to_string()],
                 schema: None,
@@ -1012,6 +1062,7 @@ mod tests {
                 status: Status::Draft,
                 visibility: Visibility::Private,
                 credential_expiration: Some(Expiration::Never),
+                signing_algorithm: None,
                 description: None,
                 r#type: vec![],
                 schema: None,
@@ -1044,6 +1095,7 @@ mod tests {
                 status: None,
                 visibility: None,
                 credential_expiration: None,
+                signing_algorithm: None,
                 description: None,
                 r#type: None,
                 schema: None,
@@ -1090,6 +1142,7 @@ mod tests {
                 status: None,
                 visibility: None,
                 credential_expiration: None,
+                signing_algorithm: None,
                 description: None,
                 r#type: None,
                 schema: None,
@@ -1126,6 +1179,7 @@ mod tests {
                 status: None,
                 visibility: None,
                 credential_expiration: Some(Expiration::Duration("P30D".to_string())),
+                signing_algorithm: None,
                 description: Some("Updated description".to_string()),
                 r#type: Some(vec!["EmployeeCredential".to_string()]),
                 schema: None,
@@ -1171,6 +1225,7 @@ mod tests {
                 status: None,
                 visibility: None,
                 credential_expiration: None,
+                signing_algorithm: None,
                 description: None,
                 r#type: None,
                 schema: None,
@@ -1203,6 +1258,7 @@ mod tests {
                 status: None,
                 visibility: None,
                 credential_expiration: None,
+                signing_algorithm: None,
                 description: None,
                 r#type: None,
                 schema: None,
@@ -1240,6 +1296,7 @@ mod tests {
                 status: None,
                 visibility: None,
                 credential_expiration: None,
+                signing_algorithm: None,
                 description: None,
                 r#type: None,
                 schema: None,
@@ -1269,6 +1326,7 @@ mod tests {
                 status: None,
                 visibility: None,
                 credential_expiration: None,
+                signing_algorithm: None,
                 description: None,
                 r#type: None,
                 schema: None,
@@ -1343,6 +1401,7 @@ mod tests {
                 schema: Box::new(None),
                 schema_properties_attributes: None,
                 holder_authorization: Authorization::default(),
+                signing_algorithm: None,
                 origin: None,
             },
         )
@@ -1493,6 +1552,7 @@ mod tests {
                 status: Status::Draft,
                 visibility: Visibility::Private,
                 credential_expiration: None,
+                signing_algorithm: None,
                 description: None,
                 r#type: vec![],
                 schema: Some(json!({
@@ -1574,6 +1634,37 @@ mod tests {
             .await
             .unwrap()
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn template_api_returns_the_signing_algorithm() {
+        let state = Arc::new(library_state(&InMemory, &Default::default(), vec![]).await);
+
+        let template = create_from_json(
+            &state,
+            json!({ "title": "Diploma", "dataModel": "w3c_vc_data_model_v2-0", "holderType": "individual", "signingAlgorithm": "ML-DSA-65" }),
+        )
+        .await;
+
+        assert_eq!(template["signingAlgorithm"], json!("ML-DSA-65"));
+    }
+
+    #[test]
+    fn update_template_request_tells_absent_signing_algorithm_from_null() {
+        let parse = |body| {
+            serde_json::from_value::<UpdateTemplateEndpointRequest>(body)
+                .unwrap()
+                .signing_algorithm
+        };
+
+        assert_eq!(
+            [
+                parse(json!({ "id": "template-id" })),
+                parse(json!({ "id": "template-id", "signingAlgorithm": null })),
+                parse(json!({ "id": "template-id", "signingAlgorithm": "ES256" })),
+            ],
+            [None, Some(None), Some(Some(JwsAlgorithm::ES256))]
+        );
     }
 
     #[test]

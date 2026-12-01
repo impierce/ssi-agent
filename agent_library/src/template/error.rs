@@ -1,3 +1,4 @@
+use identity_kit::jose::JwsAlgorithm;
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -50,4 +51,7 @@ pub enum TemplateError {
     DataModelImmutable,
     #[error("A template's holder type can't be changed")]
     HolderTypeImmutable,
+    /// UniCore doesn't sign credentials with the algorithm (see `CREDENTIAL_SIGNING_ALGORITHMS`).
+    #[error("Credentials can't be signed with {0}; use ES256, EdDSA, ML-DSA-44, ML-DSA-65 or ML-DSA-87")]
+    UnsupportedSigningAlgorithm(JwsAlgorithm),
 }
