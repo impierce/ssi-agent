@@ -3,7 +3,7 @@ pub mod reject;
 
 use crate::extractors::PathParams;
 use crate::extractors::RequestActor;
-use crate::handlers::query_handler;
+use crate::v0::holder::{access, into_api_error};
 use agent_holder::{offer::aggregate::Offer, state::HolderState};
 use axum::{
     extract::State,
@@ -31,18 +31,11 @@ pub(crate) async fn offers(
     State(state): State<Arc<HolderState>>,
     RequestActor(actor): RequestActor,
 ) -> Result<Response, ApiError> {
-    let all_received_offers = query_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        "all_received_offers",
-        None,
-        &state.query.all_received_offers,
-    )
-    .await?
-    .map(|all_received_offers_view| {
-        crate::utils::newest_first(all_received_offers_view.received_offers).collect::<Vec<_>>()
-    })
-    .unwrap_or_default();
+    let all_received_offers = state
+        .holder
+        .received_offers(&access(&state, actor))
+        .await
+        .map_err(into_api_error)?;
 
     Ok((StatusCode::OK, Json(all_received_offers)).into_response())
 }
@@ -68,14 +61,11 @@ pub(crate) async fn offer(
     RequestActor(actor): RequestActor,
     PathParams(received_offer_id): PathParams<String>,
 ) -> Result<Response, ApiError> {
-    query_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        &received_offer_id,
-        Some(&received_offer_id),
-        &state.query.received_offer,
-    )
-    .await?
-    .map(|received_offer_view| (StatusCode::OK, Json(received_offer_view)).into_response())
-    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND))
+    state
+        .holder
+        .received_offer(&access(&state, actor), &received_offer_id)
+        .await
+        .map_err(into_api_error)?
+        .map(|received_offer_view| (StatusCode::OK, Json(received_offer_view)).into_response())
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND))
 }

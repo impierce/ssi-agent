@@ -1,4 +1,4 @@
-use agent_holder::{presentation::aggregate::Presentation, state::HolderState};
+use agent_holder::state::HolderState;
 use axum::{
     extract::State,
     response::{IntoResponse, Response},
@@ -8,7 +8,8 @@ use hyper::{header, StatusCode};
 use std::sync::Arc;
 
 use crate::extractors::PathParams;
-use crate::{extractors::RequestActor, handlers::query_handler};
+use crate::extractors::RequestActor;
+use crate::v0::holder::{access, into_api_error};
 
 /// Get a signed credential presentation
 ///
@@ -35,19 +36,13 @@ pub(crate) async fn presentation_signed(
     RequestActor(actor): RequestActor,
     PathParams(presentation_id): PathParams<String>,
 ) -> Result<Response, ApiError> {
-    match query_handler(
-        state.authorization_checker.clone(),
-        actor,
-        &presentation_id,
-        Some(&presentation_id),
-        &state.query.presentation,
-    )
-    .await?
+    match state
+        .holder
+        .signed_presentation(&access(&state, actor), &presentation_id)
+        .await
+        .map_err(into_api_error)?
     {
-        Some(Presentation {
-            signed: Some(signed_presentation),
-            ..
-        }) => Ok((
+        Some(signed_presentation) => Ok((
             StatusCode::OK,
             [(header::CONTENT_TYPE, "application/jwt")],
             signed_presentation.as_str().to_string(),

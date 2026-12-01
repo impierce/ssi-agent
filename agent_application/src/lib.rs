@@ -7,7 +7,7 @@ pub mod telemetry;
 
 use agent_api_http::{app, metrics::track_metrics, ApiState, API_VERSION};
 use agent_authorization::services::{AuthorizationServices, OAuth2AuthorizationRequestDomainServices};
-use agent_holder::{presentation::aggregate::Presentation, services::HolderServices};
+use agent_holder::{port::Access, services::HolderServices};
 use agent_identity::document::key_source::{KeySource, NoKeys};
 use agent_identity::services::{IdentityServices, LinkedVerifiablePresentationSource};
 use agent_issuance::{
@@ -88,11 +88,11 @@ struct HolderPresentations(Arc<HolderState>);
 #[async_trait::async_trait]
 impl LinkedVerifiablePresentationSource for HolderPresentations {
     async fn signed_presentation(&self, presentation_id: &str) -> anyhow::Result<Option<identity_kit::vc::Jwt>> {
-        Ok(
-            agent_shared::handlers::public_query_handler(presentation_id, &self.0.query.presentation)
-                .await?
-                .and_then(|Presentation { signed, .. }| signed),
-        )
+        Ok(self
+            .0
+            .holder
+            .signed_presentation(&Access::public(), presentation_id)
+            .await?)
     }
 }
 

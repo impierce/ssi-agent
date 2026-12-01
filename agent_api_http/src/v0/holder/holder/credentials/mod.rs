@@ -1,7 +1,7 @@
 use crate::extractors::{JsonBody, PathParams, RequestActor};
-use crate::handlers::{command_handler, internal_query_handler, query_handler};
+use crate::v0::holder::{access, into_api_error};
 use agent_holder::{
-    credential::{aggregate::Credential, command::CredentialCommand, signed::SignedCredential},
+    credential::{aggregate::Credential, signed::SignedCredential},
     state::HolderState,
 };
 use axum::{
@@ -31,16 +31,11 @@ pub(crate) async fn credentials(
     State(state): State<Arc<HolderState>>,
     RequestActor(actor): RequestActor,
 ) -> Result<Response, ApiError> {
-    let all_credentials = query_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        "all_holder_credentials",
-        None,
-        &state.query.all_holder_credentials,
-    )
-    .await?
-    .map(|all_credentials_view| crate::utils::newest_first(all_credentials_view.credentials).collect::<Vec<_>>())
-    .unwrap_or_default();
+    let all_credentials = state
+        .holder
+        .holder_credentials(&access(&state, actor))
+        .await
+        .map_err(into_api_error)?;
 
     Ok((StatusCode::OK, Json(all_credentials)).into_response())
 }
@@ -76,33 +71,13 @@ pub(crate) async fn post_credentials(
     RequestActor(actor): RequestActor,
     JsonBody(HolderCredentialsEndpointRequest { credential }): JsonBody<HolderCredentialsEndpointRequest>,
 ) -> Result<Response, ApiError> {
-    let holder_credential_id = uuid::Uuid::new_v4().to_string();
+    let holder_credential = state
+        .holder
+        .add_credential(&access(&state, actor), credential)
+        .await
+        .map_err(into_api_error)?;
 
-    let command = CredentialCommand::AddCredential {
-        holder_credential_id: holder_credential_id.clone(),
-        received_offer_id: None,
-        credential,
-    };
-
-    command_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        &holder_credential_id,
-        &state.command.credential,
-        command,
-    )
-    .await?;
-
-    internal_query_handler(
-        state.authorization_checker.clone(),
-        &holder_credential_id,
-        Some(&holder_credential_id),
-        &state.query.holder_credential,
-    )
-    .await?
-    .map(|holder_credential_view| (StatusCode::CREATED, Json(holder_credential_view)).into_response())
-    // TODO: this *should* be an impossible error, what should we return here?
-    .ok_or_else(|| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR))
+    Ok((StatusCode::CREATED, Json(holder_credential)).into_response())
 }
 
 /// Get credential by ID
@@ -126,14 +101,11 @@ pub(crate) async fn credential(
     RequestActor(actor): RequestActor,
     PathParams(holder_credential_id): PathParams<String>,
 ) -> Result<Response, ApiError> {
-    query_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        &holder_credential_id,
-        Some(&holder_credential_id),
-        &state.query.holder_credential,
-    )
-    .await?
-    .map(|holder_credential_view| (StatusCode::OK, Json(holder_credential_view)).into_response())
-    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND))
+    state
+        .holder
+        .holder_credential(&access(&state, actor), &holder_credential_id)
+        .await
+        .map_err(into_api_error)?
+        .map(|holder_credential_view| (StatusCode::OK, Json(holder_credential_view)).into_response())
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND))
 }

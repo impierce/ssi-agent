@@ -1,12 +1,8 @@
 pub mod presentation_signed;
 
 use crate::extractors::{JsonBody, PathParams, RequestActor};
-use crate::handlers::{command_handler, internal_query_handler, query_handler};
-use agent_holder::{
-    credential::queries::HolderCredentialView,
-    presentation::{aggregate::Presentation, command::PresentationCommand},
-    state::HolderState,
-};
+use crate::v0::holder::{access, into_api_error};
+use agent_holder::{presentation::aggregate::Presentation, state::HolderState};
 use axum::{
     extract::State,
     response::{IntoResponse, Response},
@@ -34,16 +30,11 @@ pub(crate) async fn get_presentations(
     State(state): State<Arc<HolderState>>,
     RequestActor(actor): RequestActor,
 ) -> Result<Response, ApiError> {
-    let all_presentations = query_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        "all_presentations",
-        None,
-        &state.query.all_presentations,
-    )
-    .await?
-    .map(|all_presentations_view| crate::utils::newest_first(all_presentations_view.presentations).collect::<Vec<_>>())
-    .unwrap_or_default();
+    let all_presentations = state
+        .holder
+        .presentations(&access(&state, actor))
+        .await
+        .map_err(into_api_error)?;
 
     Ok((StatusCode::OK, Json(all_presentations)).into_response())
 }
@@ -69,16 +60,13 @@ pub(crate) async fn presentation(
     RequestActor(actor): RequestActor,
     PathParams(presentation_id): PathParams<String>,
 ) -> Result<Response, ApiError> {
-    query_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        &presentation_id,
-        Some(&presentation_id),
-        &state.query.presentation,
-    )
-    .await?
-    .map(|presentation_view| (StatusCode::OK, Json(presentation_view)).into_response())
-    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND))
+    state
+        .holder
+        .presentation(&access(&state, actor), &presentation_id)
+        .await
+        .map_err(into_api_error)?
+        .map(|presentation_view| (StatusCode::OK, Json(presentation_view)).into_response())
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND))
 }
 
 #[derive(Deserialize, Serialize, utoipa::ToSchema)]
@@ -111,54 +99,11 @@ pub(crate) async fn post_presentations(
     RequestActor(actor): RequestActor,
     JsonBody(PresentationsEndpointRequest { credential_ids }): JsonBody<PresentationsEndpointRequest>,
 ) -> Result<Response, ApiError> {
-    let mut credentials = vec![];
+    let presentation = state
+        .holder
+        .create_presentation(&access(&state, actor), credential_ids)
+        .await
+        .map_err(into_api_error)?;
 
-    // Get all the credentials.
-    for credential_id in credential_ids {
-        match query_handler(
-            state.authorization_checker.clone(),
-            actor.clone(),
-            &credential_id,
-            Some(&credential_id),
-            &state.query.holder_credential,
-        )
-        .await?
-        {
-            Some(HolderCredentialView {
-                signed: Some(credential),
-                ..
-            }) => {
-                credentials.push(credential);
-            }
-            _ => return Err(ApiError::new(StatusCode::NOT_FOUND)),
-        }
-    }
-
-    let presentation_id = uuid::Uuid::new_v4().to_string();
-
-    let command = PresentationCommand::CreatePresentation {
-        presentation_id: presentation_id.clone(),
-        signed_credentials: credentials,
-    };
-
-    // Create the presentation.
-    command_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        &presentation_id,
-        &state.command.presentation,
-        command,
-    )
-    .await?;
-
-    internal_query_handler(
-        state.authorization_checker.clone(),
-        &presentation_id,
-        Some(&presentation_id),
-        &state.query.presentation,
-    )
-    .await?
-    .map(|presentation_view| (StatusCode::CREATED, Json(presentation_view)).into_response())
-    // TODO: this *should* be an impossible error, what should we return here?
-    .ok_or_else(|| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR))
+    Ok((StatusCode::CREATED, Json(presentation)).into_response())
 }
