@@ -72,7 +72,7 @@ This error occurs when keys can't be created for the requested algorithm at all.
 
 ## Unsupported Key
 
-This error occurs when `adopt-key` names a key that is neither a P-256 nor an Ed25519 key.
+This error occurs when `adopt-key` names a key that is not an `ES256` (P-256), `EdDSA` (Ed25519), `ML-DSA-44`, `ML-DSA-65` or `ML-DSA-87` key.
 
 ## Invalid Key Label
 

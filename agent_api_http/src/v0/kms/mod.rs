@@ -315,6 +315,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn create_key_accepts_ml_dsa() {
+        let app = app_with_kms().await;
+        add(&app, "in_memory").await;
+
+        let body = json!({ "providerType": "in_memory", "algorithm": "ML-DSA-65" });
+        let (status, key) = send(&app, "POST", "/v0/create-key", Some(body)).await;
+
+        assert_eq!(
+            (status, &key["algorithm"], &key["publicKey"]["alg"]),
+            (StatusCode::CREATED, &json!("ML-DSA-65"), &json!("ML-DSA-65"))
+        );
+    }
+
+    #[tokio::test]
     async fn creating_a_key_for_an_algorithm_keys_are_not_created_for_does_not_match_the_schema() {
         let app = app_with_kms().await;
         add(&app, "in_memory").await;
