@@ -1486,3 +1486,80 @@ async fn credential_configuration_without_an_algorithm_advertises_the_preferred_
         serde_json::json!([serde_json::to_value(agent_shared::config::get_preferred_signing_algorithm()).unwrap()])
     );
 }
+
+#[tokio::test]
+async fn a_signing_algorithm_update_refreshes_the_advertised_algorithm() {
+    let (issuance, library, projection) = setup().await;
+    let template_id = "updatable-template";
+    command_handler(
+        template_id,
+        &library.command.template,
+        TemplateCommand::CreateNewTemplate {
+            template_id: template_id.to_string(),
+            source_template_id: None,
+            title: "Diploma".to_string(),
+            display: Box::new(None),
+            data_model: DataModel::W3CVcDataModelV2_0,
+            holder_type: HolderType::Individual,
+            tags: None,
+            status: Status::Published,
+            visibility: Visibility::Private,
+            credential_expiration: None,
+            signing_algorithm: None,
+            description: None,
+            r#type: vec!["VerifiableCredential".to_string()],
+            schema: Box::new(None),
+            schema_properties_attributes: None,
+            holder_authorization: Authorization::default(),
+            origin: None,
+        },
+    )
+    .await
+    .unwrap();
+    let create_event = create_test_event_template_created(
+        template_id,
+        vec!["VerifiableCredential".to_string()],
+        DataModel::W3CVcDataModelV2_0,
+        "Diploma".to_string(),
+        None,
+        Status::Published,
+    );
+    projection.dispatch(template_id, &[create_event]).await;
+    command_handler(
+        template_id,
+        &library.command.template,
+        TemplateCommand::UpdateSigningAlgorithm {
+            template_id: template_id.to_string(),
+            signing_algorithm: Some(identity_kit::jose::JwsAlgorithm::MlDsa44),
+        },
+    )
+    .await
+    .unwrap();
+    let update_event: EventEnvelope<agent_library::template::aggregate::Template> = EventEnvelope {
+        aggregate_id: template_id.to_string(),
+        sequence: 2,
+        payload: TemplateEvent::SigningAlgorithmUpdated {
+            template_id: template_id.to_string(),
+            signing_algorithm: Some(identity_kit::jose::JwsAlgorithm::MlDsa44),
+            modified_at: "2024-01-01T00:01:00Z".to_string(),
+        },
+        metadata: HashMap::new(),
+    };
+
+    projection.dispatch(template_id, &[update_event]).await;
+
+    let server_config = query_handler(SERVER_CONFIG_ID, &issuance.query.server_config)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(
+            &server_config
+                .credential_issuer_metadata
+                .credential_configurations_supported[template_id]
+                .credential_signing_alg_values_supported
+        )
+        .unwrap(),
+        serde_json::json!(["ML-DSA-44"])
+    );
+}
