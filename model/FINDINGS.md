@@ -92,9 +92,9 @@ Found by running the scenarios against the code. The model now states what the c
   reported. The holder model has neither.
 - **Rejections need invariants:** a scenario can only expect a rejection by a named invariant of the aggregate.
 - **Pinned version:** the model is written for ESDM 0.15.0, whose schemas are in `model/schemas`.
-- **Download in CI not verified:** `lint-model.yaml` downloads the ESDM binary from the vendor's storage. The URL
-  follows the documented pattern but was not reachable when the workflow was written, and no checksum is
-  published for 0.15.0.
+- **Download in CI:** `lint-model.yaml` downloads the ESDM binary from the vendor's storage. The URL for 0.15.0
+  was checked to exist; the workflow itself has not run yet. No checksum is published for 0.15.0, so the download
+  is not pinned to one.
 - **Scenario comparison is exact:** `null` matches only `null`, an absent member only an absent one, and arrays in
   order.
 - **Presentations in scenarios:** the test checks their structure (`typ`, `kid`, holder, the credential they
