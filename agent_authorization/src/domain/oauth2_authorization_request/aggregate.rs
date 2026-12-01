@@ -140,6 +140,7 @@ impl Aggregate for OAuth2AuthorizationRequest {
                     }])
                 }
             }
+            SubmitOpenId4VpResponse { .. } if self.consent_decided() => Err(ConsentAlreadyDecided),
             SubmitOpenId4VpResponse { openid4vp_response } => {
                 services
                     .openid4vp_presentation_service()
@@ -327,8 +328,15 @@ pub mod oauth2_authorization_request_tests {
             for command in [
                 OAuth2AuthorizationRequestCommand::GrantConsent,
                 OAuth2AuthorizationRequestCommand::RejectConsent,
+                OAuth2AuthorizationRequestCommand::SubmitOpenId4VpResponse {
+                    openid4vp_response: serde_json::json!({ "vp_token": "vp_token" }),
+                },
             ] {
-                OAuth2AuthorizationRequestTestFramework::with(OAuth2AuthorizationRequestDomainServices::default())
+                // Without expectations, the mock fails the test if the presentation is verified at all.
+                let services = OAuth2AuthorizationRequestDomainServices::new(Box::new(
+                    crate::services::MockOpenId4VpPresentationService::new(),
+                ));
+                OAuth2AuthorizationRequestTestFramework::with(services)
                     .given(vec![authorization_request_pushed_event.clone(), decision.clone()])
                     .when_async(command)
                     .await

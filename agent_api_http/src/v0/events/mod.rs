@@ -394,7 +394,7 @@ pub async fn events_sse_handler(
             json!({
                 "warning": "Catch-up truncated; events between the last catch-up event and the live stream were not delivered",
                 "limit": limit,
-                "resume_after": catchup_result.resume_after,
+                "resume_after": catchup_result.resume_after.as_deref().map(encode_event_id),
             })
             .to_string(),
         );

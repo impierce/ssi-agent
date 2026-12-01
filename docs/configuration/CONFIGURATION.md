@@ -292,7 +292,8 @@ The event store is used to persist events and serves as UniCore's persistence la
 - `postgres`
 - `in_memory`: only with the `development` [profile](./profiles.md), where it is the default; the `production` profile
   refuses to start with it. Events are lost on restart, and concurrent commands on the same aggregate are not detected
-  as conflicts, unlike with `mongodb` and `postgres`.
+  as conflicts, unlike with `mongodb` and `postgres`: both commit, and the later one can drop the events of the
+  earlier one.
 
 ##### `connection_string`
 
