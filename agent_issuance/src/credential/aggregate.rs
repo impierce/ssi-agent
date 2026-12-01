@@ -1610,6 +1610,26 @@ pub mod credential_tests {
         );
     }
 
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn an_sd_jwt_vc_the_issuer_key_cannot_sign_is_not_issued() {
+        use identity_kit::keys::InMemoryKeyStore;
+
+        // A store without the issuer keys, so that every signature fails.
+        let mut issuer = IssuerSubject::test_subject().await;
+        issuer.key_store = Arc::new(InMemoryKeyStore::new());
+
+        let result = sign_credential(
+            Arc::new(issuer),
+            VC2_SD_JWT_CREDENTIAL_CONFIGURATION.clone(),
+            UNSIGNED_VC2_SD_JWT_CREDENTIAL.clone(),
+            None,
+        )
+        .await;
+
+        assert!(matches!(result, Err(CredentialError::SigningError(_))));
+    }
+
     /// Decodes a base64url-encoded JSON segment of an SD-JWT.
     fn decode_segment(segment: &str) -> serde_json::Value {
         use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
