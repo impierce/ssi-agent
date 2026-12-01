@@ -288,12 +288,13 @@ This error occurs when a template is used for a public offer but its schema cont
 This error occurs when a status update (`PATCH /v0/credentials/{credential_id}`) finds no status list entry for the
 credential. UniCore assigns the entry when it signs the credential: when a wallet redeems its offer, or at creation
 for templates signed at creation. So a credential has none before it is issued, and credentials created already signed
-(`isSigned`) have none at all. The request leaves the credential unchanged.
+(`isSigned`) have none at all. It also occurs when the credential is signed while the request runs, so the entry the
+request read is no longer the credential's. The request leaves the credential unchanged.
 
 ### Resolution
 
-Update the status once UniCore has issued the credential. The status of a credential signed outside UniCore is
-managed by its signer.
+Update the status once UniCore has issued the credential, or repeat the request if the credential was just signed.
+The status of a credential signed outside UniCore is managed by its signer.
 
 ## Original Credential Not Found
 

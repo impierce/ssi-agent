@@ -889,7 +889,7 @@ pub struct PatchCredentialEndpointRequest {
         (status = 204, description = "Credential status updated successfully"),
         (status = 400, description = "Malformed JSON request body"),
         (status = 404, description = "Credential not found"),
-        (status = 409, description = "The credential has no status list entry: not issued yet, or signed outside UniCore"),
+        (status = 409, description = "The credential has no status list entry (not issued yet, or signed outside UniCore), or it was signed again while the request ran"),
         (status = 422, description = "Request body does not match the expected schema, or the status list can't hold the status"),
     )
 )]

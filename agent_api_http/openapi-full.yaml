@@ -1515,7 +1515,7 @@ paths:
         '404':
           description: Credential not found
         '409':
-          description: 'The credential has no status list entry: not issued yet, or signed outside UniCore'
+          description: The credential has no status list entry (not issued yet, or signed outside UniCore), or it was signed again while the request ran
         '413':
           description: Request body larger than `max_request_body_bytes` (2 MiB by default)
         '415':
