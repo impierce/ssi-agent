@@ -282,7 +282,7 @@ pub(crate) mod tests {
                 received_offer_id: "offer-1".to_string(),
                 status: OfferStatus::CredentialsReceived,
                 credentials: vec![ReceivedCredential {
-                    holder_credential_id: "credential-1".to_string(),
+                    holder_credential_id: crate::Id::new("credential-1").unwrap(),
                     credential: credential(),
                 }],
             }),
@@ -325,7 +325,7 @@ pub(crate) mod tests {
                     status: OfferStatus::CredentialsReceived,
                     token_response: Some(token_response()),
                     credentials: vec![ReceivedCredential {
-                        holder_credential_id: "credential-1".to_string(),
+                        holder_credential_id: crate::Id::new("credential-1").unwrap(),
                         credential: credential(),
                     }],
                     ..offer_2.clone()

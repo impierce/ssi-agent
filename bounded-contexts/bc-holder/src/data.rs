@@ -14,6 +14,7 @@
 //! The hand-written schemas follow the model under `model/holder` and say no more than it does: `EventSourcingDB`
 //! refuses every event that does not match a registered schema, and a registered schema cannot change.
 
+use crate::Id;
 use agent_holder::credential::signed::SignedCredential;
 use architecturekit::Schema;
 use identity_kit::vc::Jwt;
@@ -148,7 +149,7 @@ impl Schema for OfferStatus {
 /// A credential the credential issuer sent for a received offer, with the ID it is kept under as a holder credential.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Schema)]
 pub struct ReceivedCredential {
-    pub holder_credential_id: String,
+    pub holder_credential_id: Id,
     pub credential: Credential,
 }
 
@@ -181,7 +182,7 @@ mod tests {
 
         let credential: SignedCredential = agent_holder::credential::signed::SD_JWT.parse().unwrap();
         let ours = ReceivedCredential {
-            holder_credential_id: "credential-1".to_string(),
+            holder_credential_id: Id::new("credential-1").unwrap(),
             credential: Credential::new(credential.clone()),
         };
         let theirs = OfferCredential {

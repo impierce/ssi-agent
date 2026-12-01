@@ -310,7 +310,7 @@ impl Command for SendCredentialRequest {
 #[must_use]
 pub fn send_credential_request(
     services: Arc<HolderServices>,
-    generate_id: impl Fn() -> String + Send + Sync + 'static,
+    generate_id: impl Fn() -> Id + Send + Sync + 'static,
     size: EventSize,
 ) -> ReceivedOfferDecider<SendCredentialRequest> {
     Decider::new(move |command: SendCredentialRequest, offer: ReceivedOffer| {
@@ -367,7 +367,7 @@ pub fn send_credential_request(
             // there, as before.
             if let Some(raw) = raw {
                 let added = CredentialAdded {
-                    holder_credential_id: holder_credential_id.clone(),
+                    holder_credential_id: holder_credential_id.to_string(),
                     received_offer_id: Some(command.received_offer_id.to_string()),
                     credential: credential.clone(),
                     data: CredentialData { raw },

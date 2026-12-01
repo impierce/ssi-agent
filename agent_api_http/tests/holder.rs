@@ -330,9 +330,25 @@ async fn unknown_holder_resources_return_not_found(backend: Backend) {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
-    for uri in ["/v0/holder/offers/unknown/accept", "/v0/holder/offers/unknown/reject"] {
-        let (status, _) = post(&app, uri, json!({})).await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+    // An ID that is no segment of a subject, and one longer than a subject may be.
+    let too_long = "a".repeat(1100);
+    for id in ["unknown", "a.b", too_long.as_str()] {
+        for uri in [
+            format!("/v0/holder/offers/{id}/accept"),
+            format!("/v0/holder/offers/{id}/reject"),
+        ] {
+            let (status, _) = post(&app, &uri, json!({})).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+        }
+        for uri in [
+            format!("/v0/holder/offers/{id}"),
+            format!("/v0/holder/credentials/{id}"),
+            format!("/v0/holder/presentations/{id}"),
+            format!("/v0/holder/presentations/{id}/signed"),
+        ] {
+            let (status, _) = get(&app, &uri).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+        }
     }
 }
 

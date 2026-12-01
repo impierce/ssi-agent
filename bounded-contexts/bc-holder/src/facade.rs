@@ -210,11 +210,7 @@ impl Holder {
             deciders: Deciders {
                 receive_credential_offer: receive_credential_offer(Arc::clone(&services)),
                 accept_credential_offer: accept_credential_offer(Arc::clone(&services)),
-                send_credential_request: send_credential_request(
-                    Arc::clone(&services),
-                    || uuid::Uuid::new_v4().to_string(),
-                    size.clone(),
-                ),
+                send_credential_request: send_credential_request(Arc::clone(&services), Id::generate, size.clone()),
                 reject_credential_offer: reject_credential_offer(),
                 add_credential: add_credential(Arc::clone(&services), size.clone()),
                 create_presentation: create_presentation(services, chrono::Utc::now, size),
@@ -390,12 +386,8 @@ impl Holder {
                 }
             };
             for received in response.data.credentials {
-                // A generated UUID, which is always an `Id`.
-                let Ok(holder_credential_id) = Id::new(received.holder_credential_id) else {
-                    continue;
-                };
                 let command = AddCredential {
-                    holder_credential_id,
+                    holder_credential_id: received.holder_credential_id,
                     received_offer_id: Some(received_offer_id.to_string()),
                     credential: received.credential.signed().clone(),
                 };

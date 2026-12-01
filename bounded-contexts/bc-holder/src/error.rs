@@ -54,7 +54,8 @@ pub enum OfferError {
 }
 
 /// - `Domain`: the offer or what the issuer offers or sends does not allow it, for example a credential configuration
-///   the issuer's metadata does not list; asking again unchanged will not help.
+///   the issuer's metadata does not list; asking again unchanged will not help. `InvalidCredentialError` is `Domain`
+///   also where the issuer key of a `vc+sd-jwt` credential could not be resolved, as for `CredentialError`.
 /// - `Transient`: the issuer could not be reached before anything was exchanged with it; asking again may help.
 /// - none: the token or credential request failed after it was sent; the issuer may have redeemed the
 ///   pre-authorized code or issued the credential, so asking again may not work the same way.
@@ -98,8 +99,11 @@ pub enum CredentialError {
     CredentialTooLarge,
 }
 
-/// Every refusal is about the credential handed in. A status list token that cannot be fetched or read is no refusal:
-/// the status check is then skipped, with a warning, and the credential is kept.
+/// Every variant is categorised `Domain`, as a refusal of the credential handed in. `InvalidCredential` is one too
+/// when the issuer key of a `vc+sd-jwt` credential could not be resolved, which may be a network failure, such as a
+/// `did:web` document that could not be fetched: the validator reports every failure to resolve a key alike
+/// (`model/FINDINGS.md`, section 7). A status list token that cannot be fetched or read is no refusal: the status check
+/// is then skipped, with a warning, and the credential is kept.
 impl Categorized for CredentialError {
     fn category(&self) -> Option<Category> {
         Some(Category::Domain)

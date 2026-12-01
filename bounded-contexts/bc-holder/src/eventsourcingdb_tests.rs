@@ -109,7 +109,8 @@ async fn holds_credentials_of_accepted_offers() {
     let [kept] = offer.credentials.as_slice() else {
         panic!("one credential: {offer:?}");
     };
-    let Ok(holder_credential) = queries::holder_credential(&holder.credentials.view, &kept.holder_credential_id).await;
+    let Ok(holder_credential) =
+        queries::holder_credential(&holder.credentials.view, kept.holder_credential_id.as_str()).await;
     let holder_credential = holder_credential.expect("the holder credential");
     assert_eq!(
         holder_credential.received_offer_id.as_deref(),

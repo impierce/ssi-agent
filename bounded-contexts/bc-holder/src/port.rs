@@ -43,11 +43,6 @@ use oid4vci::credential_offer::CredentialOffer;
 use std::convert::Infallible;
 use tracing::warn;
 
-/// A new ID, as the HTTP handlers generated it: a UUID, which is always a subject segment.
-fn new_id() -> Id {
-    Id::new(uuid::Uuid::new_v4().to_string()).unwrap_or_else(|_| unreachable!("a UUID is a subject segment"))
-}
-
 /// Maps a failure of a command to the error of the port. A failure of the store, but for a conflict, is logged here at
 /// `error` with its causes, since the HTTP layer logs only its problem type: the causes are what an operator acts on.
 fn store_error<D>(error: ExecuteError<D>, decider: impl FnOnce(D) -> HolderError) -> HolderError
@@ -209,7 +204,7 @@ impl HolderPort for Holder {
         access: &Access,
         credential_offer: CredentialOffer,
     ) -> Result<(), HolderError> {
-        let received_offer_id = new_id();
+        let received_offer_id = Id::generate();
         access
             .authorize_command(
                 received_offer_id.as_str(),
@@ -306,7 +301,7 @@ impl HolderPort for Holder {
         access: &Access,
         credential: SignedCredential,
     ) -> Result<CredentialView, HolderError> {
-        let holder_credential_id = new_id();
+        let holder_credential_id = Id::generate();
         let command = CredentialCommand::AddCredential {
             holder_credential_id: holder_credential_id.to_string(),
             received_offer_id: None,
@@ -361,7 +356,7 @@ impl HolderPort for Holder {
             }
         }
 
-        let presentation_id = new_id();
+        let presentation_id = Id::generate();
         let command = PresentationCommand::CreatePresentation {
             presentation_id: presentation_id.to_string(),
             signed_credentials,
@@ -487,7 +482,7 @@ mod tests {
     }
 
     #[test]
-    fn new_ids_are_uuids() {
-        assert!(uuid::Uuid::parse_str(new_id().as_str()).is_ok());
+    fn generated_ids_are_uuids() {
+        assert!(uuid::Uuid::parse_str(Id::generate().as_str()).is_ok());
     }
 }

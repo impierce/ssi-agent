@@ -37,7 +37,7 @@ impl From<ReceivedOfferItem> for OfferView {
                 .credentials
                 .into_iter()
                 .map(|received| OfferCredential {
-                    holder_credential_id: received.holder_credential_id,
+                    holder_credential_id: received.holder_credential_id.into(),
                     credential: received.credential.signed().clone(),
                 })
                 .collect(),
@@ -82,7 +82,7 @@ mod tests {
             credential_configurations: Some(configurations()),
             token_response: Some(token_response()),
             credentials: vec![ReceivedCredential {
-                holder_credential_id: "credential-1".to_string(),
+                holder_credential_id: crate::Id::new("credential-1").unwrap(),
                 credential: credential(),
             }],
         });

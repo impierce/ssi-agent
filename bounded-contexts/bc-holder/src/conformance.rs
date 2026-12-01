@@ -137,7 +137,7 @@ impl ScenarioAdapter for Adapter {
                         decide(&accept_credential_offer(Arc::clone(services)), history, data).await
                     }
                     "send-credential-request" => {
-                        let generate_id = || GENERATED_HOLDER_CREDENTIAL_ID.to_string();
+                        let generate_id = || crate::Id::new(GENERATED_HOLDER_CREDENTIAL_ID).unwrap();
                         decide(
                             &send_credential_request(Arc::clone(services), generate_id, size()),
                             history,
