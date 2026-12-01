@@ -32,6 +32,7 @@ utoipa.workspace = true
 uuid.workspace = true
 
 # `test_utils` dependencies
+chrono = { workspace = true, optional = true }
 # The HTTP client of `oid4vci`, without TLS, for issuers that tests run on 127.0.0.1 over plain `http`.
 reqwest_0_13 = { package = "reqwest", version = "0.13", default-features = false, optional = true }
 rstest = { workspace = true, optional = true }
@@ -65,4 +66,4 @@ tower.workspace = true
 tracing-test.workspace = true
 
 [features]
-test_utils = ["agent_secret_manager/test_utils", "dep:reqwest_0_13", "dep:rstest"]
+test_utils = ["agent_secret_manager/test_utils", "dep:chrono", "dep:reqwest_0_13", "dep:rstest"]

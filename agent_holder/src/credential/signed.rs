@@ -78,8 +78,8 @@ pub async fn verify_sd_jwt_credential(
 }
 
 /// An SD-JWT without disclosures, whose signature is not checked anywhere it is used.
-#[cfg(test)]
-pub(crate) const SD_JWT: &str = concat!(
+#[cfg(any(test, feature = "test_utils"))]
+pub const SD_JWT: &str = concat!(
     "eyJhbGciOiJFUzI1NiIsInR5cCI6ImRjK3NkLWp3dCJ9.",
     "eyJfc2QiOltdLCJfc2RfYWxnIjoic2hhLTI1NiIsImlzcyI6Imh0dHBzOi8vaXNzdWVyLmV4YW1wbGUiLCJ2Y3QiOiJodHRwczovL3ZjdC5leGFtcGxlIn0.",
     "c2lnbmF0dXJl~"
@@ -87,8 +87,8 @@ pub(crate) const SD_JWT: &str = concat!(
 
 /// A `vc+sd-jwt` credential issued by the `did:key` of `holder` about itself, valid until `valid_until`, with its
 /// `name` selectively disclosable and disclosed.
-#[cfg(test)]
-pub(crate) async fn issue_vc_sd_jwt(
+#[cfg(any(test, feature = "test_utils"))]
+pub async fn issue_vc_sd_jwt(
     holder: &agent_secret_manager::subject::Subject,
     valid_until: chrono::DateTime<chrono::Utc>,
 ) -> SdJwt {
@@ -117,8 +117,8 @@ pub(crate) async fn issue_vc_sd_jwt(
 }
 
 /// `sd_jwt` with the signature of its issuer-signed JWT replaced.
-#[cfg(test)]
-pub(crate) fn with_forged_signature(sd_jwt: &SdJwt) -> SdJwt {
+#[cfg(any(test, feature = "test_utils"))]
+pub fn with_forged_signature(sd_jwt: &SdJwt) -> SdJwt {
     let serialized = sd_jwt.to_string();
     let (jwt, disclosures) = serialized.split_once('~').unwrap();
     let (signed, _signature) = jwt.rsplit_once('.').unwrap();
