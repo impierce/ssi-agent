@@ -3,12 +3,22 @@
 Where `bounded-contexts/bc-holder` behaves differently from `agent_holder`, as a caller or an operator would observe
 it. The decisions behind them are in `model/FINDINGS.md`, section 7.
 
-- **Scope:** the commands, events, read models and queries of the holder context, and the facade
-  (`bc-holder/src/facade.rs`) that stands where the HTTP handlers stand today.
-- **Not wired yet:** the HTTP routes still run on `agent_holder`. Entries about HTTP describe what changes once the
-  routes call `bc-holder`, if they answer through ArchitectureKit's `httpapi`.
+- **Scope:** the commands, events, read models and queries of the holder context, the facade
+  (`bc-holder/src/facade.rs`), and the holder routes of the HTTP API when the application runs the holder context on
+  `bc-holder`.
+- **Wiring:** the holder routes call a port (`agent_holder::port::HolderPort`) with two adapters: `CqrsHolder` on
+  `agent_holder`, the default, and `bc_holder::facade::Holder`, used when the configuration has an `eventsourcingdb`
+  section. Both answer through UniCore's own HTTP layer (handlers, RFC 9457 problem details), not through
+  ArchitectureKit's `httpapi`, which is not used. "Before" is the adapter on `cqrs-es`, "After" the one on `bc-holder`.
+- **Checked over HTTP:** the holder API tests (`agent_api_http/tests/holder.rs`) run every test body against both
+  adapters; with `bc-holder` on a real EventSourcingDB (feature `docker-tests`). The tests that expect different
+  outcomes are those of B-20 and B-21. Every route asks the authorization checker the same questions in the same
+  order on both (`every_call_is_authorized_as_before_the_port`), so authorization is no difference.
 - **Type of an entry:** "bug fix" where `bc-holder` fixes a bug of `agent_holder`; "foundation (ArchitectureKit)" or
   "foundation (EventSourcingDB)" where the change follows from them; "choice" where it was decided in the spike.
+- **HTTP status codes:** the adapter on `bc-holder` answers every error the adapter on `cqrs-es` has with the same
+  status code and problem type. Cases only `bc-holder` has get the code of the closest case of `cqrs-es` and a problem
+  type of their own (B-3, B-4, B-7, B-23).
 - **What the model describes:** the behaviour of `bc-holder`. Its aggregate and read-model scenarios pass against
   `bc-holder`. `agent_holder` passes them too, except the scenarios a bug-fix entry names: for those,
   `agent_holder/src/conformance.rs` lists the outcome `agent_holder` shows instead, and the tests check it.
@@ -37,6 +47,9 @@ Each entry is fixed in `bc-holder` only. `agent_holder` keeps the behaviour unde
 - **Consequence:** an offer whose flow failed while its credential was being added stays `CredentialsReceived`
   without a kept credential. Accepting it again no longer retries the flow (see the accept flow in section 3 of
   `FINDINGS.md`).
+- **Over HTTP:** `POST /holder/offers/{offer_id}/accept` of a rejected or completed offer answers `201` with the offer
+  before, and `409` with the problem type `holder#credential-offer-not-acceptable` after (test
+  `accepting_a_rejected_offer`).
 - **Fix in `agent_holder`:** in `agent_holder/src/offer/aggregate.rs`, `Offer::handle`, branch
   `AcceptCredentialOffer`: refuse a status of `Rejected` or `CredentialsReceived` instead of only logging the warning.
   A new variant of `OfferError` in `agent_holder/src/offer/error.rs`, and its status code (`409`, as the other status
@@ -53,6 +66,8 @@ Each entry is fixed in `bc-holder` only. `agent_holder` keeps the behaviour unde
   Nothing is written. The credential request still refuses such an offer, for one accepted before.
 - **Why it is a bug:** the offer can never obtain its credentials, yet accepting it uses up the pre-authorized code
   and leaves an accepted offer behind.
+- **Over HTTP:** both answer `501` with the problem type `holder#unsupported-batch-credential-request`; the offer is
+  `Accepted` after it before, and still `Pending` after (test `accepting_an_offer_of_several_configurations`).
 - **Fix in `agent_holder`:** in `agent_holder/src/offer/aggregate.rs`, `Offer::handle`, branch
   `AcceptCredentialOffer`: refuse an offer with more than one `credential_configuration_ids` before
   `get_authorization_server_metadata`. Keep the check of `SendCredentialRequest`.
@@ -71,6 +86,8 @@ Each entry is fixed in `bc-holder` only. `agent_holder` keeps the behaviour unde
   `Transient::Conflict` instead of replacing the other.
 - **Why it is a bug:** an accepted or completed offer silently gets another offer and other configurations beside its
   token response and credentials.
+- **Over HTTP:** not reachable through the API, which receives every offer under a new UUID. Were it reached, the
+  answer would be `409` with the problem type `holder#credential-offer-already-received`, and `503` for the race.
 - **Fix in `agent_holder`:** in `agent_holder/src/offer/aggregate.rs`, `Offer::handle`, branch
   `ReceiveCredentialOffer`: refuse first if `self.credential_offer` is set. A new variant of `OfferError`, and its
   status code in `agent_api_http/src/v0/holder/error.rs`.
@@ -80,14 +97,15 @@ Each entry is fixed in `bc-holder` only. `agent_holder` keeps the behaviour unde
 
 | ID | Before (`agent_holder`) | After (`bc-holder`) | Where | Type |
 | --- | --- | --- | --- | --- |
-| B-1 | An ID of a received offer, holder credential or presentation may be any string. | An ID must be a subject segment: `A-Z`, `a-z`, `0-9`, `_`, `-`, not empty. Another value is refused when the command is built. The IDs the API generates are UUIDs, which pass. | `id.rs` | foundation (EventSourcingDB) |
-| B-2 | A command that loses a race with another write to the same aggregate fails with `AggregateConflict`, answered with `503`. | It fails with `Transient::Conflict`. Through `httpapi`, the answer is `409 Conflict`. | `facade.rs` | foundation (ArchitectureKit) |
-| B-3 | Each error variant has its own status code, for example `404` for `MissingCredentialOfferError`, `409` for `CredentialOfferStatusNotPendingError`, `502` for `TokenResponseError`. | Each error variant names a category. Through `httpapi`, the code follows the category: `422` for a refusal (`Domain`), `503` for `Transient`, `500` for `Permanent` and for a failed token or credential request (no category). Variants and messages are those of `agent_holder`, plus the two new variants of B-20 and B-22. | `error.rs` | foundation (ArchitectureKit) |
-| B-4 | A write whose outcome is unknown surfaces as an error of the event store. | It is `ExecuteError::OutcomeUnknown`, which belongs to no category. Through `httpapi`, the answer is `500` with the message that the request may have succeeded. | `facade.rs` | foundation (ArchitectureKit) |
-| B-5 | Accepting an offer first looks it up in the read model and answers `MissingCredentialOfferError` if the read model does not hold it. | The decider alone refuses an offer that was never received, with the same error. An offer that was received but is not yet in the read model is accepted rather than refused. | `facade.rs` (`accept_credential_offer`) | choice |
+| B-1 | An ID of a received offer, holder credential or presentation may be any string. | An ID must be a subject segment: `A-Z`, `a-z`, `0-9`, `_`, `-`, not empty. Another value is refused when the command is built. The IDs the API generates are UUIDs, which pass. Over HTTP, no difference: a command on a path ID that is no segment is answered as one on an unknown ID (`404`, `holder#credential-offer-not-found`), as before, and a query finds nothing (`404`). | `id.rs`, `port.rs` | foundation (EventSourcingDB) |
+| B-2 | A command that loses a race with another write to the same aggregate fails with `AggregateConflict`, answered with `503` and `persistence#aggregate-conflict`. The in-memory event store detects no conflict: both writes commit. | It fails with `Transient::Conflict`, answered with the same `503` and problem type. Conflicts are detected whatever `event_store` says, so with `in_memory` a race that committed twice before now answers `503`. An accept that loses its race loses it after its token request has redeemed the pre-authorized code (section 3 of `FINDINGS.md`). | `facade.rs`, `port.rs` | foundation (ArchitectureKit) |
+| B-3 | Each error variant has its own status code, for example `404` for `MissingCredentialOfferError`, `409` for `CredentialOfferStatusNotPendingError`, `502` for `TokenResponseError`. | Each error variant names a category, which the HTTP API does not use: every variant is mapped to the variant of `agent_holder` with its name and answered with the same status code, problem type and detail. The two new variants of B-20 and B-22 answer `409` (B-23). A failure of the database that is no conflict answers as a failure of the event store: `500` with `persistence#database-connection-error` (`Transient::Other`) or `unexpected#unexpected-error` (`Permanent::Other`). | `error.rs`, `port.rs` | foundation (ArchitectureKit) |
+| B-4 | A write whose outcome is unknown surfaces as an error of the event store, answered with `500` (`persistence#database-connection-error` or `unexpected#unexpected-error`). | It is `ExecuteError::OutcomeUnknown`, answered with `500` and the problem type `persistence#outcome-unknown`, whose detail says that the request may have been carried out. An event that fails its verification (`Permanent::Unverified`) answers `500` with `persistence#event-verification-failed`. | `port.rs`, `agent_api_http/src/v0/holder/error.rs` | foundation (ArchitectureKit) |
+| B-5 | Accepting an offer first looks it up in the read model and answers `MissingCredentialOfferError` if the read model does not hold it. | The decider alone refuses an offer that was never received, with the same error (`404`). The query is still authorized, but not asked. An offer that was received but is not yet in the read model is accepted rather than refused; through the HTTP API of one instance, receiving waits for the read model (B-7), so this needs another writer. | `facade.rs` (`accept_credential_offer`), `port.rs` | choice |
 | B-6 | After accepting, the handler reads the received credentials from the read model. | The facade takes them from the written `credential-response-received` event. Same credentials; no wait for the read model. | `facade.rs` (`accept_credential_offer`) | choice |
-| B-7 | A command answers with the view after it (for example the offer after accepting it). | A command answers with the events it wrote. A caller that needs the view waits for the events on that view, up to 5 seconds; a view that has not caught up by then is not a failed command. | `facade.rs` (`wait_for`) | foundation (ArchitectureKit) |
+| B-7 | A command answers with the view after it (for example the offer after accepting it). | A command of the facade answers with the events it wrote. Through the HTTP API, every command waits until the read models it answers from show them, up to 5 seconds, so that a following query sees the write, as before; also after an accept that failed halfway. If a read model does not catch up in time, the command was carried out but the request answers `500` with `persistence#read-model-behind` (before: a missing view after a command answered a bare `500`). Not reached in the tests. | `facade.rs` (`wait_for`), `port.rs` | foundation (ArchitectureKit) |
 | B-8 | A presentation's `nbf` is the current time in seconds, or absent if the clock is before 1970. | `nbf` is always the time of the injected clock, in seconds. | `presentation.rs` | choice |
+| B-23 | The holder routes answer with the problem types of `docs/problem-details/holder.md` and of the event store. | Five problem types only this adapter answers with: `holder#credential-offer-not-acceptable` (`409`, B-20), `holder#credential-offer-already-received` (`409`, B-22, not reachable), `persistence#outcome-unknown` (`500`, B-4), `persistence#event-verification-failed` (`500`, B-4) and `persistence#read-model-behind` (`500`, B-7). Each code is the one `cqrs-es` answers in the closest case: `409` as the other refusals for the status of an offer, `500` as a failure of the event store and as a missing view after a command. | `agent_api_http/src/v0/holder/error.rs` | choice |
 
 Compared by differential tests (`bc-holder/src/differential.rs`), with the same refusal from both: an unreachable
 offer reference, issuer metadata or authorization server metadata, a missing token endpoint, a failed token or
@@ -101,8 +119,8 @@ sign a presentation of no credential.
 | ID | Before (`agent_holder`) | After (`bc-holder`) | Where | Type |
 | --- | --- | --- | --- | --- |
 | B-9 | The views are kept by the view repository of the event store and are available at start. | The read models are in memory and rebuilt from all events at every start. Start takes longer as the events grow. | `projections.rs`, `facade.rs` | choice (team) |
-| B-10 | Queries answer from the start on. | `Holder::start` returns only once every read model has caught up, so no query sees a half-built read model. | `facade.rs` (`start`) | foundation (ArchitectureKit) |
-| B-11 | The views are updated before the command returns. | A read model lags behind the written events by the time its projection takes. | `projections.rs` | foundation (ArchitectureKit) |
+| B-10 | Queries answer from the start on. | `Holder::start` returns only once every read model has caught up, so no query sees a half-built read model. The application starts only then, and does not start if the database cannot be reached or refuses a schema. There is no time limit for catching up. | `facade.rs` (`start`), `agent_application` | foundation (ArchitectureKit) |
+| B-11 | The views are updated before the command returns, in the event store that every instance shares. | A read model lags behind the written events by the time its projection takes. Each instance has read models of its own in memory: a write through one instance shows on another only once that instance's projection has read it. | `projections.rs` | foundation (ArchitectureKit) |
 
 No difference found in what the queries answer. The 16 read-model scenarios
 (`model/holder/read-model-features.esdm.yaml`) pass against the views of `agent_holder`, fed through `GenericQuery`
@@ -120,9 +138,12 @@ replaces the offer and keeps status and token response in both (`read-offer-rece
 | B-14 | Integers in event data keep their value. | EventSourcingDB reads numbers as 64-bit floating-point numbers, so an integer above 2^53 in data the issuer sends (for example `expires_in` of a token response) is stored changed. Not tested. | `data.rs` | foundation (EventSourcingDB) |
 | B-15 | Events are read as stored. | Every event read is checked against its hash; a mismatch fails reading with `Permanent::Unverified` and stops a projection. | store | foundation (ArchitectureKit) |
 | B-16 | A subject with an event of a type the aggregate does not know fails to load. | The same for commands. A projection skips such an event. | `projections.rs` | foundation (ArchitectureKit) |
-| B-17 | The context logs with `tracing`. | ArchitectureKit logs with the `log` crate, under targets starting with `architecturekit`; without a logger for it, its messages are dropped. | store | foundation (ArchitectureKit) |
+| B-17 | The context logs with `tracing`. | ArchitectureKit logs with the `log` crate, under targets starting with `architecturekit`; without a logger for it, its messages are dropped. In the application, the `tracing` subscriber also takes `log` records (`tracing-subscriber`'s `tracing-log`), so they appear in UniCore's log, filtered by `RUST_LOG`; not checked at runtime. The store logs one line, at `error`, for a write that fails after its caller stopped waiting; projections log nothing. | store | foundation (ArchitectureKit) |
 | B-18 | The "Received credentials" debug line lists the holder credential IDs, and the credentials when sensitive values are logged. | It logs the count only. | `received_offer.rs` | choice |
-| B-19 | A projection is not involved. | If the database cannot be reached, a projection retries with a delay from 1 second up to 1 minute; a projection that fails permanently stops, and its read model no longer changes. | `facade.rs` | foundation (ArchitectureKit) |
+| B-19 | A projection is not involved. | If the database cannot be reached, a projection retries with a delay from 1 second up to 1 minute; a projection that fails permanently stops, and its read model no longer changes. Neither shows in `/readyz` or the log; commands then answer B-7's `500` after 5 seconds. | `facade.rs` | foundation (ArchitectureKit) |
+| B-24 | The holder's events are in the event store with those of every other context. `verify_persisted_events` checks them at start, and `/readyz` waits for it. | They are in EventSourcingDB, a second database to run, secure and back up. The event store holds none, so switching the configuration does not carry them over, and the verification of persisted events does not cover them; the registered schemas check them on write instead (B-13). | `agent_application` | foundation (EventSourcingDB) |
+| B-25 | Every event is stored with the metadata `timestamp`, `callertype` and, for an actor, `callerid`. | The holder's events carry no caller: EventSourcingDB records the time of each event, not who caused it. | `port.rs`, `facade.rs` | choice |
+| B-26 | `/v0/configuration` shows no such section. | With the holder on EventSourcingDB, it shows `eventsourcingdb` with `url`, `source` and the API token as `<REDACTED>`; startup logs `Holder context runs on EventSourcingDB` at `info` with the host. | `agent_shared` config, `agent_application` | choice |
 
 No difference found in: conflict retries (neither implementation retries a conflicting command), the events each
 command writes and their data (the scenarios compare it exactly), and, apart from B-20 to B-22, the refusals of each

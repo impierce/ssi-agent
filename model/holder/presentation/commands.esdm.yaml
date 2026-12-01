@@ -21,8 +21,9 @@ actors:
 constraints:
   - name: credentials-resolved-by-api
     rule: >-
-      The handler of `POST /holder/presentations` takes holder credential IDs and reads their signed credentials
-      from the `holder-credentials` read model before it sends the command; an unknown ID ends the request.
+      `create_presentation` of the holder port, which the handler of `POST /holder/presentations` calls, takes
+      holder credential IDs and reads their signed credentials from the `holder-credentials` read model before it
+      sends the command; an unknown ID ends the call.
   - name: presentation-format-by-credential-format
     rule: >-
       Credential JWTs are presented in a VCDM 1.1 presentation (`vp` claim, `typ` `JWT`); `vc+sd-jwt`

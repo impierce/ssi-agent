@@ -26,7 +26,7 @@ code.
 | Aggregate names | structs `Offer`, `Credential`, `Presentation` | the persisted aggregate types: `received-offer`, `holder-credential`, `presentation` |
 | Aggregate identity | ID passed in by the caller, a UUID generated in the HTTP handler | `identifiedBy: generated, uuid` |
 | Read models | two views per aggregate, one by ID and one of all | one read model per aggregate with a "by ID" and a "list" query |
-| Accept flow | the handler of `POST /holder/offers/{offer_id}/accept` sends `SendCredentialRequest` and `AddCredential` itself | two policies, marked "as is, not a subscriber", with delivery at most once |
+| Accept flow | `accept_credential_offer` of the holder port, which the handler of `POST /holder/offers/{offer_id}/accept` calls, sends `SendCredentialRequest` and `AddCredential` itself, in each adapter | two policies, marked "as is, not a subscriber", with delivery at most once |
 | Actors | every caller is allowed (`AllowAllAuthorizationChecker`); the credential offer endpoint is public | `api-client` and `credential-issuer` |
 | Failures of external calls | error variants of the aggregate | constraints on the command, without scenarios. ESDM ties a rejection to an invariant over state, and an unreachable issuer is not one. Differential tests in `bc-holder` check that both implementations refuse them alike. |
 | Input rules | checks on the command's data | invariants over the kept state, for example `credential-decodable` on `holder-credential` |
@@ -56,7 +56,7 @@ Found by running the scenarios against the code. The model now states what the c
 | Finding | Where |
 | --- | --- |
 | Fixed in `bc-holder` (B-20). An offer can be accepted in any status. A rejected or completed offer is accepted again, which obtains another credential under a new ID. A warning is logged. | `AcceptCredentialOffer`, with a TODO in the code |
-| The accept flow is not resumed after a failure between its steps. The offer stays `Accepted` or `CredentialsReceived` without a kept credential until it is accepted again. In `bc-holder`, an `Accepted` offer is accepted again; a `CredentialsReceived` one no longer is (B-20). | handler of `POST /holder/offers/{offer_id}/accept` |
+| The accept flow is not resumed after a failure between its steps. The offer stays `Accepted` or `CredentialsReceived` without a kept credential until it is accepted again. In `bc-holder`, an `Accepted` offer is accepted again; a `CredentialsReceived` one no longer is (B-20). | `accept_credential_offer` of both adapters of the holder port |
 | A transaction code is never sent with the token request, so an offer that requires one cannot be redeemed. | `AcceptCredentialOffer` (`tx_code: None`) |
 | Only the pre-authorized code grant is supported. | `AcceptCredentialOffer`, with a TODO in the code |
 | Fixed in `bc-holder` (B-21). An offer of several credential configurations is refused only at the credential request, after it was accepted and a token was obtained. | `SendCredentialRequest` |
@@ -81,7 +81,7 @@ Found by running the scenarios against the code. The model now states what the c
 
 | Finding | Where |
 | --- | --- |
-| A request without credential IDs is not refused. Both implementations sign a VCDM 1.1 presentation without `verifiableCredential`, with the holder's DID as `iss` (differential test `creating_a_presentation_of_no_credential`). | handler of `POST /holder/presentations`, `presentation_claims` |
+| A request without credential IDs is not refused. Both implementations sign a VCDM 1.1 presentation without `verifiableCredential`, with the holder's DID as `iss` (differential test `creating_a_presentation_of_no_credential`). | `create_presentation` of the holder port, `presentation_claims` |
 | No command removes a presentation. | no such command |
 
 ### Across the context
@@ -89,7 +89,7 @@ Found by running the scenarios against the code. The model now states what the c
 | Finding | Where |
 | --- | --- |
 | Aggregates call external systems while handling a command: the credential issuer and the host of a status list. | `Offer::handle`, `Credential::handle` |
-| Application logic lives in the HTTP handlers. | TODO in `accept`, issue #114 |
+| Application logic lived in the HTTP handlers. It moved to the adapters of the holder port (section 7); the handlers only translate requests and errors. The TODO stays. | TODO in `accept`, issue #114 |
 
 ## 4. Findings about the tooling
 
@@ -207,12 +207,14 @@ made while writing the model and can be revisited.
 
 `bounded-contexts/bc-holder` implements the holder context a second time, on ArchitectureKit, next to `agent_holder`.
 It is a technical spike: the behaviour is the as-is behaviour, findings of section 3 included, but for the bugs it
-fixes (B-20 to B-22). The 24 aggregate scenarios and 16 read-model scenarios are its acceptance test. None of these
-decisions is final. Where `bc-holder` behaves differently from `agent_holder`, `model/BEHAVIOUR-CHANGES.md` lists it.
+fixes (B-20 to B-22). The 24 aggregate scenarios and 16 read-model scenarios are its acceptance test. The application
+runs the holder routes on it when the configuration has an `eventsourcingdb` section, and on `agent_holder` otherwise;
+the holder API tests run against both. None of these decisions is final. Where `bc-holder` behaves differently from
+`agent_holder`, `model/BEHAVIOUR-CHANGES.md` lists it.
 
 | Question | Decision | Alternative not taken | Why |
 | --- | --- | --- | --- |
-| Replace `agent_holder` or build next to it? | A new crate next to it; `agent_holder` and the application are unchanged. | Port in place | Both implementations run the same scenarios. |
+| Replace `agent_holder` or build next to it? | A new crate next to it; the behaviour of `agent_holder` is unchanged, and it stays the default of the application. | Port in place | Both implementations run the same scenarios and serve the same API tests. |
 | What is reused from `agent_holder`? | The services, `SignedCredential`, the verification helpers, `presentation_claims`, and the view types as response types. | Copies | One place for protocol logic; responses keep their shape. |
 | Which subjects? | `/holder/<aggregate>/<id>` with the aggregate names of the model, for example `/holder/received-offer/{id}`. | Plural or flat subjects | The whole context can be read as one tree. |
 | Which event types? | `com.impierce.unicore.holder.<aggregate>.<event>` in kebab-case, without a version suffix. | snake_case as in the integration events | The type follows from the model's names and stays distinct from integration events. |
@@ -245,6 +247,19 @@ decisions is final. Where `bc-holder` behaves differently from `agent_holder`, `
 | How does an entry name its scenarios? | A bug-fix entry is a section `### B-<n>: ...` with a line `- **Scenarios:**`; a test compares them with the list. | A column of the tables | Each entry is read on its own; the tables stay narrow. |
 | Where do the differential tests live? | In `bc-holder`, which depends on both; the `cqrs-es` adapter moved to `agent_holder::test_utils`. | A crate of their own | No new crate; the adapters are those of the conformance tests. |
 | How are the read models compared? | Read-model features with a `result` per query; `agent_holder`'s views are fed through `GenericQuery` and `ListAllQuery` and read as the handlers read them; an unknown ID answers `null`. | `then.readModel`; through the HTTP handlers | The answers are what a caller sees; the handlers add only authorization and status codes. |
+| How does the HTTP layer reach the holder context? | Through a port, `agent_holder::port::HolderPort`: the five commands and seven queries of the model, with two adapters, `CqrsHolder` (`agent_holder`) and `bc_holder::facade::Holder` (`bc-holder/src/port.rs`). | The handlers choose between two sets of calls; ArchitectureKit's `httpapi` | One HTTP layer, one set of tests, and the application logic out of the handlers. `httpapi` would answer with other status codes and problem types (B-2 to B-4 before). |
+| Where does the port live? | In `agent_holder`, next to the view types it answers with. | A crate of its own; `bc-holder`; `agent_api_http` | `bc-holder` depends on `agent_holder`, so both adapters can implement a trait there without a cycle. A crate of its own would still need the view and error types of `agent_holder`. |
+| What does `ApiState.holder_state` hold? | `HolderState`, still cloneable with a public `authorization_checker`, now with the port (`holder: Arc<dyn HolderPort>`) instead of the command handlers and view repositories, which moved to `CqrsHolder`. | A new state type next to `HolderState` | A deployment that replaces the checker after start by cloning the state keeps working unchanged. |
+| Who authorizes? | Each adapter, with the checker and caller it is handed (`Access`), at the same points and with the same operation names as the handlers before; shared helpers build the requests. | The HTTP handlers, before they call the port | The accept flow authorizes its internal steps between its commands, which a handler cannot do around one call. A test checks the requests of every route against both adapters. |
+| How are the internal steps of accepting authorized on `bc-holder`? | `Holder::accept_credential_offer_checked` asks a check before each step (`AcceptStep`); the adapter authorizes it as `Caller::Internal`. The read of the offer before accepting is authorized but not asked (B-5). | Splitting the facade's accept into steps that the adapter calls | The flow stays in one place in the facade. |
+| How are errors answered? | The port has one error type, `HolderError`. Its variants map to the status codes and problem types the handlers answered with; `bc-holder`'s refusals are mapped to the variants of `agent_holder` with their name. | The categories of `Categorized` | The categories would change status codes (B-3). |
+| Which code for cases only `bc-holder` has? | The code of the closest case of `cqrs-es`, with a problem type of its own: `409` for the two new refusals, `503` for a conflict (as `AggregateConflict`), `500` for an unknown outcome, a failed verification and a read model that has not caught up (as a failure of the event store and a missing view after a command). | `202` for a read model behind; `503` for an unknown outcome | `202` and `503` invite a retry, which can carry a command out twice. |
+| Do commands wait for their read models? | Yes, every command, up to 5 seconds, also after an accept that failed halfway, so that a query after it sees it, as with `cqrs-es`. | Answer at once and let a caller retry its read | The API tests read right after writing; clients do too. |
+| Who generates IDs? | The adapters, UUIDs as the handlers did. | The handlers | Application logic. |
+| How is the implementation chosen? | An optional `eventsourcingdb` section of the configuration: present, the holder runs on `bc-holder`; absent, on the event store. | A type of `event_store`; a feature flag | Only the holder moves; the other contexts keep `event_store`. A feature flag would need the section anyway. |
+| Which source by default? | `public_url`, unless the section names one. | A required setting | The decision above: the public URL names the instance. |
+| How do the application tests reach a local issuer? | `state_with_holder_services`, hidden from the documentation, takes the holder services. | A feature that allows plain `http` | The production wallet refuses issuers on `127.0.0.1` over plain `http`, and the test must not weaken it. |
+| How are the API tests run against both? | One body per test, generated twice by a macro: `cqrs_es::*`, and `eventsourcingdb::*` with `docker-tests`, each with a database of its own. Tests whose outcome differs say so per adapter (B-20, B-21). | Two copies; `rstest` cases | One body, so a difference cannot hide in a copy. |
 
 ### Workarounds and sacrifices
 
@@ -261,6 +276,12 @@ decisions is final. Where `bc-holder` behaves differently from `agent_holder`, `
 | An own database helper for tests. | `test_database.rs` | ArchitectureKit's container support conflicts with the workspace's container tooling and cannot run a binary. | A `testing::Database` that runs a binary, or a compatible container dependency. |
 | SD-JWT validity and status checks read the system clock. | `agent_holder::credential::signed`, `agent_shared::credential_status_checker` | The validators of `identity_kit` take no time. | Validators that take the time; the deciders would take a clock. |
 | The error enums repeat those of `agent_holder`. | `error.rs` | The model names the variants; the HTTP API answers with the messages. | Retiring `agent_holder`. |
+| Errors of `bc-holder` are mapped to those of `agent_holder` variant by variant, and two to variants of their own in `HolderError`. | `port.rs` | The HTTP layer maps the errors of `agent_holder`. | Mapping the errors of `bc-holder` in the HTTP layer once `agent_holder` is retired. |
+| The adapter on `bc-holder` builds commands of `agent_holder` only to authorize them, for their operation names. | `port.rs` | The operation names belong to the command enums of `agent_holder`. | Operation names as constants, or on the commands of `bc-holder`. |
+| The holder's events carry no caller (B-25). | `facade.rs` | The data of the events is fixed by the scenarios and the registered schemas; EventSourcingDB has no field for metadata. | A caller in the event data, with new event types, or a metadata field of EventSourcingDB. |
+| `/readyz` does not show the state of the holder's projections (B-19). | `agent_application` | `Holder::runs` exposes them, but readiness has no hook for them yet. | Readiness that asks `Holder::runs`. |
+| No time limit for catching up at start (B-10). | `agent_application` | Rebuilding takes as long as the events need. | A limit in the configuration. |
+| A test seam in the application, `state_with_holder_services`. | `agent_application` | The wallet of the application refuses local issuers. | A wallet whose HTTP client the configuration chooses. |
 
 ### What is verified against a real EventSourcingDB
 
@@ -278,6 +299,14 @@ database of its own.
 | `reads_its_own_writes_by_waiting_for_the_written_events` | Waiting for the written events on the view of their subjects shows the write; waiting on another view times out. |
 | `rebuilds_the_read_models_on_a_new_start` | A new start rebuilds all three read models to equal items. |
 
+Through the HTTP API, with the same binary:
+
+| Test | Verified |
+| --- | --- |
+| `agent_api_http/tests/holder.rs`, `eventsourcingdb::*` (12 tests) | Every holder API test body passes on `bc-holder` as on `agent_holder`, but for the outcomes of B-20 and B-21, which differ as documented; the authorization requests of every route are those of `agent_holder` and of the handlers before the port (also checked against the code before the port). |
+| `signed_presentation_is_subject_to_authorization_on_eventsourcingdb` | A replaced checker is asked and its refusal answered with `403`. |
+| `agent_application/tests/eventsourcingdb.rs` | The application's real router, with the holder on EventSourcingDB by configuration and the other contexts on the in-memory event store: receive an offer on the public endpoint, accept it, read the credential, create a presentation and read it back, signed too; a second start on the same database rebuilds the offer and the presentation. |
+
 Not verified:
 
 - the container path of the test helper: the image could not be pulled where the spike ran;
@@ -285,4 +314,8 @@ Not verified:
   `bc-holder` uses;
 - integers above 2^53 in data the issuer sends, which EventSourcingDB stores as 64-bit floating-point numbers;
 - a database restart while projections run, and large numbers of events;
-- the HTTP routes, which still run on `agent_holder`.
+- the answers for a conflict, an unknown outcome, a failed verification and a read model behind over HTTP: they are
+  mapped and the mapping is tested, but no test makes the database produce them through a route;
+- the `log` records of ArchitectureKit in UniCore's log (B-17);
+- the application on Postgres or MongoDB with the holder on EventSourcingDB, and several instances sharing one
+  database (B-11).
