@@ -74,3 +74,5 @@ pub mod subjects {
 
 #[cfg(test)]
 mod conformance;
+#[cfg(all(test, feature = "docker-tests"))]
+mod eventsourcingdb_tests;

@@ -196,7 +196,7 @@ async fn sign_jwt(holder: &Subject, typ: &str, claims: &Value) -> String {
 }
 
 /// A credential JWT issued by the `did:key` of `holder`, with `status` as its status claim if given.
-async fn credential_jwt(holder: &Subject, status: Option<Value>) -> String {
+pub(crate) async fn credential_jwt(holder: &Subject, status: Option<Value>) -> String {
     use oid4vc_core::Subject as _;
 
     let did = holder.identifier("did:key", ALGORITHM).await.unwrap();

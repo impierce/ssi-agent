@@ -36,9 +36,14 @@ axum.workspace = true
 chrono.workspace = true
 jsonschema.workspace = true
 serial_test = "3.0"
+testcontainers-modules = "0.15"
 tokio.workspace = true
 url.workspace = true
 uuid.workspace = true
+
+[features]
+# Enables the integration tests that start EventSourcingDB in a Docker container.
+docker-tests = []
 
 [lints]
 workspace = true
