@@ -181,7 +181,8 @@ pub enum HolderError {
     /// A resource the request names does not exist.
     #[error("Not found")]
     NotFound,
-    /// The view after a successful command does not hold its result, which `cqrs-es` rules out.
+    /// The result of a successful command is missing: on `cqrs-es` from the view after it, on `bc-holder` from the
+    /// events it wrote. Neither can happen.
     #[error("The result of the command is missing")]
     MissingResult,
     #[error(transparent)]
@@ -208,9 +209,6 @@ pub enum StoreError {
     /// Only `EventSourcingDB`: the write may or may not have been stored.
     #[error("Outcome unknown: {0}")]
     OutcomeUnknown(BoxError),
-    /// Only `EventSourcingDB`: the command was executed, but its read model did not show it in time.
-    #[error("The read model did not catch up in time: {0}")]
-    ReadModelBehind(BoxError),
 }
 
 impl<E: Into<HolderError> + std::error::Error> From<AggregateError<E>> for HolderError {

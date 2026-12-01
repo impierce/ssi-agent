@@ -314,11 +314,12 @@ The holder context, the credentials and presentations your organisation holds it
 context stays on the event store. Without this section, the holder context runs on the event store like every other
 context. Neither profile sets it.
 
-| Environment variable                    | `config.yaml`               |
-| --------------------------------------- | --------------------------- |
-| `UNICORE__EVENTSOURCINGDB__URL`         | `eventsourcingdb.url`       |
-| `UNICORE__EVENTSOURCINGDB__API_TOKEN`   | `eventsourcingdb.api_token` |
-| `UNICORE__EVENTSOURCINGDB__SOURCE`      | `eventsourcingdb.source`    |
+| Environment variable                         | `config.yaml`                      |
+| -------------------------------------------- | ---------------------------------- |
+| `UNICORE__EVENTSOURCINGDB__URL`              | `eventsourcingdb.url`              |
+| `UNICORE__EVENTSOURCINGDB__API_TOKEN`        | `eventsourcingdb.api_token`        |
+| `UNICORE__EVENTSOURCINGDB__SOURCE`           | `eventsourcingdb.source`           |
+| `UNICORE__EVENTSOURCINGDB__START_TIMEOUT_MS` | `eventsourcingdb.start_timeout_ms` |
 
 #### Values
 
@@ -334,6 +335,11 @@ configuration](#inspecting-the-current-configuration) and in the log.
 ##### `source`
 
 The source every holder event is written with. Defaults to `public_url`.
+
+##### `start_timeout_ms`
+
+How long startup waits, in milliseconds, for the holder's read models to catch up with the events. Defaults to
+`300000` (5 minutes). If they have not caught up by then, UniCore does not start, and says so.
 
 #### Behaviour
 

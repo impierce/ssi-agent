@@ -4,13 +4,15 @@
 //!
 //! A command answers with the events it wrote, from which a caller takes the revision to read its own writes (see
 //! [`Holder::wait_for`]), as `CommandAnswer` of the kit's `httpapi` does. The queries are the functions of
-//! [`crate::queries`] on the views of [`Holder::received_offers`], [`Holder::holder_credentials`] and
-//! [`Holder::presentations`].
+//! [`crate::queries`] on the views of [`Holder::received_offers_view`], [`Holder::holder_credentials_view`] and
+//! [`Holder::presentations_view`].
 
 use crate::error::{CredentialError, OfferError, PresentationError};
 use crate::holder_credential::{add_credential, AddCredential, HolderCredential, HolderCredentialEvent};
 use crate::presentation::{create_presentation, CreatePresentation, Presentation, PresentationEvent};
-use crate::projections::{HolderCredentials, Presentations, ReceivedOffers};
+use crate::projections::{
+    HolderCredentialItem, HolderCredentials, PresentationItem, Presentations, ReceivedOfferItem, ReceivedOffers,
+};
 use crate::received_offer::{
     accept_credential_offer, receive_credential_offer, reject_credential_offer, send_credential_request,
     AcceptCredentialOffer, CredentialResponseReceived, ReceiveCredentialOffer, ReceivedOfferDecider,
@@ -22,17 +24,18 @@ use agent_holder::services::HolderServices;
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use architecturekit::{
     decode, wait_caught_up, wait_for_written, CancellationToken, CaughtUpError, Decider, Event as _, EventSchema,
-    Events, ExecuteError, NotCaughtUp, ProjectionOptions, ProjectionRun, RegisterSchemasError, Revisioned, Store,
-    Subjects,
+    Events, ExecuteError, InMemoryView, LoadError, NotCaughtUp, ProjectionOptions, ProjectionRun, Reconnect,
+    RegisterSchemasError, Revisioned, Store, Subjects,
 };
 use std::convert::Infallible;
 use std::fmt;
-
-/// The client of the database the holder context runs on.
-pub use architecturekit::eventsourcingdb::Client;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
+use tracing::{error, warn};
+
+/// The client of the database the holder context runs on.
+pub use architecturekit::eventsourcingdb::Client;
 
 /// How long [`Holder::wait_for`] waits for a view to show a write.
 pub const READ_YOUR_WRITES: Duration = Duration::from_secs(5);
@@ -48,25 +51,42 @@ pub fn schemas() -> Vec<EventSchema> {
     .concat()
 }
 
-/// Why the holder context did not start.
-#[derive(Debug)]
+/// Why the holder context did not start. The cause is its [`std::error::Error::source`].
+#[derive(Debug, thiserror::Error)]
 pub enum StartError {
-    /// The schemas could not be registered.
-    RegisterSchemas(RegisterSchemasError),
-    /// A read model could not be built.
-    CaughtUp(CaughtUpError),
+    #[error("the schemas of the holder's event types could not be registered")]
+    RegisterSchemas(#[source] RegisterSchemasError),
+    #[error("a read model of the holder context could not be built")]
+    CaughtUp(#[source] CaughtUpError),
 }
 
-impl fmt::Display for StartError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::RegisterSchemas(error) => error.fmt(f),
-            Self::CaughtUp(error) => error.fmt(f),
+/// `error` and its sources, each after a colon, for one log line.
+#[must_use]
+pub fn error_chain(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut chain = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        let cause_text = cause.to_string();
+        // Some errors repeat the text of their source in their own; it is shown once.
+        if !chain.ends_with(&cause_text) {
+            chain.push_str(": ");
+            chain.push_str(&cause_text);
         }
+        source = cause.source();
     }
+    chain
 }
 
-impl std::error::Error for StartError {}
+/// Logs a projection that reads again after reading failed, at `warn`: it may pass, and needs attention if it repeats.
+fn log_reconnect(reconnect: &Reconnect) {
+    warn!(
+        projection = reconnect.projection.as_deref().unwrap_or_default(),
+        attempt = reconnect.attempt,
+        delay_ms = u64::try_from(reconnect.delay.as_millis()).unwrap_or(u64::MAX),
+        error = error_chain(&*reconnect.error),
+        "Holder projection reconnects"
+    );
+}
 
 /// Why accepting an offer failed: at one of its steps.
 #[derive(Debug)]
@@ -119,9 +139,9 @@ struct Deciders {
 pub struct Holder {
     store: Store,
     deciders: Deciders,
-    pub received_offers: Arc<ReceivedOffers>,
-    pub holder_credentials: Arc<HolderCredentials>,
-    pub presentations: Arc<Presentations>,
+    pub(crate) received_offers: Arc<ReceivedOffers>,
+    pub(crate) credentials: Arc<HolderCredentials>,
+    pub(crate) presentations: Arc<Presentations>,
     token: CancellationToken,
     runs: Vec<ProjectionRun>,
 }
@@ -152,7 +172,7 @@ impl Holder {
         source: impl Into<String>,
         services: Arc<HolderServices>,
     ) -> Result<Self, StartError> {
-        let store = Store::builder(client, source).build();
+        let store = Store::builder(client, source).reconnect_observer(log_reconnect).build();
         store
             .register_schemas(schemas())
             .await
@@ -195,7 +215,7 @@ impl Holder {
                 create_presentation: create_presentation(services, chrono::Utc::now),
             },
             received_offers,
-            holder_credentials,
+            credentials: holder_credentials,
             presentations,
             token,
             runs,
@@ -206,15 +226,56 @@ impl Holder {
         Ok(holder)
     }
 
+    /// The view of `received-offers`, to read with the functions of [`crate::queries`].
+    #[must_use]
+    pub fn received_offers_view(&self) -> &InMemoryView<String, ReceivedOfferItem> {
+        &self.received_offers.view
+    }
+
+    /// The view of `holder-credentials`, to read with the functions of [`crate::queries`].
+    #[must_use]
+    pub fn holder_credentials_view(&self) -> &InMemoryView<String, HolderCredentialItem> {
+        &self.credentials.view
+    }
+
+    /// The view of `presentations`, to read with the functions of [`crate::queries`].
+    #[must_use]
+    pub fn presentations_view(&self) -> &InMemoryView<String, PresentationItem> {
+        &self.presentations.view
+    }
+
+    /// The offer `received_offer_id` as its events in the database say, without waiting for the read model: what a
+    /// command on it answers with. An offer without events is the default item.
+    ///
+    /// # Errors
+    ///
+    /// If its events cannot be read.
+    pub async fn load_received_offer(&self, received_offer_id: &Id) -> Result<ReceivedOfferItem, LoadError> {
+        let mut item: ReceivedOfferItem = self.store.load(&RECEIVED_OFFERS.build(&[received_offer_id])).await?;
+        item.received_offer_id = received_offer_id.to_string();
+        Ok(item)
+    }
+
     /// The runs of the projections, for health checks.
     #[must_use]
     pub fn runs(&self) -> &[ProjectionRun] {
         &self.runs
     }
 
-    /// Stops the projections.
-    pub fn stop(&self) {
+    /// Stops the projections and waits until they have stopped. A projection that had stopped before with a failure
+    /// is logged at `error`, with its cause.
+    pub async fn stop(&self) {
         self.token.cancel();
+        for run in &self.runs {
+            run.done().await;
+            if let Some(failure) = run.error() {
+                error!(
+                    projection = run.name().unwrap_or_default(),
+                    error = error_chain(&*failure),
+                    "Holder projection had stopped with a failure"
+                );
+            }
+        }
     }
 
     /// Waits until `view` shows `written`, which must be events of the subjects the view reads.

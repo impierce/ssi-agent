@@ -11,6 +11,7 @@ use axum::{body::Body, extract::Request, http::StatusCode, Router};
 use bc_holder::facade::Holder;
 use bc_holder::test_database::{Database, API_TOKEN};
 use serde_json::{json, Value};
+use serial_test::serial;
 use std::sync::Arc;
 use std::time::Duration;
 use tower::ServiceExt;
@@ -41,6 +42,7 @@ async fn post(app: &Router, uri: &str, body: Value) -> (StatusCode, Value) {
 }
 
 #[tokio::test]
+#[serial]
 async fn the_application_runs_the_holder_context_on_eventsourcingdb() {
     let database = Database::start().await;
     // Each file in `tests/` runs in its own process, so this only affects the configuration of this test binary.
@@ -52,6 +54,7 @@ async fn the_application_runs_the_holder_context_on_eventsourcingdb() {
         url: database.url().clone(),
         api_token: API_TOKEN.to_string(),
         source: Some(SOURCE.to_string()),
+        start_timeout_ms: None,
     });
 
     let services = HolderServices::default().await;
@@ -141,8 +144,39 @@ async fn the_application_runs_the_holder_context_on_eventsourcingdb() {
     .await
     .expect("the read models catch up in time")
     .expect("the holder context starts");
-    let Ok(offer) = bc_holder::queries::received_offer(&again.received_offers.view, &offer_id).await;
+    let Ok(offer) = bc_holder::queries::received_offer(again.received_offers_view(), &offer_id).await;
     assert!(offer.is_some());
-    let Ok(presentations) = bc_holder::queries::presentations(&again.presentations.view).await;
+    let Ok(presentations) = bc_holder::queries::presentations(again.presentations_view()).await;
     assert_eq!(presentations.len(), 1);
+}
+
+/// An EventSourcingDB that cannot be reached stops the start, with the cause in the error.
+#[tokio::test]
+#[serial]
+async fn the_application_does_not_start_without_its_eventsourcingdb() {
+    config_mut().event_store = EventStoreConfig {
+        type_: EventStoreType::InMemory,
+        connection_string: None,
+    };
+    let unreachable = agent_holder::test_utils::unreachable_url().await;
+    config_mut().eventsourcingdb = Some(EventSourcingDbConfig {
+        url: unreachable,
+        api_token: API_TOKEN.to_string(),
+        source: Some(SOURCE.to_string()),
+        start_timeout_ms: Some(10_000),
+    });
+
+    let services = HolderServices::default().await;
+    let Err(error) = state_with_holder_services(Arc::new(Subject::test_subject().await), services).await else {
+        panic!("the application starts without its EventSourcingDB");
+    };
+    let message = error.to_string();
+    assert!(
+        message.starts_with(
+            "Failed to start the holder context on EventSourcingDB: the schemas of the holder's event types could \
+             not be registered: "
+        ),
+        "{message}"
+    );
+    assert!(message.len() > 120, "the cause is missing: {message}");
 }

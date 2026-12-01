@@ -532,6 +532,8 @@ pub struct EventSourcingDbConfig {
     pub api_token: String,
     /// The source of every event written, the public URL of the instance if absent.
     pub source: Option<String>,
+    /// How long startup waits for the holder's read models to catch up, in milliseconds, 300000 (5 minutes) if absent.
+    pub start_timeout_ms: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, Clone, Eq, PartialEq, Default, Serialize)]
@@ -1081,6 +1083,44 @@ mod tests {
 
                 assert!(config.dev.api_key.is_none());
                 assert!(config.get_provisioned_config().get("dev").is_none());
+            },
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn eventsourcingdb_section_loads_from_the_environment() {
+        temp_env::with_vars(
+            [
+                ("UNICORE__SECRET_MANAGER__STRONGHOLD_PASSWORD", Some("unsafe-password")),
+                ("UNICORE__EVENTSOURCINGDB__URL", Some("http://eventsourcingdb:3000")),
+                ("UNICORE__EVENTSOURCINGDB__API_TOKEN", Some("eventsourcingdb-token")),
+                ("UNICORE__EVENTSOURCINGDB__SOURCE", Some("https://unicore.example")),
+                ("UNICORE__EVENTSOURCINGDB__START_TIMEOUT_MS", Some("60000")),
+            ],
+            || {
+                let provisioned_config = config::Config::builder()
+                    .add_source(config::File::from_str(
+                        r#"
+                            application_url: "http://localhost"
+                            event_store:
+                                type: "in_memory"
+                            display:
+                                - name: "UniCore"
+                        "#,
+                        config::FileFormat::Yaml,
+                    ))
+                    .add_source(config::Environment::with_prefix("UNICORE").separator("__"))
+                    .build()
+                    .unwrap();
+
+                let config =
+                    ApplicationConfiguration::load(provisioned_config, ApplicationProfile::Development).unwrap();
+                let eventsourcingdb = config.eventsourcingdb.expect("the section");
+                assert_eq!(eventsourcingdb.url.as_str(), "http://eventsourcingdb:3000/");
+                assert_eq!(eventsourcingdb.api_token, "eventsourcingdb-token");
+                assert_eq!(eventsourcingdb.source.as_deref(), Some("https://unicore.example"));
+                assert_eq!(eventsourcingdb.start_timeout_ms, Some(60_000));
             },
         );
     }

@@ -253,8 +253,9 @@ the holder API tests run against both. None of these decisions is final. Where `
 | Who authorizes? | Each adapter, with the checker and caller it is handed (`Access`), at the same points and with the same operation names as the handlers before; shared helpers build the requests. | The HTTP handlers, before they call the port | The accept flow authorizes its internal steps between its commands, which a handler cannot do around one call. A test checks the requests of every route against both adapters. |
 | How are the internal steps of accepting authorized on `bc-holder`? | `Holder::accept_credential_offer_checked` asks a check before each step (`AcceptStep`); the adapter authorizes it as `Caller::Internal`. The read of the offer before accepting is authorized but not asked (B-5). | Splitting the facade's accept into steps that the adapter calls | The flow stays in one place in the facade. |
 | How are errors answered? | The port has one error type, `HolderError`. Its variants map to the status codes and problem types the handlers answered with; `bc-holder`'s refusals are mapped to the variants of `agent_holder` with their name. | The categories of `Categorized` | The categories would change status codes (B-3). |
-| Which code for cases only `bc-holder` has? | The code of the closest case of `cqrs-es`, with a problem type of its own: `409` for the two new refusals, `503` for a conflict (as `AggregateConflict`), `500` for an unknown outcome, a failed verification and a read model that has not caught up (as a failure of the event store and a missing view after a command). | `202` for a read model behind; `503` for an unknown outcome | `202` and `503` invite a retry, which can carry a command out twice. |
-| Do commands wait for their read models? | Yes, every command, up to 5 seconds, also after an accept that failed halfway, so that a query after it sees it, as with `cqrs-es`. | Answer at once and let a caller retry its read | The API tests read right after writing; clients do too. |
+| Which code for cases only `bc-holder` has? | The code of the closest case of `cqrs-es`, with a problem type of its own: `409` for the two new refusals, `503` for a conflict (as `AggregateConflict`), `500` for an unknown outcome and a failed verification (as a failure of the event store). | `503` for an unknown outcome | `503` invites a retry, which can carry a command out twice. |
+| What does a command answer with through the port? | What it wrote: adding a credential and creating a presentation answer from the written event, accepting from the offer's events, which the facade loads from the database (`Holder::load_received_offer`, with `State` implemented on the item of `received-offers`). A read model that lags behind is never answered as a failure (B-7). | The read model, and `500` if it lags | ArchitectureKit's documentation of `NotCaughtUp`: the write has succeeded, so it is answered as a success; a failure invites a retry that stores the command twice. |
+| Do commands wait for their read models? | Yes, every command, up to 5 seconds, also after an accept that failed halfway, so that a query after it sees it, as with `cqrs-es`. A wait that times out is logged at `warn`. | Answer at once and let a caller retry its read | The API tests read right after writing; clients do too. |
 | Who generates IDs? | The adapters, UUIDs as the handlers did. | The handlers | Application logic. |
 | How is the implementation chosen? | An optional `eventsourcingdb` section of the configuration: present, the holder runs on `bc-holder`; absent, on the event store. | A type of `event_store`; a feature flag | Only the holder moves; the other contexts keep `event_store`. A feature flag would need the section anyway. |
 | Which source by default? | `public_url`, unless the section names one. | A required setting | The decision above: the public URL names the instance. |
@@ -280,7 +281,6 @@ the holder API tests run against both. None of these decisions is final. Where `
 | The adapter on `bc-holder` builds commands of `agent_holder` only to authorize them, for their operation names. | `port.rs` | The operation names belong to the command enums of `agent_holder`. | Operation names as constants, or on the commands of `bc-holder`. |
 | The holder's events carry no caller (B-25). | `facade.rs` | The data of the events is fixed by the scenarios and the registered schemas; EventSourcingDB has no field for metadata. | A caller in the event data, with new event types, or a metadata field of EventSourcingDB. |
 | `/readyz` does not show the state of the holder's projections (B-19). | `agent_application` | `Holder::runs` exposes them, but readiness has no hook for them yet. | Readiness that asks `Holder::runs`. |
-| No time limit for catching up at start (B-10). | `agent_application` | Rebuilding takes as long as the events need. | A limit in the configuration. |
 | A test seam in the application, `state_with_holder_services`. | `agent_application` | The wallet of the application refuses local issuers. | A wallet whose HTTP client the configuration chooses. |
 
 ### What is verified against a real EventSourcingDB
@@ -297,6 +297,7 @@ database of its own.
 | `a_decision_on_a_state_that_has_moved_on_fails_with_a_conflict` | A reject written while an accept waits for the token response makes the accept fail with `Transient::Conflict` (`precondition-violated` on `isSubjectOnEventId`); the offer stays rejected. The token request had been answered. |
 | `projections_read_the_subject_tree_of_their_aggregate` | A tree includes the subjects below the root and excludes a sibling whose name starts the same (`/holder/received-offer-archive`). The projection skips an event below an item and an event of an unknown type, and its view still reaches the revision of the latter. |
 | `reads_its_own_writes_by_waiting_for_the_written_events` | Waiting for the written events on the view of their subjects shows the write; waiting on another view times out. |
+| `commands_answer_without_waiting_for_a_read_model_that_lags` | With the projections stopped, every command through the port is carried out and answers from what it wrote; the read model still shows the state before. |
 | `rebuilds_the_read_models_on_a_new_start` | A new start rebuilds all three read models to equal items. |
 
 Through the HTTP API, with the same binary:
@@ -305,7 +306,7 @@ Through the HTTP API, with the same binary:
 | --- | --- |
 | `agent_api_http/tests/holder.rs`, `eventsourcingdb::*` (12 tests) | Every holder API test body passes on `bc-holder` as on `agent_holder`, but for the outcomes of B-20 and B-21, which differ as documented; the authorization requests of every route are those of `agent_holder` and of the handlers before the port (also checked against the code before the port). |
 | `signed_presentation_is_subject_to_authorization_on_eventsourcingdb` | A replaced checker is asked and its refusal answered with `403`. |
-| `agent_application/tests/eventsourcingdb.rs` | The application's real router, with the holder on EventSourcingDB by configuration and the other contexts on the in-memory event store: receive an offer on the public endpoint, accept it, read the credential, create a presentation and read it back, signed too; a second start on the same database rebuilds the offer and the presentation. |
+| `agent_application/tests/eventsourcingdb.rs` | The application's real router, with the holder on EventSourcingDB by configuration and the other contexts on the in-memory event store: receive an offer on the public endpoint, accept it, read the credential, create a presentation and read it back, signed too; a second start on the same database rebuilds the offer and the presentation. A database that cannot be reached stops the start, with its cause in the error. |
 
 Not verified:
 
@@ -314,8 +315,8 @@ Not verified:
   `bc-holder` uses;
 - integers above 2^53 in data the issuer sends, which EventSourcingDB stores as 64-bit floating-point numbers;
 - a database restart while projections run, and large numbers of events;
-- the answers for a conflict, an unknown outcome, a failed verification and a read model behind over HTTP: they are
-  mapped and the mapping is tested, but no test makes the database produce them through a route;
+- the answers for a conflict, an unknown outcome and a failed verification over HTTP: they are mapped and the mapping
+  is tested, but no test makes the database produce them through a route;
 - the `log` records of ArchitectureKit in UniCore's log (B-17);
 - the application on Postgres or MongoDB with the holder on EventSourcingDB, and several instances sharing one
   database (B-11).

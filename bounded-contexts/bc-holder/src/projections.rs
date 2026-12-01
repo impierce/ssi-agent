@@ -13,7 +13,7 @@ use crate::holder_credential::{CredentialAdded, HolderCredentialEvent};
 use crate::presentation::{PresentationCreated, PresentationEvent};
 use crate::received_offer::ReceivedOfferEvent;
 use crate::subjects::{HOLDER_CREDENTIALS, PRESENTATIONS, RECEIVED_OFFERS};
-use architecturekit::{Envelope, InMemoryView, Projection, Revision, ViewError};
+use architecturekit::{Envelope, InMemoryView, Projection, Revision, State, ViewError};
 use std::collections::HashMap;
 
 /// An item of `received-offers`: a received offer with its current state.
@@ -27,10 +27,42 @@ pub struct ReceivedOfferItem {
     pub credentials: Vec<ReceivedCredential>,
 }
 
+impl ReceivedOfferItem {
+    /// Takes the item one event further. The ID of the item is not taken from the event: the projection takes it
+    /// from the subject, a caller that loads one offer knows it.
+    fn apply(&mut self, event: &ReceivedOfferEvent) {
+        use ReceivedOfferEvent as E;
+        match event {
+            E::CredentialOfferReceived(received) => {
+                self.credential_offer = Some(received.credential_offer.clone());
+                self.credential_configurations = Some(received.credential_configurations.clone());
+            }
+            E::CredentialOfferAccepted(accepted) => self.status = accepted.status,
+            E::TokenResponseReceived(received) => self.token_response = Some(received.token_response.clone()),
+            E::CredentialResponseReceived(received) => {
+                self.status = received.status;
+                self.credentials.clone_from(&received.credentials);
+            }
+            E::CredentialOfferRejected(rejected) => self.status = rejected.status,
+        }
+    }
+}
+
+/// The item of one offer, folded from the events of its subject, so that a command answers with what it wrote
+/// without waiting for the read model (see [`crate::facade::Holder::load_received_offer`]).
+impl State for ReceivedOfferItem {
+    type Event = ReceivedOfferEvent;
+
+    fn evolve(mut self, event: &ReceivedOfferEvent) -> Self {
+        self.apply(event);
+        self
+    }
+}
+
 /// `received-offers`: every received offer, by ID.
 #[derive(Debug)]
 pub struct ReceivedOffers {
-    pub view: InMemoryView<String, ReceivedOfferItem>,
+    pub(crate) view: InMemoryView<String, ReceivedOfferItem>,
 }
 
 impl Default for ReceivedOffers {
@@ -46,30 +78,17 @@ impl Projection for ReceivedOffers {
     type Error = ViewError;
 
     async fn apply(&self, event: Envelope<ReceivedOfferEvent>) -> Result<(), ViewError> {
-        use ReceivedOfferEvent as E;
         let Some(id) = RECEIVED_OFFERS.value(&event.subject, "received_offer_id") else {
             return Ok(());
         };
         match &event.data {
-            // As is, an offer received again keeps its status and its credentials, and replaces the offer.
-            E::CredentialOfferReceived(received) => self.view.upsert(id, &event, |offer| {
+            // An offer received again, which only stored events can hold (B-22), keeps its status and its
+            // credentials, and replaces the offer, as in `agent_holder`.
+            ReceivedOfferEvent::CredentialOfferReceived(_) => self.view.upsert(id, &event, |offer| {
                 id.clone_into(&mut offer.received_offer_id);
-                offer.credential_offer = Some(received.credential_offer.clone());
-                offer.credential_configurations = Some(received.credential_configurations.clone());
+                offer.apply(&event.data);
             }),
-            E::CredentialOfferAccepted(accepted) => {
-                self.view.update(id, &event, |offer| offer.status = accepted.status)
-            }
-            E::TokenResponseReceived(received) => self.view.update(id, &event, |offer| {
-                offer.token_response = Some(received.token_response.clone());
-            }),
-            E::CredentialResponseReceived(received) => self.view.update(id, &event, |offer| {
-                offer.status = received.status;
-                offer.credentials.clone_from(&received.credentials);
-            }),
-            E::CredentialOfferRejected(rejected) => {
-                self.view.update(id, &event, |offer| offer.status = rejected.status)
-            }
+            _ => self.view.update(id, &event, |offer| offer.apply(&event.data)),
         }?;
         Ok(())
     }
@@ -88,10 +107,24 @@ pub struct HolderCredentialItem {
     pub data: Option<CredentialData>,
 }
 
+impl HolderCredentialItem {
+    /// The holder credential `holder_credential_id` that `added` added. A credential added again under the same ID
+    /// replaces the earlier one: the model's `add-credential` keeps the latest.
+    #[must_use]
+    pub fn added(holder_credential_id: &str, added: &CredentialAdded) -> Self {
+        Self {
+            holder_credential_id: holder_credential_id.to_owned(),
+            received_offer_id: added.received_offer_id.clone(),
+            credential: Some(added.credential.clone()),
+            data: Some(added.data.clone()),
+        }
+    }
+}
+
 /// `holder-credentials`: every holder credential, by ID.
 #[derive(Debug)]
 pub struct HolderCredentials {
-    pub view: InMemoryView<String, HolderCredentialItem>,
+    pub(crate) view: InMemoryView<String, HolderCredentialItem>,
 }
 
 impl Default for HolderCredentials {
@@ -110,21 +143,9 @@ impl Projection for HolderCredentials {
         let Some(id) = HOLDER_CREDENTIALS.value(&event.subject, "holder_credential_id") else {
             return Ok(());
         };
-        let HolderCredentialEvent::CredentialAdded(CredentialAdded {
-            received_offer_id,
-            credential,
-            data,
-            ..
-        }) = &event.data;
-        // As is, a credential added again under the same ID replaces the earlier one.
-        self.view.upsert(id, &event, |item| {
-            *item = HolderCredentialItem {
-                holder_credential_id: id.to_owned(),
-                received_offer_id: received_offer_id.clone(),
-                credential: Some(credential.clone()),
-                data: Some(data.clone()),
-            };
-        })?;
+        let HolderCredentialEvent::CredentialAdded(added) = &event.data;
+        self.view
+            .upsert(id, &event, |item| *item = HolderCredentialItem::added(id, added))?;
         Ok(())
     }
 
@@ -140,10 +161,22 @@ pub struct PresentationItem {
     pub signed: Option<PresentationJwt>,
 }
 
+impl PresentationItem {
+    /// The presentation `presentation_id` that `created` created. A presentation created again under the same ID
+    /// replaces the earlier one.
+    #[must_use]
+    pub fn created(presentation_id: &str, created: &PresentationCreated) -> Self {
+        Self {
+            presentation_id: presentation_id.to_owned(),
+            signed: Some(created.signed_presentation.clone()),
+        }
+    }
+}
+
 /// `presentations`: every presentation, by ID.
 #[derive(Debug)]
 pub struct Presentations {
-    pub view: InMemoryView<String, PresentationItem>,
+    pub(crate) view: InMemoryView<String, PresentationItem>,
 }
 
 impl Default for Presentations {
@@ -162,16 +195,9 @@ impl Projection for Presentations {
         let Some(id) = PRESENTATIONS.value(&event.subject, "presentation_id") else {
             return Ok(());
         };
-        let PresentationEvent::Created(PresentationCreated {
-            signed_presentation, ..
-        }) = &event.data;
-        // As is, a presentation created again under the same ID replaces the earlier one.
-        self.view.upsert(id, &event, |item| {
-            *item = PresentationItem {
-                presentation_id: id.to_owned(),
-                signed: Some(signed_presentation.clone()),
-            };
-        })?;
+        let PresentationEvent::Created(created) = &event.data;
+        self.view
+            .upsert(id, &event, |item| *item = PresentationItem::created(id, created))?;
         Ok(())
     }
 

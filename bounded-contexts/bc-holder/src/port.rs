@@ -4,16 +4,19 @@
 //! - **Authorization:** the same requests as the adapter on `cqrs-es`, at the same points, with the operation names of
 //!   the commands and views of `agent_holder`. The steps of the accept flow are checked as internal operations through
 //!   [`Holder::accept_credential_offer_checked`].
-//! - **Read your writes:** a command waits until the read models it answers from show the events it wrote, up to
+//! - **Answers:** a command answers from what it wrote, not from a read model: adding a credential and creating a
+//!   presentation from the written event, accepting an offer from the events of the offer in the database.
+//! - **Read your writes:** a command then waits until the read models show the events it wrote, up to
 //!   [`crate::facade::READ_YOUR_WRITES`], so that a query after it sees it, as with `cqrs-es`. A read model that does
-//!   not catch up in time fails the call with [`StoreError::ReadModelBehind`], although the command was executed.
+//!   not catch up in time is logged, and the command answers as carried out, which it was.
 //! - **IDs:** an ID that is not a subject segment cannot name anything stored, so a command on it is refused as one on
 //!   an unknown ID.
 
 use crate::error::{CredentialError, OfferError, PresentationError};
-use crate::facade::{AcceptError, AcceptFailure, AcceptStep, Accepted, Holder};
-use crate::holder_credential::AddCredential;
-use crate::presentation::CreatePresentation;
+use crate::facade::{error_chain, AcceptError, AcceptFailure, AcceptStep, Accepted, Holder};
+use crate::holder_credential::{AddCredential, CredentialAdded};
+use crate::presentation::{CreatePresentation, PresentationCreated};
+use crate::projections::{HolderCredentialItem, PresentationItem};
 use crate::received_offer::ReceiveCredentialOffer;
 use crate::{queries, Id};
 use agent_holder::credential::aggregate::Credential as CredentialView;
@@ -34,17 +37,29 @@ use agent_holder::presentation::views::{
     all_presentations::AllPresentationsView, PresentationView as PresentationQuery,
 };
 use architecturekit::eventsourcingdb::Event as StoredEvent;
-use architecturekit::{ExecuteError, Permanent, Revisioned, Transient};
+use architecturekit::{decode, ExecuteError, Permanent, Revisioned, Transient};
 use identity_kit::vc::Jwt;
 use oid4vci::credential_offer::CredentialOffer;
 use std::convert::Infallible;
+use tracing::warn;
 
 /// A new ID, as the HTTP handlers generated it: a UUID, which is always a subject segment.
 fn new_id() -> Id {
     Id::new(uuid::Uuid::new_v4().to_string()).unwrap_or_else(|_| unreachable!("a UUID is a subject segment"))
 }
 
-fn store_error<D>(error: ExecuteError<D>, decider: impl FnOnce(D) -> HolderError) -> HolderError {
+/// Maps a failure of a command to the error of the port. A failure of the store, but for a conflict, is logged here at
+/// `error` with its causes, since the HTTP layer logs only its problem type: the causes are what an operator acts on.
+fn store_error<D>(error: ExecuteError<D>, decider: impl FnOnce(D) -> HolderError) -> HolderError
+where
+    D: std::error::Error + 'static,
+{
+    if !matches!(
+        error,
+        ExecuteError::Decider(_) | ExecuteError::Transient(Transient::Conflict(_))
+    ) {
+        tracing::error!(error = error_chain(&error), "Holder command failed in the store");
+    }
     match error {
         ExecuteError::Decider(error) => decider(error),
         ExecuteError::Transient(Transient::Conflict(_)) => HolderError::Store(StoreError::Conflict),
@@ -53,13 +68,9 @@ fn store_error<D>(error: ExecuteError<D>, decider: impl FnOnce(D) -> HolderError
             HolderError::Store(StoreError::Unverified(Box::new(error)))
         }
         ExecuteError::Permanent(error) => HolderError::Store(StoreError::Unexpected(Box::new(error))),
-        ExecuteError::OutcomeUnknown(failure) => {
-            let message = match failure.cause() {
-                Some(cause) => format!("{}: {cause}", failure.message()),
-                None => failure.message().to_string(),
-            };
-            HolderError::Store(StoreError::OutcomeUnknown(message.into()))
-        }
+        ExecuteError::OutcomeUnknown(failure) => HolderError::Store(StoreError::OutcomeUnknown(
+            error_chain(&ExecuteError::<D>::OutcomeUnknown(failure)).into(),
+        )),
     }
 }
 
@@ -109,11 +120,22 @@ fn presentation_error(error: PresentationError) -> HolderError {
     })
 }
 
-/// Waits until `view` shows `written`.
-async fn caught_up<V: Revisioned<Error = Infallible>>(view: &V, written: &[StoredEvent]) -> Result<(), HolderError> {
-    Holder::wait_for(view, written)
-        .await
-        .map_err(|error| HolderError::Store(StoreError::ReadModelBehind(Box::new(error))))
+/// Waits until `view` shows `written`, so that a query after the command sees it, as with `cqrs-es`. A view that does
+/// not show it in time is no failure: the command was carried out, and its answer does not come from the view. It is
+/// logged at `warn`, since it repeats while a projection reconnects.
+async fn read_your_writes<V: Revisioned<Error = Infallible>>(view: &V, written: &[StoredEvent], read_model: &str) {
+    if let Err(error) = Holder::wait_for(view, written).await {
+        warn!(read_model, error = %error, "Holder read model behind a command");
+    }
+}
+
+/// The data of the event of type `E` among `written`, which a command wrote.
+fn written_event<E: architecturekit::Event>(written: &[StoredEvent]) -> Result<Option<E>, Permanent> {
+    written
+        .iter()
+        .find(|event| event.ty() == E::EVENT_TYPE)
+        .map(|event| decode::<E>(event).map(|envelope| envelope.data))
+        .transpose()
 }
 
 impl Holder {
@@ -123,7 +145,7 @@ impl Holder {
     }
 
     async fn read_credential(&self, holder_credential_id: &str) -> Option<CredentialView> {
-        let Ok(item) = queries::holder_credential(&self.holder_credentials.view, holder_credential_id).await;
+        let Ok(item) = queries::holder_credential(&self.credentials.view, holder_credential_id).await;
         item.map(CredentialView::from)
     }
 
@@ -133,9 +155,14 @@ impl Holder {
     }
 
     /// Waits until the read models show what accepting wrote.
-    async fn accepted_caught_up(&self, written: &Accepted) -> Result<(), HolderError> {
-        caught_up(&self.received_offers.view, &written.received_offer).await?;
-        caught_up(&self.holder_credentials.view, &written.holder_credentials).await
+    async fn accepted_read_your_writes(&self, written: &Accepted) {
+        read_your_writes(&self.received_offers.view, &written.received_offer, "received-offers").await;
+        read_your_writes(
+            &self.credentials.view,
+            &written.holder_credentials,
+            "holder-credentials",
+        )
+        .await;
     }
 }
 
@@ -198,7 +225,8 @@ impl HolderPort for Holder {
         )
         .await
         .map_err(|error| store_error(error, offer_error))?;
-        caught_up(&self.received_offers.view, &written).await
+        read_your_writes(&self.received_offers.view, &written, "received-offers").await;
+        Ok(())
     }
 
     async fn accept_credential_offer(
@@ -223,7 +251,7 @@ impl HolderPort for Holder {
             Id::new(received_offer_id).map_err(|_| HolderError::Offer(TheirOfferError::MissingCredentialOfferError))?;
 
         let internal = access.internal();
-        let accepted = Holder::accept_credential_offer_checked(self, id, |step| {
+        let accepted = Holder::accept_credential_offer_checked(self, id.clone(), |step| {
             check_step(internal.clone(), received_offer_id.to_string(), step)
         })
         .await;
@@ -231,7 +259,7 @@ impl HolderPort for Holder {
             Ok(written) => written,
             Err(AcceptFailure { error, written }) => {
                 // What was written before the failure is shown to a query after it, as with `cqrs-es`.
-                let _ = self.accepted_caught_up(&written).await;
+                self.accepted_read_your_writes(&written).await;
                 return Err(match error {
                     AcceptError::Offer(error) => store_error(error, offer_error),
                     AcceptError::Credential(error) => store_error(error, credential_error),
@@ -239,14 +267,17 @@ impl HolderPort for Holder {
                 });
             }
         };
-        self.accepted_caught_up(&written).await?;
+        self.accepted_read_your_writes(&written).await;
 
         internal
             .authorize_query::<ReceivedOfferView>(Some(received_offer_id))
             .await?;
-        self.read_offer(received_offer_id)
+        // The answer is the offer as its events say, which does not lag behind as the read model may.
+        let offer = self
+            .load_received_offer(&id)
             .await
-            .ok_or(HolderError::MissingResult)
+            .map_err(|error| store_error(ExecuteError::from(error), offer_error))?;
+        Ok(OfferView::from(offer))
     }
 
     async fn reject_credential_offer(&self, access: &Access, received_offer_id: &str) -> Result<(), HolderError> {
@@ -263,7 +294,8 @@ impl HolderPort for Holder {
         let written = Holder::reject_credential_offer(self, id)
             .await
             .map_err(|error| store_error(error, offer_error))?;
-        caught_up(&self.received_offers.view, &written).await
+        read_your_writes(&self.received_offers.view, &written, "received-offers").await;
+        Ok(())
     }
 
     async fn add_credential(
@@ -291,15 +323,20 @@ impl HolderPort for Holder {
         )
         .await
         .map_err(|error| store_error(error, credential_error))?;
-        caught_up(&self.holder_credentials.view, &written).await?;
+        read_your_writes(&self.credentials.view, &written, "holder-credentials").await;
 
         access
             .internal()
             .authorize_query::<HolderCredentialView>(Some(holder_credential_id.as_str()))
             .await?;
-        self.read_credential(holder_credential_id.as_str())
-            .await
-            .ok_or(HolderError::MissingResult)
+        // The answer is the written event, which does not lag behind as the read model may.
+        let added = written_event::<CredentialAdded>(&written)
+            .map_err(|error| store_error(ExecuteError::Permanent(error), credential_error))?
+            .ok_or(HolderError::MissingResult)?;
+        Ok(CredentialView::from(HolderCredentialItem::added(
+            holder_credential_id.as_str(),
+            &added,
+        )))
     }
 
     async fn create_presentation(
@@ -337,15 +374,20 @@ impl HolderPort for Holder {
         )
         .await
         .map_err(|error| store_error(error, presentation_error))?;
-        caught_up(&self.presentations.view, &written).await?;
+        read_your_writes(&self.presentations.view, &written, "presentations").await;
 
         access
             .internal()
             .authorize_query::<PresentationQuery>(Some(presentation_id.as_str()))
             .await?;
-        self.read_presentation(presentation_id.as_str())
-            .await
-            .ok_or(HolderError::MissingResult)
+        // The answer is the written event, which does not lag behind as the read model may.
+        let created = written_event::<PresentationCreated>(&written)
+            .map_err(|error| store_error(ExecuteError::Permanent(error), presentation_error))?
+            .ok_or(HolderError::MissingResult)?;
+        Ok(PresentationView::from(PresentationItem::created(
+            presentation_id.as_str(),
+            &created,
+        )))
     }
 
     async fn received_offers(&self, access: &Access) -> Result<Vec<OfferView>, HolderError> {
@@ -363,7 +405,7 @@ impl HolderPort for Holder {
 
     async fn holder_credentials(&self, access: &Access) -> Result<Vec<CredentialView>, HolderError> {
         access.authorize_query::<AllHolderCredentialsView>(None).await?;
-        let Ok(items) = queries::holder_credentials(&self.holder_credentials.view).await;
+        let Ok(items) = queries::holder_credentials(&self.credentials.view).await;
         Ok(items.into_iter().map(CredentialView::from).collect())
     }
 

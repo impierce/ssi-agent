@@ -100,7 +100,7 @@ async fn holds_credentials_of_accepted_offers() {
     Holder::wait_for(&holder.received_offers.view, &accepted.received_offer)
         .await
         .unwrap();
-    Holder::wait_for(&holder.holder_credentials.view, &accepted.holder_credentials)
+    Holder::wait_for(&holder.credentials.view, &accepted.holder_credentials)
         .await
         .unwrap();
     let Ok(offer) = queries::received_offer(&holder.received_offers.view, received_offer_id.as_str()).await;
@@ -109,8 +109,7 @@ async fn holds_credentials_of_accepted_offers() {
     let [kept] = offer.credentials.as_slice() else {
         panic!("one credential: {offer:?}");
     };
-    let Ok(holder_credential) =
-        queries::holder_credential(&holder.holder_credentials.view, &kept.holder_credential_id).await;
+    let Ok(holder_credential) = queries::holder_credential(&holder.credentials.view, &kept.holder_credential_id).await;
     let holder_credential = holder_credential.expect("the holder credential");
     assert_eq!(
         holder_credential.received_offer_id.as_deref(),
@@ -177,8 +176,8 @@ async fn registers_the_schema_of_every_event_type() {
     let database = Database::start().await;
     let services = HolderServices::default().await;
     let holder = start(&database, &services).await;
-    holder.stop();
-    start(&database, &services).await.stop();
+    holder.stop().await;
+    start(&database, &services).await.stop().await;
 
     let client = database.client();
     for schema in schemas() {
@@ -413,7 +412,7 @@ async fn reads_its_own_writes_by_waiting_for_the_written_events() {
         .receive_credential_offer(receive(&received_offer_id, &issuer_url))
         .await
         .unwrap();
-    let elsewhere = Holder::wait_for(&holder.holder_credentials.view, &written).await;
+    let elsewhere = Holder::wait_for(&holder.credentials.view, &written).await;
     assert!(matches!(elsewhere, Err(NotCaughtUp::TimedOut(_))), "{elsewhere:?}");
 }
 
@@ -443,19 +442,19 @@ async fn rebuilds_the_read_models_on_a_new_start() {
         .await
         .unwrap();
     Holder::wait_for(&holder.received_offers.view, &rejected).await.unwrap();
-    Holder::wait_for(&holder.holder_credentials.view, &accepted.holder_credentials)
+    Holder::wait_for(&holder.credentials.view, &accepted.holder_credentials)
         .await
         .unwrap();
     Holder::wait_for(&holder.presentations.view, &created).await.unwrap();
-    holder.stop();
+    holder.stop().await;
 
     let restarted = start(&database, &services).await;
     let Ok(offers) = queries::received_offers(&holder.received_offers.view).await;
     let Ok(rebuilt_offers) = queries::received_offers(&restarted.received_offers.view).await;
     assert_eq!(offers.len(), 2);
     assert_eq!(rebuilt_offers, offers);
-    let Ok(credentials) = queries::holder_credentials(&holder.holder_credentials.view).await;
-    let Ok(rebuilt_credentials) = queries::holder_credentials(&restarted.holder_credentials.view).await;
+    let Ok(credentials) = queries::holder_credentials(&holder.credentials.view).await;
+    let Ok(rebuilt_credentials) = queries::holder_credentials(&restarted.credentials.view).await;
     assert_eq!(credentials.len(), 1);
     assert_eq!(rebuilt_credentials, credentials);
     assert_eq!(
@@ -465,4 +464,56 @@ async fn rebuilds_the_read_models_on_a_new_start() {
     let Ok(presentations) = queries::presentations(&holder.presentations.view).await;
     let Ok(rebuilt_presentations) = queries::presentations(&restarted.presentations.view).await;
     assert_eq!(rebuilt_presentations, presentations);
+}
+
+/// With its read models stopped, every command through the port is carried out and answers as carried out, from
+/// what it wrote: a read model that lags behind is no failure of the command.
+#[tokio::test]
+async fn commands_answer_without_waiting_for_a_read_model_that_lags() {
+    use agent_holder::port::{Access, HolderPort};
+
+    let database = Database::start().await;
+    let services = HolderServices::default().await;
+    let credential = credential_jwt(&services.holder, None).await;
+    let issuer_url = issuer(&credential).await;
+    let holder = start(&database, &services).await;
+    let (accepted_id, rejected_id) = (id(), id());
+    for received_offer_id in [&accepted_id, &rejected_id] {
+        holder
+            .receive_credential_offer(receive(received_offer_id, &issuer_url))
+            .await
+            .unwrap();
+    }
+    holder.stop().await;
+    let access = Access::public();
+
+    let offer = HolderPort::accept_credential_offer(&holder, &access, accepted_id.as_str())
+        .await
+        .unwrap();
+    assert_eq!(offer.received_offer_id, accepted_id.as_str());
+    assert!(offer.credential_offer.is_some());
+    assert_eq!(
+        offer.status,
+        agent_holder::offer::aggregate::Status::CredentialsReceived
+    );
+    assert_eq!(offer.credentials.len(), 1);
+    assert!(offer.token_response.is_some());
+    HolderPort::reject_credential_offer(&holder, &access, rejected_id.as_str())
+        .await
+        .unwrap();
+    let added = HolderPort::add_credential(&holder, &access, credential.parse().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(added.signed.unwrap().to_string(), credential);
+    assert!(added.data.is_some());
+    HolderPort::receive_credential_offer(&holder, &access, receive(&id(), &issuer_url).credential_offer)
+        .await
+        .unwrap();
+
+    // The read model has not seen them; a query reads it and finds the offer as it was.
+    let read = HolderPort::received_offer(&holder, &access, accepted_id.as_str())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(read.credentials.is_empty());
 }

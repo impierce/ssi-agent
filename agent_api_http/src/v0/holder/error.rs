@@ -238,12 +238,6 @@ impl IntoApiErrorExt for StoreError {
                 .message("The request may or may not have been carried out. Read the resource before trying again.")
                 .source_in_a_box(error)
                 .finish(),
-            StoreError::ReadModelBehind(error) => ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
-                .title("Read Model Behind")
-                .type_url(type_url("persistence#read-model-behind"))
-                .message("The request was carried out, but its result could not be read in time. Read it again later.")
-                .source_in_a_box(error)
-                .finish(),
         }
     }
 }
@@ -549,11 +543,6 @@ mod tests {
                 Store(OutcomeUnknown(boxed())),
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Some("persistence#outcome-unknown"),
-            ),
-            (
-                Store(ReadModelBehind(boxed())),
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Some("persistence#read-model-behind"),
             ),
         ]);
     }

@@ -48,12 +48,3 @@ so it is not known whether they were stored.
 
 Read the resource the request was about before trying again: retrying a request that was carried out can carry it out
 twice.
-
-## Read Model Behind
-
-Only while the holder context runs on EventSourcingDB. The request was carried out, but the read model that answers with
-its result did not show it within 5 seconds.
-
-### Resolution
-
-Do not repeat the request. Read the resource again a little later.
