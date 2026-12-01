@@ -657,6 +657,58 @@ pub mod service_tests {
     #[rstest]
     #[serial_test::serial]
     #[tokio::test]
+    async fn domain_linkage_signs_with_an_ml_dsa_method(linked_domains_service_id: String) {
+        use identity_kit::did::{MethodType, VerificationMaterial};
+        use identity_kit::jose::{CompactJws, DefaultVerifier, JwsAlgorithm, KeyType};
+        use identity_kit::keys::{InMemoryKeyStore, KeySigner, KeySpec, KeyStore};
+
+        web_did_method();
+        let services = IdentityServices::default();
+        let store: Arc<dyn KeyStore> = Arc::new(InMemoryKeyStore::new());
+        let key = store
+            .generate(KeySpec::new(KeyType::Akp, JwsAlgorithm::MlDsa65))
+            .await
+            .unwrap();
+        let kms_key = KeySigner::new(store, key, JwsAlgorithm::MlDsa65).await.unwrap();
+        let ml_dsa_method = VerificationMethod::new(
+            "did:web:my-domain.example.org#ml-dsa-key".parse().unwrap(),
+            MethodType::JSON_WEB_KEY_2020,
+            "did:web:my-domain.example.org".parse().unwrap(),
+            VerificationMaterial::jwk(kms_key.public_jwk()),
+        );
+        services
+            .subject
+            .set_method_key(
+                ml_dsa_method.id.clone(),
+                agent_secret_manager::subject::MethodKey::Available(Box::new(kms_key.clone())),
+            )
+            .await;
+
+        let events = ServiceTestFramework::with(services)
+            .given_no_previous_events()
+            .when_async(ServiceCommand::AddLinkedDomains {
+                service_id: linked_domains_service_id,
+                verification_methods: vec![ml_dsa_method],
+                origins: vec![url("https://my-domain.example.org")],
+            })
+            .await
+            .inspect_result()
+            .unwrap();
+
+        let [ServiceEvent::LinkedDomainsAdded { resource, .. }] = events.as_slice() else {
+            panic!("unexpected events: {events:?}");
+        };
+        let credentials = linked_dids(resource);
+        let [credential] = credentials.as_slice() else {
+            panic!("unexpected credentials in {resource:?}");
+        };
+        let jws = CompactJws::decode(credential.as_str()).unwrap();
+        assert!(jws.verify(&DefaultVerifier, kms_key.public_jwk()).is_ok());
+    }
+
+    #[rstest]
+    #[serial_test::serial]
+    #[tokio::test]
     async fn linking_several_domains_issues_a_credential_per_domain_and_key(
         linked_domains_service_id: String,
         both_verification_methods: Vec<VerificationMethod>,

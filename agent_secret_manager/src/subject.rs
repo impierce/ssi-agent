@@ -179,13 +179,14 @@ impl Subject {
     }
 
     /// Points the signing cache of `did_method` at `methods`, the verification method that signs for each algorithm.
-    /// Algorithms not in `methods` keep their method.
+    /// Algorithms not in `methods` have no method for `did_method` anymore.
     pub async fn set_signing_methods(
         &self,
         did_method: SupportedDidMethod,
         methods: impl IntoIterator<Item = (JwsAlgorithm, DidUrl)>,
     ) {
         let mut cache = self.verification_method_ids.lock().await;
+        cache.retain(|key, _| key.did_method != did_method);
         for (alg, method) in methods {
             cache.insert(StorageKey::new(did_method, alg), method);
         }
