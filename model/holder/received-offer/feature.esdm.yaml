@@ -117,9 +117,6 @@ scenarios:
         invariant: pre-authorized-code-grant
 
   - name: accept-rejected-offer
-    description: >-
-      As is: a rejected offer is accepted again. The authorization server answers the token request with an
-      access token.
     given:
       - event: credential-offer-received
         data: *received
@@ -127,6 +124,50 @@ scenarios:
         data: &rejected
           received_offer_id: offer-1
           status: Rejected
+    when:
+      command: accept-credential-offer
+      actor: api-client
+      data:
+        received_offer_id: offer-1
+    then:
+      rejection:
+        invariant: open-for-acceptance
+
+  - name: accept-offer-with-received-credentials
+    given:
+      - event: credential-offer-received
+        data: *received
+      - event: credential-offer-accepted
+        data: *accepted
+      - event: token-response-received
+        data: *token
+      - event: credential-response-received
+        data:
+          received_offer_id: offer-1
+          status: CredentialsReceived
+          credentials:
+            - holder_credential_id: credential-1
+              credential: <credential JWT>
+    when:
+      command: accept-credential-offer
+      actor: api-client
+      data:
+        received_offer_id: offer-1
+    then:
+      rejection:
+        invariant: open-for-acceptance
+
+  - name: accept-accepted-offer
+    description: >-
+      Retries a flow that failed after acceptance. The authorization server answers the token request with an
+      access token.
+    given:
+      - event: credential-offer-received
+        data: *received
+      - event: credential-offer-accepted
+        data: *accepted
+      - event: token-response-received
+        data: *token
     when:
       command: accept-credential-offer
       actor: api-client

@@ -1,7 +1,8 @@
 //! The errors the deciders refuse a command with. The variants and their messages are those of the error enums of
 //! `agent_holder`, since the invariants of the model name them, as in `OfferError::MissingCredentialOfferError`, and
-//! the HTTP API answers with the messages. Each implements [`Categorized`], so that the kit and its `httpapi` tell a
-//! refusal apart from a failure.
+//! the HTTP API answers with the messages. Variants that `agent_holder` does not have are refusals it does not make,
+//! each documented in `model/BEHAVIOUR-CHANGES.md`. Each enum implements [`Categorized`], so that the kit and its
+//! `httpapi` tell a refusal apart from a failure.
 
 use architecturekit::{Categorized, Category};
 use thiserror::Error;
@@ -42,6 +43,10 @@ pub enum OfferError {
     UnsupportedCredentialFormatError,
     #[error("The received credential is invalid: {0}")]
     InvalidCredentialError(String),
+    #[error(
+        "The Credential Offer has been rejected or its credentials have been received, and cannot be accepted anymore"
+    )]
+    CredentialOfferNotAcceptableError,
 }
 
 /// - `Domain`: the offer or what the issuer offers or sends does not allow it; asking again unchanged will not help.
@@ -62,7 +67,8 @@ impl Categorized for OfferError {
             | UnsupportedDeferredCredentialResponseError
             | BatchCredentialRequestError
             | UnsupportedCredentialFormatError
-            | InvalidCredentialError(_) => Some(Category::Domain),
+            | InvalidCredentialError(_)
+            | CredentialOfferNotAcceptableError => Some(Category::Domain),
             CredentialOfferByReferenceRetrievalError
             | CredentialIssuerMetadataRetrievalError
             | AuthorizationServerMetadataRetrievalError => Some(Category::Transient),

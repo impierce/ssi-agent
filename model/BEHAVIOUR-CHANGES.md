@@ -9,8 +9,39 @@ it. The decisions behind them are in `model/FINDINGS.md`, section 7.
   routes call `bc-holder`, if they answer through ArchitectureKit's `httpapi`.
 - **Source of a change:** "ArchitectureKit" or "EventSourcingDB" where it follows from them, "choice" where it was
   decided in the spike.
-- **Unchanged as-is behaviour:** the findings of section 3 of `FINDINGS.md` hold for both implementations. The 20
-  scenarios of `model/holder` pass against both.
+- **What the model describes:** the behaviour of `bc-holder`. Its aggregate and read-model scenarios pass against
+  `bc-holder`. `agent_holder` passes them too, except the scenarios a bug-fix entry names: for those,
+  `agent_holder/src/conformance.rs` lists the outcome `agent_holder` shows instead, and the tests check it.
+- **Kept in step by a test:** the scenarios each entry names under "Scenarios" are exactly those listed as known
+  differences in `agent_holder/src/conformance.rs` (`known_differences_are_those_documented`).
+- **Unchanged as-is behaviour:** the findings of section 3 of `FINDINGS.md` hold for both implementations, unless
+  they are marked as fixed there.
+
+## Bug fixes
+
+Each entry is fixed in `bc-holder` only. `agent_holder` keeps the behaviour under "Before".
+
+### B-20: A rejected or completed offer is no longer accepted
+
+- **Type:** bug fix
+- **Before:** an offer is accepted in any status; a warning is logged if it is not `Pending`. Accepting a rejected
+  offer requests a token, writes `credential-offer-accepted` and `token-response-received`, and the flow goes on to
+  request and keep a credential. Accepting an offer whose credentials were received does the same, and keeps a
+  second credential under a new holder credential ID.
+- **After:** an offer is accepted while its status is `Pending` or `Accepted`. `Accepted` is how a flow that failed
+  after acceptance is retried; a warning is still logged. A `Rejected` or `CredentialsReceived` offer is refused
+  with `OfferError::CredentialOfferNotAcceptableError` (category `Domain`), before the issuer is called. Nothing is
+  written.
+- **Why it is a bug:** a rejection is undone without anyone deciding so, and a completed offer obtains a credential
+  that was issued once only. The code carries a TODO that asks this question.
+- **Consequence:** an offer whose flow failed while its credential was being added stays `CredentialsReceived`
+  without a kept credential. Accepting it again no longer retries the flow (see the accept flow in section 3 of
+  `FINDINGS.md`).
+- **Fix in `agent_holder`:** in `agent_holder/src/offer/aggregate.rs`, `Offer::handle`, branch
+  `AcceptCredentialOffer`: refuse a status of `Rejected` or `CredentialsReceived` instead of only logging the warning.
+  A new variant of `OfferError` in `agent_holder/src/offer/error.rs`, and its status code (`409`, as the other status
+  errors) in `agent_api_http/src/v0/holder/error.rs`.
+- **Scenarios:** `accept-rejected-offer`, `accept-offer-with-received-credentials`
 
 ## Commands and errors
 

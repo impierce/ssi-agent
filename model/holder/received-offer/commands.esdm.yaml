@@ -80,10 +80,10 @@ constraints:
       Nothing is published if the authorization server metadata cannot be fetched
       (`OfferError::AuthorizationServerMetadataRetrievalError`), has no `token_endpoint`
       (`OfferError::MissingTokenEndpointError`), or the token request fails (`OfferError::TokenResponseError`).
-  - name: not-limited-to-pending-offers
+  - name: retry-after-acceptance
     rule: >-
-      The command is not refused for an offer whose status is not `Pending`; a warning is logged. An accepted,
-      rejected or completed offer is accepted again.
+      Accepting an offer whose status is `Accepted` requests a new access token with the same pre-authorized code; a
+      warning is logged.
 metadata:
   annotations:
     unicore.rust-type: agent_holder::offer::command::OfferCommand::AcceptCredentialOffer

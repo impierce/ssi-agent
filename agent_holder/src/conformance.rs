@@ -29,7 +29,7 @@ use model_conformance::{
     Model, ReadModelAdapter, ScopedMessage,
 };
 use serde::{de::DeserializeOwned, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use shared_kernel::view_repository::{BoxedViewRepository, ViewRepositoryFactory as _};
 use std::any::type_name;
 use std::collections::HashMap;
@@ -53,7 +53,30 @@ const BEHAVIOUR_CHANGES: &str = "model/BEHAVIOUR-CHANGES.md";
 /// entry of `model/BEHAVIOUR-CHANGES.md` that documents it and what this crate does instead. The tests below check
 /// that it does, and [`known_differences_are_those_documented`] that the list and the document agree.
 fn known_differences() -> Vec<KnownDifference> {
-    Vec::new()
+    let accepted_with_token = || {
+        [
+            (
+                "credential-offer-accepted",
+                json!({ "received_offer_id": "offer-1", "status": "Accepted" }),
+            ),
+            (
+                "token-response-received",
+                json!({
+                    "received_offer_id": "offer-1",
+                    "token_response": { "access_token": "token-1", "token_type": "bearer" },
+                }),
+            ),
+        ]
+    };
+    vec![
+        KnownDifference::events(RECEIVED_OFFER, "accept-rejected-offer", "B-20", accepted_with_token()),
+        KnownDifference::events(
+            RECEIVED_OFFER,
+            "accept-offer-with-received-credentials",
+            "B-20",
+            accepted_with_token(),
+        ),
+    ]
 }
 
 fn model() -> Model {

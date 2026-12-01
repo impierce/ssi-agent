@@ -5,10 +5,11 @@ use crate::data::{CredentialConfiguration, CredentialOffer, OfferStatus, Receive
 use crate::error::OfferError::{
     self, AuthorizationServerMetadataRetrievalError, BatchCredentialRequestError,
     CredentialIssuerMetadataRetrievalError, CredentialOfferByReferenceRetrievalError,
-    CredentialOfferStatusNotAcceptedError, CredentialOfferStatusNotPendingError, CredentialResponseError,
-    InvalidCredentialError, MissingCredentialConfigurationError, MissingCredentialConfigurationsError,
-    MissingCredentialOfferError, MissingPreAuthorizedCodeError, MissingTokenEndpointError, MissingTokenResponseError,
-    TokenResponseError, UnsupportedCredentialFormatError, UnsupportedDeferredCredentialResponseError,
+    CredentialOfferNotAcceptableError, CredentialOfferStatusNotAcceptedError, CredentialOfferStatusNotPendingError,
+    CredentialResponseError, InvalidCredentialError, MissingCredentialConfigurationError,
+    MissingCredentialConfigurationsError, MissingCredentialOfferError, MissingPreAuthorizedCodeError,
+    MissingTokenEndpointError, MissingTokenResponseError, TokenResponseError, UnsupportedCredentialFormatError,
+    UnsupportedDeferredCredentialResponseError,
 };
 use crate::subjects::RECEIVED_OFFERS;
 use crate::Id;
@@ -201,17 +202,25 @@ impl Command for AcceptCredentialOffer {
 
 /// Requests an access token with the pre-authorized code of the offer, through the wallet of `services`. The token
 /// request redeems the code, so the decision must not be repeated (see [`crate::facade::Holder::start`]).
+///
+/// An offer is accepted while it is pending, and again while it is accepted, which retries a flow that failed after
+/// acceptance; a rejected offer and one whose credentials were received are refused.
 #[must_use]
 pub fn accept_credential_offer(services: Arc<HolderServices>) -> ReceivedOfferDecider<AcceptCredentialOffer> {
     Decider::new(move |command: AcceptCredentialOffer, offer: ReceivedOffer| {
         let services = Arc::clone(&services);
         async move {
-            // As is: an offer in any status is accepted again.
-            if offer.status != OfferStatus::Pending {
-                warn!(status = ?offer.status, "Accepting a received offer that is not pending");
+            let credential_offer = require_received(&offer)?;
+            match offer.status {
+                OfferStatus::Pending => {}
+                OfferStatus::Accepted => {
+                    warn!(status = ?offer.status, "Accepting a received offer that is not pending");
+                }
+                OfferStatus::CredentialsReceived | OfferStatus::Rejected => {
+                    return Err(CredentialOfferNotAcceptableError);
+                }
             }
             let wallet = &services.wallet;
-            let credential_offer = require_received(&offer)?;
             let authorization_server_metadata = wallet
                 .get_authorization_server_metadata(credential_offer.credential_issuer.url().clone())
                 .await

@@ -43,6 +43,11 @@ invariants:
       An offer can be accepted or rejected only after it has been received
       (`OfferError::MissingCredentialOfferError`). An offer that was never received has the status `Pending`, so its
       credentials are not requested either (`accepted-before-credential-request`).
+  - name: open-for-acceptance
+    rule: >-
+      An offer is accepted only while its status is `Pending`, or `Accepted` to retry a flow that failed after
+      acceptance. A rejected offer and one whose credentials were received are not accepted
+      (`OfferError::CredentialOfferNotAcceptableError`).
   - name: pre-authorized-code-grant
     rule: >-
       An offer can be accepted only if its credential offer carries a pre-authorized code grant
