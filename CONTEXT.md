@@ -126,6 +126,29 @@ _Avoid_: source template, parent template
 The fields of the public template projection without `id` and `modifiedAt`; the input of the origin digest
 (`PublicTemplateContent::digest` in `agent_library/src/template/public_content.rs`). See ADR 0010.
 
+### Deployment
+
+**Operator**:
+Whoever runs a deployment and is responsible for its infrastructure: the hosting provider of a hosted
+deployment, the tenant's own IT of a self-hosted one. A caller of its own, never a user, service account
+or role. See ADR 0013.
+_Avoid_: for a tenant's administrators, who are administrators
+
+**Tenant**:
+The organisation that uses a deployment, acting through its users and service accounts and the roles
+they hold.
+
+**Administrator**:
+A tenant user who manages the deployment's content and integrations through the roles they hold, up to
+the Superadministrator. Never the operator.
+_Avoid_: operator
+
+**Provisioned Resource**:
+A resource the operator created, through the operator API or provisioning configuration. Works like any
+other resource of its kind, is visible to the tenant with `provisioned: true`, and only the operator may
+change or remove it.
+_Avoid_: managed, system, internal
+
 ## When to Update This Guide
 
 Update when:
