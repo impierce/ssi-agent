@@ -1,46 +1,42 @@
 //! The read models of the holder context (`model/holder/read-models.esdm.yaml`), in memory, rebuilt from the first
-//! event on every start, and the queries of `model/holder/queries.esdm.yaml` on them.
+//! event on every start. Each projection reads the subjects of one aggregate, and takes the ID of an item from the
+//! subject of the event; an event on any other subject below the same root is skipped.
 //!
-//! The items are the view types of `agent_holder`, which the HTTP API returns, so the answers keep their shape.
-//! Each projection takes the ID of an item from the subject of the event.
+//! The items describe what a view stores. What a caller sees is decided by the queries ([`crate::queries`]) and
+//! their answers ([`crate::answers`]).
 
+use crate::data::{
+    Credential, CredentialConfiguration, CredentialData, CredentialOffer, OfferStatus, PresentationJwt,
+    ReceivedCredential, TokenResponse,
+};
 use crate::holder_credential::{CredentialAdded, HolderCredentialEvent};
 use crate::presentation::{PresentationCreated, PresentationEvent};
 use crate::received_offer::ReceivedOfferEvent;
 use crate::subjects::{HOLDER_CREDENTIALS, PRESENTATIONS, RECEIVED_OFFERS};
-use agent_holder::credential::aggregate::Credential as HolderCredentialView;
-use agent_holder::offer::aggregate::Offer as ReceivedOfferView;
-use agent_holder::presentation::aggregate::Presentation as PresentationView;
-use architecturekit::{
-    Envelope, InMemoryView, KeyedView, Projection, Revision, Subject, SubjectScheme, View, ViewError,
-};
-use futures::TryStreamExt as _;
-use identity_kit::vc::Jwt;
-use std::convert::Infallible;
+use architecturekit::{Envelope, InMemoryView, Projection, Revision, ViewError};
+use std::collections::HashMap;
 
-/// The ID of the item an event is about, from its subject.
-fn id_of<'a>(scheme: &SubjectScheme, placeholder: &str, subject: &'a Subject) -> &'a str {
-    // The projections read only the subjects of their scheme, so every subject follows it.
-    scheme.value(subject, placeholder).unwrap_or_default()
+/// An item of `received-offers`: a received offer with its current state.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ReceivedOfferItem {
+    pub received_offer_id: String,
+    pub credential_offer: Option<CredentialOffer>,
+    pub status: OfferStatus,
+    pub credential_configurations: Option<HashMap<String, CredentialConfiguration>>,
+    pub token_response: Option<TokenResponse>,
+    pub credentials: Vec<ReceivedCredential>,
 }
 
-/// Every item of `view`, newest first, as the list queries of the model ask.
-async fn newest_first<T: Clone + Send + Sync + 'static>(view: &InMemoryView<String, T>) -> Vec<T> {
-    let Ok(mut items): Result<Vec<T>, Infallible> = view.all().try_collect().await;
-    items.reverse();
-    items
-}
-
-/// `received-offers`: every received offer with its current state, by ID.
+/// `received-offers`: every received offer, by ID.
 #[derive(Debug)]
 pub struct ReceivedOffers {
-    pub view: InMemoryView<String, ReceivedOfferView>,
+    pub view: InMemoryView<String, ReceivedOfferItem>,
 }
 
 impl Default for ReceivedOffers {
     fn default() -> Self {
         Self {
-            view: InMemoryView::new(|offer: &ReceivedOfferView| offer.received_offer_id.clone()),
+            view: InMemoryView::new(|offer: &ReceivedOfferItem| offer.received_offer_id.clone()),
         }
     }
 }
@@ -51,38 +47,31 @@ impl Projection for ReceivedOffers {
 
     async fn apply(&self, event: Envelope<ReceivedOfferEvent>) -> Result<(), ViewError> {
         use ReceivedOfferEvent as E;
-        let id = id_of(&RECEIVED_OFFERS, "received_offer_id", &event.subject).to_string();
+        let Some(id) = RECEIVED_OFFERS.value(&event.subject, "received_offer_id") else {
+            return Ok(());
+        };
         match &event.data {
-            E::CredentialOfferReceived(received) => self.view.upsert(&id, &event, |offer| {
-                offer.received_offer_id.clone_from(&id);
-                offer.credential_offer = Some(received.credential_offer.0.clone());
-                offer.credential_configurations = Some(
-                    received
-                        .credential_configurations
-                        .iter()
-                        .map(|(id, configuration)| (id.clone(), configuration.0.clone()))
-                        .collect(),
-                );
+            // As is, an offer received again keeps its status and its credentials, and replaces the offer.
+            E::CredentialOfferReceived(received) => self.view.upsert(id, &event, |offer| {
+                id.clone_into(&mut offer.received_offer_id);
+                offer.credential_offer = Some(received.credential_offer.clone());
+                offer.credential_configurations = Some(received.credential_configurations.clone());
             }),
-            E::CredentialOfferAccepted(accepted) => self
-                .view
-                .update(&id, &event, |offer| offer.status = accepted.status.0.clone()),
-            E::TokenResponseReceived(received) => self.view.update(&id, &event, |offer| {
-                offer.token_response = Some(received.token_response.0.clone());
+            E::CredentialOfferAccepted(accepted) => {
+                self.view.update(id, &event, |offer| offer.status = accepted.status)
+            }
+            E::TokenResponseReceived(received) => self.view.update(id, &event, |offer| {
+                offer.token_response = Some(received.token_response.clone());
             }),
-            E::CredentialResponseReceived(received) => self.view.update(&id, &event, |offer| {
-                offer.status = received.status.0.clone();
-                offer.credentials = received
-                    .credentials
-                    .iter()
-                    .map(|credential| credential.0.clone())
-                    .collect();
+            E::CredentialResponseReceived(received) => self.view.update(id, &event, |offer| {
+                offer.status = received.status;
+                offer.credentials.clone_from(&received.credentials);
             }),
-            E::CredentialOfferRejected(rejected) => self
-                .view
-                .update(&id, &event, |offer| offer.status = rejected.status.0.clone()),
-        }
-        .map(|_| ())
+            E::CredentialOfferRejected(rejected) => {
+                self.view.update(id, &event, |offer| offer.status = rejected.status)
+            }
+        }?;
+        Ok(())
     }
 
     fn seen(&self, event_id: Revision) {
@@ -90,29 +79,25 @@ impl Projection for ReceivedOffers {
     }
 }
 
-impl ReceivedOffers {
-    /// `get-all-holder-credential-offers`.
-    pub async fn all(&self) -> Vec<ReceivedOfferView> {
-        newest_first(&self.view).await
-    }
-
-    /// `get-holder-offer-by-id`.
-    pub async fn get(&self, received_offer_id: &str) -> Option<ReceivedOfferView> {
-        let Ok(offer) = self.view.get(received_offer_id).await;
-        offer
-    }
+/// An item of `holder-credentials`: a credential the holder keeps.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HolderCredentialItem {
+    pub holder_credential_id: String,
+    pub received_offer_id: Option<String>,
+    pub credential: Option<Credential>,
+    pub data: Option<CredentialData>,
 }
 
 /// `holder-credentials`: every holder credential, by ID.
 #[derive(Debug)]
 pub struct HolderCredentials {
-    pub view: InMemoryView<String, HolderCredentialView>,
+    pub view: InMemoryView<String, HolderCredentialItem>,
 }
 
 impl Default for HolderCredentials {
     fn default() -> Self {
         Self {
-            view: InMemoryView::new(|credential: &HolderCredentialView| credential.holder_credential_id.clone()),
+            view: InMemoryView::new(|credential: &HolderCredentialItem| credential.holder_credential_id.clone()),
         }
     }
 }
@@ -122,7 +107,9 @@ impl Projection for HolderCredentials {
     type Error = ViewError;
 
     async fn apply(&self, event: Envelope<HolderCredentialEvent>) -> Result<(), ViewError> {
-        let id = id_of(&HOLDER_CREDENTIALS, "holder_credential_id", &event.subject).to_string();
+        let Some(id) = HOLDER_CREDENTIALS.value(&event.subject, "holder_credential_id") else {
+            return Ok(());
+        };
         let HolderCredentialEvent::CredentialAdded(CredentialAdded {
             received_offer_id,
             credential,
@@ -130,16 +117,15 @@ impl Projection for HolderCredentials {
             ..
         }) = &event.data;
         // As is, a credential added again under the same ID replaces the earlier one.
-        self.view
-            .upsert(&id, &event, |item| {
-                *item = HolderCredentialView {
-                    holder_credential_id: id.clone(),
-                    received_offer_id: received_offer_id.clone(),
-                    signed: Some(credential.0.clone()),
-                    data: Some(data.0.clone()),
-                };
-            })
-            .map(|_| ())
+        self.view.upsert(id, &event, |item| {
+            *item = HolderCredentialItem {
+                holder_credential_id: id.to_owned(),
+                received_offer_id: received_offer_id.clone(),
+                credential: Some(credential.clone()),
+                data: Some(data.clone()),
+            };
+        })?;
+        Ok(())
     }
 
     fn seen(&self, event_id: Revision) {
@@ -147,29 +133,23 @@ impl Projection for HolderCredentials {
     }
 }
 
-impl HolderCredentials {
-    /// `get-all-holder-credentials`.
-    pub async fn all(&self) -> Vec<HolderCredentialView> {
-        newest_first(&self.view).await
-    }
-
-    /// `get-holder-credential-by-id`.
-    pub async fn get(&self, holder_credential_id: &str) -> Option<HolderCredentialView> {
-        let Ok(credential) = self.view.get(holder_credential_id).await;
-        credential
-    }
+/// An item of `presentations`: a signed presentation.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PresentationItem {
+    pub presentation_id: String,
+    pub signed: Option<PresentationJwt>,
 }
 
 /// `presentations`: every presentation, by ID.
 #[derive(Debug)]
 pub struct Presentations {
-    pub view: InMemoryView<String, PresentationView>,
+    pub view: InMemoryView<String, PresentationItem>,
 }
 
 impl Default for Presentations {
     fn default() -> Self {
         Self {
-            view: InMemoryView::new(|presentation: &PresentationView| presentation.presentation_id.clone()),
+            view: InMemoryView::new(|presentation: &PresentationItem| presentation.presentation_id.clone()),
         }
     }
 }
@@ -179,18 +159,20 @@ impl Projection for Presentations {
     type Error = ViewError;
 
     async fn apply(&self, event: Envelope<PresentationEvent>) -> Result<(), ViewError> {
-        let id = id_of(&PRESENTATIONS, "presentation_id", &event.subject).to_string();
+        let Some(id) = PRESENTATIONS.value(&event.subject, "presentation_id") else {
+            return Ok(());
+        };
         let PresentationEvent::Created(PresentationCreated {
             signed_presentation, ..
         }) = &event.data;
-        self.view
-            .upsert(&id, &event, |item| {
-                *item = PresentationView {
-                    presentation_id: id.clone(),
-                    signed: Some(signed_presentation.0.clone()),
-                };
-            })
-            .map(|_| ())
+        // As is, a presentation created again under the same ID replaces the earlier one.
+        self.view.upsert(id, &event, |item| {
+            *item = PresentationItem {
+                presentation_id: id.to_owned(),
+                signed: Some(signed_presentation.clone()),
+            };
+        })?;
+        Ok(())
     }
 
     fn seen(&self, event_id: Revision) {
@@ -198,103 +180,92 @@ impl Projection for Presentations {
     }
 }
 
-impl Presentations {
-    /// `get-all-holder-presentations`.
-    pub async fn all(&self) -> Vec<PresentationView> {
-        newest_first(&self.view).await
-    }
-
-    /// `get-holder-presentation-by-id`.
-    pub async fn get(&self, presentation_id: &str) -> Option<PresentationView> {
-        let Ok(presentation) = self.view.get(presentation_id).await;
-        presentation
-    }
-
-    /// `get-signed-holder-presentation`.
-    pub async fn signed(&self, presentation_id: &str) -> Option<Jwt> {
-        self.get(presentation_id)
-            .await
-            .and_then(|presentation| presentation.signed)
-    }
-}
-
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use crate::holder_credential::CredentialAdded;
     use crate::received_offer::{
         CredentialOfferAccepted, CredentialOfferReceived, CredentialOfferRejected, CredentialResponseReceived,
         TokenResponseReceived,
     };
-    use crate::schema::{
-        Credential, CredentialData, CredentialOffer, OfferStatus, PresentationJwt, ReceivedCredential, TokenResponse,
-    };
-    use agent_holder::credential::aggregate::Data;
-    use agent_holder::offer::aggregate::{OfferCredential, Status};
-    use architecturekit::testing::{project, stored_events_at};
+    use architecturekit::testing::{expect_items, project, stored_events_at};
+    use architecturekit::Subject;
     use serde_json::json;
 
-    const CREDENTIAL: &str = "eyJhbGciOiJFZERTQSJ9.eyJ2YyI6e319.c2lnbmF0dXJl";
+    pub(crate) const CREDENTIAL: &str = "eyJhbGciOiJFZERTQSJ9.eyJ2YyI6e319.c2lnbmF0dXJl";
+
+    pub(crate) fn credential() -> Credential {
+        Credential::new(CREDENTIAL.parse().unwrap())
+    }
 
     fn offer_subject(id: &str) -> Subject {
         RECEIVED_OFFERS.build(&[id])
     }
 
-    fn received(id: &str) -> ReceivedOfferEvent {
-        ReceivedOfferEvent::CredentialOfferReceived(CredentialOfferReceived {
-            received_offer_id: id.to_string(),
-            credential_offer: CredentialOffer(
-                serde_json::from_value(json!({
-                    "credential_issuer": "https://issuer.example",
-                    "credential_configuration_ids": ["badge"],
-                }))
-                .unwrap(),
-            ),
-            credential_configurations: [(
-                "badge".to_string(),
+    pub(crate) fn credential_offer() -> CredentialOffer {
+        CredentialOffer::new(
+            serde_json::from_value(json!({
+                "credential_issuer": "https://issuer.example",
+                "credential_configuration_ids": ["badge"],
+            }))
+            .unwrap(),
+        )
+    }
+
+    pub(crate) fn configurations() -> HashMap<String, CredentialConfiguration> {
+        [(
+            "badge".to_string(),
+            CredentialConfiguration::new(
                 serde_json::from_value(json!({
                     "format": "jwt_vc_json",
                     "credential_definition": { "type": ["VerifiableCredential"] },
                 }))
                 .unwrap(),
-            )]
-            .into(),
+            ),
+        )]
+        .into()
+    }
+
+    pub(crate) fn token_response() -> TokenResponse {
+        TokenResponse::new(
+            serde_json::from_value(json!({ "access_token": "token-1", "token_type": "bearer" })).unwrap(),
+        )
+    }
+
+    fn received(id: &str) -> ReceivedOfferEvent {
+        ReceivedOfferEvent::CredentialOfferReceived(CredentialOfferReceived {
+            received_offer_id: id.to_string(),
+            credential_offer: credential_offer(),
+            credential_configurations: configurations(),
         })
     }
 
-    fn status(status: Status) -> OfferStatus {
-        OfferStatus(status)
-    }
-
     #[tokio::test]
-    async fn received_offers_follow_their_events_newest_first() {
+    async fn received_offers_follow_their_events() {
         let offers = ReceivedOffers::default();
-        let token_response: oid4vci::token_response::TokenResponse =
-            serde_json::from_value(json!({ "access_token": "token-1", "token_type": "bearer" })).unwrap();
         let accepted = [
             received("offer-1"),
             ReceivedOfferEvent::CredentialOfferAccepted(CredentialOfferAccepted {
                 received_offer_id: "offer-1".to_string(),
-                status: status(Status::Accepted),
+                status: OfferStatus::Accepted,
             }),
             ReceivedOfferEvent::TokenResponseReceived(TokenResponseReceived {
                 received_offer_id: "offer-1".to_string(),
-                token_response: TokenResponse(token_response),
+                token_response: token_response(),
             }),
             ReceivedOfferEvent::CredentialResponseReceived(CredentialResponseReceived {
                 received_offer_id: "offer-1".to_string(),
-                status: status(Status::CredentialsReceived),
-                credentials: vec![ReceivedCredential(OfferCredential {
+                status: OfferStatus::CredentialsReceived,
+                credentials: vec![ReceivedCredential {
                     holder_credential_id: "credential-1".to_string(),
-                    credential: CREDENTIAL.parse().unwrap(),
-                })],
+                    credential: credential(),
+                }],
             }),
         ];
         let rejected = [
             received("offer-2"),
             ReceivedOfferEvent::CredentialOfferRejected(CredentialOfferRejected {
                 received_offer_id: "offer-2".to_string(),
-                status: status(Status::Rejected),
+                status: OfferStatus::Rejected,
             }),
         ];
         let mut history = stored_events_at(&offer_subject("offer-1"), 0, chrono::Utc::now(), accepted);
@@ -304,37 +275,51 @@ mod tests {
             chrono::Utc::now(),
             rejected,
         ));
+        // Not an offer: a subject below the one of an offer.
+        history.extend(stored_events_at(
+            &Subject::new("/holder/received-offer/offer-3/note"),
+            6,
+            chrono::Utc::now(),
+            [received("offer-3")],
+        ));
         project(&offers, history).await.unwrap();
 
-        let offer = offers.get("offer-1").await.unwrap();
-        assert_eq!(offer.received_offer_id, "offer-1");
-        assert_eq!(offer.status, Status::CredentialsReceived);
-        assert_eq!(offer.token_response.unwrap().access_token, "token-1");
-        assert_eq!(offer.credentials[0].holder_credential_id, "credential-1");
-        assert_eq!(
-            offer.credential_offer.unwrap().credential_configuration_ids.as_slice(),
-            ["badge".to_string()]
-        );
-        assert!(offer.credential_configurations.unwrap().contains_key("badge"));
-        assert_eq!(offers.get("offer-2").await.unwrap().status, Status::Rejected);
-        assert!(offers.get("offer-3").await.is_none());
-
-        let all: Vec<String> = offers
-            .all()
-            .await
-            .into_iter()
-            .map(|offer| offer.received_offer_id)
-            .collect();
-        assert_eq!(all, ["offer-2", "offer-1"]);
+        let offer_2 = ReceivedOfferItem {
+            received_offer_id: "offer-2".to_string(),
+            credential_offer: Some(credential_offer()),
+            status: OfferStatus::Rejected,
+            credential_configurations: Some(configurations()),
+            ..ReceivedOfferItem::default()
+        };
+        expect_items(
+            &offers.view,
+            [
+                ReceivedOfferItem {
+                    received_offer_id: "offer-1".to_string(),
+                    status: OfferStatus::CredentialsReceived,
+                    token_response: Some(token_response()),
+                    credentials: vec![ReceivedCredential {
+                        holder_credential_id: "credential-1".to_string(),
+                        credential: credential(),
+                    }],
+                    ..offer_2.clone()
+                },
+                offer_2.clone(),
+            ],
+        )
+        .await;
 
         // As is, an offer received again keeps its status and replaces the offer.
         project(
             &offers,
-            stored_events_at(&offer_subject("offer-2"), 6, chrono::Utc::now(), [received("offer-2")]),
+            stored_events_at(&offer_subject("offer-2"), 7, chrono::Utc::now(), [received("offer-2")]),
         )
         .await
         .unwrap();
-        assert_eq!(offers.get("offer-2").await.unwrap().status, Status::Rejected);
+        assert_eq!(
+            crate::queries::received_offer(&offers.view, "offer-2").await,
+            Ok(Some(offer_2))
+        );
     }
 
     #[tokio::test]
@@ -344,10 +329,10 @@ mod tests {
             HolderCredentialEvent::CredentialAdded(CredentialAdded {
                 holder_credential_id: "ignored, the subject names the ID".to_string(),
                 received_offer_id: received_offer_id.map(ToString::to_string),
-                credential: Credential(CREDENTIAL.parse().unwrap()),
-                data: CredentialData(Data {
+                credential: credential(),
+                data: CredentialData {
                     raw: json!({ "type": ["VerifiableCredential"] }),
-                }),
+                },
             })
         };
         let mut history = stored_events_at(
@@ -363,21 +348,22 @@ mod tests {
             [added(None)],
         ));
         project(&credentials, history).await.unwrap();
-
-        let credential = credentials.get("credential-1").await.unwrap();
-        assert_eq!(credential.holder_credential_id, "credential-1");
-        assert_eq!(credential.received_offer_id.as_deref(), Some("offer-1"));
-        assert_eq!(credential.signed.unwrap().to_string(), CREDENTIAL);
-        assert_eq!(credential.data.unwrap().raw["type"][0], "VerifiableCredential");
-        let all: Vec<String> = credentials
-            .all()
-            .await
-            .into_iter()
-            .map(|credential| credential.holder_credential_id)
-            .collect();
-        assert_eq!(all, ["credential-2", "credential-1"]);
+        let item = |id: &str, received_offer_id: Option<&str>| HolderCredentialItem {
+            holder_credential_id: id.to_string(),
+            received_offer_id: received_offer_id.map(ToString::to_string),
+            credential: Some(credential()),
+            data: Some(CredentialData {
+                raw: json!({ "type": ["VerifiableCredential"] }),
+            }),
+        };
+        expect_items(
+            &credentials.view,
+            [item("credential-1", Some("offer-1")), item("credential-2", None)],
+        )
+        .await;
 
         let presentations = Presentations::default();
+        let jwt: identity_kit::vc::Jwt = CREDENTIAL.parse().unwrap();
         project(
             &presentations,
             stored_events_at(
@@ -386,17 +372,19 @@ mod tests {
                 chrono::Utc::now(),
                 [PresentationEvent::Created(PresentationCreated {
                     presentation_id: "presentation-1".to_string(),
-                    signed_presentation: PresentationJwt(CREDENTIAL.parse().unwrap()),
+                    signed_presentation: PresentationJwt::new(jwt.clone()),
                 })],
             ),
         )
         .await
         .unwrap();
-        assert_eq!(
-            presentations.signed("presentation-1").await.unwrap().to_string(),
-            CREDENTIAL
-        );
-        assert_eq!(presentations.all().await.len(), 1);
-        assert!(presentations.get("presentation-2").await.is_none());
+        expect_items(
+            &presentations.view,
+            [PresentationItem {
+                presentation_id: "presentation-1".to_string(),
+                signed: Some(PresentationJwt::new(jwt)),
+            }],
+        )
+        .await;
     }
 }

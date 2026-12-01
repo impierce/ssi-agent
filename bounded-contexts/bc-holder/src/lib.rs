@@ -1,6 +1,6 @@
 //! Spike: the `holder` bounded context on `ArchitectureKit` and `EventSourcingDB`, side by side with `agent_holder`,
-//! whose `cqrs-es` aggregates it replaces. It reuses the protocol types, services, error enums and verification
-//! helpers of `agent_holder` and rewrites only what `cqrs-es` shaped: commands, events, state and the decisions.
+//! whose `cqrs-es` aggregates it replaces. It reuses the protocol types, services, signed credential type and
+//! verification helpers of `agent_holder`, and owns its commands, events, state, decisions, errors and read models.
 //!
 //! # Decisions
 //!
@@ -14,26 +14,27 @@
 //! - **Source**: the store writes every event with one source, which the application passes in; the spike uses the
 //!   public URL of the `UniCore` instance (see [`facade::Holder::start`]). The event type already names the bounded
 //!   context.
-//! - **External calls**: a decider calls the credential issuer itself, through [`Dependencies`], which the
-//!   decider's closure captures. `ArchitectureKit` hands a decider only the command and the state. Deciders with
-//!   external calls must not be retried on a conflict, see [`Dependencies`].
-//! - **Errors**: the error enums of `agent_holder` are the errors of the deciders, wrapped in [`Refusal`] so that
-//!   they can name their [`architecturekit::Category`].
+//! - **External calls**: a decider calls the credential issuer and the host of a status list itself, through the
+//!   services of `agent_holder`, which the function that creates the decider takes, as it would take a clock. A
+//!   decider that calls the credential issuer must not decide twice, see [`facade::Holder::start`].
+//! - **Errors**: [`error`] owns the errors of the deciders, with the variant names the model's invariants name.
+//! - **Event data**: [`data`] owns the types in the data of the events.
 //! - **Preconditions**: each command says which one it declares and why; none of them expresses an invariant of
 //!   the model, which the deciders check, so that a refusal names the error the model names.
+//! - **Read models**: [`projections`] holds them, [`queries`] answers the queries of the model on them, and
+//!   [`answers`] turns their items into the responses of the HTTP API.
 
-pub mod dependencies;
+pub mod answers;
+pub mod data;
 pub mod error;
 pub mod facade;
 pub mod holder_credential;
 pub mod id;
 pub mod presentation;
 pub mod projections;
+pub mod queries;
 pub mod received_offer;
-pub mod schema;
 
-pub use dependencies::Dependencies;
-pub use error::Refusal;
 pub use id::Id;
 
 /// The event types of the holder context. The `Event` derive takes the type as a string literal only, so the prefix
@@ -76,3 +77,5 @@ pub mod subjects {
 mod conformance;
 #[cfg(all(test, feature = "docker-tests"))]
 mod eventsourcingdb_tests;
+#[cfg(all(test, feature = "docker-tests"))]
+mod test_database;

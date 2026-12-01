@@ -1,34 +1,37 @@
-//! A small application facade: executes the commands of the holder context through an `ArchitectureKit` [`Store`],
-//! keeps the read models up to date with projections, and answers the queries. It stands where `HolderState` and
-//! the holder handlers of `agent_api_http` stand today.
+//! A small application facade: executes the commands of the holder context through an `ArchitectureKit` [`Store`]
+//! and keeps the read models up to date with projections. It stands where `HolderState` and the holder handlers of
+//! `agent_api_http` stand today, without the HTTP layer.
+//!
+//! A command answers with the events it wrote, from which a caller takes the revision to read its own writes (see
+//! [`Holder::wait_for`]), as `CommandAnswer` of the kit's `httpapi` does. The queries are the functions of
+//! [`crate::queries`] on the views of [`Holder::received_offers`], [`Holder::holder_credentials`] and
+//! [`Holder::presentations`].
 
-use crate::error::Refusal;
+use crate::error::{CredentialError, OfferError, PresentationError};
 use crate::holder_credential::{add_credential, AddCredential, HolderCredential, HolderCredentialEvent};
 use crate::presentation::{create_presentation, CreatePresentation, Presentation, PresentationEvent};
 use crate::projections::{HolderCredentials, Presentations, ReceivedOffers};
 use crate::received_offer::{
     accept_credential_offer, receive_credential_offer, reject_credential_offer, send_credential_request,
-    AcceptCredentialOffer, ReceiveCredentialOffer, ReceivedOffer, ReceivedOfferDecider, ReceivedOfferEvent,
-    RejectCredentialOffer, SendCredentialRequest,
+    AcceptCredentialOffer, CredentialResponseReceived, ReceiveCredentialOffer, ReceivedOfferDecider,
+    ReceivedOfferEvent, RejectCredentialOffer, SendCredentialRequest,
 };
 use crate::subjects::{HOLDER_CREDENTIALS, PRESENTATIONS, RECEIVED_OFFERS};
-use crate::{Dependencies, Id};
-use agent_holder::credential::error::CredentialError;
-use agent_holder::offer::aggregate::{Offer as ReceivedOfferView, OfferCredential};
-use agent_holder::offer::error::OfferError;
-use agent_holder::presentation::error::PresentationError;
-use architecturekit::eventsourcingdb::Event as StoredEvent;
+use crate::Id;
+use agent_holder::services::HolderServices;
+use architecturekit::eventsourcingdb::{Client, Event as StoredEvent};
 use architecturekit::{
-    wait_for_written, CancellationToken, Command, Decider, EventSchema, Events, ExecuteError, NotCaughtUp,
-    ProjectionOptions, ProjectionRun, RegisterSchemasError, Revisioned, State, Store, SubjectScheme, Subjects,
+    decode, wait_caught_up, wait_for_written, CancellationToken, CaughtUpError, Decider, Event as _, EventSchema,
+    Events, ExecuteError, NotCaughtUp, ProjectionOptions, ProjectionRun, RegisterSchemasError, Revisioned, Store,
+    Subjects,
 };
 use std::convert::Infallible;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// How long a command waits for the read model it changed, so that a query right after it sees its events.
-const READ_YOUR_WRITES: Duration = Duration::from_secs(5);
+/// How long [`Holder::wait_for`] waits for a view to show a write.
+pub const READ_YOUR_WRITES: Duration = Duration::from_secs(5);
 
 /// The schemas of every event type of the holder context, to register with `EventSourcingDB`.
 #[must_use]
@@ -41,29 +44,41 @@ pub fn schemas() -> Vec<EventSchema> {
     .concat()
 }
 
-/// Why a command of the facade failed.
+/// Why the holder context did not start.
 #[derive(Debug)]
-pub enum HolderError<D> {
-    /// The decider refused the command, or the store failed.
-    Execute(ExecuteError<D>),
-    /// The command succeeded, but the read model did not show it in time.
-    NotCaughtUp(NotCaughtUp<Infallible>),
+pub enum StartError {
+    /// The schemas could not be registered.
+    RegisterSchemas(RegisterSchemasError),
+    /// A read model could not be built.
+    CaughtUp(CaughtUpError),
 }
 
-impl<D: fmt::Debug> fmt::Display for HolderError<D> {
+impl fmt::Display for StartError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Execute(error) => write!(f, "{error:?}"),
-            Self::NotCaughtUp(error) => error.fmt(f),
+            Self::RegisterSchemas(error) => error.fmt(f),
+            Self::CaughtUp(error) => error.fmt(f),
         }
     }
 }
 
-/// Why accepting an offer failed: at one of its three steps.
+impl std::error::Error for StartError {}
+
+/// Why accepting an offer failed: at one of its steps.
 #[derive(Debug)]
 pub enum AcceptError {
-    Offer(HolderError<Refusal<OfferError>>),
-    Credential(HolderError<Refusal<CredentialError>>),
+    /// Accepting the offer or requesting its credential failed.
+    Offer(ExecuteError<OfferError>),
+    /// Adding a received credential failed.
+    Credential(ExecuteError<CredentialError>),
+}
+
+/// What accepting an offer wrote, by the read model whose subjects it wrote to, so that a caller waits on each
+/// view only for the events it reads.
+#[derive(Debug, Default)]
+pub struct Accepted {
+    pub received_offer: Vec<StoredEvent>,
+    pub holder_credentials: Vec<StoredEvent>,
 }
 
 struct Deciders {
@@ -71,8 +86,8 @@ struct Deciders {
     accept_credential_offer: ReceivedOfferDecider<AcceptCredentialOffer>,
     send_credential_request: ReceivedOfferDecider<SendCredentialRequest>,
     reject_credential_offer: ReceivedOfferDecider<RejectCredentialOffer>,
-    add_credential: Decider<AddCredential, HolderCredential, Refusal<CredentialError>>,
-    create_presentation: Decider<CreatePresentation, Presentation, Refusal<PresentationError>>,
+    add_credential: Decider<AddCredential, HolderCredential, CredentialError>,
+    create_presentation: Decider<CreatePresentation, Presentation, PresentationError>,
 }
 
 /// The holder context, running.
@@ -94,60 +109,82 @@ impl fmt::Debug for Holder {
     }
 }
 
-fn tree(scheme: &SubjectScheme) -> Subjects {
-    Subjects::tree(scheme.root())
-}
-
 impl Holder {
-    /// Registers the schemas of the events and starts the projections, which rebuild the read models from the first
-    /// event on. The store must not retry conflicts (see [`Dependencies`]); its source is the public URL of the
-    /// `UniCore` instance.
+    /// Starts the holder context on the database of `client`: registers the schemas of the events, starts the
+    /// projections, which rebuild the read models from the first event on, and returns once they have caught up.
+    /// Every event is written with `source`, the public URL of the `UniCore` instance.
+    ///
+    /// The store is built here, without conflict retries: accepting an offer and requesting its credential call the
+    /// credential issuer while they decide, and deciding again would repeat the token request, which redeems the
+    /// pre-authorized code, or the credential request. `ArchitectureKit` sets retries for a whole store only.
     ///
     /// # Errors
     ///
-    /// If the schemas cannot be registered.
-    pub async fn start(store: Store, dependencies: &Dependencies) -> Result<Self, RegisterSchemasError> {
-        store.register_schemas(schemas()).await?;
+    /// If the schemas cannot be registered, or a projection fails before it has caught up. Wrap the call in
+    /// `tokio::time::timeout` to wait for a limited time only.
+    pub async fn start(
+        client: Client,
+        source: impl Into<String>,
+        services: Arc<HolderServices>,
+    ) -> Result<Self, StartError> {
+        let store = Store::builder(client, source).build();
+        store
+            .register_schemas(schemas())
+            .await
+            .map_err(StartError::RegisterSchemas)?;
+
         let token = CancellationToken::new();
         let received_offers = Arc::new(ReceivedOffers::default());
         let holder_credentials = Arc::new(HolderCredentials::default());
         let presentations = Arc::new(Presentations::default());
         let runs = vec![
             store.start_projection(
-                tree(&RECEIVED_OFFERS),
-                received_offers.clone(),
+                Subjects::tree(RECEIVED_OFFERS.root()),
+                Arc::clone(&received_offers),
                 token.clone(),
                 ProjectionOptions::named("holder-received-offers"),
             ),
             store.start_projection(
-                tree(&HOLDER_CREDENTIALS),
-                holder_credentials.clone(),
+                Subjects::tree(HOLDER_CREDENTIALS.root()),
+                Arc::clone(&holder_credentials),
                 token.clone(),
                 ProjectionOptions::named("holder-credentials"),
             ),
             store.start_projection(
-                tree(&PRESENTATIONS),
-                presentations.clone(),
+                Subjects::tree(PRESENTATIONS.root()),
+                Arc::clone(&presentations),
                 token.clone(),
                 ProjectionOptions::named("holder-presentations"),
             ),
         ];
-        Ok(Self {
+        let holder = Self {
             store,
             deciders: Deciders {
-                receive_credential_offer: receive_credential_offer(dependencies),
-                accept_credential_offer: accept_credential_offer(dependencies),
-                send_credential_request: send_credential_request(dependencies),
+                receive_credential_offer: receive_credential_offer(Arc::clone(&services)),
+                accept_credential_offer: accept_credential_offer(Arc::clone(&services)),
+                send_credential_request: send_credential_request(Arc::clone(&services), || {
+                    uuid::Uuid::new_v4().to_string()
+                }),
                 reject_credential_offer: reject_credential_offer(),
-                add_credential: add_credential(dependencies),
-                create_presentation: create_presentation(dependencies),
+                add_credential: add_credential(Arc::clone(&services)),
+                create_presentation: create_presentation(services, chrono::Utc::now),
             },
             received_offers,
             holder_credentials,
             presentations,
             token,
             runs,
-        })
+        };
+        wait_caught_up(&holder.runs.iter().collect::<Vec<_>>())
+            .await
+            .map_err(StartError::CaughtUp)?;
+        Ok(holder)
+    }
+
+    /// The runs of the projections, for health checks.
+    #[must_use]
+    pub fn runs(&self) -> &[ProjectionRun] {
+        &self.runs
     }
 
     /// Stops the projections.
@@ -155,27 +192,16 @@ impl Holder {
         self.token.cancel();
     }
 
-    /// Executes `command` and waits until `view` shows its events.
-    async fn execute<C, S, D, V>(
-        &self,
-        decider: &Decider<C, S, D>,
-        command: C,
+    /// Waits until `view` shows `written`, which must be events of the subjects the view reads.
+    ///
+    /// # Errors
+    ///
+    /// If the view does not show them within [`READ_YOUR_WRITES`]. The events are written all the same.
+    pub async fn wait_for<V: Revisioned<Error = Infallible>>(
         view: &V,
-    ) -> Result<Vec<StoredEvent>, HolderError<D>>
-    where
-        C: Command + Clone,
-        S: State,
-        V: Revisioned<Error = Infallible>,
-    {
-        let written = self
-            .store
-            .execute(decider, command)
-            .await
-            .map_err(HolderError::Execute)?;
-        wait_for_written(view, &written, READ_YOUR_WRITES)
-            .await
-            .map_err(HolderError::NotCaughtUp)?;
-        Ok(written)
+        written: &[StoredEvent],
+    ) -> Result<(), NotCaughtUp<Infallible>> {
+        wait_for_written(view, written, READ_YOUR_WRITES).await
     }
 
     /// `receive-credential-offer`, from the public credential offer endpoint.
@@ -186,73 +212,72 @@ impl Holder {
     pub async fn receive_credential_offer(
         &self,
         command: ReceiveCredentialOffer,
-    ) -> Result<ReceivedOfferView, HolderError<Refusal<OfferError>>> {
-        let id = command.received_offer_id.clone();
-        self.execute(
-            &self.deciders.receive_credential_offer,
-            command,
-            &self.received_offers.view,
-        )
-        .await?;
-        Ok(self.received_offers.get(id.as_str()).await.unwrap_or_default())
+    ) -> Result<Vec<StoredEvent>, ExecuteError<OfferError>> {
+        self.store
+            .execute(&self.deciders.receive_credential_offer, command)
+            .await
     }
 
     /// `POST /holder/offers/{offer_id}/accept`, as is: accepts the offer, then, within the same call, requests its
     /// credential (`request-credential-after-acceptance`) and adds every credential received
     /// (`keep-received-credentials`). Nothing resumes a call that fails halfway.
     ///
+    /// The handler of today first looks the offer up in the read model; this facade leaves that to the decider,
+    /// which refuses an offer that was never received with the same error, and does not lag behind.
+    ///
     /// # Errors
     ///
-    /// If the offer was never received, or one of the commands fails.
-    pub async fn accept_credential_offer(&self, received_offer_id: Id) -> Result<ReceivedOfferView, AcceptError> {
-        let offers = &self.received_offers;
-        if offers.get(received_offer_id.as_str()).await.is_none() {
-            return Err(AcceptError::Offer(HolderError::Execute(ExecuteError::Decider(
-                Refusal(OfferError::MissingCredentialOfferError),
-            ))));
-        }
-        self.execute(
-            &self.deciders.accept_credential_offer,
-            AcceptCredentialOffer {
-                received_offer_id: received_offer_id.clone(),
-            },
-            &offers.view,
-        )
-        .await
-        .map_err(AcceptError::Offer)?;
-        self.execute(
-            &self.deciders.send_credential_request,
-            SendCredentialRequest {
-                received_offer_id: received_offer_id.clone(),
-            },
-            &offers.view,
-        )
-        .await
-        .map_err(AcceptError::Offer)?;
+    /// If one of the commands fails.
+    pub async fn accept_credential_offer(&self, received_offer_id: Id) -> Result<Accepted, AcceptError> {
+        let mut received_offer = self
+            .store
+            .execute(
+                &self.deciders.accept_credential_offer,
+                AcceptCredentialOffer {
+                    received_offer_id: received_offer_id.clone(),
+                },
+            )
+            .await
+            .map_err(AcceptError::Offer)?;
+        let requested = self
+            .store
+            .execute(
+                &self.deciders.send_credential_request,
+                SendCredentialRequest {
+                    received_offer_id: received_offer_id.clone(),
+                },
+            )
+            .await
+            .map_err(AcceptError::Offer)?;
 
-        let credentials = offers
-            .get(received_offer_id.as_str())
-            .await
-            .map(|offer| offer.credentials)
-            .unwrap_or_default();
-        for OfferCredential {
-            holder_credential_id,
-            credential,
-        } in credentials
+        let mut holder_credentials = Vec::new();
+        for event in requested
+            .iter()
+            .filter(|event| event.ty() == CredentialResponseReceived::EVENT_TYPE)
         {
-            // A generated UUID, which is always an `Id`.
-            let Ok(holder_credential_id) = Id::new(holder_credential_id) else {
-                continue;
-            };
-            self.add_credential(AddCredential {
-                holder_credential_id,
-                received_offer_id: Some(received_offer_id.to_string()),
-                credential,
-            })
-            .await
-            .map_err(AcceptError::Credential)?;
+            let response = decode::<CredentialResponseReceived>(event)
+                .map_err(|failure| AcceptError::Offer(ExecuteError::Permanent(failure)))?;
+            for received in response.data.credentials {
+                // A generated UUID, which is always an `Id`.
+                let Ok(holder_credential_id) = Id::new(received.holder_credential_id) else {
+                    continue;
+                };
+                let added = self
+                    .add_credential(AddCredential {
+                        holder_credential_id,
+                        received_offer_id: Some(received_offer_id.to_string()),
+                        credential: received.credential.signed().clone(),
+                    })
+                    .await
+                    .map_err(AcceptError::Credential)?;
+                holder_credentials.extend(added);
+            }
         }
-        Ok(offers.get(received_offer_id.as_str()).await.unwrap_or_default())
+        received_offer.extend(requested);
+        Ok(Accepted {
+            received_offer,
+            holder_credentials,
+        })
     }
 
     /// `reject-credential-offer`.
@@ -263,20 +288,13 @@ impl Holder {
     pub async fn reject_credential_offer(
         &self,
         received_offer_id: Id,
-    ) -> Result<ReceivedOfferView, HolderError<Refusal<OfferError>>> {
-        self.execute(
-            &self.deciders.reject_credential_offer,
-            RejectCredentialOffer {
-                received_offer_id: received_offer_id.clone(),
-            },
-            &self.received_offers.view,
-        )
-        .await?;
-        Ok(self
-            .received_offers
-            .get(received_offer_id.as_str())
+    ) -> Result<Vec<StoredEvent>, ExecuteError<OfferError>> {
+        self.store
+            .execute(
+                &self.deciders.reject_credential_offer,
+                RejectCredentialOffer { received_offer_id },
+            )
             .await
-            .unwrap_or_default())
     }
 
     /// `add-credential`.
@@ -284,10 +302,11 @@ impl Holder {
     /// # Errors
     ///
     /// If the command fails.
-    pub async fn add_credential(&self, command: AddCredential) -> Result<(), HolderError<Refusal<CredentialError>>> {
-        self.execute(&self.deciders.add_credential, command, &self.holder_credentials.view)
-            .await
-            .map(|_| ())
+    pub async fn add_credential(
+        &self,
+        command: AddCredential,
+    ) -> Result<Vec<StoredEvent>, ExecuteError<CredentialError>> {
+        self.store.execute(&self.deciders.add_credential, command).await
     }
 
     /// `create-presentation`.
@@ -298,19 +317,8 @@ impl Holder {
     pub async fn create_presentation(
         &self,
         command: CreatePresentation,
-    ) -> Result<(), HolderError<Refusal<PresentationError>>> {
-        self.execute(&self.deciders.create_presentation, command, &self.presentations.view)
-            .await
-            .map(|_| ())
-    }
-
-    /// The state of a received offer as its deciders see it, read from the events.
-    ///
-    /// # Errors
-    ///
-    /// If the events cannot be read.
-    pub async fn load_received_offer(&self, id: &Id) -> Result<ReceivedOffer, architecturekit::LoadError> {
-        self.store.load(&RECEIVED_OFFERS.build(&[id])).await
+    ) -> Result<Vec<StoredEvent>, ExecuteError<PresentationError>> {
+        self.store.execute(&self.deciders.create_presentation, command).await
     }
 }
 

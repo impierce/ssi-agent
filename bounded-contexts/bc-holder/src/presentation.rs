@@ -1,20 +1,23 @@
 //! The presentation: a presentation of holder credentials, signed by the holder. Subject
 //! `/holder/presentation/{presentation_id}`.
 
-use crate::schema::PresentationJwt;
-use crate::subjects::PRESENTATIONS;
-use crate::{Dependencies, Id, Refusal};
-use agent_holder::credential::signed::SignedCredential;
-use agent_holder::presentation::aggregate::presentation_claims;
-use agent_holder::presentation::error::PresentationError::{
+use crate::data::PresentationJwt;
+use crate::error::PresentationError::{
     self, InvalidUrlError, KeyIdError, MissingIdentifierError, SerializationError, SigningError,
 };
+use crate::subjects::PRESENTATIONS;
+use crate::Id;
+use agent_holder::credential::signed::SignedCredential;
+use agent_holder::presentation::aggregate::presentation_claims;
+use agent_holder::services::HolderServices;
 use agent_shared::config::{get_preferred_did_method, get_preferred_signing_algorithm};
 use architecturekit::{Command, Decider, Event, Events, Precondition, State, Subject};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use chrono::{DateTime, Utc};
 use identity_kit::{did::Did, vc::Jwt};
 use oid4vc_core::{Sign as _, Subject as _};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 /// Named `created` in the model, so its type is `...presentation.created`.
 #[derive(Clone, Debug, Serialize, Deserialize, Event)]
@@ -62,13 +65,16 @@ impl Command for CreatePresentation {
     }
 }
 
+/// Signs with the keys of `services`. The presentation is valid from `now`, which is read once per decision, before
+/// the decision.
 #[must_use]
 pub fn create_presentation(
-    dependencies: &Dependencies,
-) -> Decider<CreatePresentation, Presentation, Refusal<PresentationError>> {
-    let services = dependencies.services.clone();
+    services: Arc<HolderServices>,
+    now: impl Fn() -> DateTime<Utc> + Send + Sync + 'static,
+) -> Decider<CreatePresentation, Presentation, PresentationError> {
     Decider::new(move |command: CreatePresentation, _presentation: Presentation| {
-        let services = services.clone();
+        let services = Arc::clone(&services);
+        let not_before = now().timestamp();
         async move {
             let holder = &services.holder;
             let did_method = get_preferred_did_method().to_string();
@@ -80,10 +86,7 @@ pub fn create_presentation(
                 .parse()
                 .map_err(|error: identity_kit::did::DidError| InvalidUrlError(error.to_string()))?;
             let (mut claims, typ) = presentation_claims(holder_did, command.signed_credentials)?;
-            claims.nbf = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .ok()
-                .and_then(|now| i64::try_from(now.as_secs()).ok());
+            claims.nbf = Some(not_before);
 
             let kid = holder.key_id(&did_method, algorithm).await.ok_or(KeyIdError)?;
             let header = jsonwebtoken::Header {
@@ -102,7 +105,7 @@ pub fn create_presentation(
 
             Ok(vec![PresentationEvent::Created(PresentationCreated {
                 presentation_id: command.presentation_id.into(),
-                signed_presentation: PresentationJwt(jwt),
+                signed_presentation: PresentationJwt::new(jwt),
             })])
         }
     })

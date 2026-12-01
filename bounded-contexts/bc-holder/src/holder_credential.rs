@@ -1,18 +1,17 @@
 //! The holder credential: a signed credential the holder keeps. Subject
 //! `/holder/holder-credential/{holder_credential_id}`.
 
-use crate::schema::{Credential, CredentialData};
+use crate::data::{Credential, CredentialData};
+use crate::error::CredentialError::{self, CredentialDecodingError, InvalidCredential, InvalidCredentialStatus};
 use crate::subjects::HOLDER_CREDENTIALS;
-use crate::{Dependencies, Id, Refusal};
-use agent_holder::credential::aggregate::Data;
-use agent_holder::credential::error::CredentialError::{
-    self, CredentialDecodingError, InvalidCredential, InvalidCredentialStatus,
-};
+use crate::Id;
 use agent_holder::credential::signed::{verify_sd_jwt_credential, SdJwtCredentialError, SignedCredential};
+use agent_holder::services::HolderServices;
 use agent_shared::credential_status_checker::CredentialStatusChecker;
 use architecturekit::{Command, Decider, Event, Events, Precondition, State, Subject};
 use oid4vc_core::utils::jwt::get_unverified_jwt_claims;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 #[derive(Clone, Debug, Serialize, Deserialize, Event)]
 #[event(type = "com.impierce.unicore.holder.holder-credential.credential-added")]
@@ -64,13 +63,12 @@ impl Command for AddCredential {
     }
 }
 
+/// Verifies a `vc+sd-jwt` credential with the keys of `services`, and checks the status of a credential with a
+/// status claim at the host of its status list, which the status claim names.
 #[must_use]
-pub fn add_credential(
-    dependencies: &Dependencies,
-) -> Decider<AddCredential, HolderCredential, Refusal<CredentialError>> {
-    let services = dependencies.services.clone();
+pub fn add_credential(services: Arc<HolderServices>) -> Decider<AddCredential, HolderCredential, CredentialError> {
     Decider::new(move |command: AddCredential, _credential: HolderCredential| {
-        let services = services.clone();
+        let services = Arc::clone(&services);
         async move {
             let (raw, status_claim) = match &command.credential {
                 SignedCredential::Jwt(jwt) => {
@@ -110,8 +108,8 @@ pub fn add_credential(
             Ok(vec![HolderCredentialEvent::CredentialAdded(CredentialAdded {
                 holder_credential_id: command.holder_credential_id.into(),
                 received_offer_id: command.received_offer_id,
-                credential: Credential(command.credential),
-                data: CredentialData(Data { raw }),
+                credential: Credential::new(command.credential),
+                data: CredentialData { raw },
             })])
         }
     })

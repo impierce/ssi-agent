@@ -1,185 +1,448 @@
-//! The facade against a real `EventSourcingDB` in a Docker container (feature `docker-tests`).
-//!
-//! `architecturekit::testing::Database` would start the container, but its feature `testcontainers` needs
-//! `testcontainers` 0.28, which cannot share the workspace with `testcontainers-modules` 0.15 (`testcontainers`
-//! 0.27): their `bollard` versions pin different `bollard-stubs` 1.x versions exactly. So the container is started
-//! with `testcontainers` 0.27, with the command `eventsourcingdb::container` uses.
+//! The facade against a real `EventSourcingDB` (feature `docker-tests`). Every test starts a database of its own, see
+//! [`crate::test_database`].
 
-use crate::conformance::{credential_jwt, serve_fake_issuer};
-use crate::facade::{AcceptError, Holder, HolderError};
+use crate::data::OfferStatus;
+use crate::error::OfferError;
+use crate::facade::{schemas, AcceptError, Holder};
 use crate::presentation::CreatePresentation;
-use crate::received_offer::ReceiveCredentialOffer;
-use crate::{Dependencies, Id, Refusal};
-use agent_holder::offer::aggregate::Status;
-use agent_holder::offer::error::OfferError;
+use crate::queries;
+use crate::received_offer::{CredentialOfferRejected, ReceiveCredentialOffer, ReceivedOffer};
+use crate::subjects::{HOLDER_CREDENTIALS, RECEIVED_OFFERS};
+use crate::test_database::Database;
+use crate::Id;
 use agent_holder::services::HolderServices;
+use agent_holder::test_utils::{credential_jwt, serve_fake_issuer, serve_fake_issuer_with_token_gate, TokenGate};
 use agent_secret_manager::service::Service as _;
-use architecturekit::eventsourcingdb::Client;
-use architecturekit::{ExecuteError, Store};
-use serde_json::json;
+use architecturekit::eventsourcingdb::event::EventCandidate;
+use architecturekit::eventsourcingdb::Event as StoredEvent;
+use architecturekit::{
+    projection_fn, Categorized as _, Category, Envelope, Event as _, ExecuteError, NotCaughtUp, Permanent, Store,
+    Subjects, Transient,
+};
+use serde_json::{json, Value};
+use std::convert::Infallible;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use testcontainers_modules::testcontainers::core::{ContainerPort, WaitFor};
-use testcontainers_modules::testcontainers::runners::AsyncRunner as _;
-use testcontainers_modules::testcontainers::{ContainerAsync, GenericImage, ImageExt as _};
 
-const API_TOKEN: &str = "secret";
 const SOURCE: &str = "https://unicore.test";
-
-struct Database {
-    url: url::Url,
-    _container: ContainerAsync<GenericImage>,
-}
-
-impl Database {
-    async fn start() -> Self {
-        let tag = std::env::var("EVENTSOURCINGDB_IMAGE_TAG").unwrap_or_else(|_| "latest".to_string());
-        let container = GenericImage::new("thenativeweb/eventsourcingdb", &tag)
-            .with_exposed_port(ContainerPort::Tcp(3000))
-            .with_wait_for(WaitFor::Nothing)
-            .with_cmd([
-                "run",
-                "--api-token",
-                API_TOKEN,
-                "--data-directory-temporary",
-                "--http-enabled",
-                "--https-enabled=false",
-                "--http-port",
-                "3000",
-            ])
-            .start()
-            .await
-            .expect("starting EventSourcingDB");
-        let port = container.get_host_port_ipv4(3000).await.unwrap();
-        let url: url::Url = format!("http://127.0.0.1:{port}").parse().unwrap();
-        let client = Client::new(url.clone(), API_TOKEN);
-        for _ in 0..100 {
-            if client.ping().await.is_ok() {
-                return Self {
-                    url,
-                    _container: container,
-                };
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        panic!("EventSourcingDB did not answer");
-    }
-
-    fn store(&self) -> Store {
-        Store::builder(Client::new(self.url.clone(), API_TOKEN), SOURCE).build()
-    }
-}
 
 fn id() -> Id {
     Id::new(uuid::Uuid::new_v4().to_string()).unwrap()
 }
 
-/// Receives an offer, accepts it as the HTTP API does, refuses to reject it then, presents the credential it brought,
-/// and rebuilds every read model from the events on a new start.
+fn configurations() -> Value {
+    json!({
+        "badge": {
+            "format": "jwt_vc_json",
+            "credential_definition": { "type": ["VerifiableCredential"] },
+        }
+    })
+}
+
+/// A local credential issuer that offers `badge` and issues `credential`.
+async fn issuer(credential: &str) -> url::Url {
+    serve_fake_issuer(
+        configurations(),
+        json!({ "access_token": "token-1", "token_type": "bearer" }),
+        json!({ "credentials": [{ "credential": credential }] }),
+    )
+    .await
+}
+
+fn receive(received_offer_id: &Id, issuer_url: &url::Url) -> ReceiveCredentialOffer {
+    serde_json::from_value(json!({
+        "received_offer_id": received_offer_id,
+        "credential_offer": { "credential_offer": {
+            "credential_issuer": issuer_url.as_str().trim_end_matches('/'),
+            "credential_configuration_ids": ["badge"],
+            "grants": { "urn:ietf:params:oauth:grant-type:pre-authorized_code": { "pre-authorized_code": "code-1" } },
+        }},
+    }))
+    .unwrap()
+}
+
+async fn start(database: &Database, services: &Arc<HolderServices>) -> Holder {
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        Holder::start(database.client(), SOURCE, Arc::clone(services)),
+    )
+    .await
+    .expect("the read models catch up in time")
+    .expect("the holder context starts")
+}
+
+/// Receives an offer, accepts it as the HTTP API does, refuses to reject it then, and presents the credential it
+/// brought. The written events carry the subject, the type and the source of the decisions.
 #[tokio::test]
-#[serial_test::serial]
 async fn holds_credentials_of_accepted_offers() {
     let database = Database::start().await;
     let services = HolderServices::default().await;
     let credential = credential_jwt(&services.holder, None).await;
-    let configuration = json!({
-        "format": "jwt_vc_json",
-        "credential_definition": { "type": ["VerifiableCredential"] },
-    });
-    let issuer_url = serve_fake_issuer(
-        json!({ "badge": configuration }),
-        json!({ "access_token": "token-1", "token_type": "bearer" }),
-        json!({ "credentials": [{ "credential": credential }] }),
-    )
-    .await;
-    let dependencies = Dependencies::new(services);
-    let holder = Holder::start(database.store(), &dependencies).await.unwrap();
+    let issuer_url = issuer(&credential).await;
+    let holder = start(&database, &services).await;
 
     let received_offer_id = id();
     let received = holder
-        .receive_credential_offer(
-            serde_json::from_value::<ReceiveCredentialOffer>(json!({
-                "received_offer_id": received_offer_id,
-                "credential_offer": { "credential_offer": {
-                    "credential_issuer": issuer_url.as_str().trim_end_matches('/'),
-                    "credential_configuration_ids": ["badge"],
-                    "grants": { "urn:ietf:params:oauth:grant-type:pre-authorized_code": { "pre-authorized_code": "code-1" } },
-                }},
-            }))
-            .unwrap(),
-        )
+        .receive_credential_offer(receive(&received_offer_id, &issuer_url))
         .await
         .unwrap();
-    assert_eq!(received.status, Status::Pending);
+    let [event] = received.as_slice() else {
+        panic!("one event: {received:?}");
+    };
+    assert_eq!(event.subject(), format!("/holder/received-offer/{received_offer_id}"));
+    assert_eq!(
+        event.ty(),
+        "com.impierce.unicore.holder.received-offer.credential-offer-received"
+    );
+    assert_eq!(event.source(), SOURCE);
 
     let accepted = holder.accept_credential_offer(received_offer_id.clone()).await.unwrap();
-    assert_eq!(accepted.status, Status::CredentialsReceived);
-    let [kept] = accepted.credentials.as_slice() else {
-        panic!("one credential");
+    Holder::wait_for(&holder.received_offers.view, &accepted.received_offer)
+        .await
+        .unwrap();
+    Holder::wait_for(&holder.holder_credentials.view, &accepted.holder_credentials)
+        .await
+        .unwrap();
+    let Ok(offer) = queries::received_offer(&holder.received_offers.view, received_offer_id.as_str()).await;
+    let offer = offer.expect("the offer");
+    assert_eq!(offer.status, OfferStatus::CredentialsReceived);
+    let [kept] = offer.credentials.as_slice() else {
+        panic!("one credential: {offer:?}");
     };
-    let holder_credential = holder.holder_credentials.get(&kept.holder_credential_id).await.unwrap();
+    let Ok(holder_credential) =
+        queries::holder_credential(&holder.holder_credentials.view, &kept.holder_credential_id).await;
+    let holder_credential = holder_credential.expect("the holder credential");
     assert_eq!(
         holder_credential.received_offer_id.as_deref(),
         Some(received_offer_id.as_str())
     );
-    assert_eq!(holder_credential.signed.unwrap().to_string(), credential);
+    assert_eq!(holder_credential.credential.unwrap().signed().to_string(), credential);
 
     let rejected = holder.reject_credential_offer(received_offer_id.clone()).await;
     assert!(
         matches!(
             rejected,
-            Err(HolderError::Execute(ExecuteError::Decider(Refusal(
-                OfferError::CredentialOfferStatusNotPendingError
-            ))))
+            Err(ExecuteError::Decider(OfferError::CredentialOfferStatusNotPendingError))
         ),
         "{rejected:?}"
     );
-    assert_eq!(
-        holder.load_received_offer(&received_offer_id).await.unwrap().status,
-        Status::CredentialsReceived
-    );
-
     let unknown = holder.accept_credential_offer(id()).await;
     assert!(
         matches!(
             unknown,
-            Err(AcceptError::Offer(HolderError::Execute(ExecuteError::Decider(
-                Refusal(OfferError::MissingCredentialOfferError)
-            ))))
+            Err(AcceptError::Offer(ExecuteError::Decider(
+                OfferError::MissingCredentialOfferError
+            )))
         ),
         "{unknown:?}"
     );
 
     let presentation_id = id();
-    holder
+    let created = holder
         .create_presentation(CreatePresentation {
             presentation_id: presentation_id.clone(),
             signed_credentials: vec![credential.parse().unwrap()],
         })
         .await
         .unwrap();
-    assert!(holder.presentations.signed(presentation_id.as_str()).await.is_some());
+    Holder::wait_for(&holder.presentations.view, &created).await.unwrap();
+    let Ok(signed) = queries::signed_presentation(&holder.presentations.view, presentation_id.as_str()).await;
+    assert!(signed.is_some());
+}
+
+/// The holder context registers a schema for each of its event types, a new start registers the same ones again,
+/// and the database refuses data that does not match a schema, which the kit reports as permanent.
+#[tokio::test]
+async fn registers_the_schema_of_every_event_type() {
+    let database = Database::start().await;
+    let services = HolderServices::default().await;
+    let holder = start(&database, &services).await;
+    holder.stop();
+    start(&database, &services).await.stop();
+
+    let client = database.client();
+    for schema in schemas() {
+        let registered = client.read_event_type(schema.event_type()).await.unwrap();
+        assert_eq!(
+            registered.schema.as_ref(),
+            Some(schema.schema()),
+            "{}",
+            schema.event_type()
+        );
+    }
+
+    let store = Store::builder(database.client(), SOURCE).build();
+    let refused = store
+        .write(
+            vec![architecturekit::EventOn::new(
+                RECEIVED_OFFERS.build(&[id()]),
+                &CredentialOfferRejectedWithoutStatus {
+                    received_offer_id: "offer-1".to_string(),
+                },
+            )],
+            vec![architecturekit::Precondition::unconditionally()],
+        )
+        .await;
+    assert!(
+        matches!(
+            &refused,
+            Err(architecturekit::WriteError::Permanent(Permanent::Other(_)))
+        ) && format!("{refused:?}").contains("errors/event-schema-violated"),
+        "{refused:?}"
+    );
+}
+
+/// The type of `credential-offer-rejected` with data its schema does not allow.
+#[derive(serde::Serialize, serde::Deserialize, architecturekit::Event)]
+#[event(type = "com.impierce.unicore.holder.received-offer.credential-offer-rejected")]
+struct CredentialOfferRejectedWithoutStatus {
+    received_offer_id: String,
+}
+
+/// With `--require-event-schemas`, the database refuses event types without a schema. The holder context registers
+/// its schemas before it writes, so its commands work, and a type it does not know is refused.
+#[tokio::test]
+async fn runs_on_a_database_that_requires_event_schemas() {
+    let database = Database::start_with(&["--require-event-schemas"]).await;
+    let services = HolderServices::default().await;
+    let credential = credential_jwt(&services.holder, None).await;
+    let issuer_url = issuer(&credential).await;
+    let holder = start(&database, &services).await;
+
+    let received_offer_id = id();
+    holder
+        .receive_credential_offer(receive(&received_offer_id, &issuer_url))
+        .await
+        .unwrap();
+    holder.accept_credential_offer(received_offer_id).await.unwrap();
+
+    let refused = database
+        .client()
+        .write_events(
+            vec![EventCandidate::builder()
+                .source(SOURCE.to_string())
+                .subject(format!("/holder/received-offer/{}", id()))
+                .ty("com.impierce.unicore.holder.received-offer.credential-offer-forgotten".to_string())
+                .data(json!({}))
+                .build()],
+            vec![],
+        )
+        .await;
+    assert!(
+        format!("{refused:?}").contains("errors/event-schema-unregistered"),
+        "{refused:?}"
+    );
+}
+
+/// Two commands on one offer at the same time: rejecting it while accepting it waits for the token response. The
+/// acceptance decided on the pending offer, so its write fails with a conflict, and the offer stays rejected. The
+/// issuer has answered the token request all the same, as it does for a `cqrs-es` aggregate that loses such a race.
+#[tokio::test]
+async fn a_decision_on_a_state_that_has_moved_on_fails_with_a_conflict() {
+    let database = Database::start().await;
+    let services = HolderServices::default().await;
+    let credential = credential_jwt(&services.holder, None).await;
+    let gate = Arc::new(TokenGate::default());
+    let issuer_url = serve_fake_issuer_with_token_gate(
+        configurations(),
+        json!({ "access_token": "token-1", "token_type": "bearer" }),
+        json!({ "credentials": [{ "credential": credential }] }),
+        Arc::clone(&gate),
+    )
+    .await;
+    let holder = Arc::new(start(&database, &services).await);
+    let received_offer_id = id();
+    holder
+        .receive_credential_offer(receive(&received_offer_id, &issuer_url))
+        .await
+        .unwrap();
+
+    let accepting = tokio::spawn({
+        let (holder, received_offer_id) = (Arc::clone(&holder), received_offer_id.clone());
+        async move { holder.accept_credential_offer(received_offer_id).await }
+    });
+    gate.arrived().await;
+    let rejected = holder.reject_credential_offer(received_offer_id.clone()).await.unwrap();
+    assert_eq!(rejected[0].ty(), CredentialOfferRejected::EVENT_TYPE);
+    gate.release();
+
+    let accepted = accepting.await.unwrap();
+    let Err(AcceptError::Offer(error)) = accepted else {
+        panic!("a conflict: {accepted:?}");
+    };
+    assert!(
+        matches!(error, ExecuteError::Transient(Transient::Conflict(_))),
+        "{error:?}"
+    );
+    assert_eq!(error.category(), Some(Category::Transient));
+
+    let store = Store::builder(database.client(), SOURCE).build();
+    let offer: ReceivedOffer = store.load(&RECEIVED_OFFERS.build(&[&received_offer_id])).await.unwrap();
+    assert_eq!(offer.status, OfferStatus::Rejected);
+    assert!(offer.token_response.is_none());
+}
+
+/// A projection reads its aggregate's subject and every subject below it, but not a sibling whose name starts the
+/// same, and skips events of subjects below an item and events of types it does not know.
+#[tokio::test]
+async fn projections_read_the_subject_tree_of_their_aggregate() {
+    let database = Database::start().await;
+    let services = HolderServices::default().await;
+    let credential = credential_jwt(&services.holder, None).await;
+    let issuer_url = issuer(&credential).await;
+    let holder = start(&database, &services).await;
+
+    let received_offer_id = id();
+    holder
+        .receive_credential_offer(receive(&received_offer_id, &issuer_url))
+        .await
+        .unwrap();
+    let foreign = |subject: String, ty: &str, data: Value| {
+        EventCandidate::builder()
+            .source(SOURCE.to_string())
+            .subject(subject)
+            .ty(ty.to_string())
+            .data(data)
+            .build()
+    };
+    let rejected = json!({ "received_offer_id": received_offer_id, "status": "Rejected" });
+    let written = database
+        .client()
+        .write_events(
+            vec![
+                // Below the offer: a known type, which the projection must not apply to the offer.
+                foreign(
+                    format!("/holder/received-offer/{received_offer_id}/note"),
+                    CredentialOfferRejected::EVENT_TYPE,
+                    rejected.clone(),
+                ),
+                // A sibling of the tree whose name starts with the name of the tree.
+                foreign(
+                    format!("/holder/received-offer-archive/{received_offer_id}"),
+                    CredentialOfferRejected::EVENT_TYPE,
+                    rejected,
+                ),
+                // An unknown type on the offer itself, which a projection skips.
+                foreign(
+                    format!("/holder/received-offer/{received_offer_id}"),
+                    "com.impierce.unicore.test.note-taken",
+                    json!({}),
+                ),
+            ],
+            vec![],
+        )
+        .await
+        .unwrap();
+
+    let subjects = Arc::new(Mutex::new(Vec::new()));
+    let recording = projection_fn({
+        let subjects = Arc::clone(&subjects);
+        move |event: Envelope<StoredEvent>| {
+            subjects.lock().unwrap().push(event.subject.to_string());
+            async { Ok::<(), Infallible>(()) }
+        }
+    });
+    let store = Store::builder(database.client(), SOURCE).build();
+    store
+        .catch_up_projection(&Subjects::tree(RECEIVED_OFFERS.root()), &recording)
+        .await
+        .unwrap();
+    assert_eq!(
+        *subjects.lock().unwrap(),
+        [
+            format!("/holder/received-offer/{received_offer_id}"),
+            format!("/holder/received-offer/{received_offer_id}/note"),
+            format!("/holder/received-offer/{received_offer_id}"),
+        ]
+    );
+
+    // The view has seen the last of the events, of the unknown type, which it skipped.
+    Holder::wait_for(&holder.received_offers.view, &written[2..])
+        .await
+        .unwrap();
+    let Ok(offer) = queries::received_offer(&holder.received_offers.view, received_offer_id.as_str()).await;
+    let offer = offer.expect("the offer");
+    assert_eq!(offer.status, OfferStatus::Pending);
+    let Ok(offers) = queries::received_offers(&holder.received_offers.view).await;
+    assert_eq!(offers.len(), 1);
+}
+
+/// A command answers with its events; waiting for them on the view that reads their subjects shows the write. Waiting
+/// on another view for them times out, since that view never sees them.
+#[tokio::test]
+async fn reads_its_own_writes_by_waiting_for_the_written_events() {
+    let database = Database::start().await;
+    let services = HolderServices::default().await;
+    let credential = credential_jwt(&services.holder, None).await;
+    let issuer_url = issuer(&credential).await;
+    let holder = start(&database, &services).await;
+
+    for _ in 0..20 {
+        let received_offer_id = id();
+        let written = holder
+            .receive_credential_offer(receive(&received_offer_id, &issuer_url))
+            .await
+            .unwrap();
+        Holder::wait_for(&holder.received_offers.view, &written).await.unwrap();
+        let Ok(offer) = queries::received_offer(&holder.received_offers.view, received_offer_id.as_str()).await;
+        assert!(offer.is_some());
+    }
+
+    let received_offer_id = id();
+    let written = holder
+        .receive_credential_offer(receive(&received_offer_id, &issuer_url))
+        .await
+        .unwrap();
+    let elsewhere = Holder::wait_for(&holder.holder_credentials.view, &written).await;
+    assert!(matches!(elsewhere, Err(NotCaughtUp::TimedOut(_))), "{elsewhere:?}");
+}
+
+/// A new start rebuilds every read model from the events, to the same items.
+#[tokio::test]
+async fn rebuilds_the_read_models_on_a_new_start() {
+    let database = Database::start().await;
+    let services = HolderServices::default().await;
+    let credential = credential_jwt(&services.holder, None).await;
+    let issuer_url = issuer(&credential).await;
+    let holder = start(&database, &services).await;
+
+    let (accepted_id, rejected_id) = (id(), id());
+    for received_offer_id in [&accepted_id, &rejected_id] {
+        holder
+            .receive_credential_offer(receive(received_offer_id, &issuer_url))
+            .await
+            .unwrap();
+    }
+    let accepted = holder.accept_credential_offer(accepted_id).await.unwrap();
+    let rejected = holder.reject_credential_offer(rejected_id).await.unwrap();
+    let created = holder
+        .create_presentation(CreatePresentation {
+            presentation_id: id(),
+            signed_credentials: vec![credential.parse().unwrap()],
+        })
+        .await
+        .unwrap();
+    Holder::wait_for(&holder.received_offers.view, &rejected).await.unwrap();
+    Holder::wait_for(&holder.holder_credentials.view, &accepted.holder_credentials)
+        .await
+        .unwrap();
+    Holder::wait_for(&holder.presentations.view, &created).await.unwrap();
     holder.stop();
 
-    let restarted = Holder::start(database.store(), &dependencies).await.unwrap();
-    let wait = Duration::from_secs(5);
-    let rebuilt = tokio::time::timeout(wait, async {
-        loop {
-            if restarted.presentations.get(presentation_id.as_str()).await.is_some() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await;
-    assert!(rebuilt.is_ok(), "the read models were not rebuilt");
+    let restarted = start(&database, &services).await;
+    let Ok(offers) = queries::received_offers(&holder.received_offers.view).await;
+    let Ok(rebuilt_offers) = queries::received_offers(&restarted.received_offers.view).await;
+    assert_eq!(offers.len(), 2);
+    assert_eq!(rebuilt_offers, offers);
+    let Ok(credentials) = queries::holder_credentials(&holder.holder_credentials.view).await;
+    let Ok(rebuilt_credentials) = queries::holder_credentials(&restarted.holder_credentials.view).await;
+    assert_eq!(credentials.len(), 1);
+    assert_eq!(rebuilt_credentials, credentials);
     assert_eq!(
-        restarted
-            .received_offers
-            .get(received_offer_id.as_str())
-            .await
-            .unwrap()
-            .status,
-        Status::CredentialsReceived
+        HOLDER_CREDENTIALS.value(accepted.holder_credentials[0].subject(), "holder_credential_id"),
+        Some(credentials[0].holder_credential_id.as_str())
     );
-    assert_eq!(restarted.holder_credentials.all().await.len(), 1);
+    let Ok(presentations) = queries::presentations(&holder.presentations.view).await;
+    let Ok(rebuilt_presentations) = queries::presentations(&restarted.presentations.view).await;
+    assert_eq!(rebuilt_presentations, presentations);
 }

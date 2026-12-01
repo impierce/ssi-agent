@@ -16,12 +16,14 @@ identity-kit.workspace = true
 
 architecturekit = "1.0.2"
 base64.workspace = true
+chrono.workspace = true
 futures.workspace = true
 jsonwebtoken.workspace = true
 oid4vc-core.workspace = true
 oid4vci.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+thiserror.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 
@@ -32,17 +34,15 @@ agent_shared = { path = "../../agent_shared", features = ["test_utils"] }
 model-conformance = { path = "../../model-conformance" }
 
 architecturekit = { version = "1.0.2", features = ["testing"] }
-axum.workspace = true
-chrono.workspace = true
 jsonschema.workspace = true
 serial_test = "3.0"
 testcontainers-modules = "0.15"
 tokio.workspace = true
 url.workspace = true
-uuid.workspace = true
 
 [features]
-# Enables the integration tests that start EventSourcingDB in a Docker container.
+# Enables the integration tests against a real EventSourcingDB: the binary that `EVENTSOURCINGDB_BINARY` names, or
+# else a Docker container.
 docker-tests = []
 
 [lints]

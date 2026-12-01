@@ -1,12 +1,8 @@
 //! The received offer: a credential offer delivered to the holder, from its receipt to the credentials obtained for
 //! it or its rejection. Subject `/holder/received-offer/{received_offer_id}`.
 
-use crate::schema::{CredentialConfiguration, CredentialOffer, OfferStatus, ReceivedCredential, TokenResponse};
-use crate::subjects::RECEIVED_OFFERS;
-use crate::{Dependencies, Id, Refusal};
-use agent_holder::credential::signed::{verify_sd_jwt_credential, SdJwtCredentialError, SignedCredential};
-use agent_holder::offer::aggregate::{OfferCredential, Status};
-use agent_holder::offer::error::OfferError::{
+use crate::data::{CredentialConfiguration, CredentialOffer, OfferStatus, ReceivedCredential, TokenResponse};
+use crate::error::OfferError::{
     self, AuthorizationServerMetadataRetrievalError, BatchCredentialRequestError,
     CredentialIssuerMetadataRetrievalError, CredentialOfferByReferenceRetrievalError,
     CredentialOfferStatusNotAcceptedError, CredentialOfferStatusNotPendingError, CredentialResponseError,
@@ -14,13 +10,17 @@ use agent_holder::offer::error::OfferError::{
     MissingCredentialOfferError, MissingPreAuthorizedCodeError, MissingTokenEndpointError, MissingTokenResponseError,
     TokenResponseError, UnsupportedCredentialFormatError, UnsupportedDeferredCredentialResponseError,
 };
+use crate::subjects::RECEIVED_OFFERS;
+use crate::Id;
+use agent_holder::credential::signed::{verify_sd_jwt_credential, SdJwtCredentialError, SignedCredential};
+use agent_holder::services::HolderServices;
 use architecturekit::{Command, Decider, Event, Events, Precondition, State, Subject};
-use oid4vci::credential_issuer::credential_configurations_supported::CredentialConfigurationsSupportedObject;
 use oid4vci::credential_offer::{CredentialOfferParameters, Grants};
 use oid4vci::credential_response::CredentialResponseType;
 use oid4vci::token_request::TokenRequest;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::Arc;
 use tracing::{debug, warn};
 
 // Events. Their data repeats `received_offer_id` and the new `status`, which the subject and the event type already
@@ -64,10 +64,6 @@ pub struct CredentialOfferRejected {
 }
 
 #[derive(Clone, Debug, Events)]
-#[allow(
-    clippy::large_enum_variant,
-    reason = "the `Events` derive takes one event per variant, not a `Box` of one"
-)]
 pub enum ReceivedOfferEvent {
     CredentialOfferReceived(CredentialOfferReceived),
     CredentialOfferAccepted(CredentialOfferAccepted),
@@ -80,10 +76,10 @@ pub enum ReceivedOfferEvent {
 /// live in the read model only.
 #[derive(Clone, Debug, Default)]
 pub struct ReceivedOffer {
-    pub credential_offer: Option<CredentialOfferParameters>,
-    pub credential_configurations: Option<HashMap<String, CredentialConfigurationsSupportedObject>>,
-    pub status: Status,
-    pub token_response: Option<oid4vci::token_response::TokenResponse>,
+    pub credential_offer: Option<CredentialOffer>,
+    pub credential_configurations: Option<HashMap<String, CredentialConfiguration>>,
+    pub status: OfferStatus,
+    pub token_response: Option<TokenResponse>,
 }
 
 impl State for ReceivedOffer {
@@ -93,28 +89,31 @@ impl State for ReceivedOffer {
         use ReceivedOfferEvent as E;
         match event {
             E::CredentialOfferReceived(received) => Self {
-                credential_offer: Some(received.credential_offer.0.clone()),
-                credential_configurations: Some(
-                    received
-                        .credential_configurations
-                        .iter()
-                        .map(|(id, configuration)| (id.clone(), configuration.0.clone()))
-                        .collect(),
-                ),
+                credential_offer: Some(received.credential_offer.clone()),
+                credential_configurations: Some(received.credential_configurations.clone()),
                 ..self
             },
             E::CredentialOfferAccepted(CredentialOfferAccepted { status, .. })
             | E::CredentialResponseReceived(CredentialResponseReceived { status, .. })
             | E::CredentialOfferRejected(CredentialOfferRejected { status, .. }) => Self {
-                status: status.0.clone(),
+                status: *status,
                 ..self
             },
             E::TokenResponseReceived(received) => Self {
-                token_response: Some(received.token_response.0.clone()),
+                token_response: Some(received.token_response.clone()),
                 ..self
             },
         }
     }
+}
+
+/// The offer that was received; refuses a command on an offer that never was.
+fn require_received(offer: &ReceivedOffer) -> Result<&CredentialOfferParameters, OfferError> {
+    offer
+        .credential_offer
+        .as_ref()
+        .map(CredentialOffer::parameters)
+        .ok_or(MissingCredentialOfferError)
 }
 
 fn subject(received_offer_id: &Id) -> Subject {
@@ -122,7 +121,7 @@ fn subject(received_offer_id: &Id) -> Subject {
 }
 
 /// The type of the deciders of the received offer.
-pub type ReceivedOfferDecider<C> = Decider<C, ReceivedOffer, Refusal<OfferError>>;
+pub type ReceivedOfferDecider<C> = Decider<C, ReceivedOffer, OfferError>;
 
 /// Takes in a credential offer a credential issuer delivered, by value or by reference.
 #[derive(Clone, Debug, Deserialize)]
@@ -144,11 +143,11 @@ impl Command for ReceiveCredentialOffer {
     }
 }
 
+/// Fetches the offer if it is sent by reference, and the issuer's metadata, through the wallet of `services`.
 #[must_use]
-pub fn receive_credential_offer(dependencies: &Dependencies) -> ReceivedOfferDecider<ReceiveCredentialOffer> {
-    let services = dependencies.services.clone();
+pub fn receive_credential_offer(services: Arc<HolderServices>) -> ReceivedOfferDecider<ReceiveCredentialOffer> {
     Decider::new(move |command: ReceiveCredentialOffer, _offer: ReceivedOffer| {
-        let services = services.clone();
+        let services = Arc::clone(&services);
         async move {
             let wallet = &services.wallet;
             let credential_offer = match command.credential_offer {
@@ -166,13 +165,13 @@ pub fn receive_credential_offer(dependencies: &Dependencies) -> ReceivedOfferDec
                 .credential_configurations_supported
                 .into_iter()
                 .filter(|(id, _)| credential_offer.credential_configuration_ids.contains(id))
-                .map(|(id, configuration)| (id, CredentialConfiguration(configuration)))
+                .map(|(id, configuration)| (id, CredentialConfiguration::new(configuration)))
                 .collect();
 
             Ok(vec![ReceivedOfferEvent::CredentialOfferReceived(
                 CredentialOfferReceived {
                     received_offer_id: command.received_offer_id.into(),
-                    credential_offer: CredentialOffer(credential_offer),
+                    credential_offer: CredentialOffer::new(credential_offer),
                     credential_configurations,
                 },
             )])
@@ -200,32 +199,33 @@ impl Command for AcceptCredentialOffer {
     }
 }
 
+/// Requests an access token with the pre-authorized code of the offer, through the wallet of `services`. The token
+/// request redeems the code, so the decision must not be repeated (see [`crate::facade::Holder::start`]).
 #[must_use]
-pub fn accept_credential_offer(dependencies: &Dependencies) -> ReceivedOfferDecider<AcceptCredentialOffer> {
-    let services = dependencies.services.clone();
+pub fn accept_credential_offer(services: Arc<HolderServices>) -> ReceivedOfferDecider<AcceptCredentialOffer> {
     Decider::new(move |command: AcceptCredentialOffer, offer: ReceivedOffer| {
-        let services = services.clone();
+        let services = Arc::clone(&services);
         async move {
             // As is: an offer in any status is accepted again.
-            if offer.status != Status::Pending {
+            if offer.status != OfferStatus::Pending {
                 warn!(status = ?offer.status, "Accepting a received offer that is not pending");
             }
             let wallet = &services.wallet;
-            let credential_offer = offer.credential_offer.ok_or(MissingCredentialOfferError)?;
+            let credential_offer = require_received(&offer)?;
             let authorization_server_metadata = wallet
                 .get_authorization_server_metadata(credential_offer.credential_issuer.url().clone())
                 .await
                 .map_err(|_| AuthorizationServerMetadataRetrievalError)?;
-            let token_request = match credential_offer.grants {
+            let token_request = match &credential_offer.grants {
                 Some(Grants {
                     pre_authorized_code: Some(pre_authorized_code),
                     ..
                 }) => TokenRequest::PreAuthorizedCode {
-                    pre_authorized_code: pre_authorized_code.pre_authorized_code,
+                    pre_authorized_code: pre_authorized_code.pre_authorized_code.clone(),
                     tx_code: None,
                     authorization_details: None,
                 },
-                _ => return Err(MissingPreAuthorizedCodeError.into()),
+                _ => return Err(MissingPreAuthorizedCodeError),
             };
             let token_endpoint = authorization_server_metadata
                 .token_endpoint
@@ -241,11 +241,11 @@ pub fn accept_credential_offer(dependencies: &Dependencies) -> ReceivedOfferDeci
             Ok(vec![
                 ReceivedOfferEvent::CredentialOfferAccepted(CredentialOfferAccepted {
                     received_offer_id: received_offer_id.clone(),
-                    status: OfferStatus(Status::Accepted),
+                    status: OfferStatus::Accepted,
                 }),
                 ReceivedOfferEvent::TokenResponseReceived(TokenResponseReceived {
                     received_offer_id,
-                    token_response: TokenResponse(token_response),
+                    token_response: TokenResponse::new(token_response),
                 }),
             ])
         }
@@ -269,19 +269,26 @@ impl Command for SendCredentialRequest {
     }
 }
 
+/// Requests the credential through the wallet of `services` and verifies a `vc+sd-jwt` credential with the keys of
+/// `services`. The holder credential ID of a received credential comes from `generate_id`, which is called once per
+/// decision, before the decision, as a clock would be read. The credential request uses the access token, so the
+/// decision must not be repeated either.
 #[must_use]
-pub fn send_credential_request(dependencies: &Dependencies) -> ReceivedOfferDecider<SendCredentialRequest> {
-    let (services, generate_id) = (dependencies.services.clone(), dependencies.generate_id.clone());
+pub fn send_credential_request(
+    services: Arc<HolderServices>,
+    generate_id: impl Fn() -> String + Send + Sync + 'static,
+) -> ReceivedOfferDecider<SendCredentialRequest> {
     Decider::new(move |command: SendCredentialRequest, offer: ReceivedOffer| {
-        let (services, generate_id) = (services.clone(), generate_id.clone());
+        let services = Arc::clone(&services);
+        let holder_credential_id = generate_id();
         async move {
-            if offer.status != Status::Accepted {
-                return Err(CredentialOfferStatusNotAcceptedError.into());
+            if offer.status != OfferStatus::Accepted {
+                return Err(CredentialOfferStatusNotAcceptedError);
             }
             let wallet = &services.wallet;
-            let credential_offer = offer.credential_offer.ok_or(MissingCredentialOfferError)?;
+            let credential_offer = require_received(&offer)?;
             let issuer_url = credential_offer.credential_issuer.url().clone();
-            let token_response = offer.token_response.ok_or(MissingTokenResponseError)?;
+            let token_response = offer.token_response.as_ref().ok_or(MissingTokenResponseError)?;
             let credential_issuer_metadata = wallet
                 .get_credential_issuer_metadata(issuer_url.clone())
                 .await
@@ -292,6 +299,7 @@ pub fn send_credential_request(dependencies: &Dependencies) -> ReceivedOfferDeci
                 .map_err(|_| AuthorizationServerMetadataRetrievalError)?;
             let credential_configurations = offer
                 .credential_configurations
+                .as_ref()
                 .ok_or(MissingCredentialConfigurationsError)?;
 
             let credentials = match credential_offer.credential_configuration_ids.as_slice() {
@@ -310,10 +318,10 @@ pub fn send_credential_request(dependencies: &Dependencies) -> ReceivedOfferDeci
                     let credential_response = wallet
                         .get_credential(
                             credential_issuer_metadata,
-                            &token_response,
+                            token_response.token_response(),
                             nonce,
                             credential_configuration_id.clone(),
-                            credential_configuration,
+                            credential_configuration.configuration(),
                             with_anonymous_access,
                         )
                         .await
@@ -337,22 +345,22 @@ pub fn send_credential_request(dependencies: &Dependencies) -> ReceivedOfferDeci
                             credential
                         }
                         CredentialResponseType::Deferred { .. } => {
-                            return Err(UnsupportedDeferredCredentialResponseError.into())
+                            return Err(UnsupportedDeferredCredentialResponseError)
                         }
                     };
-                    vec![ReceivedCredential(OfferCredential {
-                        holder_credential_id: generate_id(),
-                        credential,
-                    })]
+                    vec![ReceivedCredential {
+                        holder_credential_id,
+                        credential: crate::data::Credential::new(credential),
+                    }]
                 }
-                _batch => return Err(BatchCredentialRequestError.into()),
+                _batch => return Err(BatchCredentialRequestError),
             };
             debug!(count = credentials.len(), "Received credentials");
 
             Ok(vec![ReceivedOfferEvent::CredentialResponseReceived(
                 CredentialResponseReceived {
                     received_offer_id: command.received_offer_id.into(),
-                    status: OfferStatus(Status::CredentialsReceived),
+                    status: OfferStatus::CredentialsReceived,
                     credentials,
                 },
             )])
@@ -380,17 +388,71 @@ impl Command for RejectCredentialOffer {
 #[must_use]
 pub fn reject_credential_offer() -> ReceivedOfferDecider<RejectCredentialOffer> {
     Decider::new(|command: RejectCredentialOffer, offer: ReceivedOffer| async move {
-        if offer.credential_offer.is_none() {
-            return Err(MissingCredentialOfferError.into());
-        }
-        if offer.status != Status::Pending {
-            return Err(CredentialOfferStatusNotPendingError.into());
+        require_received(&offer)?;
+        if offer.status != OfferStatus::Pending {
+            return Err(CredentialOfferStatusNotPendingError);
         }
         Ok(vec![ReceivedOfferEvent::CredentialOfferRejected(
             CredentialOfferRejected {
                 received_offer_id: command.received_offer_id.into(),
-                status: OfferStatus(Status::Rejected),
+                status: OfferStatus::Rejected,
             },
         )])
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use architecturekit::testing::given;
+
+    fn id() -> Id {
+        Id::new("offer-1").unwrap()
+    }
+
+    /// Commands that decide on the state guard it; receiving decides on nothing it reads.
+    #[test]
+    fn commands_declare_their_preconditions() {
+        let on_state_read = vec![Precondition::on_state_read()];
+        assert_eq!(
+            AcceptCredentialOffer {
+                received_offer_id: id()
+            }
+            .preconditions(),
+            on_state_read
+        );
+        assert_eq!(
+            SendCredentialRequest {
+                received_offer_id: id()
+            }
+            .preconditions(),
+            on_state_read
+        );
+        assert_eq!(
+            RejectCredentialOffer {
+                received_offer_id: id()
+            }
+            .preconditions(),
+            on_state_read
+        );
+    }
+
+    #[tokio::test]
+    async fn rejects_on_the_subject_of_the_offer() {
+        given(&reject_credential_offer(), [])
+            .when(RejectCredentialOffer {
+                received_offer_id: id(),
+            })
+            .await
+            .then_failed(MissingCredentialOfferError)
+            .then_preconditions([Precondition::on_state_read()]);
+        assert_eq!(
+            RejectCredentialOffer {
+                received_offer_id: id()
+            }
+            .subject()
+            .as_str(),
+            "/holder/received-offer/offer-1"
+        );
+    }
 }
