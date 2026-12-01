@@ -7,7 +7,8 @@ scope:
   aggregate: received-offer
 description: >-
   Behaviour of a received offer. Scenarios that reach the credential issuer state in their description what the
-  issuer answers.
+  issuer answers. `<credential issuer URL>` stands for the URL of the credential issuer, `<credential JWT>` for a
+  signed credential JWT.
 scenarios:
   - name: receive-offer-by-value
     description: >-
@@ -21,7 +22,7 @@ scenarios:
         received_offer_id: offer-1
         credential_offer:
           credential_offer:
-            credential_issuer: https://issuer.example.org
+            credential_issuer: <credential issuer URL>
             credential_configuration_ids: [badge]
             grants:
               "urn:ietf:params:oauth:grant-type:pre-authorized_code":
@@ -32,7 +33,7 @@ scenarios:
           data:
             received_offer_id: offer-1
             credential_offer:
-              credential_issuer: https://issuer.example.org
+              credential_issuer: <credential issuer URL>
               credential_configuration_ids: [badge]
               grants:
                 "urn:ietf:params:oauth:grant-type:pre-authorized_code":
@@ -40,6 +41,8 @@ scenarios:
             credential_configurations:
               badge:
                 format: jwt_vc_json
+                credential_definition:
+                  type: [VerifiableCredential]
 
   - name: accept-pending-offer
     description: The authorization server answers the token request with an access token.
@@ -48,7 +51,7 @@ scenarios:
         data: &received
           received_offer_id: offer-1
           credential_offer:
-            credential_issuer: https://issuer.example.org
+            credential_issuer: <credential issuer URL>
             credential_configuration_ids: [badge]
             grants:
               "urn:ietf:params:oauth:grant-type:pre-authorized_code":
@@ -56,6 +59,8 @@ scenarios:
           credential_configurations:
             badge:
               format: jwt_vc_json
+              credential_definition:
+                type: [VerifiableCredential]
     when:
       command: accept-credential-offer
       actor: api-client
@@ -86,12 +91,13 @@ scenarios:
         invariant: credential-offer-present
 
   - name: accept-offer-without-pre-authorized-code
+    description: The issuer serves its authorization server metadata, which is fetched before the grant is read.
     given:
       - event: credential-offer-received
         data:
           received_offer_id: offer-1
           credential_offer:
-            credential_issuer: https://issuer.example.org
+            credential_issuer: <credential issuer URL>
             credential_configuration_ids: [badge]
             grants:
               authorization_code:
@@ -99,6 +105,8 @@ scenarios:
           credential_configurations:
             badge:
               format: jwt_vc_json
+              credential_definition:
+                type: [VerifiableCredential]
     when:
       command: accept-credential-offer
       actor: api-client
@@ -133,8 +141,8 @@ scenarios:
 
   - name: request-credential-for-accepted-offer
     description: >-
-      The credential issuer answers the credential request with one credential JWT. `credential-1` stands for the
-      generated holder credential ID.
+      The credential issuer answers the credential request with one credential JWT. `<generated holder credential
+      ID>` stands for the holder credential ID the command generates.
     given:
       - event: credential-offer-received
         data: *received
@@ -153,7 +161,7 @@ scenarios:
             received_offer_id: offer-1
             status: CredentialsReceived
             credentials:
-              - holder_credential_id: credential-1
+              - holder_credential_id: <generated holder credential ID>
                 credential: <credential JWT>
 
   - name: request-credential-before-acceptance
@@ -169,12 +177,15 @@ scenarios:
         invariant: accepted-before-credential-request
 
   - name: request-credentials-for-several-configurations
+    description: >-
+      The issuer serves its credential issuer and authorization server metadata, which are fetched before the
+      number of offered credential configurations is checked.
     given:
       - event: credential-offer-received
         data:
           received_offer_id: offer-1
           credential_offer:
-            credential_issuer: https://issuer.example.org
+            credential_issuer: <credential issuer URL>
             credential_configuration_ids: [badge, diploma]
             grants:
               "urn:ietf:params:oauth:grant-type:pre-authorized_code":
@@ -182,8 +193,12 @@ scenarios:
           credential_configurations:
             badge:
               format: jwt_vc_json
+              credential_definition:
+                type: [VerifiableCredential]
             diploma:
               format: jwt_vc_json
+              credential_definition:
+                type: [VerifiableCredential]
       - event: credential-offer-accepted
         data: *accepted
       - event: token-response-received

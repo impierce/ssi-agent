@@ -37,7 +37,8 @@ invariants:
   - name: credential-status-valid
     rule: >-
       A kept credential with a status claim had a valid status when it was added
-      (`CredentialError::InvalidCredentialStatus`).
+      (`CredentialError::InvalidCredentialStatus`). The status is not checked, and the credential is kept, if the
+      claim names no status list or its status list token cannot be fetched or read.
 metadata:
   annotations:
     unicore.rust-type: agent_holder::credential::aggregate::Credential

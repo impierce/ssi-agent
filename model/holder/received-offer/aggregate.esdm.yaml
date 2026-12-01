@@ -40,8 +40,9 @@ state:
 invariants:
   - name: credential-offer-present
     rule: >-
-      An offer can be accepted, rejected or asked for its credentials only after it has been received
-      (`OfferError::MissingCredentialOfferError`).
+      An offer can be accepted or rejected only after it has been received
+      (`OfferError::MissingCredentialOfferError`). An offer that was never received has the status `Pending`, so its
+      credentials are not requested either (`accepted-before-credential-request`).
   - name: pre-authorized-code-grant
     rule: >-
       An offer can be accepted only if its credential offer carries a pre-authorized code grant
