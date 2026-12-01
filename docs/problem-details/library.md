@@ -92,6 +92,10 @@ This error occurs when a template's content is replaced with content of another 
 
 This error occurs when a template's content is replaced with content of another holder type. A template's holder type can't be changed.
 
+## Unsupported Signing Algorithm
+
+This error occurs when a template's `signingAlgorithm` is one UniCore doesn't sign credentials with. Use `ES256`, `EdDSA`, `ML-DSA-44`, `ML-DSA-65` or `ML-DSA-87`, or leave it out to sign with the preferred signing algorithm.
+
 # Catalogs
 
 ## Catalog Template Not Found
