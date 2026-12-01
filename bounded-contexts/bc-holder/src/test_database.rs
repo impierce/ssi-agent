@@ -23,8 +23,9 @@ const BINARY_VARIABLE: &str = "EVENTSOURCINGDB_BINARY";
 const IMAGE_TAG_VARIABLE: &str = "EVENTSOURCINGDB_IMAGE_TAG";
 /// The image tag without `EVENTSOURCINGDB_IMAGE_TAG`: a fixed release rather than `latest`.
 const DEFAULT_IMAGE_TAG: &str = "1.3.0";
-/// At least 32 characters, which a database with a data directory that is not temporary requires.
-const API_TOKEN: &str = "secret-of-a-test-database-0123456789";
+/// The API token of every test database. At least 32 characters, which a database with a data directory that is not
+/// temporary requires.
+pub const API_TOKEN: &str = "secret-of-a-test-database-0123456789";
 /// How long a database may take until it answers a ping.
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -38,20 +39,28 @@ enum Running {
 }
 
 /// An `EventSourcingDB` that only one test uses.
-pub(crate) struct Database {
+pub struct Database {
     url: url::Url,
     running: Running,
 }
 
 impl Database {
     /// Starts a database.
-    pub(crate) async fn start() -> Self {
+    ///
+    /// # Panics
+    ///
+    /// If the database does not start or does not answer in time.
+    pub async fn start() -> Self {
         Self::start_with(&[]).await
     }
 
     /// Starts a database with the further flags of `eventsourcingdb run` in `flags`, such as
     /// `--require-event-schemas`.
-    pub(crate) async fn start_with(flags: &[&str]) -> Self {
+    ///
+    /// # Panics
+    ///
+    /// If the database does not start or does not answer in time.
+    pub async fn start_with(flags: &[&str]) -> Self {
         let mut database = match std::env::var_os(BINARY_VARIABLE) {
             Some(binary) => Self::start_process(&PathBuf::from(binary), flags),
             None => Self::start_container(flags).await,
@@ -134,8 +143,15 @@ impl Database {
         );
     }
 
+    /// The URL of the database.
+    #[must_use]
+    pub fn url(&self) -> &url::Url {
+        &self.url
+    }
+
     /// A client of the database.
-    pub(crate) fn client(&self) -> Client {
+    #[must_use]
+    pub fn client(&self) -> Client {
         Client::new(self.url.clone(), API_TOKEN)
     }
 }

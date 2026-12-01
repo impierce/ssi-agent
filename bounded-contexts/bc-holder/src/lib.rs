@@ -23,6 +23,7 @@
 //!   the model, which the deciders check, so that a refusal names the error the model names.
 //! - **Read models**: [`projections`] holds them, [`queries`] answers the queries of the model on them, and
 //!   [`answers`] turns their items into the responses of the HTTP API.
+//! - **HTTP API**: [`port`] implements the port of `agent_holder` that the holder routes call, on [`facade::Holder`].
 
 pub mod answers;
 pub mod data;
@@ -30,6 +31,7 @@ pub mod error;
 pub mod facade;
 pub mod holder_credential;
 pub mod id;
+pub mod port;
 pub mod presentation;
 pub mod projections;
 pub mod queries;
@@ -79,5 +81,5 @@ mod conformance;
 mod differential;
 #[cfg(all(test, feature = "docker-tests"))]
 mod eventsourcingdb_tests;
-#[cfg(all(test, feature = "docker-tests"))]
-mod test_database;
+#[cfg(feature = "test_utils")]
+pub mod test_database;

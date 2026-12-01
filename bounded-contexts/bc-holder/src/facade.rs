@@ -27,6 +27,7 @@ use architecturekit::{
 };
 use std::convert::Infallible;
 use std::fmt;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -66,11 +67,32 @@ impl std::error::Error for StartError {}
 
 /// Why accepting an offer failed: at one of its steps.
 #[derive(Debug)]
-pub enum AcceptError {
+pub enum AcceptError<E = Infallible> {
     /// Accepting the offer or requesting its credential failed.
     Offer(ExecuteError<OfferError>),
     /// Adding a received credential failed.
     Credential(ExecuteError<CredentialError>),
+    /// The check of a step refused it (see [`Holder::accept_credential_offer_checked`]).
+    Stopped(E),
+}
+
+/// Why accepting an offer failed, and what it wrote before, by read model.
+#[derive(Debug)]
+pub struct AcceptFailure<E> {
+    pub error: AcceptError<E>,
+    pub written: Accepted,
+}
+
+/// A step of the accept flow after the offer was accepted, which a caller checks before it is taken (see
+/// [`Holder::accept_credential_offer_checked`]).
+#[derive(Debug, Clone)]
+pub enum AcceptStep {
+    /// The credential request (`request-credential-after-acceptance`).
+    RequestCredential,
+    /// Keeping the credentials received (`keep-received-credentials`), before the first of them is added.
+    KeepReceivedCredentials,
+    /// Adding one of the credentials received.
+    AddCredential(AddCredential),
 }
 
 /// What accepting an offer wrote, by the read model whose subjects it wrote to, so that a caller waits on each
@@ -229,7 +251,31 @@ impl Holder {
     ///
     /// If one of the commands fails.
     pub async fn accept_credential_offer(&self, received_offer_id: Id) -> Result<Accepted, AcceptError> {
-        let mut received_offer = self
+        self.accept_credential_offer_checked(received_offer_id, |_| async { Ok(()) })
+            .await
+            .map_err(|failure| failure.error)
+    }
+
+    /// [`Holder::accept_credential_offer`], with `check` asked before each [`AcceptStep`]: a step it refuses is not
+    /// taken, and the call fails with [`AcceptError::Stopped`]. The HTTP API authorizes each step as an internal
+    /// operation this way. A failure carries the events written before it.
+    ///
+    /// # Errors
+    ///
+    /// If one of the commands fails, or `check` refuses a step.
+    pub async fn accept_credential_offer_checked<E, F, Fut>(
+        &self,
+        received_offer_id: Id,
+        mut check: F,
+    ) -> Result<Accepted, AcceptFailure<E>>
+    where
+        F: FnMut(AcceptStep) -> Fut + Send,
+        Fut: Future<Output = Result<(), E>> + Send,
+    {
+        let mut written = Accepted::default();
+        let fail = |error, written| AcceptFailure { error, written };
+
+        match self
             .store
             .execute(
                 &self.deciders.accept_credential_offer,
@@ -238,8 +284,15 @@ impl Holder {
                 },
             )
             .await
-            .map_err(AcceptError::Offer)?;
-        let requested = self
+        {
+            Ok(events) => written.received_offer.extend(events),
+            Err(error) => return Err(fail(AcceptError::Offer(error), written)),
+        }
+
+        if let Err(error) = check(AcceptStep::RequestCredential).await {
+            return Err(fail(AcceptError::Stopped(error), written));
+        }
+        let requested = match self
             .store
             .execute(
                 &self.deciders.send_credential_request,
@@ -248,36 +301,45 @@ impl Holder {
                 },
             )
             .await
-            .map_err(AcceptError::Offer)?;
+        {
+            Ok(events) => events,
+            Err(error) => return Err(fail(AcceptError::Offer(error), written)),
+        };
+        written.received_offer.extend(requested.iter().cloned());
 
-        let mut holder_credentials = Vec::new();
+        if let Err(error) = check(AcceptStep::KeepReceivedCredentials).await {
+            return Err(fail(AcceptError::Stopped(error), written));
+        }
         for event in requested
             .iter()
             .filter(|event| event.ty() == CredentialResponseReceived::EVENT_TYPE)
         {
-            let response = decode::<CredentialResponseReceived>(event)
-                .map_err(|failure| AcceptError::Offer(ExecuteError::Permanent(failure)))?;
+            let response = match decode::<CredentialResponseReceived>(event) {
+                Ok(response) => response,
+                Err(failure) => {
+                    return Err(fail(AcceptError::Offer(ExecuteError::Permanent(failure)), written));
+                }
+            };
             for received in response.data.credentials {
                 // A generated UUID, which is always an `Id`.
                 let Ok(holder_credential_id) = Id::new(received.holder_credential_id) else {
                     continue;
                 };
-                let added = self
-                    .add_credential(AddCredential {
-                        holder_credential_id,
-                        received_offer_id: Some(received_offer_id.to_string()),
-                        credential: received.credential.signed().clone(),
-                    })
-                    .await
-                    .map_err(AcceptError::Credential)?;
-                holder_credentials.extend(added);
+                let command = AddCredential {
+                    holder_credential_id,
+                    received_offer_id: Some(received_offer_id.to_string()),
+                    credential: received.credential.signed().clone(),
+                };
+                if let Err(error) = check(AcceptStep::AddCredential(command.clone())).await {
+                    return Err(fail(AcceptError::Stopped(error), written));
+                }
+                match self.add_credential(command).await {
+                    Ok(added) => written.holder_credentials.extend(added),
+                    Err(error) => return Err(fail(AcceptError::Credential(error), written)),
+                }
             }
         }
-        received_offer.extend(requested);
-        Ok(Accepted {
-            received_offer,
-            holder_credentials,
-        })
+        Ok(written)
     }
 
     /// `reject-credential-offer`.
