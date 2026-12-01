@@ -109,7 +109,12 @@ pub(crate) async fn issue_vc_sd_jwt(
     SdJwtCredentialV2Builder::new(credential)
         .with_kid(kid)
         .conceal(["credentialSubject", "name"])
-        .sign(&holder.issuer_signer(algorithm).await.unwrap())
+        .sign(
+            &holder
+                .issuer_signer(identity_kit::jose::JwsAlgorithm::EdDSA)
+                .await
+                .unwrap(),
+        )
         .await
         .unwrap()
         .into_sd_jwt()

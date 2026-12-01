@@ -14,7 +14,7 @@ use axum::{
 use http_api_problem::ApiError;
 use hyper::StatusCode;
 use identity_kit::did::DidUrl;
-use jsonwebtoken::Algorithm;
+use identity_kit::jose::JwsAlgorithm;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tracing::debug;
@@ -134,7 +134,7 @@ pub struct SelectSigningKeyRequest {
 pub struct DeselectSigningKeyRequest {
     /// The algorithm whose configured key signs again.
     #[schema(value_type = String, example = "ES256")]
-    pub algorithm: Algorithm,
+    pub algorithm: JwsAlgorithm,
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -151,7 +151,7 @@ pub struct RemoveKeyFromDocumentRequest {
 #[schema(as = SigningKey)]
 pub struct SigningKeyDto {
     #[schema(value_type = String, example = "ES256")]
-    pub algorithm: Algorithm,
+    pub algorithm: JwsAlgorithm,
     /// The verification method that signs now.
     #[schema(value_type = String)]
     pub verification_method_id: DidUrl,

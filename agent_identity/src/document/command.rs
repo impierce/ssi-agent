@@ -1,7 +1,7 @@
 use super::aggregate::Status;
 use agent_shared::config::SupportedDidMethod;
 use identity_kit::did::{Did, DidUrl, Service as DocumentService};
-use identity_kit::jose::Jwk;
+use identity_kit::jose::{Jwk, JwsAlgorithm};
 use jsonwebtoken::Algorithm;
 use serde::Deserialize;
 use shared_kernel::authorization::CommandOperation;
@@ -51,7 +51,7 @@ pub enum DocumentCommand {
     },
     /// Signs with the configured issuer key of `algorithm` again. Without a selected method, nothing changes.
     DeselectSigningKey {
-        algorithm: Algorithm,
+        algorithm: JwsAlgorithm,
     },
 }
 

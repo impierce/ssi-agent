@@ -61,13 +61,9 @@ async fn a_kms_key_signs_with_the_key_its_provider_holds() {
         json!({ "verificationMethodId": method["verificationMethodId"] }),
     )
     .await;
-    let signer = SubjectSigner::new(
-        subject,
-        SupportedDidMethod::Web.to_string(),
-        jsonwebtoken::Algorithm::ES256,
-    )
-    .await
-    .unwrap();
+    let signer = SubjectSigner::new(subject, SupportedDidMethod::Web, JwsAlgorithm::ES256)
+        .await
+        .unwrap();
 
     let signature = signer.sign(b"message").await.unwrap();
 

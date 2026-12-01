@@ -11,7 +11,7 @@ use agent_shared::config::{config, get_preferred_did_method, get_preferred_signi
 use agent_shared::serde_json_value_ext::SerdeJsonValueExt;
 use chrono::{DateTime, Utc};
 use cqrs_es::{event_sink::EventSink, Aggregate};
-use identity_kit::jose::{JwsHeader, Signer as _};
+use identity_kit::jose::{JwsAlgorithm, JwsHeader, Signer as _};
 use identity_kit::sd_jwt_vc::{Confirmation, SdJwtBuilder, SdJwtCredentialV2, SdJwtVcBuilder, SdJwtVcClaims};
 use identity_kit::status_list::{StatusListRef, StatusListToken, StatusType};
 use identity_kit::vc::Timestamp;
@@ -936,13 +936,10 @@ fn build_unsigned_w3c_credential_data(
 
 /// The signer of SD-JWT credentials: the issuer's key for the preferred DID method and signing algorithm.
 async fn sd_jwt_signer(issuer: &Arc<Subject>) -> Result<SubjectSigner, CredentialError> {
-    SubjectSigner::new(
-        issuer.clone(),
-        get_preferred_did_method().to_string(),
-        get_preferred_signing_algorithm(),
-    )
-    .await
-    .ok_or(KeyIdError)
+    let alg = JwsAlgorithm::try_from(get_preferred_signing_algorithm()).map_err(|_| KeyIdError)?;
+    SubjectSigner::new(issuer.clone(), get_preferred_did_method(), alg)
+        .await
+        .ok_or(KeyIdError)
 }
 
 /// Signs an IETF Digital Credentials SD-JWT (DC SD-JWT) credential.
