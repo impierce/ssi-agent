@@ -1,0 +1,44 @@
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: holder-credential
+scope:
+  domain: unicore
+  boundedContext: holder
+description: A signed credential the holder keeps.
+identifiedBy:
+  source: generated
+  generator: uuid
+state:
+  type: object
+  properties:
+    id: { type: string }
+    received_offer_id:
+      type: [string, "null"]
+      description: The received offer the credential was obtained through, if any.
+    signed:
+      type: [string, "null"]
+      description: The credential JWT or `vc+sd-jwt` credential, as the issuer sent it.
+    data:
+      type: [object, "null"]
+      properties:
+        raw:
+          description: The decoded credential, the `vc` claim of a credential JWT.
+      required: [raw]
+  required: [id]
+invariants:
+  - name: credential-decodable
+    rule: >-
+      A kept credential is a credential JWT with a `vc` claim or a `vc+sd-jwt` credential
+      (`CredentialError::CredentialDecodingError`). The issuer signature of a credential JWT is not verified.
+  - name: sd-jwt-credential-verified
+    rule: >-
+      The issuer signature and validity period of a kept `vc+sd-jwt` credential held when it was added
+      (`CredentialError::InvalidCredential`).
+  - name: credential-status-valid
+    rule: >-
+      A kept credential with a status claim had a valid status when it was added
+      (`CredentialError::InvalidCredentialStatus`).
+metadata:
+  annotations:
+    unicore.rust-type: agent_holder::credential::aggregate::Credential
+    unicore.aggregate-type: holder_credential

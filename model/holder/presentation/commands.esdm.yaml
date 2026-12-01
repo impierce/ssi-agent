@@ -1,0 +1,42 @@
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: create-presentation
+scope:
+  domain: unicore
+  boundedContext: holder
+  aggregate: presentation
+description: Signs a presentation of the given credentials with the holder's preferred DID method and signing algorithm.
+data:
+  type: object
+  properties:
+    presentation_id: { type: string }
+    signed_credentials:
+      type: array
+      items: { type: string, description: A credential JWT or a `vc+sd-jwt` credential. }
+  required: [presentation_id, signed_credentials]
+publishes:
+  - created
+actors:
+  - api-client
+constraints:
+  - name: credentials-resolved-by-api
+    rule: >-
+      The handler of `POST /holder/presentations` takes holder credential IDs and reads their signed credentials
+      from the `holder-credentials` read model before it sends the command; an unknown ID ends the request.
+  - name: presentation-format-by-credential-format
+    rule: >-
+      Credential JWTs are presented in a VCDM 1.1 presentation (`vp` claim, `typ` `JWT`); `vc+sd-jwt`
+      credentials are enveloped, with every disclosure they carry, in a VCDM 2.0 presentation (`typ` `vp+jwt`).
+  - name: signed-by-holder
+    rule: >-
+      The presentation names the holder's DID as its holder and is signed with the key that DID's document
+      carries, named by the `kid` header. Nothing is published if the holder has no identifier
+      (`PresentationError::MissingIdentifierError`) or key identifier (`PresentationError::KeyIdError`) for the
+      preferred DID method, or signing fails (`PresentationError::SigningError`).
+  - name: not-before-now
+    rule: The `nbf` claim is the time of signing.
+metadata:
+  annotations:
+    unicore.rust-type: agent_holder::presentation::command::PresentationCommand::CreatePresentation
+    unicore.operation: holder.presentations.create
+    unicore.openapi-operation-id: create_holder_presentation
