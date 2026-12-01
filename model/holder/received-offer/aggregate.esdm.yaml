@@ -58,8 +58,8 @@ invariants:
       (`OfferError::CredentialOfferStatusNotAcceptedError`).
   - name: single-credential-configuration
     rule: >-
-      Credentials are requested only for an offer of one credential configuration
-      (`OfferError::BatchCredentialRequestError`).
+      An offer is accepted, and its credentials are requested, only if it offers one credential configuration
+      (`OfferError::BatchCredentialRequestError`). Accepting checks this before the issuer is called.
   - name: pending-before-rejection
     rule: >-
       An offer is rejected only while the status is `Pending`

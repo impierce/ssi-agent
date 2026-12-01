@@ -43,6 +43,21 @@ Each entry is fixed in `bc-holder` only. `agent_holder` keeps the behaviour unde
   errors) in `agent_api_http/src/v0/holder/error.rs`.
 - **Scenarios:** `accept-rejected-offer`, `accept-offer-with-received-credentials`
 
+### B-21: An offer of several credential configurations is refused when it is accepted
+
+- **Type:** bug fix
+- **Before:** an offer of several credential configurations is accepted: the authorization server metadata is
+  fetched and the token request redeems the pre-authorized code. Its credential request is then refused with
+  `OfferError::BatchCredentialRequestError`, and the offer stays `Accepted`.
+- **After:** accepting it is refused with `OfferError::BatchCredentialRequestError`, before the issuer is called.
+  Nothing is written. The credential request still refuses such an offer, for one accepted before.
+- **Why it is a bug:** the offer can never obtain its credentials, yet accepting it uses up the pre-authorized code
+  and leaves an accepted offer behind.
+- **Fix in `agent_holder`:** in `agent_holder/src/offer/aggregate.rs`, `Offer::handle`, branch
+  `AcceptCredentialOffer`: refuse an offer with more than one `credential_configuration_ids` before
+  `get_authorization_server_metadata`. Keep the check of `SendCredentialRequest`.
+- **Scenarios:** `accept-offer-of-several-configurations`
+
 ## Commands and errors
 
 | ID | Before (`agent_holder`) | After (`bc-holder`) | Where | Source |

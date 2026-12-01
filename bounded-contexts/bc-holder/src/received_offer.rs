@@ -204,7 +204,8 @@ impl Command for AcceptCredentialOffer {
 /// request redeems the code, so the decision must not be repeated (see [`crate::facade::Holder::start`]).
 ///
 /// An offer is accepted while it is pending, and again while it is accepted, which retries a flow that failed after
-/// acceptance; a rejected offer and one whose credentials were received are refused.
+/// acceptance; a rejected offer and one whose credentials were received are refused. An offer of several credential
+/// configurations is refused before the issuer is called, since its credentials cannot be requested.
 #[must_use]
 pub fn accept_credential_offer(services: Arc<HolderServices>) -> ReceivedOfferDecider<AcceptCredentialOffer> {
     Decider::new(move |command: AcceptCredentialOffer, offer: ReceivedOffer| {
@@ -219,6 +220,9 @@ pub fn accept_credential_offer(services: Arc<HolderServices>) -> ReceivedOfferDe
                 OfferStatus::CredentialsReceived | OfferStatus::Rejected => {
                     return Err(CredentialOfferNotAcceptableError);
                 }
+            }
+            if credential_offer.credential_configuration_ids.len() > 1 {
+                return Err(BatchCredentialRequestError);
             }
             let wallet = &services.wallet;
             let authorization_server_metadata = wallet
@@ -444,6 +448,53 @@ mod tests {
             .preconditions(),
             on_state_read
         );
+    }
+
+    /// An offer received under `id()` from an issuer at an address where nothing listens, so that a decision that
+    /// calls the issuer fails with a retrieval error.
+    async fn received_from_unreachable_issuer(credential_configuration_ids: &[&str]) -> ReceivedOfferEvent {
+        let issuer = agent_holder::test_utils::unreachable_url().await;
+        ReceivedOfferEvent::CredentialOfferReceived(CredentialOfferReceived {
+            received_offer_id: id().into(),
+            credential_offer: CredentialOffer::new(
+                serde_json::from_value(serde_json::json!({
+                    "credential_issuer": issuer,
+                    "credential_configuration_ids": credential_configuration_ids,
+                    "grants": {
+                        "urn:ietf:params:oauth:grant-type:pre-authorized_code": { "pre-authorized_code": "code-1" }
+                    },
+                }))
+                .unwrap(),
+            ),
+            credential_configurations: HashMap::new(),
+        })
+    }
+
+    async fn services() -> Arc<HolderServices> {
+        use agent_secret_manager::service::Service as _;
+        HolderServices::default().await
+    }
+
+    #[tokio::test]
+    async fn refuses_to_accept_an_offer_of_several_configurations_before_calling_the_issuer() {
+        given(
+            &accept_credential_offer(services().await),
+            [received_from_unreachable_issuer(&["badge", "diploma"]).await],
+        )
+        .when(AcceptCredentialOffer {
+            received_offer_id: id(),
+        })
+        .await
+        .then_failed(BatchCredentialRequestError);
+        given(
+            &accept_credential_offer(services().await),
+            [received_from_unreachable_issuer(&["badge"]).await],
+        )
+        .when(AcceptCredentialOffer {
+            received_offer_id: id(),
+        })
+        .await
+        .then_failed(AuthorizationServerMetadataRetrievalError);
     }
 
     #[tokio::test]

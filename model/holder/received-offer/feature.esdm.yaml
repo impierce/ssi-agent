@@ -180,6 +180,36 @@ scenarios:
         - event: token-response-received
           data: *token
 
+  - name: accept-offer-of-several-configurations
+    description: Refused before the issuer is called.
+    given:
+      - event: credential-offer-received
+        data: &several
+          received_offer_id: offer-1
+          credential_offer:
+            credential_issuer: <credential issuer URL>
+            credential_configuration_ids: [badge, diploma]
+            grants:
+              "urn:ietf:params:oauth:grant-type:pre-authorized_code":
+                "pre-authorized_code": code-1
+          credential_configurations:
+            badge:
+              format: jwt_vc_json
+              credential_definition:
+                type: [VerifiableCredential]
+            diploma:
+              format: jwt_vc_json
+              credential_definition:
+                type: [VerifiableCredential]
+    when:
+      command: accept-credential-offer
+      actor: api-client
+      data:
+        received_offer_id: offer-1
+    then:
+      rejection:
+        invariant: single-credential-configuration
+
   - name: request-credential-for-accepted-offer
     description: >-
       The credential issuer answers the credential request with one credential JWT. `<generated holder credential
@@ -219,27 +249,12 @@ scenarios:
 
   - name: request-credentials-for-several-configurations
     description: >-
-      The issuer serves its credential issuer and authorization server metadata, which are fetched before the
-      number of offered credential configurations is checked.
+      Such an offer is no longer accepted; this state comes from events written before. The issuer serves its
+      credential issuer and authorization server metadata, which are fetched before the number of offered credential
+      configurations is checked.
     given:
       - event: credential-offer-received
-        data:
-          received_offer_id: offer-1
-          credential_offer:
-            credential_issuer: <credential issuer URL>
-            credential_configuration_ids: [badge, diploma]
-            grants:
-              "urn:ietf:params:oauth:grant-type:pre-authorized_code":
-                "pre-authorized_code": code-1
-          credential_configurations:
-            badge:
-              format: jwt_vc_json
-              credential_definition:
-                type: [VerifiableCredential]
-            diploma:
-              format: jwt_vc_json
-              credential_definition:
-                type: [VerifiableCredential]
+        data: *several
       - event: credential-offer-accepted
         data: *accepted
       - event: token-response-received
