@@ -75,6 +75,8 @@ pub mod subjects {
 
 #[cfg(test)]
 mod conformance;
+#[cfg(test)]
+mod differential;
 #[cfg(all(test, feature = "docker-tests"))]
 mod eventsourcingdb_tests;
 #[cfg(all(test, feature = "docker-tests"))]

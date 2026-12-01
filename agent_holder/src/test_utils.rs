@@ -111,6 +111,19 @@ impl TokenGate {
     }
 }
 
+/// Which steps of a fake issuer fail. By default, none does.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct IssuerFailures {
+    /// The authorization server metadata is answered with `500`.
+    pub authorization_server_metadata: bool,
+    /// The authorization server metadata has no `token_endpoint`.
+    pub no_token_endpoint: bool,
+    /// Every token request is answered with `500`.
+    pub token_request: bool,
+    /// Every credential request is answered with `500`.
+    pub credential_request: bool,
+}
+
 /// Serves issuer metadata with `credential_configurations_supported`, and answers every token request with
 /// `token_response` and every credential request with `credential_response`.
 pub async fn serve_fake_issuer(
@@ -123,8 +136,34 @@ pub async fn serve_fake_issuer(
         token_response,
         credential_response,
         None,
+        IssuerFailures::default(),
     )
     .await
+}
+
+/// [`serve_fake_issuer`], with the steps `failures` names failing.
+pub async fn serve_failing_issuer(
+    credential_configurations_supported: Value,
+    token_response: Value,
+    credential_response: Value,
+    failures: IssuerFailures,
+) -> Url {
+    serve_issuer(
+        credential_configurations_supported,
+        token_response,
+        credential_response,
+        None,
+        failures,
+    )
+    .await
+}
+
+/// A URL on which nothing listens: a port that was free a moment ago, on `127.0.0.1`.
+pub async fn unreachable_url() -> Url {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap()).parse().unwrap();
+    drop(listener);
+    url
 }
 
 /// [`serve_fake_issuer`], answering a token request only once `gate` releases it.
@@ -139,6 +178,7 @@ pub async fn serve_fake_issuer_with_token_gate(
         token_response,
         credential_response,
         Some(gate),
+        IssuerFailures::default(),
     )
     .await
 }
@@ -148,8 +188,19 @@ async fn serve_issuer(
     token_response: Value,
     credential_response: Value,
     gate: Option<Arc<TokenGate>>,
+    failures: IssuerFailures,
 ) -> Url {
+    use axum::http::StatusCode;
+    use axum::response::{IntoResponse as _, Response};
     use axum::{routing::get, routing::post, Json};
+
+    let answer = |fails: bool, body: Value| -> Response {
+        if fails {
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        } else {
+            Json(body).into_response()
+        }
+    };
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let issuer_url: Url = format!("http://{}", listener.local_addr().unwrap()).parse().unwrap();
@@ -158,10 +209,16 @@ async fn serve_issuer(
         "credential_endpoint": issuer_url.join("credential").unwrap(),
         "credential_configurations_supported": credential_configurations_supported,
     });
-    let authorization_server_metadata = json!({
+    let mut authorization_server_metadata = json!({
         "issuer": issuer_url,
         "token_endpoint": issuer_url.join("token").unwrap(),
     });
+    if failures.no_token_endpoint {
+        authorization_server_metadata
+            .as_object_mut()
+            .unwrap()
+            .remove("token_endpoint");
+    }
     let router = axum::Router::new()
         .route(
             "/.well-known/openid-credential-issuer",
@@ -169,7 +226,7 @@ async fn serve_issuer(
         )
         .route(
             "/.well-known/oauth-authorization-server",
-            get(move || async move { Json(authorization_server_metadata) }),
+            get(move || async move { answer(failures.authorization_server_metadata, authorization_server_metadata) }),
         )
         .route(
             "/token",
@@ -177,10 +234,13 @@ async fn serve_issuer(
                 if let Some(gate) = gate {
                     gate.pass().await;
                 }
-                Json(token_response)
+                answer(failures.token_request, token_response)
             }),
         )
-        .route("/credential", post(move || async move { Json(credential_response) }));
+        .route(
+            "/credential",
+            post(move || async move { answer(failures.credential_request, credential_response) }),
+        );
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     issuer_url
 }

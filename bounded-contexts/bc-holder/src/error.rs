@@ -84,8 +84,8 @@ pub enum CredentialError {
     InvalidCredentialStatus,
 }
 
-/// Every refusal is about the credential handed in. That includes a status list host that cannot be reached: as is,
-/// the status check does not tell it apart from a revoked credential.
+/// Every refusal is about the credential handed in. A status list token that cannot be fetched or read is no refusal:
+/// the status check is then skipped, with a warning, and the credential is kept.
 impl Categorized for CredentialError {
     fn category(&self) -> Option<Category> {
         Some(Category::Domain)
