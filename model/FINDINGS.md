@@ -4,11 +4,14 @@ What came up while the domain was written down as an [ESDM](https://www.esdm.io)
 differs from the code, where the first draft of the model was wrong, and what the as-is behaviour turned out to be.
 
 - **Covered so far:** the `holder` bounded context (`agent_holder`).
-- **How the model is checked:** `model-conformance` and `agent_holder/src/conformance.rs` compare names with the
-  code and run every scenario against the aggregates.
-- **Rule:** the model describes the code as it is. A finding listed here is not fixed by changing the model.
-- **Findings stay in the code for now:** the current work does not refine business logic. Gaps and mistakes are
-  recorded in section 3 and left as they are.
+- **How the model is checked:** `model-conformance`, `agent_holder/src/conformance.rs` and
+  `bounded-contexts/bc-holder/src/conformance.rs` compare names with the code and run every scenario against the
+  aggregates and the read models of both implementations.
+- **Rule:** the model describes the code as it is: on this branch, the behaviour of `bc-holder`. A finding listed
+  here is not fixed by changing the model.
+- **Bugs are fixed in `bc-holder` only:** actual bugs of the as-is behaviour are fixed in `bc-holder`, each documented
+  in `model/BEHAVIOUR-CHANGES.md`. `agent_holder` is unchanged; the scenarios on which it differs are listed as known
+  differences with its outcome, and tested. Other findings are recorded in section 3 and left as they are.
 - **Decisions:** section 6 lists every decision the modelling forced, with the alternative not taken. Section 7
   lists those of the `bc-holder` spike.
 
@@ -25,7 +28,7 @@ code.
 | Read models | two views per aggregate, one by ID and one of all | one read model per aggregate with a "by ID" and a "list" query |
 | Accept flow | the handler of `POST /holder/offers/{offer_id}/accept` sends `SendCredentialRequest` and `AddCredential` itself | two policies, marked "as is, not a subscriber", with delivery at most once |
 | Actors | every caller is allowed (`AllowAllAuthorizationChecker`); the credential offer endpoint is public | `api-client` and `credential-issuer` |
-| Failures of external calls | error variants of the aggregate | constraints on the command, without scenarios. ESDM ties a rejection to an invariant over state, and an unreachable issuer is not one. |
+| Failures of external calls | error variants of the aggregate | constraints on the command, without scenarios. ESDM ties a rejection to an invariant over state, and an unreachable issuer is not one. Differential tests in `bc-holder` check that both implementations refuse them alike. |
 | Input rules | checks on the command's data | invariants over the kept state, for example `credential-decodable` on `holder-credential` |
 | OpenID4VCI payloads | typed (`CredentialOfferParameters`, `TokenResponse`, ...) | open objects with the few properties the model refers to |
 | Signed values in scenarios | real credentials and presentations | placeholders such as `<credential JWT>`, filled in by the test fixtures |
@@ -34,7 +37,7 @@ Not in the model yet:
 
 - the use of holder presentations by the identity context (linked verifiable presentations);
 - the HTTP layer beyond the `operation_id` of each command and query;
-- result shapes of the queries, which are only outlined.
+- result shapes of the queries, which are only outlined; the read-model features state them by example.
 
 ## 2. Where the first draft of the model was wrong
 
@@ -52,17 +55,18 @@ Found by running the scenarios against the code. The model now states what the c
 
 | Finding | Where |
 | --- | --- |
-| An offer can be accepted in any status. A rejected or completed offer is accepted again, which obtains another credential under a new ID. A warning is logged. | `AcceptCredentialOffer`, with a TODO in the code |
-| The accept flow is not resumed after a failure between its steps. The offer stays `Accepted` or `CredentialsReceived` without a kept credential until it is accepted again. | handler of `POST /holder/offers/{offer_id}/accept` |
+| Fixed in `bc-holder` (B-20). An offer can be accepted in any status. A rejected or completed offer is accepted again, which obtains another credential under a new ID. A warning is logged. | `AcceptCredentialOffer`, with a TODO in the code |
+| The accept flow is not resumed after a failure between its steps. The offer stays `Accepted` or `CredentialsReceived` without a kept credential until it is accepted again. In `bc-holder`, an `Accepted` offer is accepted again; a `CredentialsReceived` one no longer is (B-20). | handler of `POST /holder/offers/{offer_id}/accept` |
 | A transaction code is never sent with the token request, so an offer that requires one cannot be redeemed. | `AcceptCredentialOffer` (`tx_code: None`) |
 | Only the pre-authorized code grant is supported. | `AcceptCredentialOffer`, with a TODO in the code |
-| An offer of several credential configurations is refused only at the credential request, after it was accepted and a token was obtained. | `SendCredentialRequest` |
+| Fixed in `bc-holder` (B-21). An offer of several credential configurations is refused only at the credential request, after it was accepted and a token was obtained. | `SendCredentialRequest` |
 | Only the first credential of an issuer's response is kept; further ones are dropped. | `SendCredentialRequest` |
 | A failed nonce request is ignored and the credential is requested without a nonce. | `SendCredentialRequest` |
-| Receiving is not limited to new offers; a second receipt under the same ID replaces the first. Not reachable through the API, which generates the ID. | `ReceiveCredentialOffer` |
+| Fixed in `bc-holder` (B-22). Receiving is not limited to new offers; a second receipt under the same ID replaces the first. Not reachable through the API, which generates the ID. | `ReceiveCredentialOffer` |
 | The offer keeps the received credentials, which duplicates `holder-credential`. | `Offer::credentials`, with a TODO in the code |
 | Three checks cannot fail for an accepted offer: missing token response, missing credential configurations, and an offer of no configuration (the type is non-empty). | `SendCredentialRequest` |
 | The aggregate's own state never holds its ID; only the view sets it. | `Offer::apply` |
+| In `bc-holder`, the token response is lost when accepting loses a race with another write to the offer: the token request was answered, and the pre-authorized code redeemed, but the write fails with a conflict. | `accept_credential_offer`, test `a_decision_on_a_state_that_has_moved_on_fails_with_a_conflict` |
 | A received offer never ends on its own: it does not expire, and no command removes it. A pending offer stays pending. | no such command |
 
 ### Holder credentials
@@ -70,13 +74,14 @@ Found by running the scenarios against the code. The model now states what the c
 | Finding | Where |
 | --- | --- |
 | The same credential can be added any number of times, each time under a new ID. | `AddCredential`, no check against kept credentials |
+| A credential whose status list token cannot be fetched or read is kept: the status check is skipped with a warning. This is deliberate in the code. | `CredentialStatusChecker::check_credential_status`, with a TODO in the code |
 | No command removes a holder credential. | no such command |
 
 ### Presentations
 
 | Finding | Where |
 | --- | --- |
-| A request without credential IDs is not refused before the presentation is built. Not checked what the builder does with it. | handler of `POST /holder/presentations`, `presentation_claims` |
+| A request without credential IDs is not refused. Both implementations sign a VCDM 1.1 presentation without `verifiableCredential`, with the holder's DID as `iss` (differential test `creating_a_presentation_of_no_credential`). | handler of `POST /holder/presentations`, `presentation_claims` |
 | No command removes a presentation. | no such command |
 
 ### Across the context
@@ -164,8 +169,8 @@ made while writing the model and can be revisited.
 | Question | Decision | Alternative not taken | By |
 | --- | --- | --- | --- |
 | Which context first? | `holder`: small, and it still has external systems, read models and a flow across aggregates. | `issuance`, the core, with 7 aggregates | Team |
-| Describe the code as it is, or as it should be? | As it is. Where model and code disagree, the model is changed. | Model the intended behaviour | Team |
-| Fix findings while modelling? | No. They are recorded in section 3. | Fix as found | Team |
+| Describe the code as it is, or as it should be? | As it is. Where model and code disagree, the model is changed. On this branch, the model describes `bc-holder`. | Model the intended behaviour | Team |
+| Fix findings while modelling? | Actual bugs are fixed in the new implementation and documented in `model/BEHAVIOUR-CHANGES.md`; the old implementation is unchanged. Other findings are recorded in section 3. | Record only; fix in both implementations | Team |
 | Which base branch? | `foundation`. | `next`, a release branch of semantic-release | Team |
 
 ### Modelling
@@ -194,16 +199,16 @@ made while writing the model and can be revisited.
 | How is a rejection matched? | By the error variant the invariant's rule names. | A hand-written table from error to invariant | One place to maintain. |
 | How is event data compared? | Exactly: `null` only matches `null`, absent only absent, arrays in order. | Treat `null` and absent alike | The events serialize `None` as `null`; the OpenID4VCI types leave it out. |
 | May the tests change production code? | Only `strum::VariantNames` on the command and event enums. | none | Needed to list variants. |
-| May the tests change test helpers? | The fake issuer takes its answers as parameters and gained a `/token` route. | A second fake issuer | Existing tests are unchanged otherwise. |
+| May the tests change test helpers? | The fake issuer takes its answers as parameters and gained a `/token` route, and switches that make a step fail. | A second fake issuer | Existing tests are unchanged otherwise. |
 | What fails the lint job? | Errors. Warnings are reported. | `--warnings-as-errors` | Warnings of later contexts are meant to become a backlog. |
 | Which ESDM version? | 0.15.0, with its schemas in `model/schemas`. | Latest at run time | Reproducible runs. |
 
 ## 7. Decisions of the `bc-holder` spike
 
 `bounded-contexts/bc-holder` implements the holder context a second time, on ArchitectureKit, next to `agent_holder`.
-It is a technical spike: the behaviour is the as-is behaviour, findings of section 3 included, and the same 20
-scenarios are its acceptance test. None of these decisions is final. Where `bc-holder` behaves differently from
-`agent_holder`, `model/BEHAVIOUR-CHANGES.md` lists it.
+It is a technical spike: the behaviour is the as-is behaviour, findings of section 3 included, but for the bugs it
+fixes (B-20 to B-22). The 24 aggregate scenarios and 16 read-model scenarios are its acceptance test. None of these
+decisions is final. Where `bc-holder` behaves differently from `agent_holder`, `model/BEHAVIOUR-CHANGES.md` lists it.
 
 | Question | Decision | Alternative not taken | Why |
 | --- | --- | --- | --- |
@@ -216,8 +221,8 @@ scenarios are its acceptance test. None of these decisions is final. Where `bc-h
 | How do deciders get what they call? | The function that creates a decider takes it as parameters: the services, an ID generator, a clock. | One `Dependencies` struct for all deciders | The documented idiom; the signature shows what each decider depends on. |
 | When are the ID generator and the clock read? | Once per decision, before the decision, outside its future. | Inside the decision | The documented idiom for a clock. |
 | May a command be retried after a conflict? | No. `Holder::start` builds its store without conflict retries. | Retries; a store passed in by the caller | A retry would repeat the token request, which redeems the pre-authorized code. Retries are set per store. |
-| Which precondition per command? | "State as read" for accept, credential request and reject; none for receive, add credential and create presentation. | "Subject must exist" for commands on a received offer | As is: the latter three read no state. The existence check stays in the decider so the error is the one the model names. |
-| Which error types? | `bc-holder` owns `OfferError`, `CredentialError` and `PresentationError`, with the variant names and messages of `agent_holder`, and implements `Categorized` on them. | A wrapper around the enums of `agent_holder` | The documented idiom; no wrapper type in every match. A test compares every message. |
+| Which precondition per command? | "State as read" for receive, accept, credential request and reject; none for add credential and create presentation. | "Subject must exist" for commands on a received offer | The latter two read no state. Receiving reads it since B-22. The existence check stays in the decider so the error is the one the model names. |
+| Which error types? | `bc-holder` owns `OfferError`, `CredentialError` and `PresentationError`, with the variant names and messages of `agent_holder`, two new variants (B-20, B-22), and implements `Categorized` on them. | A wrapper around the enums of `agent_holder` | The documented idiom; no wrapper type in every match. A test compares every message. |
 | Which category has a failed token or credential request? | None ("outcome unknown"). | Transient | The issuer may have acted already. |
 | What do events carry? | The same data as today, including the ID and status the subject and type already express. | Leaner events | The scenarios compare event data exactly. |
 | Which types are in the event data? | Types `bc-holder` owns. Owned structs derive their schema; the issuer's protocol objects and signed values sit in owned newtypes with private, boxed values and hand-written schemas. | Protocol types in the events; mirrors of the protocol types | The protocol types keep the exact as-is shape; mirrors would copy the protocol into the events. |
@@ -232,6 +237,14 @@ scenarios are its acceptance test. None of these decisions is final. Where `bc-h
 | Which image tag do the database tests use? | `1.3.0`, unless `EVENTSOURCINGDB_IMAGE_TAG` names another. | `latest` | The EventSourcingDB documentation advises against `latest`. |
 | Which feature gates the database tests? | `docker-tests`, as in the other crates of the workspace. | A new name such as `eventsourcingdb-tests` | One gate name across the workspace; the binary is an opt-in. |
 | Where do the test fixtures live? | In `agent_holder::test_utils`, used by the conformance tests of both crates. | Copies in `bc-holder` | No second copy to keep in step. |
+| How is a second receipt refused (B-22)? | The decider refuses an offer that was received (`CredentialOfferAlreadyReceivedError`); the command declares "state as read", so a receipt racing another one fails with a conflict. | `on_pristine_subject` alone | Its refusal is a conflict, not a refusal by an invariant, so no scenario can express it. |
+| Which errors do the fixes use? | Two new variants of `OfferError`, `CredentialOfferNotAcceptableError` (B-20) and `CredentialOfferAlreadyReceivedError` (B-22), category `Domain`; B-21 keeps `BatchCredentialRequestError`. | Reuse `CredentialOfferStatusNotPendingError` | Its message speaks of rejecting an accepted offer. |
+| In which order does accepting check? | Offer received, then status, then number of configurations, then the calls to the issuer. | Status after the authorization server metadata | A refused offer causes no call to the issuer. |
+| One invariant or two for the number of configurations? | One, `single-credential-configuration`, for accepting and the credential request. | A second invariant for accepting | A rejection is matched by the error variant its invariant names, and both use the same. |
+| Where are the known differences listed? | In `agent_holder/src/conformance.rs`, with the entry ID and the outcome of `agent_holder`; the runner checks that outcome and fails if `agent_holder` behaves as the model says. | A second model for `agent_holder`; skipping the scenarios | The difference stays checked in both directions. |
+| How does an entry name its scenarios? | A bug-fix entry is a section `### B-<n>: ...` with a line `- **Scenarios:**`; a test compares them with the list. | A column of the tables | Each entry is read on its own; the tables stay narrow. |
+| Where do the differential tests live? | In `bc-holder`, which depends on both; the `cqrs-es` adapter moved to `agent_holder::test_utils`. | A crate of their own | No new crate; the adapters are those of the conformance tests. |
+| How are the read models compared? | Read-model features with a `result` per query; `agent_holder`'s views are fed through `GenericQuery` and `ListAllQuery` and read as the handlers read them; an unknown ID answers `null`. | `then.readModel`; through the HTTP handlers | The answers are what a caller sees; the handlers add only authorization and status codes. |
 
 ### Workarounds and sacrifices
 
@@ -257,7 +270,7 @@ database of its own.
 
 | Test | Verified |
 | --- | --- |
-| `holds_credentials_of_accepted_offers` | Receive, accept with credential request and added credential, refused reject, refused accept of an unknown offer, create presentation. Written events carry the subject, type and source. |
+| `holds_credentials_of_accepted_offers` | Receive, accept with credential request and added credential, refused reject, refused accept and receipt of the completed offer, refused accept of an unknown offer, create presentation. Written events carry the subject, type and source. |
 | `registers_the_schema_of_every_event_type` | Every event type has the schema of the code registered; a second start registers the same schemas again; data that does not match is refused (`event-schema-violated`) as a permanent failure. |
 | `runs_on_a_database_that_requires_event_schemas` | With `--require-event-schemas`, the commands work, and an event type without a schema is refused (`event-schema-unregistered`). |
 | `a_decision_on_a_state_that_has_moved_on_fails_with_a_conflict` | A reject written while an accept waits for the token response makes the accept fail with `Transient::Conflict` (`precondition-violated` on `isSubjectOnEventId`); the offer stays rejected. The token request had been answered. |
