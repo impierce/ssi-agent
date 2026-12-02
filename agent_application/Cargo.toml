@@ -10,18 +10,19 @@ publish.workspace = true
 
 [dependencies]
 agent_api_http = { path = "../agent_api_http" }
-agent_authorization = { path = "../agent_authorization" }
 agent_issuance = { path = "../agent_issuance" }
 agent_secret_manager = { path = "../agent_secret_manager" }
 agent_shared = { path = "../agent_shared" }
 agent_store = { path = "../agent_store" }
 agent_verification = { path = "../agent_verification" }
+bc-authorization = { path = "../bounded-contexts/bc-authorization" }
 bc-event-publishing.workspace = true
 bc-holder = { path = "../bounded-contexts/bc-holder" }
 bc-identity = { path = "../bounded-contexts/bc-identity" }
 bc-key-management = { path = "../bounded-contexts/bc-key-management" }
 bc-library = { path = "../bounded-contexts/bc-library" }
 eventsourcingdb = { path = "../infrastructure/stores/eventsourcingdb" }
+issuance-authorization = { path = "../infrastructure/adapters/issuance-authorization" }
 kms-aws = { path = "../infrastructure/adapters/kms-aws" }
 kms-stackit = { path = "../infrastructure/adapters/kms-stackit" }
 shared-kernel.workspace = true

@@ -72,8 +72,8 @@ impl Command for RegisterClient {
 /// The type of the deciders of a client.
 pub type ClientDecider<C> = Decider<C, Client, ClientError>;
 
-/// Registers a client that is not registered yet. Nothing of the registration is checked (a TODO of the code before
-/// marked the missing validation).
+/// Registers a client that is not registered yet. Nothing of the registration is checked (the TODO below marks the
+/// missing validation).
 #[must_use]
 pub fn register_client(size: EventSize) -> ClientDecider<RegisterClient> {
     Decider::new(move |command: RegisterClient, client: Client| {
@@ -82,6 +82,7 @@ pub fn register_client(size: EventSize) -> ClientDecider<RegisterClient> {
             if client.registration.is_some() {
                 return Err(AlreadyRegistered);
             }
+            // TODO: Validate the command parameters here.
             let events = vec![ClientEvent::Registered(ClientRegistered(command.registration.clone()))];
             if size.all_fit(&subject(&command.registration.client_id), &events) {
                 Ok(events)

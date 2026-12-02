@@ -1,17 +1,16 @@
 use crate::utils::StringifiedQuery;
 use crate::v0::authorization::authorization_server::templates::{ConsentPageTemplate, HtmlTemplate};
+use crate::v0::authorization::AuthorizationState;
 use crate::v0::issuance::error::PublicError;
 use crate::v0::openapi::PROTOCOL_TAG;
-use agent_authorization::application::consent_query_service::{ConsentPageViewModel, ConsentQueryService};
-use agent_authorization::application::consent_service::{ConsentService, ConsentServiceResponse};
-use agent_authorization::application::oauth2_authorization_service::GetConsentQuery;
-use agent_authorization::state::AuthorizationState;
 use agent_shared::sensitive_logging::sensitive;
 use axum::Form;
 use axum::{
     extract::State,
     response::{IntoResponse, Response},
 };
+use bc_authorization::facade::GetConsentQuery;
+use bc_authorization::values::ConsentPageViewModel;
 use http::{header, StatusCode};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -43,7 +42,7 @@ pub(crate) async fn get_consent(
         client_name,
         authorization_details,
         request_uri,
-    } = ConsentQueryService::prepare_consent_page_data(&state, request_uri).await?;
+    } = state.authorization.consent_page(&request_uri).await?;
 
     Ok(HtmlTemplate(ConsentPageTemplate {
         client_name,
@@ -90,29 +89,29 @@ pub async fn post_consent(
         consent_given,
     }): Form<ConsentForm>,
 ) -> Result<Response, PublicError> {
-    match ConsentService::handle_consent(&state, client_id, request_uri, consent_given).await? {
-        ConsentServiceResponse::Found(location) => {
-            debug!(
-                path = location.split('?').next(),
-                location = sensitive(&location),
-                "Redirecting after consent"
-            );
+    let location = state
+        .authorization
+        .decide_consent(client_id, request_uri, consent_given)
+        .await?;
+    debug!(
+        path = location.split('?').next(),
+        location = sensitive(&location),
+        "Redirecting after consent"
+    );
 
-            Ok((StatusCode::FOUND, [(header::LOCATION, location)]).into_response())
-        }
-    }
+    Ok((StatusCode::FOUND, [(header::LOCATION, location)]).into_response())
 }
 
 #[cfg(test)]
 pub mod tests {
     use super::*;
     use crate::v0::authorization::authorization_server::consent::ConsentForm;
-    use agent_authorization::state::UNIME_CLIENT_ID;
     use axum::{
         body::Body,
         http::{self, Request},
         Router,
     };
+    use bc_authorization::values::UNIME_CLIENT_ID;
     use tower::Service as _;
 
     pub async fn get_consent(app: &mut Router, get_consent_location: String) {

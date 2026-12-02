@@ -1,4 +1,3 @@
-use agent_authorization::services::OpenId4VpPresentationService;
 use agent_shared::{
     generate_random_string,
     handlers::{command_handler, query_handler},
@@ -8,11 +7,12 @@ use agent_verification::{
     state::VerificationState,
 };
 use async_trait::async_trait;
+use bc_authorization::ports::OpenId4VpPresentationService;
 use oid4vp::dcql::dcql_query::{ClaimQuery, CredentialQuery, CredentialQueryId, DcqlQuery, Format, MetaTypes};
 use shared_kernel::authorization::Caller;
 use std::sync::Arc;
 
-/// This adapter bridges `agent_verification` functionality which is needed in `agent_authorization` during the interactive authorization flow, specifically for handling openID4VP presentation requests and responses.
+/// This adapter bridges `agent_verification` functionality which is needed in `bc-authorization` during the interactive authorization flow, specifically for handling openID4VP presentation requests and responses.
 pub struct VerificationAuthorizationAdapter {
     verification_state: Arc<VerificationState>,
 }
@@ -132,7 +132,7 @@ impl OpenId4VpPresentationService for VerificationAuthorizationAdapter {
             return Err(anyhow::anyhow!("Authorization response is missing `state` parameter"));
         };
 
-        // TODO: perhaps this is a good place to invalidate the `state` parameter after it's used, to prevent replay attacks? See comment under `SubmitOpenId4VpResponse` in `agent_authorization/src/domain/oauth2_authorization_request/aggregate.rs` as well.
+        // TODO: perhaps this is a good place to invalidate the `state` parameter after it's used, to prevent replay attacks? See comment under `submit_openid4vp_response` in `bounded-contexts/bc-authorization/src/request.rs` as well.
 
         let command = AuthorizationRequestCommand::VerifyAuthorizationResponse { authorization_response };
 

@@ -40,6 +40,8 @@ pub struct RequestCreated {
     /// Unix time in seconds.
     pub expires_at: i64,
     /// The `OpenID4VP` request of an interactive request.
+    // TODO: This does not belong here, but with the current architecture for now we need it to be able to link the
+    // authorization request to the interaction session in the interactive authorization flow.
     pub openid4vp_request: Option<serde_json::Value>,
 }
 event!(
