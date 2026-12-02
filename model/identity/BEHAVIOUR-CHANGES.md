@@ -5,8 +5,8 @@ Where the identity context on `bounded-contexts/bc-identity` behaves differently
 `FINDINGS.md`, section 8.
 
 - **State:** step 2 of `model/MIGRATION.md`. The application still runs `agent_identity`; nothing of this list is
-  observable through the HTTP API yet. The last commit at which both implementations pass the model, with the known
-  differences named below, is named in `FINDINGS.md`, section 8.
+  observable through the HTTP API yet. Both implementations pass the model, with the known differences named below,
+  at commit `91624116` (branch `claude/foundation-identity`).
 - **Scope:** the commands, events, read models and queries of the context, and the facade
   (`bc-identity/src/facade.rs`) with what it asks of other contexts and of the network.
 - **Type of an entry:** "bug fix" where `bc-identity` fixes a bug of `agent_identity`; "foundation (ArchitectureKit)"

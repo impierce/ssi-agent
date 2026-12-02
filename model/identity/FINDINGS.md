@@ -226,7 +226,8 @@ the end of this section.
 `bounded-contexts/bc-identity` implements the identity context a second time, on ArchitectureKit 1.0.2 and
 EventSourcingDB 1.3.0, next to `agent_identity`, which the application keeps running (step 2 of `model/MIGRATION.md`).
 The model describes it. Its behaviour is the as-is behaviour, findings of section 3 included, but for what
-`BEHAVIOUR-CHANGES.md` lists; `agent_identity` passes the model with the known differences listed there.
+`BEHAVIOUR-CHANGES.md` lists; `agent_identity` passes the model with the known differences listed there. Both pass
+at commit `91624116`.
 
 ### Decisions
 
