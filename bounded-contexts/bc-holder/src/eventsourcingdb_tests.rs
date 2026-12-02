@@ -704,3 +704,58 @@ async fn the_size_check_keeps_what_the_database_takes() {
         size.bytes(&subject, &added)
     );
 }
+
+/// Integers beyond 2^53 in event data are stored and read back exactly, with a registered schema and without one.
+#[tokio::test]
+async fn keeps_integers_beyond_two_to_the_fifty_third() {
+    let database = Database::start().await;
+    let services = HolderServices::default().await;
+    let _holder = start(&database, &services).await;
+
+    let received_offer_id = id();
+    let subject = format!("/holder/received-offer/{received_offer_id}");
+    let integers = json!([
+        9_007_199_254_740_993_u64,
+        9_223_372_036_854_775_807_u64,
+        18_446_744_073_709_551_615_u64
+    ]);
+    let with_schema = json!({
+        "received_offer_id": received_offer_id,
+        "token_response": { "access_token": "token-1", "token_type": "bearer", "integers": integers },
+    });
+    let without_schema = json!({ "integers": integers });
+    let candidate = |ty: &str, data: &Value| {
+        EventCandidate::builder()
+            .source(SOURCE.to_string())
+            .subject(subject.clone())
+            .ty(ty.to_string())
+            .data(data.clone())
+            .build()
+    };
+    database
+        .client()
+        .write_events(
+            vec![
+                candidate(crate::received_offer::TokenResponseReceived::EVENT_TYPE, &with_schema),
+                candidate("com.impierce.unicore.test.integers-noted", &without_schema),
+            ],
+            vec![],
+        )
+        .await
+        .unwrap();
+
+    let read = Arc::new(Mutex::new(Vec::new()));
+    let recording = projection_fn({
+        let read = Arc::clone(&read);
+        move |event: Envelope<StoredEvent>| {
+            read.lock().unwrap().push(event.data.data().clone());
+            async { Ok::<(), Infallible>(()) }
+        }
+    });
+    Store::builder(database.client(), SOURCE)
+        .build()
+        .catch_up_projection(&Subjects::exact(architecturekit::Subject::new(&subject)), &recording)
+        .await
+        .unwrap();
+    assert_eq!(*read.lock().unwrap(), [with_schema, without_schema]);
+}

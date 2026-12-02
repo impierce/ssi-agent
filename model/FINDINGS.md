@@ -301,6 +301,7 @@ database of its own.
 | `projections_read_the_subject_tree_of_their_aggregate` | A tree includes the subjects below the root and excludes a sibling whose name starts the same (`/holder/received-offer-archive`). The projection skips an event below an item and an event of an unknown type, and its view still reaches the revision of the latter. |
 | `reads_its_own_writes_by_waiting_for_the_written_events` | Waiting for the written events on the view of their subjects shows the write; waiting on another view times out. |
 | `a_credential_too_large_to_be_added_is_refused_before_anything_is_written`, `a_credential_too_large_for_its_response_is_refused_the_same_way`, `a_presentation_too_large_to_be_kept_is_refused` | The three cases of B-27: a credential of about 40 KiB, one of about 63 KiB and a presentation of about 48 KiB of credentials are refused by their deciders; nothing is written and an accepted offer stays `Accepted`. |
+| `keeps_integers_beyond_two_to_the_fifty_third` | 9007199254740993, 9223372036854775807 and 18446744073709551615 in event data are read back exactly, in a type with a registered schema and in one without. |
 | `the_size_check_keeps_what_the_database_takes` | Of ever larger credentials, each is kept or refused by the check, never by the database, and the largest kept comes within 64 bytes of the estimated limit; an event over 64 KiB is refused by the database with `event-too-large`. |
 | `commands_answer_without_waiting_for_a_read_model_that_lags` | With the projections stopped, every command through the port is carried out and answers from what it wrote; the read model still shows the state before. |
 | `rebuilds_the_read_models_on_a_new_start` | A new start rebuilds all three read models to equal items. |
@@ -318,7 +319,6 @@ Not verified:
 - the container path of the test helper: the image could not be pulled where the spike ran;
 - signature verification, recursive preconditions, `from_latest`, the state cache and upcasters, none of which
   `bc-holder` uses;
-- integers above 2^53 in data the issuer sends, which EventSourcingDB stores as 64-bit floating-point numbers;
 - a database restart while projections run, and large numbers of events;
 - the answers for a conflict, an unknown outcome and a failed verification over HTTP: they are mapped and the mapping
   is tested, but no test makes the database produce them through a route;
