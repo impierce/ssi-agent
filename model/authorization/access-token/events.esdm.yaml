@@ -31,6 +31,7 @@ data:
   additionalProperties: false
 metadata:
   annotations:
+    cloudevents.type: com.impierce.unicore.authorization.access-token.issued
     unicore.rust-type: agent_authorization::domain::access_token::event::AccessTokenEvent::AccessTokenIssued
     unicore.event-type: AccessTokenIssued
     unicore.event-version: "1"

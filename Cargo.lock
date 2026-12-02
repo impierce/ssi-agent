@@ -1219,6 +1219,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "bc-authorization"
+version = "0.1.0"
+dependencies = [
+ "agent_shared",
+ "anyhow",
+ "architecturekit",
+ "async-trait",
+ "bc-authorization",
+ "chrono",
+ "eventsourcingdb 0.1.0",
+ "futures",
+ "jsonwebtoken",
+ "model-conformance",
+ "oid4vc-core",
+ "oid4vci",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "shared-kernel",
+ "strum 0.26.3",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "tracing-test",
+ "url",
+ "urlencoding",
+ "uuid",
+]
+
+[[package]]
 name = "bc-event-publishing"
 version = "0.1.0"
 dependencies = [

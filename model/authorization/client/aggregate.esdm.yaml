@@ -7,18 +7,25 @@ scope:
 description: >-
   An OAuth 2.0 client registered with the authorization server: its redirect URIs, grant and response types, and
   whether it must use PKCE and pushed authorization requests. The instance registers one, `unime`, at start; there is
-  no route to register others.
+  no route to register others. Its subject is `/authorization/client/<segment>`, the segment derived from the client
+  ID. An event of more than 64 KiB is refused before anything is written (`ClientError::TooLarge`), which no scenario
+  shows.
 identifiedBy:
   source: state
   field: client_id
 state:
   type: object
   description: >-
-    The client ID. The aggregate keeps every field of its registration, but no decision reads them: registering
-    checks nothing. The services of the routes read the registration from the `clients` read model.
+    The client ID, and whether the client is registered. The aggregate keeps every field of its registration, but no decision reads
+    them: registering checks nothing else. The use cases of the routes read the registration from the `clients` read
+    model.
   properties:
     client_id: { type: string, default: "" }
-  required: [client_id]
+    registered: { type: boolean, default: false }
+  required: [client_id, registered]
+invariants:
+  - name: registered-once
+    rule: A client is registered once; a second registration is refused (`ClientError::AlreadyRegistered`).
 metadata:
   annotations:
     unicore.rust-type: agent_authorization::domain::client::aggregate::Client

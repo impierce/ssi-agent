@@ -3,7 +3,8 @@
 //! run with the `cqrs-es` test framework, and those of the read models' features (layer 3), answered as the services
 //! of the routes read the views.
 //!
-//! The model describes this crate as it is, so there are no known differences.
+//! The model describes `bc-authorization`. Where this crate behaves differently, the scenario is listed as a known
+//! difference ([`known_differences`]), documented in `model/authorization/BEHAVIOUR-CHANGES.md`.
 //!
 //! The scenarios run against `::agent_authorization`, the build of this crate without `cfg(test)`: under `cfg(test)`,
 //! `handle` of the authorization code and of the access token reads a clock fixed at 0 instead of the time.
@@ -14,10 +15,11 @@ use cqrs_es::{Aggregate, EventEnvelope, Query as _, View};
 use model_conformance::model::Names;
 use model_conformance::scenario::from_tagged;
 use model_conformance::{
-    assert_coverage, assert_inventory, assert_scenario_data, run_features, run_read_model_features, Fixtures,
-    Inventory, Message, Model, ReadModelAdapter, ScopedMessage, Tested,
+    assert_coverage, assert_documented, assert_inventory, assert_scenario_data, run_features, run_read_model_features,
+    Fixtures, Inventory, KnownDifference, Message, Model, ReadModelAdapter, ScopedMessage, Tested,
 };
 use serde::de::DeserializeOwned;
+use serde_json::json;
 use serde_json::Value;
 use shared_kernel::test_utils::in_memory::MemViewRepository;
 use std::any::type_name;
@@ -87,8 +89,18 @@ fn scenario_data_match_the_schemas() {
     assert_scenario_data(&model(), AUTHORIZATION);
 }
 
+/// The invariants of the model for refusals of `bc-authorization` that this crate does not make (A-B-1 to A-B-6).
+const INVARIANTS_NOT_IN_THIS_CRATE: [&str; 6] = [
+    "request-created-once",
+    "request-exists",
+    "code-created-once",
+    "code-exists",
+    "registered-once",
+    "issued-once",
+];
+
 /// Each error variant of an aggregate is named by exactly one invariant of the aggregate in the model, and each
-/// invariant names a variant of its error enum.
+/// invariant names a variant of its error enum, but for those of [`INVARIANTS_NOT_IN_THIS_CRATE`].
 fn assert_one_invariant_per_error(aggregate: &str, error_enum: &str, variants: &[&str]) {
     let model = model();
     let found = model.aggregate(AUTHORIZATION, aggregate).unwrap();
@@ -107,6 +119,9 @@ fn assert_one_invariant_per_error(aggregate: &str, error_enum: &str, variants: &
         }
     }
     for invariant in &found.invariants {
+        if INVARIANTS_NOT_IN_THIS_CRATE.contains(&invariant.name.as_str()) {
+            continue;
+        }
         if !variants
             .iter()
             .any(|variant| invariant.rule.contains(&format!("`{enum_name}::{variant}`")))
@@ -276,9 +291,16 @@ async fn client_behaves_as_modelled() {
     let model = model();
     let adapter = CqrsAdapter::<Client>::new(&model, AUTHORIZATION, CLIENT, (), client_command);
 
-    run_features(&model, AUTHORIZATION, CLIENT, &Fixtures::new(), &[], &adapter)
-        .await
-        .assert_conforms();
+    run_features(
+        &model,
+        AUTHORIZATION,
+        CLIENT,
+        &Fixtures::new(),
+        &known_differences(),
+        &adapter,
+    )
+    .await
+    .assert_conforms();
 }
 
 /// The command `variant` of an OAuth2 authorization request, from the data of a scenario.
@@ -350,7 +372,7 @@ async fn oauth2_authorization_request_behaves_as_modelled() {
         AUTHORIZATION,
         OAUTH2_AUTHORIZATION_REQUEST,
         &fixtures,
-        &[],
+        &known_differences(),
         &adapter,
     )
     .await
@@ -414,9 +436,16 @@ async fn authorization_code_behaves_as_modelled() {
             seconds_after_the_command(600),
         );
 
-    run_features(&model, AUTHORIZATION, AUTHORIZATION_CODE, &fixtures, &[], &adapter)
-        .await
-        .assert_conforms();
+    run_features(
+        &model,
+        AUTHORIZATION,
+        AUTHORIZATION_CODE,
+        &fixtures,
+        &known_differences(),
+        &adapter,
+    )
+    .await
+    .assert_conforms();
 }
 
 /// The command `variant` of an access token, from the data of a scenario.
@@ -449,9 +478,16 @@ async fn access_token_behaves_as_modelled() {
             seconds_after_the_command(86400),
         );
 
-    run_features(&model, AUTHORIZATION, ACCESS_TOKEN, &fixtures, &[], &adapter)
-        .await
-        .assert_conforms();
+    run_features(
+        &model,
+        AUTHORIZATION,
+        ACCESS_TOKEN,
+        &fixtures,
+        &known_differences(),
+        &adapter,
+    )
+    .await
+    .assert_conforms();
 }
 
 /// The view by ID of one aggregate, fed one event at a time through the query the application registers for it
@@ -665,4 +701,141 @@ async fn authorization_codes_answer_as_modelled() {
 #[tokio::test]
 async fn oauth2_authorization_requests_answer_as_modelled() {
     read_model_answers_as_modelled("oauth2-authorization-requests", &Fixtures::new()).await;
+}
+
+/// The scenarios on which this crate does not behave as the model, which describes `bc-authorization`, says, with what
+/// it does instead.
+fn known_differences() -> Vec<KnownDifference> {
+    let expired_without_id = || {
+        [(
+            "expired",
+            json!({ "oauth2_authorization_request_id": "", "consent_status": "Expired" }),
+        )]
+    };
+    vec![
+        KnownDifference::events(
+            OAUTH2_AUTHORIZATION_REQUEST,
+            "create-request-again",
+            "A-B-1",
+            [(
+                "created",
+                json!({
+                    "oauth2_authorization_request_id": "urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f",
+                    "response_type": "code",
+                    "state": "",
+                    "client_id": "example-client",
+                    "redirect_uri": null,
+                    "scope": null,
+                    "issuer_state": null,
+                    "authorization_details": null,
+                    "code_challenge": null,
+                    "code_challenge_method": null,
+                    "expires_at": 4_102_444_800_i64,
+                    "openid4vp_request": null
+                }),
+            )],
+        ),
+        KnownDifference::events(
+            OAUTH2_AUTHORIZATION_REQUEST,
+            "grant-consent-of-unknown-request",
+            "A-B-2",
+            expired_without_id(),
+        ),
+        KnownDifference::events(
+            OAUTH2_AUTHORIZATION_REQUEST,
+            "reject-consent-of-unknown-request",
+            "A-B-2",
+            expired_without_id(),
+        ),
+        KnownDifference::events(
+            OAUTH2_AUTHORIZATION_REQUEST,
+            "submit-response-to-unknown-request",
+            "A-B-2",
+            expired_without_id(),
+        ),
+        KnownDifference::events(
+            AUTHORIZATION_CODE,
+            "create-code-again",
+            "A-B-3",
+            [(
+                "created",
+                json!({
+                    "authorization_code_id": "example-authorization-code",
+                    "client_id": "unime",
+                    "redirect_uri": "unime://callback",
+                    "code_challenge": "<code challenge of the code verifier>",
+                    "code_challenge_method": "S256",
+                    "issuer_state": "offer-1",
+                    "expires_at": "<600 seconds after the time of the command>"
+                }),
+            )],
+        ),
+        KnownDifference::rejected(
+            AUTHORIZATION_CODE,
+            "redeem-unknown-code",
+            "A-B-4",
+            "AuthorizationCodeError::InvalidClientIdError",
+        ),
+        KnownDifference::events(
+            AUTHORIZATION_CODE,
+            "redeem-unknown-code-for-empty-client",
+            "A-B-4",
+            [("redeemed", json!({ "authorization_code_id": "", "redeemed": true }))],
+        ),
+        KnownDifference::events(
+            CLIENT,
+            "register-client-again",
+            "A-B-5",
+            [(
+                "registered",
+                json!({
+                    "client_id": "unime",
+                    "client_secret": null,
+                    "client_name": null,
+                    "logo_uri": null,
+                    "policy_uri": null,
+                    "tos_uri": null,
+                    "redirect_uris": [],
+                    "grant_types": [],
+                    "response_types": [],
+                    "token_endpoint_auth_method": "none",
+                    "require_pkce": false,
+                    "code_challenge_methods_supported": [],
+                    "require_pushed_authorization_request": false
+                }),
+            )],
+        ),
+        KnownDifference::events(
+            ACCESS_TOKEN,
+            "issue-token-again",
+            "A-B-6",
+            [(
+                "issued",
+                json!({
+                    "access_token_id": "example-access-token-id",
+                    "user_id": "user_id",
+                    "client_id": "client_id",
+                    "scopes": null,
+                    "issued_at": "<time of the command>",
+                    "access_token_expires_at": "<3600 seconds after the time of the command>",
+                    "refresh_token_expires_at": null,
+                    "issuer_state": null
+                }),
+            )],
+        ),
+    ]
+}
+
+/// The known differences are those `model/authorization/BEHAVIOUR-CHANGES.md` names.
+#[test]
+fn known_differences_are_documented() {
+    let path = Model::default_directory().join("authorization/BEHAVIOUR-CHANGES.md");
+    let markdown = std::fs::read_to_string(&path).unwrap();
+    assert_documented(
+        &markdown,
+        "model/authorization/BEHAVIOUR-CHANGES.md",
+        &model(),
+        AUTHORIZATION,
+        &known_differences(),
+    );
 }

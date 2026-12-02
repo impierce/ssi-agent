@@ -19,7 +19,7 @@ emits:
 constraints:
   - name: checked-before
     rule: >-
-      The request is read from the `oauth2-authorization-requests` read model (`400` `invalid_request` if unknown),
+      The request is read from its events (`400` `invalid_request` if unknown),
       must not have expired by the clock (`400` `invalid_request`), and must be of the client ID of the query (`400`
       `invalid_request`). A `Pending` request is redirected to the consent page (`303`), an `Expired` one refused
       (`400` `invalid_request`), a `Rejected` one redirected to the client with `error=access_denied`. For `Granted`
@@ -81,7 +81,7 @@ scope:
   domain: unicore
 description: >-
   As is: not a subscriber to the event. After `redeem-authorization-code` succeeded at `POST /auth/token`,
-  `TokenIssuanceService` reads the code's issuer state from the `authorization-codes` read model and sends
+  `TokenIssuanceService` reads the code's issuer state from the code's events, signs the token and sends
   `issue-access-token`, within the same request.
 deliveryGuarantee: at-most-once
 handles:
@@ -99,8 +99,9 @@ constraints:
       of it (`400` `invalid_grant`).
   - name: no-retry
     rule: >-
-      A failure after the redemption, of reading the code, of the offer check, of the command or of signing, fails the
-      request; the code stays redeemed and is refused if it is presented again (`redeemed-once`).
+      A failure after the redemption, of reading the code, of the offer check, of signing or of the command, fails the
+      request; the code stays redeemed and is refused if it is presented again (`redeemed-once`). A failure of signing
+      writes no token.
 metadata:
   annotations:
     unicore.rust-fn: agent_authorization::application::token_issuance_service::TokenIssuanceService::issue_token

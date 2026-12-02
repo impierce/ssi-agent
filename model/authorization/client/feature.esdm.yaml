@@ -86,7 +86,7 @@ scenarios:
             require_pushed_authorization_request: false
 
   - name: register-client-again
-    description: A registered client is registered again under its ID, with other data, and replaced.
+    description: A registered client is registered again under its ID, with other data. The start registers a client only if it is not registered.
     given:
       - event: registered
         data:
@@ -121,19 +121,5 @@ scenarios:
         code_challenge_methods_supported: []
         require_pushed_authorization_request: false
     then:
-      events:
-        - event: registered
-          data:
-            client_id: unime
-            client_secret: null
-            client_name: null
-            logo_uri: null
-            policy_uri: null
-            tos_uri: null
-            redirect_uris: []
-            grant_types: []
-            response_types: []
-            token_endpoint_auth_method: none
-            require_pkce: false
-            code_challenge_methods_supported: []
-            require_pushed_authorization_request: false
+      rejection:
+        invariant: registered-once

@@ -15,6 +15,7 @@ members = [
 
     "model-conformance",
 
+    "bounded-contexts/bc-authorization",
     "bounded-contexts/bc-event-publishing",
     "bounded-contexts/bc-holder",
     "bounded-contexts/bc-identity",

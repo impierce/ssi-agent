@@ -34,18 +34,19 @@ constraints:
     rule: >-
       For `grant_type` `authorization_code`, the token endpoint sends the command after `redeem-authorization-code`
       succeeded, with the client of the request and the issuer state of the code read from the
-      `authorization-codes` read model (policy `issue-access-token-after-redemption`).
+      code's events (policy `issue-access-token-after-redemption`).
   - name: pre-authorized-code-grant
     rule: >-
-      For `grant_type` `urn:ietf:params:oauth:grant-type:pre-authorized_code`, the token endpoint searches the
-      issuance context's read model of all offers (query `list-offers`) for the offer whose pre-authorized code is the
+      For `grant_type` `urn:ietf:params:oauth:grant-type:pre-authorized_code`, the token endpoint asks the issuance
+      context, through the port `Offers` over its query `list-offers`, for the offer whose pre-authorized code is the
       request's (`400` `invalid_grant` if there is none). A transaction code is required if and only if the offer has one (`400`
       `invalid_request` if missing or not requested) and must equal it (`400` `invalid_grant`). The command is sent
       with the client ID `client_id`, a placeholder, and the offer's ID as issuer state. Nothing is recorded for the
       offer or the code in this context.
   - name: offer-redeemable
     rule: >-
-      With an issuer state, the issuance context's query `get-public-offer` is read under `public_offer:<issuer state>`:
+      With an issuer state, the port `Offers` reads the issuance context's query `get-public-offer` under
+      `public_offer:<issuer state>`:
       a public offer that is inactive or deleted is refused with `400` `invalid_grant`; an issuer state without such a
       record counts as a normal offer.
   - name: fixed-values
@@ -54,16 +55,15 @@ constraints:
       no refresh token.
   - name: expiry-by-the-clock
     rule: >-
-      The aggregate takes the time now as `issued_at` and adds the expiries to it; under `cfg(test)` of this crate it
-      takes 0.
-  - name: signed-after-the-command
+      The facade takes the time now as `issued_at` and passes it with the command; the aggregate adds the expiries to
+      it.
+  - name: signed-before-the-command
     rule: >-
-      After the command, the service reads the token back from the `access-tokens` read model (`400`
-      `invalid_request` if it is not there) and signs a JWT with the preferred signing algorithm and DID method of the
-      configuration: `iss` and `aud` the public URL, `sub` the user ID, `exp`, `iat`, `jti` the ID, `scope`,
-      `client_id` and `issuer_state`. A failure of signing is a `500`, after the event was written. The response has
-      the token, `token_type` `bearer`, `expires_in` 3600 and the `authorization_details` of the token request as they
-      came.
+      Before the command, the facade signs a JWT with the values the event will hold, through the port `TokenSigner`
+      (the preferred signing algorithm and DID method of the configuration): `iss` and `aud` the public URL, `sub` the
+      user ID, `exp`, `iat`, `jti` the ID, `scope`, `client_id` and `issuer_state`. A failure of signing is a `500`, and
+      nothing is written. The response has the token, `token_type` `bearer`, `expires_in` 3600 and the
+      `authorization_details` of the token request as they came.
 metadata:
   annotations:
     unicore.rust-type: agent_authorization::domain::access_token::command::AccessTokenCommand::IssueAccessToken

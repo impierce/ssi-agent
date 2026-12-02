@@ -27,6 +27,7 @@ data:
   additionalProperties: false
 metadata:
   annotations:
+    cloudevents.type: com.impierce.unicore.authorization.authorization-code.created
     unicore.rust-type: agent_authorization::domain::authorization_code::event::AuthorizationCodeEvent::AuthorizationCodeCreated
     unicore.event-type: AuthorizationCodeCreated
     unicore.event-version: "1"
@@ -48,6 +49,7 @@ data:
   additionalProperties: false
 metadata:
   annotations:
+    cloudevents.type: com.impierce.unicore.authorization.authorization-code.redeemed
     unicore.rust-type: agent_authorization::domain::authorization_code::event::AuthorizationCodeEvent::AuthorizationCodeRedeemed
     unicore.event-type: AuthorizationCodeRedeemed
     unicore.event-version: "1"
