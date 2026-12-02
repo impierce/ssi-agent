@@ -339,6 +339,16 @@ impl Verification {
         revision
     }
 
+    /// Waits until the read model shows `written`, up to [`READ_YOUR_WRITES`], for a test that reads it after events
+    /// written without a wait: by a use case of the authorization context, or by the test itself.
+    #[cfg(test)]
+    pub(crate) async fn wait_for_read_model(
+        &self,
+        written: &[StoredEvent],
+    ) -> Result<(), architecturekit::NotCaughtUp<std::convert::Infallible>> {
+        eventsourcingdb::read_your_writes::wait_for(&self.inner.requests.view, written).await
+    }
+
     /// `POST /v0/authorization_requests`: creates the request `state`, 64 random hexadecimal characters without one,
     /// with a new nonce, an `OpenID4VP` request with `dcql_query` or else a `SIOPv2` request, or starts it over, signs
     /// its request object, and answers with its request by reference. The checker is asked whether the caller may

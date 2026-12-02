@@ -221,6 +221,11 @@ async fn a_command_reads_the_request_from_its_latest_creation() {
             .map(|event| candidate(event.ty(), event.data().clone())),
     );
     database.client().write_events(candidates, vec![]).await.unwrap();
+    context
+        .verification
+        .wait_for_read_model(&stored(&database).await)
+        .await
+        .unwrap();
 
     let response = context
         .oid4vp_response(&wallet, state, &[("example-credential", "value")])
@@ -452,6 +457,12 @@ async fn a_creation_under_a_used_state_starts_over() {
     let request = context
         .verification
         .create_openid4vp_request(&Access::internal(), "offer-1", dcql_query(&["example-credential"]))
+        .await
+        .unwrap();
+    // The use case of the authorization context does not wait for the read model.
+    context
+        .verification
+        .wait_for_read_model(&stored(&database).await)
         .await
         .unwrap();
     let item = context
