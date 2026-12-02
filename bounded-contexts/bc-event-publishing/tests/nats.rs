@@ -69,6 +69,7 @@ async fn configured_offer_events_are_published_as_cloud_events() {
         }
     }));
     let expected_event_id = configured_event.id.clone();
+    let expected_payload = serde_json::to_vec(&configured_event).unwrap();
     event_bus.publish(configured_event);
 
     let message = tokio::time::timeout(Duration::from_secs(10), subscriber.next())
@@ -82,6 +83,9 @@ async fn configured_offer_events_are_published_as_cloud_events() {
     );
     assert_eq!(cloud_event["id"], expected_event_id);
     assert_eq!(cloud_event["data"]["tx_code"], "12345");
+    // The message is the `CloudEvent` as JSON, byte for byte as `serde_json` writes it, without headers.
+    assert_eq!(message.payload.as_ref(), expected_payload.as_slice());
+    assert!(message.headers.is_none());
 
     assert!(
         tokio::time::timeout(Duration::from_millis(500), subscriber.next())

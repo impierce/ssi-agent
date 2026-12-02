@@ -3,6 +3,8 @@ pub mod config;
 pub mod error;
 pub mod openapi;
 pub mod queries;
+#[cfg(test)]
+mod sse_pins;
 
 use axum::{
     extract::State,

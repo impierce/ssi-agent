@@ -369,6 +369,70 @@ mod tests {
         handle.abort();
     }
 
+    /// Pins what a webhook receiver gets: a `POST` whose body is the `CloudEvent` as JSON, byte for byte as
+    /// `serde_json` writes it, with `content-type: application/cloudevents+json` and the configured headers.
+    #[tokio::test]
+    async fn a_webhook_receiver_gets_the_cloud_event_as_json_with_the_configured_headers() {
+        let mock_server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/hook"))
+            .respond_with(ResponseTemplate::new(204))
+            .mount(&mock_server)
+            .await;
+        let event_bus = EventBusHandle::new(16);
+        let handle = HttpEventPublisherWorker::new_allowing_local_network(
+            "pub-pin".to_string(),
+            &EventPublisherFilter {
+                types: vec!["com.impierce.unicore.template.created".to_string()],
+            },
+            HttpPublisherConfig {
+                target_url: format!("{}/hook", mock_server.uri()),
+                headers: Some(BTreeMap::from([(
+                    "authorization".to_string(),
+                    "Bearer example-token".to_string(),
+                )])),
+            },
+            &event_bus,
+        )
+        .unwrap()
+        .spawn();
+
+        let event = CloudEvent::new("com.impierce.unicore.template.created", "/services/template")
+            .with_id("template:t-1:1")
+            .with_subject("t-1")
+            .with_time(
+                chrono::DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
+                    .unwrap()
+                    .to_utc(),
+            )
+            .with_data(
+                serde_json::json!({ "template_id": "t-1", "title": "Diploma", "data_model": "open_badges_3-0" }),
+            );
+        event_bus.publish(event);
+        wait_for_request_count(&mock_server, 1, Duration::from_secs(2)).await;
+
+        let received = mock_server.received_requests().await.unwrap();
+        assert_eq!(received[0].method.as_str(), "POST");
+        assert_eq!(
+            String::from_utf8(received[0].body.clone()).unwrap(),
+            r#"{"id":"template:t-1:1","source":"/services/template","specversion":"1.0","type":"com.impierce.unicore.template.created","datacontenttype":"application/json","subject":"t-1","time":"2026-01-01T00:00:00Z","data":{"template_id":"t-1","title":"Diploma","data_model":"open_badges_3-0"}}"#
+        );
+        assert_eq!(received[0].headers["content-type"], "application/cloudevents+json");
+        assert_eq!(received[0].headers["authorization"], "Bearer example-token");
+        let mut names: Vec<&str> = received[0]
+            .headers
+            .keys()
+            .map(reqwest::header::HeaderName::as_str)
+            .collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            ["accept", "authorization", "content-length", "content-type", "host"]
+        );
+
+        handle.abort();
+    }
+
     #[tokio::test]
     async fn http_worker_handles_endpoint_error_and_timeout_gracefully() {
         let mock_server = MockServer::start().await;
