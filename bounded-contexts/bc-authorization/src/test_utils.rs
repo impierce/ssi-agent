@@ -188,17 +188,24 @@ impl TokenSigner for FakeSigner {
     }
 }
 
-/// A clock a test sets and moves, starting at 2026-01-01.
+/// A clock a test sets and moves.
 #[derive(Debug, Clone)]
 pub struct ManualClock(Arc<AtomicI64>);
 
+/// Starts at the time of the machine, so that what a test writes is not older than the time `EventSourcingDB` gives
+/// its events.
 impl Default for ManualClock {
     fn default() -> Self {
-        Self(Arc::new(AtomicI64::new(1_767_225_600)))
+        Self::at(crate::values::system_clock()())
     }
 }
 
 impl ManualClock {
+    /// A clock that starts at `seconds`, Unix time.
+    pub fn at(seconds: i64) -> Self {
+        Self(Arc::new(AtomicI64::new(seconds)))
+    }
+
     /// The time now, Unix seconds.
     pub fn now(&self) -> i64 {
         self.0.load(Ordering::SeqCst)

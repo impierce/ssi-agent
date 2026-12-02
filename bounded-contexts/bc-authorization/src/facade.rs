@@ -191,8 +191,6 @@ pub(crate) struct Inner {
     deciders: Deciders,
     clients: Arc<projections::Clients>,
     requests: Arc<projections::Requests>,
-    codes: Arc<projections::Codes>,
-    tokens: Arc<projections::Tokens>,
     presentations: Arc<dyn OpenId4VpPresentationService>,
     offers: Arc<dyn Offers>,
     signer: Arc<dyn TokenSigner>,
@@ -316,7 +314,6 @@ impl Inner {
                 },
             )
             .await?;
-        read_your_writes(&self.codes.view, &written, "authorization-codes").await;
         Ok(the_written::<CodeCreated>(&written)
             .map_err(Failed::Store)?
             .authorization_code_id)
@@ -427,8 +424,6 @@ impl Authorization {
         let token = CancellationToken::new();
         let clients = Arc::new(projections::Clients::default());
         let requests = Arc::new(projections::Requests::default());
-        let codes = Arc::new(projections::Codes::default());
-        let tokens = Arc::new(projections::Tokens::default());
         let runs: Vec<ProjectionRun> = vec![
             store.start_projection(
                 Subjects::tree(Aggregate::Client.root()),
@@ -441,18 +436,6 @@ impl Authorization {
                 Arc::clone(&requests),
                 token.clone(),
                 ProjectionOptions::named("authorization-oauth2-authorization-requests"),
-            ),
-            store.start_projection(
-                Subjects::tree(Aggregate::AuthorizationCode.root()),
-                Arc::clone(&codes),
-                token.clone(),
-                ProjectionOptions::named("authorization-authorization-codes"),
-            ),
-            store.start_projection(
-                Subjects::tree(Aggregate::AccessToken.root()),
-                Arc::clone(&tokens),
-                token.clone(),
-                ProjectionOptions::named("authorization-access-tokens"),
             ),
         ];
         let Settings {
@@ -480,8 +463,6 @@ impl Authorization {
                 },
                 clients,
                 requests,
-                codes,
-                tokens,
                 presentations,
                 offers,
                 signer,
@@ -767,13 +748,19 @@ impl Authorization {
     }
 
     /// `get-consent-page`, `GET /auth/consent`: what the consent page shows of the request `request_uri`, whatever its
-    /// consent status and expiry, from the read models.
+    /// consent status, from the read models. A request whose expiry has passed is refused as unknown.
     ///
     /// # Errors
     ///
-    /// If there is no such request, or its client is not registered.
+    /// If there is no such request, its expiry has passed, or its client is not registered.
     pub async fn consent_page(&self, request_uri: &str) -> Result<ConsentPageViewModel, ConsentQueryError> {
-        queries::consent_page(&self.inner.requests.view, &self.inner.clients.view, request_uri).await
+        queries::consent_page(
+            &self.inner.requests.view,
+            &self.inner.clients.view,
+            request_uri,
+            self.inner.now(),
+        )
+        .await
     }
 
     /// `POST /auth/consent`: records the end-user's decision on the request `request_uri` of `client_id`, and answers
@@ -950,7 +937,6 @@ impl Authorization {
                 }
                 Failed::Store(failure) => TokenIssuanceError::Store(failure),
             })?;
-        read_your_writes(&self.inner.tokens.view, &written, "access-tokens").await;
         if the_written::<TokenIssued>(&written).map_err(TokenIssuanceError::Store)? != record {
             return Err(Internal("the access token was recorded with other values".to_string()));
         }
@@ -1010,8 +996,7 @@ impl Authorization {
         redirect_uri: Option<Url>,
         code_verifier: Option<String>,
     ) -> Result<Option<String>, TokenIssuanceError> {
-        let written = self
-            .inner
+        self.inner
             .execute(
                 &self.inner.deciders.redeem_code,
                 RedeemCode {
@@ -1028,7 +1013,6 @@ impl Authorization {
                     Failed::Store(failure) => failure.to_string(),
                 })
             })?;
-        read_your_writes(&self.inner.codes.view, &written, "authorization-codes").await;
         let redeemed: Code = self
             .inner
             .load(&crate::code::subject(&code))
@@ -1056,18 +1040,44 @@ impl Authorization {
         request
     }
 
-    /// `get-authorization-code-by-id`.
+    /// `get-authorization-code-by-id`, answered by the projection of `authorization-codes` over the events of the
+    /// code's subject, since no running instance keeps that read model.
     #[cfg(feature = "test_utils")]
     pub async fn code(&self, code: &str) -> Option<projections::CodeItem> {
-        let Ok(code) = queries::code(&self.inner.codes.view, code).await;
+        let codes = self
+            .project_subject(crate::code::subject(code), projections::Codes::default())
+            .await?;
+        let Ok(code) = queries::code(&codes.view, code).await;
         code
     }
 
-    /// `get-access-token-by-id`.
+    /// `get-access-token-by-id`, answered by the projection of `access-tokens` over the events of the token's subject,
+    /// since no running instance keeps that read model.
     #[cfg(feature = "test_utils")]
     pub async fn access_token(&self, id: &str) -> Option<projections::TokenItem> {
-        let Ok(token) = queries::access_token(&self.inner.tokens.view, id).await;
+        let tokens = self
+            .project_subject(crate::token::subject(id), projections::Tokens::default())
+            .await?;
+        let Ok(token) = queries::access_token(&tokens.view, id).await;
         token
+    }
+
+    /// `projection` after the events of `subject`, by a run of it that stops once it has caught up; `None` if the run
+    /// fails before.
+    #[cfg(feature = "test_utils")]
+    async fn project_subject<P: architecturekit::Projection>(&self, subject: Subject, projection: P) -> Option<Arc<P>> {
+        let projection = Arc::new(projection);
+        let token = CancellationToken::new();
+        let run = self.inner.store.start_projection(
+            Subjects::exact(subject),
+            Arc::clone(&projection),
+            token.clone(),
+            ProjectionOptions::default(),
+        );
+        let caught_up = wait_caught_up(&[&run]).await;
+        token.cancel();
+        run.done().await;
+        caught_up.ok().map(|()| projection)
     }
 }
 

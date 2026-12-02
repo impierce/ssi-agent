@@ -82,9 +82,10 @@ fn code_challenge() -> String {
     oid4vci::pkce::code_challenge(CODE_VERIFIER.as_bytes())
 }
 
-/// The time of every event of a read-model scenario, which no query of this context shows.
+/// The time of the events of a read-model scenario: the time of the machine, as `EventSourcingDB` gives its events, by
+/// which the requests read model takes out a request whose expiry has passed. No query shows it.
 fn time_of_event() -> chrono::DateTime<chrono::Utc> {
-    chrono::DateTime::UNIX_EPOCH
+    chrono::Utc::now()
 }
 
 pub(crate) fn model() -> Model {
@@ -436,7 +437,7 @@ impl ReadModelAdapter for ProjectionsAdapter {
             }
             "get-consent-page" => {
                 let request_uri = parameter(&query, "request_uri")?;
-                match queries::consent_page(&requests.view, &clients.view, &request_uri).await {
+                match queries::consent_page(&requests.view, &clients.view, &request_uri, now()).await {
                     Ok(page) => to_json(page),
                     Err(error) => Ok(consent_page_error(&error)),
                 }

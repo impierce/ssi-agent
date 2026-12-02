@@ -891,8 +891,13 @@ async fn requests_and_codes_expire_by_the_clock() {
         expired,
         Err(OAuth2AuthorizationError::ExpiredAuthorizationRequestError)
     ));
-    // The consent page does not look at the expiry; a decision records that the request expired.
-    assert!(authorization.consent_page(&request_uri).await.is_ok());
+    // The consent page refuses the request as unknown, although the read model keeps it until a later event; a
+    // decision records that the request expired.
+    assert!(authorization.request(&request_uri).await.is_some());
+    assert!(matches!(
+        authorization.consent_page(&request_uri).await,
+        Err(ConsentQueryError::RequestNotFound)
+    ));
     authorization
         .decide_consent(UNIME_CLIENT_ID.to_string(), request_uri.clone(), true)
         .await
@@ -910,6 +915,43 @@ async fn requests_and_codes_expire_by_the_clock() {
         Err(TokenIssuanceError::InvalidAuthorizationCodeError(_))
     ));
     assert!(!authorization.code(&code).await.unwrap().is_redeemed);
+}
+
+/// The requests read model takes out a request whose expiry has passed by the time `EventSourcingDB` gives an event it
+/// applies, also when it is rebuilt; the use cases still read the request from its events.
+#[tokio::test]
+async fn expired_requests_are_taken_out_of_the_requests_read_model() {
+    let database = Database::start().await;
+    let behind = start_with(&database, FakeOffers::default(), ManualClock::at(1_767_225_600)).await;
+    behind
+        .authorization
+        .register_client_unless_registered(&Access::internal(), ClientRegistration::unime())
+        .await
+        .unwrap();
+    let expired = behind
+        .authorization
+        .push_authorization_request(pushed_request())
+        .await
+        .unwrap()
+        .request_uri;
+    let current = start_with(&database, FakeOffers::default(), ManualClock::default()).await;
+    let valid = current
+        .authorization
+        .push_authorization_request(pushed_request())
+        .await
+        .unwrap()
+        .request_uri;
+
+    assert!(behind.authorization.request(&expired).await.is_none());
+    assert!(current.authorization.request(&expired).await.is_none());
+    assert!(current.authorization.request(&valid).await.is_some());
+    assert!(matches!(
+        behind.authorization.authorize(by_reference(&expired)).await,
+        Ok(AuthorizationRedirect::ToConsent(_))
+    ));
+    let rebuilt = start_with(&database, FakeOffers::default(), ManualClock::default()).await;
+    assert!(rebuilt.authorization.request(&expired).await.is_none());
+    assert!(rebuilt.authorization.request(&valid).await.is_some());
 }
 
 /// Whatever string a caller sends where a request URI, an auth session or a code is expected names a subject, and an
