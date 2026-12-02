@@ -10,21 +10,9 @@ identifiedBy:
   generator: uuid
 state:
   type: object
-  properties:
-    id: { type: string }
-    received_offer_id:
-      type: [string, "null"]
-      description: The received offer the credential was obtained through, if any.
-    signed:
-      type: [string, "null"]
-      description: The credential JWT or `vc+sd-jwt` credential, as the issuer sent it.
-    data:
-      type: [object, "null"]
-      properties:
-        raw:
-          description: The decoded credential, the `vc` claim of a credential JWT.
-      required: [raw]
-  required: [id]
+  description: >-
+    No decision on a holder credential depends on earlier events: a credential added again under its ID replaces the earlier one.
+  properties: {}
 invariants:
   - name: credential-decodable
     rule: >-

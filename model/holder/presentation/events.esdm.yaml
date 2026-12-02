@@ -14,6 +14,7 @@ data:
   required: [presentation_id, signed_presentation]
 metadata:
   annotations:
+    cloudevents.type: com.impierce.unicore.holder.presentation.created
     unicore.rust-type: agent_holder::presentation::event::PresentationEvent::PresentationCreated
     unicore.event-type: PresentationCreated
     unicore.event-version: "1"

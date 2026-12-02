@@ -35,6 +35,8 @@ use std::fmt::Debug;
 use std::sync::Arc;
 
 const HOLDER: &str = "holder";
+/// The annotation of an event of the model with its `CloudEvents` type in `EventSourcingDB`.
+const CLOUDEVENTS_TYPE: &str = "cloudevents.type";
 pub(crate) const RECEIVED_OFFER: &str = "received-offer";
 pub(crate) const HOLDER_CREDENTIAL: &str = "holder-credential";
 pub(crate) const PRESENTATION: &str = "presentation";
@@ -317,14 +319,23 @@ fn every_holder_aggregate_and_read_model_is_tested() {
 }
 
 /// The event types of each `Events` enum are those of the events of its aggregate in the model, no more and no
-/// fewer.
+/// fewer: each event's `cloudevents.type` annotation, which is the type the name of the event and its aggregate
+/// give.
 #[test]
 fn event_types_are_those_of_the_model() {
     let model = model();
     let check = |aggregate: &str, event_types: &[&str]| {
         let modelled: BTreeSet<String> = model
             .events_of(HOLDER, aggregate)
-            .map(|event| event_types::of(aggregate, &event.name))
+            .map(|event| {
+                let annotated = event
+                    .metadata
+                    .annotations
+                    .get(CLOUDEVENTS_TYPE)
+                    .unwrap_or_else(|| panic!("event `{}` without `{CLOUDEVENTS_TYPE}`", event.name));
+                assert_eq!(*annotated, event_types::of(aggregate, &event.name), "{}", event.name);
+                annotated.clone()
+            })
             .collect();
         let coded: BTreeSet<String> = event_types.iter().map(ToString::to_string).collect();
         assert_eq!(coded, modelled, "the event types of `{aggregate}`");

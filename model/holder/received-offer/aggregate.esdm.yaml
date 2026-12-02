@@ -11,6 +11,7 @@ identifiedBy:
   generator: uuid
 state:
   type: object
+  description: What the decisions on a received offer need. The credentials it received are not part of it.
   properties:
     status:
       type: string
@@ -28,15 +29,7 @@ state:
     token_response:
       type: object
       description: The OAuth 2.0 token response obtained when the offer was accepted.
-    credentials:
-      type: array
-      items:
-        type: object
-        properties:
-          holder_credential_id: { type: string }
-          credential: { type: string, description: A credential JWT or a `vc+sd-jwt` credential. }
-        required: [holder_credential_id, credential]
-  required: [status, credentials]
+  required: [status]
 invariants:
   - name: credential-offer-present
     rule: >-

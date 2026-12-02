@@ -33,6 +33,20 @@ code.
 | OpenID4VCI payloads | typed (`CredentialOfferParameters`, `TokenResponse`, ...) | open objects with the few properties the model refers to |
 | Signed values in scenarios | real credentials and presentations | placeholders such as `<credential JWT>`, filled in by the test fixtures |
 
+The model describes `bc-holder`; its annotations link it to both implementations:
+
+| Annotation | On | Names | Checked by |
+| --- | --- | --- | --- |
+| `cloudevents.type` | events | the event type `bc-holder` writes to EventSourcingDB | `event_types_are_those_of_the_model` in `bc-holder` |
+| `unicore.rust-type` | aggregates, commands, events | the types and enum variants of `agent_holder` | the name inventory of `agent_holder` |
+| `unicore.event-type`, `unicore.event-version`, `unicore.aggregate-type` | events, aggregates | the names `agent_holder` stores its events under | the name inventory of `agent_holder` |
+| `unicore.rust-views`, `unicore.crate` | read models, the bounded context | the views and the crate of `agent_holder` | none |
+| `unicore.rust-fn` | policies | the function of `bc-holder`'s facade that carries the policy out | none |
+| `unicore.operation`, `unicore.openapi-operation-id` | commands, queries | the operation name of authorization and the `operation_id` of the HTTP API, which both implementations share | none |
+
+The `state` of an aggregate is what its decisions need in `bc-holder`: `received-offer` keeps no credentials, and
+`holder-credential` and `presentation` keep nothing, since no decision on them depends on earlier events.
+
 Not in the model yet:
 
 - the use of holder presentations by the identity context (linked verifiable presentations);

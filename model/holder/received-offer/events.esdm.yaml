@@ -29,6 +29,7 @@ data:
   required: [received_offer_id, credential_offer, credential_configurations]
 metadata:
   annotations:
+    cloudevents.type: com.impierce.unicore.holder.received-offer.credential-offer-received
     unicore.rust-type: agent_holder::offer::event::OfferEvent::CredentialOfferReceived
     unicore.event-type: CredentialOfferReceived
     unicore.event-version: "1"
@@ -49,6 +50,7 @@ data:
   required: [received_offer_id, status]
 metadata:
   annotations:
+    cloudevents.type: com.impierce.unicore.holder.received-offer.credential-offer-accepted
     unicore.rust-type: agent_holder::offer::event::OfferEvent::CredentialOfferAccepted
     unicore.event-type: CredentialOfferAccepted
     unicore.event-version: "1"
@@ -75,6 +77,7 @@ data:
   required: [received_offer_id, token_response]
 metadata:
   annotations:
+    cloudevents.type: com.impierce.unicore.holder.received-offer.token-response-received
     unicore.rust-type: agent_holder::offer::event::OfferEvent::TokenResponseReceived
     unicore.event-type: TokenResponseReceived
     unicore.event-version: "1"
@@ -103,6 +106,7 @@ data:
   required: [received_offer_id, status, credentials]
 metadata:
   annotations:
+    cloudevents.type: com.impierce.unicore.holder.received-offer.credential-response-received
     unicore.rust-type: agent_holder::offer::event::OfferEvent::CredentialResponseReceived
     unicore.event-type: CredentialResponseReceived
     unicore.event-version: "1"
@@ -123,6 +127,7 @@ data:
   required: [received_offer_id, status]
 metadata:
   annotations:
+    cloudevents.type: com.impierce.unicore.holder.received-offer.credential-offer-rejected
     unicore.rust-type: agent_holder::offer::event::OfferEvent::CredentialOfferRejected
     unicore.event-type: CredentialOfferRejected
     unicore.event-version: "1"
