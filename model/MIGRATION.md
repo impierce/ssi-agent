@@ -26,8 +26,9 @@ before.
 
 `holder` was built with both implementations behind one port, chosen by configuration, and is cut over: the port
 and `agent_holder` are removed, and the handlers call `bc_holder::facade::Holder` (`model/FINDINGS.md`, section 7,
-"Cut-over"). `library` was built without a port: `bc-library` offers a facade with one method per use case, and step 3
-switches the handlers and the issuance context to it and removes `agent_library`, without a configuration switch.
+"Cut-over"). `library` was built without a port: `bc-library` offers a facade with one method per use case, and is cut
+over: the handlers and the issuance context use it, and `agent_library` is removed, without a configuration switch
+(`model/library/FINDINGS.md`, section 9).
 
 ## Rules
 
@@ -68,7 +69,7 @@ switches the handlers and the issuance context to it and removes `agent_library`
 | # | Context | Crate today | Aggregates | Commands | State |
 | --- | --- | --- | --- | --- | --- |
 | 1 | holder | `bc-holder` (was `agent_holder`) | 3 | 6 | cut over: `bc-holder` only, `agent_holder` removed; step 4 for the cut-over open |
-| 2 | library | `agent_library` | 2 | 23 | steps 1 and 2 done; `bc-library` next to `agent_library`, not called by the application; cut-over open |
+| 2 | library | `bc-library` (was `agent_library`) | 2 | 23 | cut over: `bc-library` only, `agent_library` removed; step 4 for the cut-over open |
 | 3 | key management | `agent_kms` | 2 | 5 | not started |
 | 4 | identity | `agent_identity` | 4 | 25 | not started |
 | 5 | authorization | `agent_authorization` | 4 | 8 | not started |
@@ -93,24 +94,28 @@ event publishing shares.
   a command with the log lines of `cqrs-es`, telling store failures apart, reading one's own writes, and the test
   database. The authorization helper of the holder context (`bc_holder::access::Access`) answers with `HolderError`;
   each context has its own as long as their errors differ.
-- Server-sent events and integration events are served from the event bus today, which reads the existing event
-  stores. They are to be served by observing EventSourcingDB, behind the same API, before a context that publishes
-  there is cut over. The holder published neither, so nothing moved at its cut-over.
+- Server-sent events and integration events are served from the event bus, which reads the existing event stores. The
+  template integration events reach it through a bridge in the application (`bridge_template_events` in
+  `agent_application/src/library.rs`), which observes EventSourcingDB and goes away with the event bus. With MongoDB,
+  the catch-up of server-sent events holds no template events since the library's cut-over
+  (`model/library/BEHAVIOUR-CHANGES.md`, L-B-22). To revisit when event publishing (step 8) is migrated: serve the bus,
+  its catch-up and the event publishers from EventSourcingDB, and remove the bridge and `EventProjector::documented`.
+- The issuance context reacts to template events in a task of the application (`TemplateReaction`, started by
+  `LibraryTasks`), which folds every template event at each start, and template routes wait for it
+  (`LibraryState::wait_for_template_reactions`). Every instance reacts to every event and issues the same commands of
+  the server configuration. To revisit when issuance (step 7) is migrated: a reaction with a position kept in
+  EventSourcingDB, once per event, and the port `agent_issuance::application::templates::Templates` against the
+  facade.
 - The tests that need EventSourcingDB run in every test run, on the binary `EVENTSOURCINGDB_BINARY` names or else in a
   container; CI downloads a pinned binary. `docker-tests` of a context on EventSourcingDB keeps only the tests of the
   container path.
-- Cut-over of `library` (step 3): the handlers of `agent_api_http/src/v0/library`, `v0/templates` and
-  `public/templates.rs` call `bc_library::facade::Library`; issuance reads templates through `Library::template`
-  (`template_issuance.rs`, `reissuance/service.rs`) and reacts to template events through
-  `Library::observe_template_events` instead of `CredentialConfigurationProjection` as a query of `cqrs-es`, with
-  `resync_credential_configurations` at start; the template integration events of the event bus come from the same
-  stream. Status codes are to be chosen for the refusals only `bc-library` makes (`TemplateAlreadyCreated`,
-  `CatalogAlreadyCreated`, `TemplateTooLarge`, `CatalogTooLarge`) and for its store failures; the value types and the
-  Open Badges checks move from `agent_library` into `bc-library`; `agent_application::event_verification` and the
-  tests of other contexts that create templates through `agent_library` change with it.
+- EventSourcingDB stores the members of JSON objects in lexicographic order, so the order of a template schema's
+  `properties` is lost (`model/library/BEHAVIOUR-CHANGES.md`, L-B-20). A decision of the team is open: accept it, or
+  store order-bearing data as text, for this context and the later ones.
 - Each context on EventSourcingDB has an authorization helper of its own (`bc_holder::access::Access`, `Access` of
   `bc-library`), as long as their errors differ.
 - `/readyz` does not show the projections of a context on EventSourcingDB, and the application does not stop them on
-  shutdown (`model/FINDINGS.md`, section 7).
+  shutdown (`model/FINDINGS.md`, section 7). `LibraryTasks::stop` exists, but the application has no graceful shutdown
+  that calls it.
 - The design questions of section 3 of `model/library/FINDINGS.md` (two ways to delete a template, the lifecycle
   against the glossary, public drafts, duplicate IDs in a catalog, events published for no change) are open.

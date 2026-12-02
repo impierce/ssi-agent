@@ -8,14 +8,16 @@ out to be. The layout follows `model/FINDINGS.md`.
   queries, and the integration events of templates.
 - **How the model is checked:** `bc-library/src/conformance.rs` runs every scenario of both aggregates against the
   deciders of `bc-library` and every read-model scenario against its projections and queries, checks its event types
-  and commands against the model, and its registered schemas against the model's event schemas.
-  `agent_library/src/conformance.rs` compares names with the code, runs every scenario with the `cqrs-es` test
-  framework and answers every read-model scenario through the HTTP API of `agent_api_http`, with the known
-  differences of `BEHAVIOUR-CHANGES.md`. Both validate the scenario data against the model's schemas and fail on an
-  aggregate, read model, invariant, command, event or query that no test runs.
-- **Rule:** the model describes `bc-library` (section 8). Where `agent_library` differs, the scenario is a known
-  difference, documented in `BEHAVIOUR-CHANGES.md`. Sections 1 to 7 were written for `agent_library` as it is; a
-  finding of section 3 that `bc-library` fixes says so.
+  and commands against the model, and its registered schemas against the model's event schemas;
+  `agent_api_http/tests/library.rs` answers every read-model scenario through the HTTP API on `bc-library` and a real
+  EventSourcingDB. Until the cut-over (section 9), `agent_library/src/conformance.rs` compared names with the code,
+  ran every scenario with the `cqrs-es` test framework and answered every read-model scenario through the HTTP API,
+  with the known differences of `BEHAVIOUR-CHANGES.md`. The scenario data are validated against the model's schemas,
+  and the tests fail on an aggregate, read model, invariant, command, event or query that no test runs.
+- **Rule:** the model describes `bc-library` (section 8), the only implementation since the cut-over (section 9).
+  Sections 1 to 7 were written for `agent_library` as it was; a finding of section 3 that `bc-library` fixes says so.
+  The annotations `unicore.rust-type`, `unicore.rust-views` and `unicore.crate` name the code of `bc-library` since the
+  cut-over; `unicore.aggregate-type` names the aggregate types the events of `agent_library` are stored under.
 - **Size:** 2 aggregates, 23 commands, 21 events, 26 invariants, 157 aggregate scenarios, 2 read models, 5 queries,
   19 read-model scenarios, 1 event handler, no policy.
 
@@ -180,8 +182,8 @@ None of the other sides is modelled yet, so there is no context mapping.
 
 `bounded-contexts/bc-library` implements the library context a second time, on ArchitectureKit 1.0.2 and
 EventSourcingDB 1.3.0, next to `agent_library`. The model describes it. Its behaviour is the as-is behaviour, findings
-of section 3 included, but for the bugs it fixes and what the new stack changes (`BEHAVIOUR-CHANGES.md`). No route
-and no other context calls it yet. What the crates share with `bc-holder` is in the crate `eventsourcingdb`
+of section 3 included, but for the bugs it fixes and what the new stack changes (`BEHAVIOUR-CHANGES.md`). This section
+was written before the cut-over; section 9 says what the cut-over changed of it. What the crates share with `bc-holder` is in the crate `eventsourcingdb`
 (`infrastructure/stores/eventsourcingdb`).
 
 ### Decisions
@@ -210,13 +212,13 @@ and no other context calls it yet. What the crates share with `bc-holder` is in 
 
 | What | Where | Why | What would remove it |
 | --- | --- | --- | --- |
-| Hand-written `Event` and `Schema` implementations for every event. | `schemas.rs`, `catalog.rs`, `template.rs` | The value types belong to `agent_library` and `agent_shared`. | Value types owned by `bc-library` after the cut-over, deriving `Schema`. |
+| Hand-written `Event` and `Schema` implementations for every event. | `schemas.rs`, `catalog.rs`, `template.rs` | The value types belonged to `agent_library`; since the cut-over they are `bc-library`'s, but `Authorization` still belongs to `agent_shared`. | Deriving `Schema` for the value types of `bc-library`, and a schema for `Authorization`. |
 | The event data repeat the ID, and the visibility events their constant value. | `catalog.rs`, `template.rs` | The scenarios compare the as-is data. | Leaner events under new types. |
 | `add-template-ids` refuses with a conflict when a listed template changed in any way between the read and the write. | `catalog.rs` | `on_event_id` checks the last event, not whether the template is deleted. | A precondition "subject has no event of type X", cheaper than an EventQL query. |
 | `update-template` has an operation name, `library.templates.update`, only for the log. | `template.rs` | `execute` logs the operation of a command; authorization asks per field. | None needed. |
 | The facade folds stored events itself to answer with the time of the last event. | `facade.rs` (`fold`) | `Store::load` hands out the state without the envelope. | A load that returns the last event with the state. |
 | Read models are rebuilt from the first event at every start. | `facade.rs` | As decided for the holder context. | A view in a database with a checkpoint. |
-| The Open Badges 3.0 checks of `agent_library` are `pub` now, for `bc-library`. | `agent_library/src/template/open_badges.rs` | Copying 600 lines would risk drift. | Moving them into `bc-library` with the cut-over. |
+| The Open Badges 3.0 checks of `agent_library` were made `pub` for `bc-library`. | `agent_library/src/template/open_badges.rs` | Copying 600 lines would risk drift. | Done at the cut-over: `bc-library/src/open_badges.rs`. |
 
 ### Wishes for ArchitectureKit and EventSourcingDB
 
@@ -241,3 +243,72 @@ Not verified:
 - a database restart while projections run, large numbers of events, several instances on one database;
 - an unknown outcome or a failed verification of an event;
 - the `isEventQlQueryTrue` alternative of the template check, which was not built.
+
+## 9. Cut-over
+
+Step 3 of `model/MIGRATION.md`: the routes of `agent_api_http/src/v0/library`, `v0/templates` and
+`public/templates.rs` call `bc_library::facade::Library`; the issuance context reads templates through a port of its
+own and reacts to template events in a task of the application; the template integration events reach the event bus
+through a bridge; `agent_library` (the `cqrs-es` aggregates, command handlers, views, view repositories, queries,
+services, the known differences and the differential tests) is deleted. The last commit at which both implementations
+passed is `22a47199` (branch `claude/foundation-library`); the `beta` branch is the reference for the behaviour
+before. What a client or operator observes differently is in `BEHAVIOUR-CHANGES.md`, section "Cut-over".
+
+### Decisions
+
+| Question | Decision | Alternative not taken | Why |
+| --- | --- | --- | --- |
+| Where do the value types, the template and catalog as callers see them, the response types and the checks go? | Into `bc-library`, with `git mv` where a file moved whole: `values.rs` (was `template/aggregate.rs`, the value types kept, the aggregate removed), `views.rs` (was `template/views/mod.rs`; `Template`, `CatalogView` and the query operation names), `origin.rs`, `public_content.rs`, `open_badges.rs`, `json_schema_validation.rs` with `json_schemas/`, `integration_events.rs`, `structured_template_fixture.json`. The response types of the routes (`TemplateDto`, `PublicTemplateDto`, `CatalogDto`) moved from `agent_api_http` into `responses.rs`; the routes re-export them. `is_array_schema` is in `rules.rs`, exported. | A crate of their own; keep the DTOs in `agent_api_http` | One crate per bounded context. The conformance tests answer in the shapes of the HTTP API, and `bc-library` cannot depend on `agent_api_http`, which depends on it. |
+| How are the errors answered? | `LibraryError` and the error enums of `bc-library` are mapped directly in `agent_api_http/src/v0/library/error.rs`. Problem types, titles and details of the existing refusals are unchanged; `TemplateAlreadyCreated` and `CatalogAlreadyCreated` are `409`, `TemplateTooLarge` and `CatalogTooLarge` `413`; a failure of the store is answered as the holder routes answer one. | Convert to the error enums of `agent_library` | They are gone; the holder cut-over did the same. |
+| Where does the state of the routes live? | `LibraryState` in `agent_api_http/src/v0/library/state.rs`: the facade, the checker, and the progress of the reactions a template route waits for. | `bc-library`, as `HolderState` is in `bc-holder` | The wait for a reaction of another context belongs to the composition, not to the context. |
+| How does issuance read templates? | Through `agent_issuance::application::templates::Templates`, a port with one method (`template(caller, id)`), which issuing and reissuing use. `LibraryState` implements it in `agent_api_http`, with the checker of the routes; the tests of issuance use `InMemoryTemplates`. Issuance depends on `bc-library` for its values (`Template`, `Status`, `Expiration`, the JSON Schema validator), not for the facade. | A dependency on `Library`; the port implemented in `agent_application` | The port lets the issuance tests run without a database. It is implemented where the routes are composed (`issuance_state.zip(library_state)`), since a deployment replaces the checker of the state the routes serve with, which an implementation captured at start in `agent_application` would not see. |
+| How does issuance react to template events? | `TemplateReaction` (`agent_issuance/src/application/template_reaction.rs`) folds every template event into the template as its events say, and hands the event and the template after it to `CredentialConfigurationProjection::react`, which decides as the `cqrs-es` query did. `react_to_template_events` runs it on the events a closure hands out, until a token is cancelled; `agent_application` starts it with `Library::observe_template_events`. | Keep a query of the read model per event, as `sync_from_view` did | The template after the event is exact: a read model may lag or already show a later change. |
+| How are restarts and the gap between resync and observing handled? | The reaction observes from the first template event on. `start` is the revision of the read model of templates once the library context has started. Events up to `start` are folded only; at `start` the configurations of all published templates are derived again, as `resync_credential_configurations` did, which leaves a configuration that is current alone; events after `start` are reacted to. A derived command is issued only where it was issued before. | Resync from the read model, then observe after its revision | The read model's list and its revision cannot be read together; a template changed between them would be derived twice or not at all. Folding from the first event costs one more pass over the template events at start. |
+| How do the routes keep read-your-writes across the reaction? | A template route waits, after its command, until every reaction shows the revision of the read model of templates, up to `READ_YOUR_WRITES` (5 seconds), then answers; a timeout is logged at `warn`. The wait is in `LibraryState::wait_for_template_reactions`. | Plain eventual consistency: answer at once | Clients publish a template and issue from it in the next request; the configuration existed when the request was answered before. The revision of the read model, not of the command's own events, is waited for, because the facade does not hand out the IDs of the events a command wrote; it may wait for a later write too, within the same bound. |
+| How do the template integration events reach the event bus? | A task of the application (`bridge_template_events` in `agent_application/src/library.rs`, marked as a bridge) observes the template events, counts the events of each template, and publishes each event after `start` as `TemplateIntegrationEvent` with the ID `template:<id>:<sequence>`. The template projector of `core_event_projectors` documents the events and makes their types known to the event publishers, and projects nothing from the event store (`EventProjector::documented`, new in `shared-kernel`). | Publish from inside the facade; a projector over EventSourcingDB in the event bus | The library publishes nothing through `cqrs-es`; the bus goes away with step 8 and its bridge with it. |
+| What becomes of SSE catch-up with MongoDB? | Not kept: the history reader of MongoDB holds no template events since the cut-over (`BEHAVIOUR-CHANGES.md`, L-B-22). | A history reader that merges MongoDB's history with the template events of EventSourcingDB, ordered by time, resolving `Last-Event-ID` in either | Merging two stores into one ordered history with resume positions in both is a workaround the event bus on EventSourcingDB makes unnecessary. |
+| Do the tasks stop? | `LibraryTasks` holds the token and the tasks; `stop` cancels them, waits for them and stops the projections of the library context. The router keeps a handle; when the last handle is dropped the token is cancelled. The application has no graceful shutdown today, so `stop` is called by nobody but tests. | A graceful shutdown of the server | It changes how every context ends; out of scope. |
+| Which tests need a database? | Every library test that needs one runs in every test run: `bc-library`'s database tests, the routes of `agent_api_http` (`TestLibrary`, one database per test, the issuance reaction running against the test's issuance state), the read-model scenarios through HTTP and the end-to-end test of the application. `docker-tests` of `bc-library` keeps `runs_on_a_database_in_a_container`. | Keep them behind `docker-tests` | As decided for the holder. |
+| How do tests that named their templates get them? | `Library::create_template_with_id` (feature `test_utils`) creates a template under a given ID, which must be a subject segment; the tests that used IDs with spaces (`SD-JWT VC`) use one without. | Generate IDs and pass them on | Many issuance tests use the template ID as the credential configuration ID of their requests. |
+| What of the tests of `agent_library`? | The model's scenarios and the tests moved with their files (origin, public content, JSON Schema validation, Open Badges, integration events) cover the rules. The differential test of a structured template is `a_structured_template_goes_through_its_life`, on `bc-library` alone; the comparison of the authorization questions with the handlers is a list of the questions the handlers asked. | Port the 261 tests of `template/aggregate_tests.rs` and the 22 of the catalog aggregate | They drive the `cqrs-es` aggregates with their command and event enums, which are gone. See "Not ported". |
+| What do the model's annotations name? | `unicore.rust-type`, `unicore.rust-views`, `unicore.crate` and `unicore.rust-fn` name `bc-library` and the application; `unicore.event-type` and `unicore.event-version` are removed; `unicore.aggregate-type` stays, as the retired aggregate types. | Keep the names of `agent_library` | As for the holder. |
+
+### Workarounds and findings
+
+| What | Where | Why | What would remove it |
+| --- | --- | --- | --- |
+| EventSourcingDB stores the members of every JSON object of an event in lexicographic order (probed: `{"zeta":1,"alpha":{"y":1,"b":2}}` is read back as `{"alpha":{"b":2,"y":1},"zeta":1}`). A template's schema loses the order of its `properties`, which the issuer's claims follow (L-B-20). Not worked around; the test of the SD-JWT VC type metadata expects the new order. | EventSourcingDB | Storing the schema as JSON text, or an order list next to it, would change the events and the model. | An option of EventSourcingDB to keep the data of an event as written, or a decision of the team to store schemas as text. |
+| Both the reaction and the bridge fold or count every template event from the first one at every start. | `template_reaction.rs`, `library.rs` | The resync needs every template; the IDs need the sequence of each template. | A checkpoint kept in EventSourcingDB or with the reaction; a read of the template events up to a revision with their states. |
+| Every instance reacts to every template event and issues the same commands of the server configuration as the others; most are left out because the configuration is current, and the rest are no-ops recorded by the aggregate. | issuance on the event store | The issuance context is not on EventSourcingDB yet, so there is no shared position. | Issuance on EventSourcingDB (step 7). |
+| The wait of a route for the reaction is bounded by the time of `READ_YOUR_WRITES`, shared with the read models. | `LibraryState` | One bound for both waits. | Commands that hand out the IDs of the events they wrote, to wait for those exactly. |
+| The code moved from `agent_library` did not follow the lints of the workspace; `bc-library` does. It was changed where the lints asked for it (`LazyLock` for `lazy_static`, `let ... else`, `# Errors` sections); the descriptions of `PropertyAttribute`'s fields keep their wording, which the OpenAPI document publishes, under an allowed `doc_markdown`. | `bc-library` | The OpenAPI documents stay unchanged. | Rewording them in a change of the API's documentation. |
+| `agent_shared::conformance` (the adapter on `cqrs-es` for the model's scenarios) is used by no crate now; it stays for the contexts still on `cqrs-es` when they are modelled. | `agent_shared` | Later contexts need it. | Their cut-overs. |
+
+Not ported, and why:
+
+- The tests of the `cqrs-es` aggregates of `agent_library`: `template/aggregate_tests.rs` (261 tests, among them many
+  edge cases of the Open Badges 3.0 checks, of attributes and of origins) and the catalog aggregate's (22). The rules
+  they check are the functions `bc-library` runs (`open_badges.rs` moved unchanged, `rules.rs` copied before), and every
+  invariant has scenarios; edge cases that only those tests showed are no longer tested.
+- The tests of the views of `agent_library` (6), replaced by the read-model scenarios.
+- The tests of the handlers that seeded the views directly with chosen times (`public/templates.rs`) now create the
+  templates through the facade; they check the order by time, not given times.
+
+Verified:
+
+- `cargo test --workspace` with the binary of EventSourcingDB 1.3.0; clippy of the workspace; the OpenAPI documents
+  regenerated (changes: `413` descriptions of seven routes, a `503` of `add-templates-to-catalog`).
+- The end-to-end test of the application: a template published over HTTP is advertised when the request is answered;
+  its integration event reaches the event bus with the ID `template:<id>:1`; a new start derives the configuration
+  again, publishes no event from before it, and goes on with `template:<id>:2`.
+- The reaction: resync at the start revision, events up to it folded only, a second start changes nothing
+  (`agent_issuance/tests/credential_configuration_projection.rs`).
+
+Not verified:
+
+- several instances on one EventSourcingDB and one event store, and their duplicate commands of the server
+  configuration;
+- a failure of the observing projection while the application runs, and the reconnect of the tasks after it;
+- a reaction slower than the bound of the wait;
+- SSE with the event store MongoDB (the tests of MongoDB need Docker, which is not available where this was written);
+- the order of claims in a wallet.

@@ -101,6 +101,7 @@ jobs:
           chmod +x "$RUNNER_TEMP/eventsourcingdb"
           echo "EVENTSOURCINGDB_BINARY=$RUNNER_TEMP/eventsourcingdb" >> "$GITHUB_ENV"
 
-      # The other database tests run on the binary; `bc-holder/docker-tests` adds those of the container path.
+      # The other database tests run on the binary; `bc-holder/docker-tests` and `bc-library/docker-tests` add those of the
+      # container path.
       - name: Test (Docker-backed)
         run: cargo test -p agent_application -p bc-event-publishing -p bc-holder -p bc-library --features agent_application/docker-tests,bc-event-publishing/docker-tests,bc-holder/docker-tests,bc-library/docker-tests

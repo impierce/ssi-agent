@@ -1,26 +1,29 @@
 # Behaviour changes of `bc-library`
 
-Where `bounded-contexts/bc-library` behaves differently from `agent_library`, as a caller or an operator would observe
-it. The decisions behind them are in `FINDINGS.md`, section 8.
+Where the library context on `bounded-contexts/bc-library` behaves differently from the library context before, on
+`agent_library` and `cqrs-es`, as a caller or an operator would observe it. The decisions behind them are in
+`FINDINGS.md`, sections 8 and 9.
 
-- **Scope:** the commands, events, read models and queries of the library context, and the facade
-  (`bc-library/src/facade.rs`) with one method per use case of the HTTP handlers and of the issuance context. No
-  route and no other context calls `bc-library` yet; the application runs the library on `agent_library` only.
+- **Cut over:** `agent_library` was removed at the cut-over (step 3 of `model/MIGRATION.md`). The last commit at which
+  both implementations passed the model, with the known differences of the bug-fix entries below, is `22a47199`
+  (branch `claude/foundation-library`). The `beta` branch is the reference for the behaviour before.
+- **Scope:** the commands, events, read models and queries of the library context, the facade
+  (`bc-library/src/facade.rs`), and, since the cut-over, the routes of the library context, the issuance context's
+  reading of templates and its reaction to template events, and the template integration events (section "Cut-over").
 - **Type of an entry:** "bug fix" where `bc-library` fixes a bug of `agent_library`; "foundation (ArchitectureKit)" or
   "foundation (EventSourcingDB)" where the change follows from the new stack; "choice" where it was decided while
-  building `bc-library`.
+  building `bc-library` or cutting over.
 - **What the model describes:** the behaviour of `bc-library`. Its aggregate and read-model scenarios pass against
-  `bc-library`. `agent_library` passes them too, except the scenarios a bug-fix entry names: for those,
-  `agent_library/src/conformance.rs` lists the outcome `agent_library` shows instead, and the tests check it.
-- **Kept in step by a test:** the scenarios each entry names under "Scenarios" are exactly those listed as known
-  differences in `agent_library/src/conformance.rs` (`known_differences_are_those_documented`).
-- **Both pass:** at commit `a84ddb3f` both implementations pass the model with these differences.
-- **Unchanged as-is behaviour:** the findings of section 3 of `FINDINGS.md` hold for both implementations, unless an
-  entry here says otherwise. They are design questions and were left open.
+  `bc-library`, the read-model scenarios also through the HTTP API (`agent_api_http/tests/library.rs`).
+- **Kept in step by a test:** every bug fix with a heading of its own names the scenarios that show it, and each is a
+  scenario of the model (`bug_fixes_name_scenarios_of_the_model` in `bc-library/src/conformance.rs`). Until the
+  cut-over, `agent_library` showed another outcome for exactly those scenarios.
+- **Unchanged as-is behaviour:** the findings of section 3 of `FINDINGS.md` hold, unless an entry here says otherwise.
+  They are design questions and were left open.
 
 ## Bug fixes
 
-Each entry is fixed in `bc-library` only. `agent_library` keeps the behaviour under "Before".
+Each entry was fixed in `bc-library` only; until the cut-over, `agent_library` kept the behaviour under "Before".
 
 ### L-B-1: A template or catalog is created once
 
@@ -94,7 +97,7 @@ Each entry is fixed in `bc-library` only. `agent_library` keeps the behaviour un
 
 | ID | Before (`agent_library`) | After (`bc-library`) | Where | Type |
 | --- | --- | --- | --- | --- |
-| L-B-5 | Every template event but `deleted` carries `modified_at`, the clock's time of the decision, taken inside the aggregate (fixed under `#[cfg(test)]`). | No event carries a time; the deciders read no clock. The time of a change is the time of its event in EventSourcingDB, which the read model takes from the envelope, in RFC 3339 as before. The scenarios run against `agent_library` through `TimedAdapter`, which checks and removes `modified_at`. | `template.rs`, `projections.rs`, `agent_library/src/conformance.rs` | choice |
+| L-B-5 | Every template event but `deleted` carries `modified_at`, the clock's time of the decision, taken inside the aggregate (fixed under `#[cfg(test)]`). | No event carries a time; the deciders read no clock. The time of a change is the time of its event in EventSourcingDB, which the read model takes from the envelope, in RFC 3339 as before. Until the cut-over, the scenarios ran against `agent_library` through an adapter that checked and removed `modified_at`. | `template.rs`, `projections.rs` | choice |
 | L-B-6 | Whether the templates of `add-template-ids` exist is read from the `templates` read model, which may lag: a template created a moment before can be refused, one deleted a moment before added. | The facade reads each template from its events before the command is decided, and the command requires that none of them has an event newer than the one read (a precondition on the ID of its last event). A template changed between the read and the write makes the command fail with a conflict, also for a change that is no deletion (test `adding_a_template_that_changed_since_it_was_read_fails_with_a_conflict`). An ID that is no subject segment names no template. | `catalog.rs`, `facade.rs` | bug fix |
 | L-B-7 | `POST /v0/duplicate-template` reads the source from the read model. | From its events: a source created a moment before is found. | `facade.rs` | choice |
 | L-B-8 | IDs may be any string. | An ID in a command is a subject segment of at most 1,006 characters. The facade answers an ID that is none as an unknown template or catalog. | `lib.rs`, `facade.rs` | foundation (EventSourcingDB) |
@@ -112,12 +115,30 @@ Each entry is fixed in `bc-library` only. `agent_library` keeps the behaviour un
 | L-B-14 | The views are kept by the event store's view repository; a command answers after its view is updated. | The read models are in memory, rebuilt from all events at every start; `Library::start` returns once they have caught up. A command answers from the events it wrote, folded from the database, and then waits up to 5 seconds for the read model; a query right after a command whose read model lags may not see it (test `commands_answer_without_waiting_for_a_read_model_that_lags`). Each instance has read models of its own. | `facade.rs`, `projections.rs` | foundation (ArchitectureKit) |
 | L-B-15 | The handlers sort the lists of templates by `modifiedAt`, ties by ID; the view of all catalogs keeps them in the order it first saw them. | The queries sort: templates by the time of their last event, ties by ID; catalogs by the ID of the event that created them. The same order. A tie of times is no longer a scenario: two events in different writes do not share a time. | `queries.rs` | choice |
 
-No difference found in what the queries answer, but for L-B-4. The 19 read-model scenarios pass against the views of
-`agent_library` through the HTTP API and against the projections and queries of `bc-library`, answered in the shapes
-of the HTTP API.
+Until the cut-over, no difference was found in what the queries answer, but for L-B-4: the 19 read-model scenarios
+passed against the views of `agent_library` through the HTTP API and against the projections and queries of
+`bc-library`. Since the cut-over they run through the HTTP API on `bc-library`.
 
-No difference found in: the events each command writes and their data, but for `modified_at` (L-B-5), and, apart from
-L-B-1 to L-B-3 and L-B-11, the refusals of each command, in their order. A template with a structured schema, through
-its life, is decided alike by both (test `a_structured_template_is_decided_alike`). Every use case asks the
-authorization checker the same questions, in the same order, as the handler of `agent_library`
-(`asks_the_authorization_checker_as_the_handlers_do`), but for L-B-2 and L-B-3 where a command is refused.
+Until the cut-over, no difference was found in: the events each command writes and their data, but for `modified_at`
+(L-B-5), and, apart from L-B-1 to L-B-3 and L-B-11, the refusals of each command, in their order. A template with a
+structured schema, through its life, was decided alike by both (now `a_structured_template_goes_through_its_life`, on
+`bc-library` alone). Every use case asks the authorization checker the same questions, in the same order, as the
+handlers of `agent_library` asked (`asks_the_authorization_checker_as_the_handlers_did`), but for L-B-2 and L-B-3
+where a command is refused.
+
+## Cut-over
+
+What a client or an operator observes differently since the routes, the issuance context and the event bus use
+`bc-library` and `agent_library` is gone. The HTTP API keeps its routes, request and response bodies, but for L-B-20
+and the entries above.
+
+| ID | Before (`agent_library`) | After (`bc-library`) | Where | Type |
+| --- | --- | --- | --- | --- |
+| L-B-18 | Templates and catalogs are events of the aggregate types `template` and `catalog` in the event store (`event_store`). | They are events of EventSourcingDB. Templates and catalogs created before the update are not carried over: the routes list only what is created after it. The earlier events stay in the event store, unread; the verification of persisted events accepts them unread, so that such an event store still becomes ready. | `agent_application/src/event_verification.rs` | choice |
+| L-B-19 | The issuance context derives the credential configuration of a template inside the template's command (a query of `cqrs-es`), so a template published by a request is advertised, and can issue, when the request is answered. At every start, the configurations of all published templates are derived again from the view. | Issuance reacts to the template events in a task of its own, which observes them in EventSourcingDB, and derives them again at every start from the events up to the start. A route that changed a template (`create-new-template`, `duplicate-template`, `update-template`, `delete-template`) waits, up to 5 seconds, until the reaction has handled the template events the read model shows; then it answers. If the reaction is slower, the route answers all the same and logs `Reaction to template events behind a command` at `warn`: a caller that issues a credential of a template it has just published can then be answered `404` `No Credential Configuration Found`, and the issuer metadata may not list it yet, until the reaction catches up. Every instance reacts to every template event, also to those another instance wrote; before, only the instance that wrote a template derived its configuration. A failure of a derived command is logged at `warn` as before; events that stop arriving are logged at `warn`, a failure of the observing projection at `error`, and observing starts again after a delay of up to 10 seconds. Template events written by other means than the routes are reacted to as well (test `the_application_runs_the_library_context_on_eventsourcingdb`). | `agent_issuance/src/application/template_reaction.rs`, `agent_application/src/library.rs`, `agent_api_http/src/v0/library/state.rs` | foundation (EventSourcingDB) |
+| L-B-20 | A template's `schema` keeps the order of the members of its objects as the caller sent them: `GET /v0/get-template-by-id/{id}`, `GET /v0/list-all-templates` and `GET /public/templates` answer with it, and the claims of the credential configuration (the issuer metadata, and the type metadata of an SD-JWT VC) follow the order of the schema's `properties`, which a wallet takes as the display order. | EventSourcingDB stores the members of every JSON object of an event in lexicographic order, at every depth. A schema is answered with its members, and its `properties`, in that order, and the claims of the credential configuration follow it. JSON objects carry no order, but clients that render the properties of a template, or wallets that show the claims, in their order see them in another order. The origin digest is not affected: it is computed over the JCS form, whose members are sorted anyway. | `template.rs`, the events of templates | foundation (EventSourcingDB) |
+| L-B-21 | The template integration events (`docs/integration-events.md`) are published to the event bus inside the template's command, with the ID `template:<template ID>:<sequence>`, the time of the command and the caller (`callerid`, `callertype`). | The same types and payloads, published by a task of the application that observes the template events in EventSourcingDB (a bridge to the event bus, which goes away with the event bus), after the command was answered. The ID keeps its form, the sequence counted from the first event of the template; the time is the time EventSourcingDB stored the event at; no caller is carried (L-B-12). Each instance publishes every template event, also those another instance wrote, to its own event bus; before, only MongoDB's change stream brought the events of other instances. Events before the start of an instance are not published again. | `agent_application/src/library.rs`, `bc-library/src/integration_events.rs` | foundation (EventSourcingDB) |
+| L-B-22 | Server-sent events (`GET /v0/events`) and the event publishers carry the template integration events live. On connecting, and on resuming with `Last-Event-ID`, the catch-up holds the latest events: from the history ring buffer in memory with the event stores Postgres and in-memory, from MongoDB with the event store MongoDB, template events included in both. | Live, and with Postgres and in-memory also in the catch-up and on resuming, as before: the bridge publishes to the event bus, which keeps them in its ring buffer. With MongoDB, the catch-up is read from MongoDB, which holds no template events since the update: the catch-up on connecting holds no template events, and resuming after a template event's ID is answered with a `lagged` frame (the ID is not found), then the live events. Template events stored in MongoDB before the update are no longer part of the catch-up either. What would keep it: a history reader that reads template events from EventSourcingDB and merges them with MongoDB's by time, or the event bus on EventSourcingDB, which step 8 of `model/MIGRATION.md` brings. | `agent_application/src/integration_projector.rs`, `shared-kernel/src/integration_event.rs` | foundation (EventSourcingDB) |
+| L-B-23 | A template or catalog too large for the event store is kept; a store failure is answered as one of `cqrs-es`. | `413` `library#template-too-large` or `library#catalog-too-large` (L-B-11); `503` `persistence#aggregate-conflict` when a listed template changed while `add-templates-to-catalog` ran (L-B-6); `500` `persistence#outcome-unknown`, `persistence#event-verification-failed`, `persistence#database-connection-error` or `unexpected#unexpected-error` for failures of EventSourcingDB, as the holder routes answer them. `409` `library#template-already-created` and `library#catalog-already-created` are mapped, but no route can cause them (L-B-1). The OpenAPI documents of the routes list `413`, and `503` for `add-templates-to-catalog`. | `agent_api_http/src/v0/library/error.rs` | choice |
+| L-B-24 | The library context needs the event store only. | UniCore starts the library context on EventSourcingDB after the holder context, and does not start without it (`Failed to start the library context on EventSourcingDB: ...`). It logs `Library context runs on EventSourcingDB` at `info`. `/readyz` does not show the library's projections. | `agent_application/src/library.rs` | foundation (EventSourcingDB) |
+
