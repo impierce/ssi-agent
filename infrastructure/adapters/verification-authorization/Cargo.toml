@@ -17,5 +17,9 @@ async-trait.workspace = true
 oid4vp.workspace = true
 serde_json.workspace = true
 
+[features]
+# `VerificationAuthorizationAdapter::with_dcql_query`, for the tests of the crates that run the adapter.
+test_utils = []
+
 [lints]
 workspace = true

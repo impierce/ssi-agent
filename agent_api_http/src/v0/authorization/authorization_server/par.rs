@@ -341,6 +341,7 @@ pub mod tests {
         use bc_authorization::ports::OpenId4VpPresentationService;
         use bc_authorization::test_database::Database;
         use bc_verification::facade::Verification;
+        use bc_verification::test_utils::{dcql_query, Wallet};
         use serde_json::Value;
         use tower::ServiceExt as _;
 
@@ -538,6 +539,68 @@ pub mod tests {
             assert_eq!(response.expires_in, Some(600));
             assert!(response.auth_session.is_none());
             assert!(response.openid4vp_request.is_none());
+        }
+
+        /// The routes with the adapter over the verification context, asking for the credential the wallet of the tests
+        /// holds instead of the eduID credentials.
+        async fn app_asking_for_the_example_credential() -> (Router, Database) {
+            app_with(|verification| {
+                Arc::new(VerificationAuthorizationAdapter::with_dcql_query(
+                    verification,
+                    dcql_query(&["example-credential"]),
+                ))
+            })
+            .await
+        }
+
+        /// The wallet's response to the `OpenID4VP` request of the interactive authorization response `started`.
+        async fn presentation(wallet: &Wallet, started: &Value) -> Value {
+            let request = &started["openid4vp_request"];
+            json!({
+                "vp_token": wallet
+                    .vp_token(request["nonce"].as_str().unwrap(), request["client_id"].as_str().unwrap())
+                    .await,
+                "state": request["state"],
+            })
+        }
+
+        fn follow_up(started: &Value, openid4vp_response: Value) -> Value {
+            json!(AuthorizationRequestDto::FollowUpInteractiveAuthorizationRequest(
+                InteractiveAuthorizationFollowUpRequest {
+                    auth_session: started["auth_session"].as_str().unwrap().to_string(),
+                    openid4vp_response: Some(openid4vp_response),
+                    code_verifier: None,
+                }
+            ))
+        }
+
+        fn assert_completed_with_a_code(status: StatusCode, body: Value) {
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let response: InteractiveAuthorizationResponse = serde_json::from_value(body).unwrap();
+            assert_eq!(response.status, InteractiveAuthorizationStatus::Ok);
+            assert!(response.code.is_some());
+        }
+
+        #[tokio::test]
+        async fn a_presentation_the_verification_context_verifies_completes_with_a_code() {
+            let (app, _database) = app_asking_for_the_example_credential().await;
+            let wallet = Wallet::new().await;
+
+            for issuer_state in [None, Some("offer-1".to_string())] {
+                let (_, started) = post_par(
+                    &app,
+                    &interactive_request(AuthorizationRequest {
+                        issuer_state: issuer_state.clone(),
+                        ..authorization_request()
+                    }),
+                )
+                .await;
+                let response = presentation(&wallet, &started).await;
+
+                let (status, body) = post_par(&app, &follow_up(&started, response)).await;
+
+                assert_completed_with_a_code(status, body);
+            }
         }
     }
 }

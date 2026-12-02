@@ -76,7 +76,9 @@ bc-verification = { path = "../bounded-contexts/bc-verification", features = ["t
 issuance-authorization = { path = "../infrastructure/adapters/issuance-authorization" }
 model-conformance = { path = "../model-conformance" }
 shared-kernel = { workspace = true, features = ["test-utils"] }
-verification-authorization = { path = "../infrastructure/adapters/verification-authorization" }
+verification-authorization = { path = "../infrastructure/adapters/verification-authorization", features = [
+    "test_utils",
+] }
 
 async-trait.workspace = true
 flate2.workspace = true

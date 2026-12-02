@@ -9,71 +9,95 @@ use std::sync::Arc;
 /// This adapter bridges `bc-verification` functionality which is needed in `bc-authorization` during the interactive authorization flow, specifically for handling openID4VP presentation requests and responses.
 pub struct VerificationAuthorizationAdapter {
     verification: Arc<Verification>,
+    /// The DCQL query of the requests, `None` for that of [`eduid_dcql_query`].
+    dcql_query: Option<DcqlQuery>,
 }
 
 impl VerificationAuthorizationAdapter {
     #[must_use]
     pub fn new(verification: Arc<Verification>) -> Self {
-        Self { verification }
+        Self {
+            verification,
+            dcql_query: None,
+        }
     }
+
+    /// The adapter with `dcql_query` instead of the query of the eduID credentials, for tests that present credentials
+    /// the wallet of the tests holds.
+    #[cfg(feature = "test_utils")]
+    #[must_use]
+    pub fn with_dcql_query(verification: Arc<Verification>, dcql_query: DcqlQuery) -> Self {
+        Self {
+            verification,
+            dcql_query: Some(dcql_query),
+        }
+    }
+}
+
+/// The DCQL query of the requests of interactive authorizations: the eduID and Entitlement credentials.
+fn eduid_dcql_query() -> anyhow::Result<DcqlQuery> {
+    // TODO: Make claims and credential formats configurable by the client, rather than hardcoded.
+    // Currently only applicable when `enable_interactive_authorization_flow` is true. When false,
+    // the authorization server defaults to the Authorization Code flow.
+    // The hardcoded claims below are set to request the EduID and Entitlement credentials.
+    let eduid_claims: Vec<ClaimQuery> = serde_json::from_value(serde_json::json!([
+        {"path": ["name"]},
+        {"path": ["given_name"]},
+        {"path": ["family_name"]},
+        {"path": ["email"]},
+        {"path": ["eduperson_scoped_affiliation"]},
+        {"path": ["eduperson_assurance"]},
+        {"path": ["is_student"]},
+        {"path": ["is_faculty"]},
+        {"path": ["is_member"]},
+        {"path": ["is_staff"]},
+        {"path": ["is_alum"]},
+        {"path": ["is_affiliate"]},
+        {"path": ["is_employee"]},
+        {"path": ["is_library-walk-in"]}
+    ]))?;
+
+    let entitlement_claims: Vec<ClaimQuery> = serde_json::from_value(serde_json::json!([
+        {"path": ["entitlement"]},
+    ]))?;
+
+    Ok(DcqlQuery {
+        credentials: vec![
+            CredentialQuery {
+                id: CredentialQueryId::try_new("eduID").unwrap(),
+                format: Format::DcSdJwt,
+                multiple: None,
+                meta: MetaTypes::SdJwtMeta {
+                    vct_values: vec!["https://issuer.pilots.eduid.nl/vct/eduid".to_string()],
+                },
+                trusted_authorities: None,
+                require_cryptographic_holder_binding: None,
+                claims: Some(eduid_claims),
+                claim_sets: None,
+            },
+            CredentialQuery {
+                id: CredentialQueryId::try_new("Entitlement").unwrap(),
+                format: Format::DcSdJwt,
+                multiple: None,
+                meta: MetaTypes::SdJwtMeta {
+                    vct_values: vec!["https://issuer.pilots.eduid.nl/vct/entitlement".to_string()],
+                },
+                trusted_authorities: None,
+                require_cryptographic_holder_binding: None,
+                claims: Some(entitlement_claims),
+                claim_sets: None,
+            },
+        ],
+        credential_sets: None,
+    })
 }
 
 #[async_trait]
 impl OpenId4VpPresentationService for VerificationAuthorizationAdapter {
     async fn create_openid4vp_presentation_request(&self, state: String) -> anyhow::Result<serde_json::Value> {
-        // TODO: Make claims and credential formats configurable by the client, rather than hardcoded.
-        // Currently only applicable when `enable_interactive_authorization_flow` is true. When false,
-        // the authorization server defaults to the Authorization Code flow.
-        // The hardcoded claims below are set to request the EduID and Entitlement credentials.
-        let eduid_claims: Vec<ClaimQuery> = serde_json::from_value(serde_json::json!([
-            {"path": ["name"]},
-            {"path": ["given_name"]},
-            {"path": ["family_name"]},
-            {"path": ["email"]},
-            {"path": ["eduperson_scoped_affiliation"]},
-            {"path": ["eduperson_assurance"]},
-            {"path": ["is_student"]},
-            {"path": ["is_faculty"]},
-            {"path": ["is_member"]},
-            {"path": ["is_staff"]},
-            {"path": ["is_alum"]},
-            {"path": ["is_affiliate"]},
-            {"path": ["is_employee"]},
-            {"path": ["is_library-walk-in"]}
-        ]))?;
-
-        let entitlement_claims: Vec<ClaimQuery> = serde_json::from_value(serde_json::json!([
-            {"path": ["entitlement"]},
-        ]))?;
-
-        let dcql_query = DcqlQuery {
-            credentials: vec![
-                CredentialQuery {
-                    id: CredentialQueryId::try_new("eduID").unwrap(),
-                    format: Format::DcSdJwt,
-                    multiple: None,
-                    meta: MetaTypes::SdJwtMeta {
-                        vct_values: vec!["https://issuer.pilots.eduid.nl/vct/eduid".to_string()],
-                    },
-                    trusted_authorities: None,
-                    require_cryptographic_holder_binding: None,
-                    claims: Some(eduid_claims),
-                    claim_sets: None,
-                },
-                CredentialQuery {
-                    id: CredentialQueryId::try_new("Entitlement").unwrap(),
-                    format: Format::DcSdJwt,
-                    multiple: None,
-                    meta: MetaTypes::SdJwtMeta {
-                        vct_values: vec!["https://issuer.pilots.eduid.nl/vct/entitlement".to_string()],
-                    },
-                    trusted_authorities: None,
-                    require_cryptographic_holder_binding: None,
-                    claims: Some(entitlement_claims),
-                    claim_sets: None,
-                },
-            ],
-            credential_sets: None,
+        let dcql_query = match &self.dcql_query {
+            Some(dcql_query) => dcql_query.clone(),
+            None => eduid_dcql_query()?,
         };
 
         // The verification context generates the nonce, creates the request as `Caller::Internal`, and answers with it as
