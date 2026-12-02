@@ -145,6 +145,7 @@ on_both_adapters!(
     accepting_an_offer_of_an_unlisted_configuration,
     accepting_an_unknown_offer_without_leave_to_accept,
     a_refused_internal_step_of_accepting_keeps_what_was_written,
+    lists_are_newest_first,
 );
 
 /// An unsigned JWT: the holder only decodes a credential's claims when storing it.
@@ -285,8 +286,9 @@ async fn receive_offer_of(app: &Router, credential_issuer: &str, configuration_i
     let (status, _) = get(app, &format!("/credential_offer?{query}")).await;
     assert_eq!(status, StatusCode::OK);
 
+    // The list is newest first, so the offer just received is the first.
     let (_, offers) = get(app, "/v0/holder/offers").await;
-    offers.as_array().unwrap().last().unwrap()["id"]
+    offers.as_array().unwrap().first().unwrap()["id"]
         .as_str()
         .unwrap()
         .to_string()
@@ -792,4 +794,53 @@ async fn a_refused_internal_step_of_accepting_keeps_what_was_written(backend: Ba
     assert_eq!(offer["credentials"].as_array().unwrap().len(), 1);
     let (_, credentials) = get(&app, "/v0/holder/credentials").await;
     assert_eq!(credentials, json!([]));
+}
+
+/// Every list answers newest first.
+async fn lists_are_newest_first(backend: Backend) {
+    let app = setup(backend).await;
+    let mock_server = mock_issuer().await;
+    let ids = |list: &Value| -> Vec<String> {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    let older_offer = receive_offer(&app, &mock_server.uri()).await;
+    let newer_offer = receive_offer(&app, &mock_server.uri()).await;
+    assert_ne!(older_offer, newer_offer);
+    let (_, offers) = get(&app, "/v0/holder/offers").await;
+    assert_eq!(ids(&offers), [newer_offer, older_offer]);
+
+    let mut credential_ids = vec![];
+    for name in ["Older", "Newer"] {
+        let (status, credential) = post(
+            &app,
+            "/v0/holder/credentials",
+            json!({ "credential": credential_jwt(name) }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        credential_ids.push(credential["id"].as_str().unwrap().to_string());
+    }
+    let (_, credentials) = get(&app, "/v0/holder/credentials").await;
+    credential_ids.reverse();
+    assert_eq!(ids(&credentials), credential_ids);
+
+    let mut presentation_ids = vec![];
+    for credential_id in &credential_ids {
+        let (status, presentation) = post(
+            &app,
+            "/v0/holder/presentations",
+            json!({ "credentialIds": [credential_id] }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        presentation_ids.push(presentation["id"].as_str().unwrap().to_string());
+    }
+    let (_, presentations) = get(&app, "/v0/holder/presentations").await;
+    presentation_ids.reverse();
+    assert_eq!(ids(&presentations), presentation_ids);
 }
