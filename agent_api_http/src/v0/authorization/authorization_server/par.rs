@@ -338,7 +338,7 @@ pub mod tests {
 
     mod interactive {
         use super::*;
-        use bc_authorization::ports::OpenId4VpPresentationService;
+        use bc_authorization::ports::{OpenId4VpPresentationService, PresentationRequestError};
         use bc_authorization::test_database::Database;
         use bc_verification::facade::Verification;
         use bc_verification::test_utils::{dcql_query, Wallet};
@@ -496,17 +496,20 @@ pub mod tests {
 
         #[tokio::test]
         async fn a_verified_presentation_completes_the_interactive_authorization_with_a_code() {
-            /// Creates real OpenID4VP requests, but accepts only the presentation `{"vp_token": "verified"}`.
+            /// Creates real OpenID4VP requests, but accepts only the presentation `"verified"`.
             struct AcceptingPresentationService(VerificationAuthorizationAdapter);
 
             #[async_trait::async_trait]
             impl OpenId4VpPresentationService for AcceptingPresentationService {
-                async fn create_openid4vp_presentation_request(&self, state: String) -> anyhow::Result<Value> {
+                async fn create_openid4vp_presentation_request(
+                    &self,
+                    state: String,
+                ) -> Result<Value, PresentationRequestError> {
                     self.0.create_openid4vp_presentation_request(state).await
                 }
 
                 async fn verify_openid4vp_response(&self, openid4vp_response: Value) -> anyhow::Result<()> {
-                    anyhow::ensure!(openid4vp_response == json!({ "vp_token": "verified" }));
+                    anyhow::ensure!(openid4vp_response["vp_token"] == "verified");
                     Ok(())
                 }
             }
@@ -517,18 +520,12 @@ pub mod tests {
                 )))
             })
             .await;
-            let (_, body) = post_par(&app, &interactive_request(authorization_request())).await;
-            let auth_session = body["auth_session"].as_str().unwrap().to_string();
+            let (_, started) = post_par(&app, &interactive_request(authorization_request())).await;
+            let state = started["openid4vp_request"]["state"].clone();
 
             let (status, body) = post_par(
                 &app,
-                &json!(AuthorizationRequestDto::FollowUpInteractiveAuthorizationRequest(
-                    InteractiveAuthorizationFollowUpRequest {
-                        auth_session,
-                        openid4vp_response: Some(json!({ "vp_token": "verified" })),
-                        code_verifier: None,
-                    }
-                )),
+                &follow_up(&started, json!({ "vp_token": "verified", "state": state })),
             )
             .await;
 
@@ -601,6 +598,100 @@ pub mod tests {
 
                 assert_completed_with_a_code(status, body);
             }
+        }
+
+        fn assert_refused(status: StatusCode, body: &Value, case: &str) {
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{case}: {body}");
+            assert_eq!(body["error"], "invalid_request", "{case}");
+        }
+
+        /// Two interactive authorizations with the same issuer state, the second started while the first is pending,
+        /// each have an `OpenID4VP` request of their own, with a nonce of its own, and both complete.
+        #[tokio::test]
+        async fn interactive_authorizations_with_one_issuer_state_complete_each() {
+            let (app, _database) = app_asking_for_the_example_credential().await;
+            let wallet = Wallet::new().await;
+            let request = interactive_request(AuthorizationRequest {
+                issuer_state: Some("offer-1".to_string()),
+                ..authorization_request()
+            });
+            let (_, first) = post_par(&app, &request).await;
+            let (_, second) = post_par(&app, &request).await;
+            assert_ne!(
+                first["openid4vp_request"]["state"],
+                second["openid4vp_request"]["state"]
+            );
+            assert_ne!(
+                first["openid4vp_request"]["nonce"],
+                second["openid4vp_request"]["nonce"]
+            );
+            assert_ne!(first["openid4vp_request"]["state"], "offer-1");
+
+            for started in [&first, &second] {
+                let response = presentation(&wallet, started).await;
+                let (status, body) = post_par(&app, &follow_up(started, response)).await;
+                assert_completed_with_a_code(status, body);
+            }
+        }
+
+        /// After an interactive authorization completed, another one with the same issuer state completes too.
+        #[tokio::test]
+        async fn an_interactive_authorization_after_a_verified_one_completes() {
+            let (app, _database) = app_asking_for_the_example_credential().await;
+            let wallet = Wallet::new().await;
+            let request = interactive_request(AuthorizationRequest {
+                issuer_state: Some("offer-1".to_string()),
+                ..authorization_request()
+            });
+            for _ in 0..2 {
+                let (_, started) = post_par(&app, &request).await;
+                let response = presentation(&wallet, &started).await;
+                let (status, body) = post_par(&app, &follow_up(&started, response)).await;
+                assert_completed_with_a_code(status, body);
+            }
+        }
+
+        /// A response to the `OpenID4VP` request of another interactive authorization, which it answers and which
+        /// verifies there, is refused; the other authorization completes with it afterwards.
+        #[tokio::test]
+        async fn a_response_to_the_request_of_another_authorization_is_refused() {
+            let (app, _database) = app_asking_for_the_example_credential().await;
+            let wallet = Wallet::new().await;
+            let (_, first) = post_par(&app, &interactive_request(authorization_request())).await;
+            let (_, other) = post_par(&app, &interactive_request(authorization_request())).await;
+            let response_to_other = presentation(&wallet, &other).await;
+
+            let (status, body) = post_par(&app, &follow_up(&first, response_to_other.clone())).await;
+            assert_refused(status, &body, "response to another request");
+
+            let (status, body) = post_par(&app, &follow_up(&other, response_to_other)).await;
+            assert_completed_with_a_code(status, body);
+        }
+
+        /// A `SIOPv2` response is no answer to an interactive authorization, also with the `state` of its request.
+        #[tokio::test]
+        async fn a_siopv2_follow_up_is_refused() {
+            let (app, _database) = app_asking_for_the_example_credential().await;
+            let wallet = Wallet::new().await;
+            let (_, started) = post_par(&app, &interactive_request(authorization_request())).await;
+            let request = &started["openid4vp_request"];
+            let id_token = wallet
+                .id_token(
+                    request["client_id"].as_str().unwrap(),
+                    request["nonce"].as_str().unwrap(),
+                )
+                .await;
+
+            let (status, body) = post_par(
+                &app,
+                &follow_up(&started, json!({ "id_token": id_token, "state": request["state"] })),
+            )
+            .await;
+
+            assert_refused(status, &body, "SIOPv2 response");
+            let response = presentation(&wallet, &started).await;
+            let (status, body) = post_par(&app, &follow_up(&started, response)).await;
+            assert_completed_with_a_code(status, body);
         }
     }
 }

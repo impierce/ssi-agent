@@ -27,8 +27,8 @@ use crate::projections::{self, ClientItem};
 use crate::queries;
 use crate::request::{
     ask_for_openid4vp_request, create_request, grant_consent, reject_consent, submit_openid4vp_response, CreateRequest,
-    GrantConsent, RejectConsent, Request, RequestCreated, RequestDecider, RequestEvent, RequestExpired,
-    SubmitOpenId4VpResponse,
+    GrantConsent, OpenId4VpRequest, RejectConsent, Request, RequestCreated, RequestDecider, RequestEvent,
+    RequestExpired, SubmitOpenId4VpResponse,
 };
 use crate::subjects::Aggregate;
 use crate::token::{issue_token, IssueToken, TokenDecider, TokenEvent, TokenIssued};
@@ -274,7 +274,8 @@ impl Inner {
     }
 
     /// Records `request` under a new ID, expiring an hour from now; an interactive one with the `OpenID4VP` request the
-    /// presentation service creates for it, asked before the decision.
+    /// presentation service creates for it under a new `state` of its own, a UUID, asked before the decision. A
+    /// conflict of the service's write is a conflict of the store, and nothing is written.
     async fn create_request(
         &self,
         request: AuthorizationRequest,
@@ -282,12 +283,17 @@ impl Inner {
     ) -> Result<RequestCreated, Failed<OAuth2AuthorizationRequestError>> {
         let id = uuid::Uuid::new_v4().urn().to_string();
         let expires_at = self.now() + REQUEST_EXPIRES_IN;
+        let presentation_request_state = matches!(interaction_type, Some(InteractionType::OpenId4VpPresentation))
+            .then(|| uuid::Uuid::new_v4().to_string());
         let openid4vp_request = ask_for_openid4vp_request(
             self.presentations.as_ref(),
             interaction_type.as_ref(),
-            request.issuer_state.as_deref(),
+            presentation_request_state.as_deref(),
         )
         .await;
+        if openid4vp_request == OpenId4VpRequest::Conflict {
+            return Err(Failed::Store(StoreFailure::Conflict));
+        }
         let written = self
             .execute(
                 &self.deciders.create_request,
@@ -622,6 +628,7 @@ impl Authorization {
             .map_err(|failure| match failure {
                 Failed::Refused(OAuth2AuthorizationRequestError::TooLarge) => InteractiveAuthorizationError::TooLarge,
                 Failed::Refused(refusal) => InteractiveAuthorizationError::Internal(refusal.to_string()),
+                Failed::Store(StoreFailure::Conflict) => InteractiveAuthorizationError::Conflict,
                 Failed::Store(failure) => InteractiveAuthorizationError::Store(failure),
             })?;
         let openid4vp_request = created.openid4vp_request.ok_or_else(|| {

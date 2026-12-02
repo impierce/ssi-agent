@@ -7,9 +7,10 @@
 //! read", so that of two decisions at the same time one fails with a conflict.
 
 use crate::error::OAuth2AuthorizationRequestError::{
-    self, AlreadyCreated, ConsentAlreadyDecided, NotFound, OpenID4VpCreationError, OpenID4VpVerificationError, TooLarge,
+    self, AlreadyCreated, ConsentAlreadyDecided, NotFound, OpenID4VpCreationError, OpenID4VpVerificationError,
+    ResponseToAnotherRequest, TooLarge,
 };
-use crate::ports::OpenId4VpPresentationService;
+use crate::ports::{OpenId4VpPresentationService, PresentationRequestError};
 use crate::schemas::event;
 use crate::subjects::{self, Aggregate};
 use crate::values::{Clock, ConsentStatus};
@@ -43,6 +44,9 @@ pub struct RequestCreated {
     // TODO: This does not belong here, but with the current architecture for now we need it to be able to link the
     // authorization request to the interaction session in the interactive authorization flow.
     pub openid4vp_request: Option<serde_json::Value>,
+    /// The `state` of the `OpenID4VP` request of an interactive request, which the facade generates for it, a UUID; a
+    /// follow-up is taken only with a response of this `state`. `None` for a pushed request.
+    pub presentation_request_state: Option<String>,
 }
 event!(
     RequestCreated,
@@ -134,29 +138,42 @@ pub fn subject(id: &str) -> Subject {
 /// What the `OpenID4VP` presentation service answered when asked for the `OpenID4VP` request of an interactive request.
 #[derive(Clone, Debug, PartialEq)]
 pub enum OpenId4VpRequest {
-    /// The request is no interactive one of the type `OpenID4VP`; the service was not asked.
+    /// The request is no interactive one of the type `OpenID4VP`, or has no `state` for its `OpenID4VP` request; the
+    /// service was not asked.
     NotAsked,
-    Created(serde_json::Value),
+    /// The `OpenID4VP` request, created under `state`.
+    Created { state: String, request: serde_json::Value },
+    /// The service refused the request as too large to be kept.
+    TooLarge,
+    /// The service's write conflicted with another one.
+    Conflict,
     /// The service failed, with this message.
     Failed(String),
 }
 
-/// Asks `service` for the `OpenID4VP` request of a request of `interaction_type`, with the issuer state as its
-/// `state`, or the empty string without one, if it is an interactive request of the type `OpenID4VP`.
+/// Asks `service` for the `OpenID4VP` request of a request of `interaction_type`, with `presentation_request_state` as
+/// its `state`, if it is an interactive request of the type `OpenID4VP`.
 pub async fn ask_for_openid4vp_request(
     service: &dyn OpenId4VpPresentationService,
     interaction_type: Option<&InteractionType>,
-    issuer_state: Option<&str>,
+    presentation_request_state: Option<&str>,
 ) -> OpenId4VpRequest {
     if !matches!(interaction_type, Some(InteractionType::OpenId4VpPresentation)) {
         return OpenId4VpRequest::NotAsked;
     }
     // TODO: refactor state handling according to https://openid.net/specs/openid-4-verifiable-presentations-1_0.html#section-5.3
     // Currently the unwrap_or_default is a shortcut for the fact it's optional in the PAR but we haven't made it optional in the OID4VP request
-    let state = issuer_state.unwrap_or_default().to_string();
-    match service.create_openid4vp_presentation_request(state).await {
-        Ok(request) => OpenId4VpRequest::Created(request),
-        Err(error) => OpenId4VpRequest::Failed(error.to_string()),
+    let Some(state) = presentation_request_state else {
+        return OpenId4VpRequest::NotAsked;
+    };
+    match service.create_openid4vp_presentation_request(state.to_string()).await {
+        Ok(request) => OpenId4VpRequest::Created {
+            state: state.to_string(),
+            request,
+        },
+        Err(PresentationRequestError::TooLarge) => OpenId4VpRequest::TooLarge,
+        Err(PresentationRequestError::Conflict) => OpenId4VpRequest::Conflict,
+        Err(PresentationRequestError::Other(error)) => OpenId4VpRequest::Failed(error.to_string()),
     }
 }
 
@@ -257,8 +274,14 @@ pub fn create_request(size: EventSize) -> RequestDecider<CreateRequest> {
             if request.record.is_some() {
                 return Err(AlreadyCreated);
             }
-            let openid4vp_request = match command.openid4vp_request {
-                OpenId4VpRequest::Created(created) => Some(created),
+            let (openid4vp_request, presentation_request_state) = match command.openid4vp_request {
+                OpenId4VpRequest::Created { state, request } => (Some(request), Some(state)),
+                OpenId4VpRequest::TooLarge => return Err(TooLarge),
+                OpenId4VpRequest::Conflict => {
+                    return Err(OpenID4VpCreationError(
+                        "the OpenID4VP request conflicted with another write".to_string(),
+                    ))
+                }
                 OpenId4VpRequest::Failed(message) => return Err(OpenID4VpCreationError(message)),
                 OpenId4VpRequest::NotAsked
                     if matches!(command.interaction_type, Some(InteractionType::OpenId4VpPresentation)) =>
@@ -267,7 +290,7 @@ pub fn create_request(size: EventSize) -> RequestDecider<CreateRequest> {
                         "the OpenID4VP presentation service was not asked".to_string(),
                     ))
                 }
-                OpenId4VpRequest::NotAsked => None,
+                OpenId4VpRequest::NotAsked => (None, None),
             };
             let pushed = command.pushed_authorization_request;
             let events = vec![RequestEvent::Created(RequestCreated {
@@ -284,6 +307,7 @@ pub fn create_request(size: EventSize) -> RequestDecider<CreateRequest> {
                 code_challenge_method: pushed.code_challenge_method,
                 expires_at: command.expires_at,
                 openid4vp_request,
+                presentation_request_state,
             })];
             fitting(&size, &command.id, events)
         }
@@ -366,8 +390,9 @@ pub fn reject_consent(size: EventSize, clock: Clock) -> RequestDecider<RejectCon
     })
 }
 
-/// Takes an `OpenID4VP` response for a created request whose consent is not decided, if `service` verifies it: the
-/// response is verified before the expiry is looked at, and grants consent unless the request expired by `clock`, read
+/// Takes an `OpenID4VP` response for a created request whose consent is not decided, if it answers the `OpenID4VP`
+/// request of the request, the one its `state` names, and `service` verifies it: the response is verified before the
+/// expiry is looked at, and grants consent unless the request expired by `clock`, read
 /// once the verification has answered. The service is asked inside the decision, since its refusal comes after that of
 /// a decided request and before the expiry.
 #[must_use]
@@ -381,11 +406,18 @@ pub fn submit_openid4vp_response(
         let size = size.clone();
         let clock = Arc::clone(&clock);
         async move {
-            if request.record.is_none() {
+            let Some(record) = &request.record else {
                 return Err(NotFound);
-            }
+            };
             if request.consent_status.is_decided() {
                 return Err(ConsentAlreadyDecided);
+            }
+            let state = command
+                .openid4vp_response
+                .get("state")
+                .and_then(serde_json::Value::as_str);
+            if record.presentation_request_state.is_none() || state != record.presentation_request_state.as_deref() {
+                return Err(ResponseToAnotherRequest);
             }
             service
                 .verify_openid4vp_response(command.openid4vp_response)

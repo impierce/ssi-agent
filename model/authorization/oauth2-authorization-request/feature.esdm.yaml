@@ -8,8 +8,9 @@ scope:
 description: >-
   Behaviour of an OAuth2 authorization request. Expiries are Unix times: 4102444800 (2100-01-01) has not passed,
   1767225600 (2026-01-01) has. The OpenID4VP presentation service is a fake: it creates the OpenID4VP request
-  `{"response_mode": "iae_post", "state": <state>}`, unless the state is `offer-without-verifier`, and verifies a
-  response only if its `vp_token` is `example-verified-presentation`.
+  `{"response_mode": "iae_post", "state": <state>}` under the `presentation_request_state` the facade generated, unless
+  it is `presentation-request-without-verifier`, and verifies a response only if its `vp_token` is
+  `example-verified-presentation`.
 scenarios:
   - name: create-pushed-request
     given: []
@@ -50,6 +51,7 @@ scenarios:
             code_challenge_method: S256
             expires_at: 4102444800
             openid4vp_request: null
+            presentation_request_state: null
 
   - name: create-pushed-request-with-required-parameters-only
     description: Without `state`, the request records the empty string; the other parameters are `null`.
@@ -79,9 +81,12 @@ scenarios:
             code_challenge_method: null
             expires_at: 4102444800
             openid4vp_request: null
+            presentation_request_state: null
 
   - name: create-interactive-request
-    description: The OpenID4VP request is created with the issuer state as its `state`.
+    description: >-
+      The OpenID4VP request is created under the `state` the facade generated for the request, a UUID, which the event
+      records; the issuer state is not its `state`.
     given: []
     when:
       command: create-oauth2-authorization-request
@@ -98,6 +103,7 @@ scenarios:
           code_challenge_method: S256
         expires_at: 4102444800
         interaction_type: urn:openid:dcp:iae:openid4vp_presentation
+        presentation_request_state: 5b2e8c1d-7a4f-4e3b-9c6d-0f1a2b3c4d5e
     then:
       events:
         - event: created
@@ -113,10 +119,12 @@ scenarios:
             code_challenge: <code challenge of the code verifier>
             code_challenge_method: S256
             expires_at: 4102444800
-            openid4vp_request: { response_mode: iae_post, state: offer-1 }
+            openid4vp_request: { response_mode: iae_post, state: 5b2e8c1d-7a4f-4e3b-9c6d-0f1a2b3c4d5e }
+            presentation_request_state: 5b2e8c1d-7a4f-4e3b-9c6d-0f1a2b3c4d5e
 
   - name: create-interactive-request-without-issuer-state
-    description: Without issuer state, the OpenID4VP request is created with the empty string as its `state`.
+    description: >-
+      Without issuer state, the OpenID4VP request is created under the `state` the facade generated, as with one.
     given: []
     when:
       command: create-oauth2-authorization-request
@@ -130,6 +138,7 @@ scenarios:
           state: example-client-state
         expires_at: 4102444800
         interaction_type: urn:openid:dcp:iae:openid4vp_presentation
+        presentation_request_state: 5b2e8c1d-7a4f-4e3b-9c6d-0f1a2b3c4d5e
     then:
       events:
         - event: created
@@ -145,7 +154,8 @@ scenarios:
             code_challenge: null
             code_challenge_method: null
             expires_at: 4102444800
-            openid4vp_request: { response_mode: iae_post, state: "" }
+            openid4vp_request: { response_mode: iae_post, state: 5b2e8c1d-7a4f-4e3b-9c6d-0f1a2b3c4d5e }
+            presentation_request_state: 5b2e8c1d-7a4f-4e3b-9c6d-0f1a2b3c4d5e
 
   - name: create-interactive-request-without-verifier
     description: The OpenID4VP presentation service fails to create the OpenID4VP request.
@@ -158,9 +168,10 @@ scenarios:
         pushed_authorization_request:
           response_type: code
           client_id: unime
-          issuer_state: offer-without-verifier
+          issuer_state: offer-1
         expires_at: 4102444800
         interaction_type: urn:openid:dcp:iae:openid4vp_presentation
+        presentation_request_state: presentation-request-without-verifier
     then:
       rejection:
         invariant: openid4vp-request-created
@@ -195,6 +206,7 @@ scenarios:
             code_challenge_method: null
             expires_at: 4102444800
             openid4vp_request: null
+            presentation_request_state: null
 
   - name: create-request-again
     description: >-
@@ -215,6 +227,7 @@ scenarios:
           code_challenge_method: S256
           expires_at: 4102444800
           openid4vp_request: null
+          presentation_request_state: null
       - event: consent-granted
         data: &granted
           oauth2_authorization_request_id: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
@@ -295,6 +308,7 @@ scenarios:
           code_challenge_method: S256
           expires_at: 1767225600
           openid4vp_request: null
+          presentation_request_state: null
     when:
       command: grant-consent
       actor: end-user
@@ -380,7 +394,7 @@ scenarios:
       command: submit-openid4vp-response
       actor: wallet
       data:
-        openid4vp_response: { vp_token: example-verified-presentation, state: offer-1 }
+        openid4vp_response: { vp_token: example-verified-presentation, state: 5b2e8c1d-7a4f-4e3b-9c6d-0f1a2b3c4d5e }
     then:
       rejection:
         invariant: request-exists
@@ -457,19 +471,22 @@ scenarios:
           code_challenge: <code challenge of the code verifier>
           code_challenge_method: S256
           expires_at: 4102444800
-          openid4vp_request: { response_mode: iae_post, state: offer-1 }
+          openid4vp_request: { response_mode: iae_post, state: 5b2e8c1d-7a4f-4e3b-9c6d-0f1a2b3c4d5e }
+          presentation_request_state: 5b2e8c1d-7a4f-4e3b-9c6d-0f1a2b3c4d5e
     when:
       command: submit-openid4vp-response
       actor: wallet
       data:
-        openid4vp_response: { vp_token: example-verified-presentation, state: offer-1 }
+        openid4vp_response: { vp_token: example-verified-presentation, state: 5b2e8c1d-7a4f-4e3b-9c6d-0f1a2b3c4d5e }
     then:
       events:
         - event: consent-granted
           data: *granted
 
   - name: submit-verified-response-to-pushed-request
-    description: The aggregate does not check that the request is interactive.
+    description: >-
+      A pushed request has no OpenID4VP request, so no response answers it; the response is refused before it is
+      verified.
     given:
       - event: created
         data: *unime-request
@@ -477,21 +494,49 @@ scenarios:
       command: submit-openid4vp-response
       actor: wallet
       data:
-        openid4vp_response: { vp_token: example-verified-presentation, state: offer-1 }
+        openid4vp_response: { vp_token: example-verified-presentation, state: 5b2e8c1d-7a4f-4e3b-9c6d-0f1a2b3c4d5e }
     then:
-      events:
-        - event: consent-granted
-          data: *granted
+      rejection:
+        invariant: openid4vp-response-to-its-request
 
-  - name: submit-verified-response-after-expiry
+  - name: submit-response-to-another-request
+    description: >-
+      A response whose `state` names another OpenID4VP request than that of the request, or none, is refused before it
+      is verified.
     given:
       - event: created
-        data: *expired-request
+        data: *interactive-request
     when:
       command: submit-openid4vp-response
       actor: wallet
       data:
         openid4vp_response: { vp_token: example-verified-presentation, state: offer-1 }
+    then:
+      rejection:
+        invariant: openid4vp-response-to-its-request
+
+  - name: submit-verified-response-after-expiry
+    given:
+      - event: created
+        data: &expired-interactive-request
+          oauth2_authorization_request_id: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
+          response_type: code
+          state: example-client-state
+          client_id: unime
+          redirect_uri: unime://callback
+          scope: null
+          issuer_state: offer-1
+          authorization_details: null
+          code_challenge: <code challenge of the code verifier>
+          code_challenge_method: S256
+          expires_at: 1767225600
+          openid4vp_request: { response_mode: iae_post, state: 5b2e8c1d-7a4f-4e3b-9c6d-0f1a2b3c4d5e }
+          presentation_request_state: 5b2e8c1d-7a4f-4e3b-9c6d-0f1a2b3c4d5e
+    when:
+      command: submit-openid4vp-response
+      actor: wallet
+      data:
+        openid4vp_response: { vp_token: example-verified-presentation, state: 5b2e8c1d-7a4f-4e3b-9c6d-0f1a2b3c4d5e }
     then:
       events:
         - event: expired
@@ -505,7 +550,7 @@ scenarios:
       command: submit-openid4vp-response
       actor: wallet
       data:
-        openid4vp_response: { vp_token: example-unverified-presentation, state: offer-1 }
+        openid4vp_response: { vp_token: example-unverified-presentation, state: 5b2e8c1d-7a4f-4e3b-9c6d-0f1a2b3c4d5e }
     then:
       rejection:
         invariant: openid4vp-response-verified
@@ -514,12 +559,12 @@ scenarios:
     description: The response is verified before the expiry is looked at.
     given:
       - event: created
-        data: *expired-request
+        data: *expired-interactive-request
     when:
       command: submit-openid4vp-response
       actor: wallet
       data:
-        openid4vp_response: { vp_token: example-unverified-presentation, state: offer-1 }
+        openid4vp_response: { vp_token: example-unverified-presentation, state: 5b2e8c1d-7a4f-4e3b-9c6d-0f1a2b3c4d5e }
     then:
       rejection:
         invariant: openid4vp-response-verified
@@ -535,7 +580,7 @@ scenarios:
       command: submit-openid4vp-response
       actor: wallet
       data:
-        openid4vp_response: { vp_token: example-unverified-presentation, state: offer-1 }
+        openid4vp_response: { vp_token: example-unverified-presentation, state: 5b2e8c1d-7a4f-4e3b-9c6d-0f1a2b3c4d5e }
     then:
       rejection:
         invariant: consent-decided-once
@@ -550,7 +595,7 @@ scenarios:
       command: submit-openid4vp-response
       actor: wallet
       data:
-        openid4vp_response: { vp_token: example-verified-presentation, state: offer-1 }
+        openid4vp_response: { vp_token: example-verified-presentation, state: 5b2e8c1d-7a4f-4e3b-9c6d-0f1a2b3c4d5e }
     then:
       rejection:
         invariant: consent-decided-once

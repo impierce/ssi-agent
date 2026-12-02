@@ -72,8 +72,8 @@ pub mod event_types {
 /// The subjects of the verification context: one per authorization request, below one root.
 ///
 /// A subject names a request by a segment derived from its ID ([`segment`]), not by the ID: the ID is the request's
-/// `state`, which an API client may choose, which the authorization context takes from the issuer state of an offer,
-/// and which may be empty, while a segment of a subject may hold only `A-Za-z0-9_-`.
+/// `state`, which an API client may choose and which may be empty, while a segment of a subject may hold only
+/// `A-Za-z0-9_-`. The authorization context names the request of each interactive authorization by a UUID of its own.
 pub mod subjects {
     use architecturekit::{Subject, SubjectScheme};
     use std::sync::LazyLock;

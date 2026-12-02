@@ -295,6 +295,7 @@ mod tests {
             code_challenge_method: None,
             expires_at,
             openid4vp_request: None,
+            presentation_request_state: None,
         })
     }
 

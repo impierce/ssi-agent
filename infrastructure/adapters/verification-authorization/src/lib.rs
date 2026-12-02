@@ -1,8 +1,10 @@
 use async_trait::async_trait;
-use bc_authorization::ports::OpenId4VpPresentationService;
+use bc_authorization::ports::{OpenId4VpPresentationService, PresentationRequestError};
 use bc_verification::access::Access;
-use bc_verification::facade::Verification;
+use bc_verification::error::AuthorizationRequestError;
+use bc_verification::facade::{Verification, VerificationError};
 use bc_verification::generic_oid4vc::GenericAuthorizationResponse;
+use eventsourcingdb::StoreFailure;
 use oid4vp::dcql::dcql_query::{ClaimQuery, CredentialQuery, CredentialQueryId, DcqlQuery, Format, MetaTypes};
 use std::sync::Arc;
 
@@ -94,10 +96,13 @@ fn eduid_dcql_query() -> anyhow::Result<DcqlQuery> {
 
 #[async_trait]
 impl OpenId4VpPresentationService for VerificationAuthorizationAdapter {
-    async fn create_openid4vp_presentation_request(&self, state: String) -> anyhow::Result<serde_json::Value> {
+    async fn create_openid4vp_presentation_request(
+        &self,
+        state: String,
+    ) -> Result<serde_json::Value, PresentationRequestError> {
         let dcql_query = match &self.dcql_query {
             Some(dcql_query) => dcql_query.clone(),
-            None => eduid_dcql_query()?,
+            None => eduid_dcql_query().map_err(PresentationRequestError::Other)?,
         };
 
         // The verification context generates the nonce, creates the request as `Caller::Internal`, and answers with it as
@@ -105,7 +110,12 @@ impl OpenId4VpPresentationService for VerificationAuthorizationAdapter {
         let mut authorization_request = self
             .verification
             .create_openid4vp_request(&Access::internal(), &state, dcql_query)
-            .await?;
+            .await
+            .map_err(|error| match error {
+                VerificationError::Refused(AuthorizationRequestError::TooLarge) => PresentationRequestError::TooLarge,
+                VerificationError::Store(StoreFailure::Conflict) => PresentationRequestError::Conflict,
+                other => PresentationRequestError::Other(other.into()),
+            })?;
 
         // Normal OID4VP flows would use "direct_post" response mode, which this value is by default, but since this is an interactive authorization flow the "iae_post" response mode must be used. Spec: https://openid.github.io/OpenID4VCI/openid-4-verifiable-credential-issuance-1_1-wg-draft.html#section-6.2.1.1
         authorization_request.body.extension.response_mode = "iae_post".to_string();
@@ -119,11 +129,14 @@ impl OpenId4VpPresentationService for VerificationAuthorizationAdapter {
         if authorization_response.state().is_none() {
             return Err(anyhow::anyhow!("Authorization response is missing `state` parameter"));
         }
+        let GenericAuthorizationResponse::OID4VP(authorization_response) = authorization_response else {
+            return Err(anyhow::anyhow!("Authorization response is no OpenID4VP response"));
+        };
 
         // TODO: perhaps this is a good place to invalidate the `state` parameter after it's used, to prevent replay attacks? See comment under `submit_openid4vp_response` in `bounded-contexts/bc-authorization/src/request.rs` as well.
 
         self.verification
-            .verify_authorization_response(&Access::internal(), authorization_response)
+            .verify_openid4vp_response(&Access::internal(), authorization_response)
             .await?;
 
         Ok(())

@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 bc-authorization = { path = "../../../bounded-contexts/bc-authorization" }
 bc-verification = { path = "../../../bounded-contexts/bc-verification" }
+eventsourcingdb = { path = "../../stores/eventsourcingdb" }
 
 anyhow.workspace = true
 async-trait.workspace = true

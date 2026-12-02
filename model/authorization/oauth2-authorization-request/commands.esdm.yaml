@@ -40,6 +40,11 @@ data:
       description: >-
         `urn:openid:dcp:iae:openid4vp_presentation` for an interactive authorization request; any other value, or none,
         creates no OpenID4VP request.
+    presentation_request_state:
+      type: [string, "null"]
+      description: >-
+        The `state` under which the OpenID4VP request of an interactive request is created: a UUID the facade
+        generates for each interactive request; none for any other.
   required: [oauth2_authorization_request_id, pushed_authorization_request, expires_at]
   additionalProperties: false
 publishes:
@@ -70,15 +75,21 @@ constraints:
   - name: id-and-expiry-of-the-service
     rule: >-
       The facade generates the ID, `urn:uuid:` and a UUID, and sets the expiry an hour from now. A request too large
-      to be kept is a `400` `invalid_request`; any other failure of the command a `500`.
+      to be kept is a `400` `invalid_request`; a conflict of the creation of an interactive request, of its own write
+      or that of its OpenID4VP request in the verification context, a `503` `persistence#aggregate-conflict`, with
+      nothing written; any other failure of the command a `500`.
   - name: openid4vp-request-of-the-verification-context
     rule: >-
-      For an interactive request, the facade asks the OpenID4VP presentation service, before the decision and without
-      retry, for an OpenID4VP request with the request's issuer state as its `state`, or the empty string without one.
-      The application's adapter (`VerificationAuthorizationAdapter`) sends `create-authorization-request` of the
+      For an interactive request, the facade generates a `state` of its own, a UUID (`presentation_request_state`),
+      and asks the OpenID4VP presentation service, before the decision and without retry, for an OpenID4VP request
+      under it; the issuer state is not used. Each interactive request has an OpenID4VP request of its own. The
+      application's adapter (`VerificationAuthorizationAdapter`) sends `create-authorization-request` of the
       verification context's `authorization-request` under that state as its ID, with a fixed DCQL query for two SD-JWT
-      credentials and the response mode `iae_post`, and returns it. A failure refuses the command
-      (`openid4vp-request-created`), and the API answers `500`.
+      credentials and the response mode `iae_post`, and returns it. A request the verification context refuses as too
+      large refuses the command
+      (`OAuth2AuthorizationRequestError::TooLarge`, `400` `invalid_request`); a conflict there is answered `503`
+      without a command; any other failure refuses the command (`openid4vp-request-created`), and the API answers
+      `500`.
   - name: state-defaults-to-empty
     rule: >-
       A request without `state` is recorded with the empty string.
@@ -196,10 +207,12 @@ constraints:
   - name: verified-by-the-verification-context
     rule: >-
       Inside the command and without retry, the aggregate asks the OpenID4VP presentation service to verify the
-      response, after it found the request created and its consent not decided, and before it looks at the expiry; it
-      reads the time from the clock of the facade's settings once the verification has answered. The application's adapter reads the response as an authorization
-      response of OpenID4VP and sends `verify-authorization-response` to the verification context's
-      `authorization-request` named by the response's `state`. The aggregate does not check that the request is an interactive one.
+      response, after it found the request created, its consent not decided and the response's `state` to be the
+      `presentation_request_state` of the request (`openid4vp-response-to-its-request`), and before it looks at the
+      expiry; it reads the time from the clock of the facade's settings once the verification has answered. A
+      response is taken only for the OpenID4VP request of its `auth_session`. The application's adapter reads the
+      response as an authorization response, refuses a SIOPv2 response, and sends `verify-authorization-response` to
+      the verification context's `authorization-request` named by the response's `state`.
   - name: code-after-consent
     rule: >-
       After the command, the facade refuses a request whose expiry has passed by the clock, or for which the command

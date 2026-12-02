@@ -15,7 +15,7 @@
 
 use crate::access::{Access, GET_OPERATION, LIST_OPERATION};
 use crate::error::AuthorizationRequestError;
-use crate::generic_oid4vc::{GenericAuthorizationResponse, OID4VPAuthorizationRequest};
+use crate::generic_oid4vc::{GenericAuthorizationResponse, OID4VPAuthorizationRequest, OID4VPAuthorizationResponse};
 use crate::ports::RelyingParty;
 use crate::projections::{AuthorizationRequestItem, AuthorizationRequests};
 use crate::queries;
@@ -417,6 +417,22 @@ impl Verification {
             )
             .await?;
         Ok(())
+    }
+
+    /// The follow-up of an interactive authorization of the authorization context: verifies the wallet's `OpenID4VP`
+    /// response to the request its `state` names, as [`Verification::verify_authorization_response`] does. A `SIOPv2`
+    /// response is no answer to an interactive authorization and is not taken here. The checker is asked first.
+    ///
+    /// # Errors
+    ///
+    /// As [`Verification::verify_authorization_response`].
+    pub async fn verify_openid4vp_response(
+        &self,
+        access: &Access,
+        response: OID4VPAuthorizationResponse,
+    ) -> Result<(), VerificationError> {
+        self.verify_authorization_response(access, GenericAuthorizationResponse::OID4VP(response))
+            .await
     }
 
     /// `GET /v0/authorization_requests/<authorization_request_id>`: the request, `None` for one never created.

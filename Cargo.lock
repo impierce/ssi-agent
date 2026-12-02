@@ -7917,6 +7917,7 @@ dependencies = [
  "async-trait",
  "bc-authorization",
  "bc-verification",
+ "eventsourcingdb 0.1.0",
  "oid4vp",
  "serde_json",
 ]
