@@ -2,9 +2,9 @@
 //! display of the global configuration, which issuance and verification read, and the signing cache of the shared
 //! secret manager (`Subject`), which every context signs through.
 //!
-//! The context before, on `cqrs-es`, copied the profile after every `PATCH /v0/profile` and at start
-//! (`state::query_profile`). The facade calls a [`ProfileObserver`] at the same points, with the profile as its events
-//! say; [`ConfigurationDisplay`] copies it as the context before did, and [`crate::facade::Settings::new`] chooses it.
+//! The profile is copied after every `PATCH /v0/profile` and at start, the points at which the context before, on
+//! `cqrs-es`, copied it: the facade calls a [`ProfileObserver`] with the profile as its events say;
+//! [`ConfigurationDisplay`] copies it as the context before did, and [`crate::facade::Settings::new`] chooses it.
 
 use crate::keys::{set_loaded_keys, synchronize_subject_with, unavailability};
 use crate::profile::Profile;
@@ -38,7 +38,7 @@ impl ProfileObserver for NoProfileObserver {
 // Verification, should subscribe to events published by the Identity Bounded Context to receive these
 // updates, rather than reading from a shared, mutable global state.
 /// Copies display name, description and logo of the profile into the first display of the global configuration, as
-/// `query_profile` of the context before does: a profile without display name clears the name of an existing
+/// the context before did: a profile without display name clears the name of an existing
 /// display, and a configuration without display gets one, named after the host of the application URL if the profile
 /// has no display name. A profile never created is not copied.
 pub struct ConfigurationDisplay;
@@ -67,11 +67,11 @@ impl ProfileObserver for ConfigurationDisplay {
 
 /// Told every document after each use case that changed the documents' keys or selected signing keys, and at start.
 ///
-/// The context before, on `cqrs-es`, kept the signing cache of the shared `Subject` in step with its documents: it forgets the keys of
-/// verification methods that left them, withholds the key of every added method it holds no key for, and points the
-/// cache of every enabled document at the method that signs for each algorithm (`keys::synchronize_subject`), after
-/// adding, removing, selecting or deselecting a key, at start and on every retry of an unavailable key; and it writes
-/// the cache inside `update-public-keys`. [`SubjectSigningCache`] does the same from the documents of this crate.
+/// The signing cache of the shared `Subject` follows the documents, as it did in the context before, on `cqrs-es`: it
+/// forgets the keys of verification methods that left them, withholds the key of every added method it holds no key
+/// for, and points the cache of every enabled document at the method that signs for each algorithm
+/// ([`crate::keys::synchronize_subject_with`]), after adding, removing, selecting or deselecting a key, at start and on
+/// every retry of an unavailable key. [`SubjectSigningCache`] does so from the documents of this crate.
 #[async_trait]
 pub trait SigningCache: Send + Sync {
     /// Makes the cache agree with `documents`, every document by ID.

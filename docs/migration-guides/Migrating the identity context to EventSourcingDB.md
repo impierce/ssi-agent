@@ -64,6 +64,11 @@ Lost until it is set up again (section 4):
 
 ## 4. After updating: set up again what was changed at runtime
 
+Until the keys of the `did:web` document are added again (step 2), the key management context answers that none of
+them is in use, since no document of the identity context names them. Deleting such a key is then not refused, and
+what it signed would never verify again, not even after the key is added again. Add the keys back before anyone
+deletes keys of the Key Management System.
+
 1. **Profile:** put the profile into the configuration as `display` (it is then provisioned and cannot be changed at
    runtime), or set it again with `PATCH /v0/profile`.
 2. **Keys of the `did:web` document** (only with the `kms` feature flag): for every verification method in `added_keys`,
@@ -97,7 +102,16 @@ Lost until it is set up again (section 4):
   store, the catch-up of server-sent events holds no connection events. An event written while the instance stops,
   but not yet published, is published by no instance.
 - **Several instances:** each instance keeps the read models in memory and sees what another instance writes once it
-  has read it. The hourly maintenance runs on every instance.
+  has read it. The hourly maintenance runs on every instance. Every instance publishes every connection integration
+  event, also those another instance wrote, to its own event bus, server-sent events and event publishers: a consumer
+  that reads more than one instance gets one copy per instance, each with the same event ID. Before, with the
+  PostgreSQL event store, only the instance that wrote the event published it. The signing cache of an instance
+  follows the keys and selections another instance changed only at its next change of keys, retry of an unavailable
+  key or restart, as before.
+- **Changed issuer keys:** a `did:key` or `did:jwk` document gets the DID of the configured issuer key at every start,
+  so a changed key gives it the DID of the new key, and a signing key selected under the earlier DID is deselected.
+- **Start-up and maintenance:** a maintenance of the services that fails at start, such as when a DID document cannot
+  take a service entry, is logged at `warn` and the start goes on; the hourly maintenance tries again.
 - **HTTP API:** the routes, request and response bodies are unchanged. These requests are answered differently:
 
 | Request | Before | After |
@@ -110,6 +124,8 @@ Lost until it is set up again (section 4):
 | `POST /v0/add-linked-verifiable-presentations` or `GET /linked-verifiable-presentations/{id}` while the holder context fails | `500` without a type | `500` `unexpected#unexpected-error`, without the failure's text |
 | the queries of the profile, documents, services and connections while a store fails | `500` | answered from memory; `/readyz` tells whether the read models are current |
 | `PATCH /v0/profile` with several fields | each field is authorized just before its change | every field is authorized before the first change |
+| `POST /v0/add-linked-domains` or `POST /v0/add-linked-verifiable-presentations` whose service entry a DID document could not take within 64 KiB | the change is written, then `500`, and every later change of the services and the start fail | `413` `identity#document-too-large`; nothing is changed |
+| `POST /v0/connections` or `POST /v0/connections/sync-connection` for an issuer whose host resolves to an address the outbound policy does not permit, that answers more than 1 MiB of metadata or takes longer than 30 seconds | the metadata are fetched | `502` `identity#credential-issuer-metadata-fetch-failed`, naming the step that failed |
 
 The full list of differences is in `model/identity/BEHAVIOUR-CHANGES.md`, and the problem types in
 [identity problem details](../problem-details/identity.md) and [persistence problem details](../problem-details/persistence.md).

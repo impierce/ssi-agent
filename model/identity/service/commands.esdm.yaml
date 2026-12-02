@@ -42,6 +42,12 @@ constraints:
     rule: >-
       A document can publish services while it has a DID document, is not `Disabled` and its DID method supports
       updates, so only `did:web` documents.
+  - name: documents-take-the-entry
+    rule: >-
+      The facade refuses the command before anything is written if a document could not take the entry of the
+      service its events lead to, since the event of the document would exceed 64 KiB
+      (`ServiceError::DocumentTooLarge`; policy `synchronize-document-services`). A decision that publishes nothing is
+      not checked.
   - name: origins-normalized-by-the-api
     rule: >-
       The API normalizes each origin of the request first (`normalize_origin`): a bare host becomes `https://<host>`;
@@ -213,6 +219,12 @@ constraints:
     rule: >-
       A document can publish services while it has a DID document, is not `Disabled` and its DID method supports
       updates, so only `did:web` documents.
+  - name: documents-take-the-entry
+    rule: >-
+      The facade refuses the command before anything is written if a document could not take the entry of the
+      service its events lead to, since the event of the document would exceed 64 KiB
+      (`ServiceError::DocumentTooLarge`; policy `synchronize-document-services`). A decision that publishes nothing is
+      not checked.
   - name: presentations-from-the-holder
     rule: >-
       The lifecycle asks the holder context for the signed presentation of each ID

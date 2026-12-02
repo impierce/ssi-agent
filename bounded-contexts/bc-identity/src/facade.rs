@@ -25,11 +25,10 @@ use crate::connection::{
     SyncConnection,
 };
 use crate::document::{
-    self as documents_of, add_public_key, add_service, create_document, deselect_signing_key,
-    overwrite_previous_did_web, public_keys_updated, remove_public_key, remove_service, select_signing_key,
-    update_document_status, update_public_keys, AddPublicKey, AddService, CreateDocument, DeselectSigningKey,
-    DocumentDecider, DocumentEvent, DocumentState, OverwritePreviousDidWeb, RemovePublicKey, RemoveService,
-    SelectSigningKey, UpdateDocumentStatus, UpdatePublicKeys,
+    add_public_key, add_service, create_document, deselect_signing_key, overwrite_previous_did_web, remove_public_key,
+    remove_service, select_signing_key, update_document_status, update_public_keys, AddPublicKey, AddService,
+    CreateDocument, DeselectSigningKey, DocumentDecider, DocumentEvent, DocumentState, OverwritePreviousDidWeb,
+    RemovePublicKey, RemoveService, SelectSigningKey, UpdateDocumentStatus, UpdatePublicKeys,
 };
 use crate::error::ServiceError;
 use crate::error::{ConnectionError, DocumentError, ProfileError};
@@ -48,13 +47,13 @@ use crate::service::{
     add_linked_domains, add_linked_verifiable_presentations, remove_linked_domains,
     remove_linked_verifiable_presentations, renew_linked_domains_credentials, AddLinkedDomains,
     AddLinkedVerifiablePresentations, RemoveLinkedDomains, RemoveLinkedVerifiablePresentations,
-    RenewLinkedDomainsCredentials, ServiceDecider, ServiceEvent,
+    RenewLinkedDomainsCredentials, ServiceDecider, ServiceEvent, ServiceState,
 };
 use crate::services::document_can_link;
 use crate::services::IdentityServices;
 use crate::subjects::{CONNECTIONS, DOCUMENTS, PROFILE, SERVICES};
 use crate::values::document::{Document, Status};
-use crate::values::service::linked_verifiable_presentation_service;
+use crate::values::service::{linked_verifiable_presentation_service, Service};
 use crate::verification::LinkedDomainsVerification;
 use crate::{Id, PROFILE_ID};
 use crate::{LINKED_DOMAINS_SERVICE_ID, LINKED_VERIFIABLE_PRESENTATION_SERVICE_ID};
@@ -185,6 +184,8 @@ pub struct Settings {
     pub profile_observer: Arc<dyn ProfileObserver>,
     /// The signing cache of the secret manager, kept in step with the documents: [`SubjectSigningCache`].
     pub signing_cache: Arc<dyn SigningCache>,
+    /// How long a command waits for its read model to show what it wrote: [`READ_YOUR_WRITES`]. Positive.
+    pub read_your_writes: std::time::Duration,
 }
 
 impl Settings {
@@ -198,6 +199,7 @@ impl Settings {
             services,
             clock: Arc::new(Utc::now),
             profile_observer: Arc::new(ConfigurationDisplay),
+            read_your_writes: READ_YOUR_WRITES,
         }
     }
 
@@ -212,6 +214,7 @@ impl Settings {
             clock: Arc::new(Utc::now),
             profile_observer: Arc::new(crate::configuration::NoProfileObserver),
             signing_cache: Arc::new(crate::configuration::NoSigningCache),
+            read_your_writes: READ_YOUR_WRITES,
         }
     }
 }
@@ -236,10 +239,15 @@ fn log_reconnect(reconnect: &Reconnect) {
     );
 }
 
-/// Waits until `view` shows `written`, so that a query after the command sees it. A view that does not show it in
-/// time is no failure: the command was carried out, and its answer does not come from the view.
-async fn read_your_writes<V: Revisioned<Error = Infallible>>(view: &V, written: &[StoredEvent], read_model: &str) {
-    if let Err(error) = eventsourcingdb::read_your_writes::wait_for(view, written).await {
+/// Waits until `view` shows `written`, up to `timeout`, so that a query after the command sees it. A view that does
+/// not show it in time is no failure: the command was carried out, and its answer does not come from the view.
+async fn read_your_writes<V: Revisioned<Error = Infallible>>(
+    view: &V,
+    written: &[StoredEvent],
+    timeout: std::time::Duration,
+    read_model: &str,
+) {
+    if let Err(error) = architecturekit::wait_for_written(view, written, timeout).await {
         warn!(read_model, error = %error, "Identity read model behind a command");
     }
 }
@@ -273,18 +281,20 @@ pub(crate) struct Inner {
     deciders: Deciders,
     profiles: Arc<projections::Profiles>,
     connections: Arc<projections::Connections>,
-    documents: Arc<projections::Documents>,
+    pub(crate) documents: Arc<projections::Documents>,
     service_items: Arc<projections::Services>,
     /// Held while a use case on services runs, from filling in its command to synchronizing the documents, as
     /// the context before holds its service lifecycle lock.
     service_lifecycle: tokio::sync::Mutex<()>,
-    /// Held while the signing cache changes with the documents' keys, so that no load or retry of keys undoes a change
-    /// of another use case, as `document_keys_lock` of the context before.
+    /// The lock of the documents' keys: held by a use case on keys from its check of a key through its command until
+    /// the signing cache is told, and by the start and the retry of keys while they tell the cache, so that none undoes
+    /// the change of another.
     document_keys: tokio::sync::Mutex<()>,
     services: Arc<IdentityServices>,
     clock: Clock,
     profile_observer: Arc<dyn ProfileObserver>,
     signing_cache: Arc<dyn SigningCache>,
+    read_your_writes: std::time::Duration,
 }
 
 impl Inner {
@@ -324,7 +334,7 @@ impl Inner {
             .execute(decider, command)
             .await
             .map_err(|error| IdentityError::store(error, IdentityError::Profile))?;
-        read_your_writes(&self.profiles.view, &written, "profiles").await;
+        read_your_writes(&self.profiles.view, &written, self.read_your_writes, "profiles").await;
         Ok(())
     }
 
@@ -399,7 +409,7 @@ impl Inner {
             .execute(decider, command)
             .await
             .map_err(|error| IdentityError::store(error, IdentityError::Connection))?;
-        read_your_writes(&self.connections.view, &written, "connections").await;
+        read_your_writes(&self.connections.view, &written, self.read_your_writes, "connections").await;
         Ok(written)
     }
 
@@ -416,7 +426,7 @@ impl Inner {
             .execute(decider, command)
             .await
             .map_err(|error| IdentityError::store(error, IdentityError::Document))?;
-        read_your_writes(&self.documents.view, &written, "documents").await;
+        read_your_writes(&self.documents.view, &written, self.read_your_writes, "documents").await;
         Ok(written)
     }
 
@@ -433,7 +443,7 @@ impl Inner {
             .execute(decider, command)
             .await
             .map_err(|error| IdentityError::store(error, IdentityError::Service))?;
-        read_your_writes(&self.service_items.view, &written, "services").await;
+        read_your_writes(&self.service_items.view, &written, self.read_your_writes, "services").await;
         Ok(written)
     }
 
@@ -462,18 +472,56 @@ impl Inner {
         })
     }
 
-    /// Tells the signing cache every document, holding the lock of the documents' keys.
-    async fn tell_documents(&self) {
-        let _guard = self.document_keys.lock().await;
-        self.signing_cache.documents_changed(&self.all_documents().await).await;
+    /// Every document, by ID, as its events say, which do not lag as the read model may. If they cannot be read, as
+    /// the read model shows them, which is logged.
+    async fn documents_as_written(&self) -> IndexMap<String, Document> {
+        match self.read_documents().await {
+            Ok(documents) => documents,
+            Err(error) => {
+                warn!(
+                    error = error_chain(&error),
+                    "Documents not read for the signing cache; it follows the read model"
+                );
+                self.all_documents().await
+            }
+        }
     }
 
-    /// Gives the signing cache `keys` as a key source gave them, then every document, holding the lock of the
-    /// documents' keys.
-    async fn tell_keys_and_documents(&self, keys: Vec<(DidUrl, agent_secret_manager::subject::MethodKey)>) {
-        let _guard = self.document_keys.lock().await;
+    /// Every document, by ID, folded from the events below the root of the documents, in the order of their first
+    /// events.
+    async fn read_documents(&self) -> Result<IndexMap<String, Document>, StoreFailure> {
+        let subjects = Subjects::tree(DOCUMENTS.root());
+        let options = ReadOptions::default();
+        let events = self.store.read(&subjects, &options).await.map_err(read_failure)?;
+        let mut events = std::pin::pin!(events);
+        let mut states: IndexMap<String, DocumentState> = IndexMap::new();
+        while let Some(stored) = events.next().await {
+            let stored = stored.map_err(read_failure)?;
+            let state = states.entry(stored.subject().to_string()).or_default();
+            *state = step_stored(state, &stored).map_err(|error| read_failure(error.into()))?;
+        }
+        Ok(states
+            .into_values()
+            .map(|state| (state.document.document_id.clone(), state.document))
+            .collect())
+    }
+
+    /// Tells the signing cache every document as its events say. The caller holds the lock of the documents' keys.
+    async fn tell_documents(&self, _keys_locked: &tokio::sync::MutexGuard<'_, ()>) {
+        self.signing_cache
+            .documents_changed(&self.documents_as_written().await)
+            .await;
+    }
+
+    /// Gives the signing cache `keys` as a key source gave them, then every document as its events say. The caller
+    /// holds the lock of the documents' keys.
+    async fn tell_keys_and_documents(
+        &self,
+        keys_locked: &tokio::sync::MutexGuard<'_, ()>,
+        keys: Vec<(DidUrl, agent_secret_manager::subject::MethodKey)>,
+    ) {
         self.signing_cache.keys_loaded(keys).await;
-        self.signing_cache.documents_changed(&self.all_documents().await).await;
+        self.tell_documents(keys_locked).await;
     }
 
     /// The added verification methods of the enabled `did:web` document, with the ID of their key.
@@ -496,13 +544,13 @@ impl Inner {
         unavailable
     }
 
-    /// Tells the observer the profile as its events say. A profile that cannot be read is logged and not told: the
-    /// commands before were carried out.
-    async fn tell_profile(&self) {
-        match self.load::<Profile>(&PROFILE).await {
-            Ok(profile) => self.profile_observer.profile_changed(&profile),
-            Err(error) => warn!(error = error_chain(&error), "Profile not told after a change"),
-        }
+    /// Tells the observer the profile as its events say. A profile that cannot be read is not told, and fails the use
+    /// case, although its commands were carried out, as the copy of the context before failed the request; the next
+    /// change of the profile or the next start tells it.
+    async fn tell_profile(&self) -> Result<(), IdentityError> {
+        let profile = self.load::<Profile>(&PROFILE).await.map_err(IdentityError::Store)?;
+        self.profile_observer.profile_changed(&profile);
+        Ok(())
     }
 }
 
@@ -576,6 +624,7 @@ impl Identity {
             clock,
             profile_observer,
             signing_cache,
+            read_your_writes,
         } = settings;
         let identity = Self {
             inner: Arc::new(Inner {
@@ -592,6 +641,7 @@ impl Identity {
                 clock,
                 profile_observer,
                 signing_cache,
+                read_your_writes,
             }),
             token,
             supervision: Supervision::start("identity", runs),
@@ -687,7 +737,8 @@ impl Identity {
     ///
     /// # Errors
     ///
-    /// If the caller may not, a command is refused, or the store fails.
+    /// If the caller may not, a command is refused, or the store fails, also when the profile cannot be read to be
+    /// told after its commands were written.
     pub async fn update_profile(&self, access: &Access, changes: ProfileChanges) -> Result<(), IdentityError> {
         let ProfileChanges {
             display_name,
@@ -731,8 +782,7 @@ impl Identity {
                 .execute_on_profile(&inner.deciders.update_country, UpdateCountry { country, source })
                 .await?;
         }
-        inner.tell_profile().await;
-        Ok(())
+        inner.tell_profile().await
     }
 
     /// The start of the application: brings the profile in line with the first display of the configuration,
@@ -803,8 +853,7 @@ impl Identity {
                     .await?;
             }
         }
-        inner.tell_profile().await;
-        Ok(())
+        inner.tell_profile().await
     }
 }
 
@@ -1100,33 +1149,22 @@ async fn ensure_document(
                 };
                 inner.execute_on_document(&update_document_status(), command).await?;
             }
-            if enabled && !did_method.supports_update() && document.document.is_some() {
-                let state = inner
-                    .load::<DocumentState>(&documents_of::subject(&id))
-                    .await
-                    .map_err(IdentityError::Store)?;
-                let updated = public_keys_updated(&state, &inner.services)
-                    .await
-                    .map_err(IdentityError::Document)?;
-                let changes = updated.last().is_some_and(|event| match event {
-                    DocumentEvent::PublicKeyUpdated(updated) => {
-                        serde_json::to_value(&updated.document).ok()
-                            != serde_json::to_value(&state.document.document).ok()
-                    }
-                    _ => false,
-                });
-                if changes {
-                    let command = UpdatePublicKeys {
-                        document_id: id,
-                        public_key_jwks: vec![],
-                    };
-                    inner
-                        .execute_on_document(
-                            &update_public_keys(inner.size.clone(), Arc::clone(&inner.services)),
-                            command,
-                        )
-                        .await?;
-                }
+            let without_configured_keys = document.document.as_ref().is_some_and(|did_document| {
+                did_document
+                    .methods(None)
+                    .all(|method| document.added_keys.contains_key(&method.id))
+            });
+            if enabled && document.document.is_some() && (!did_method.supports_update() || without_configured_keys) {
+                let command = UpdatePublicKeys {
+                    document_id: id,
+                    public_key_jwks: vec![],
+                };
+                inner
+                    .execute_on_document(
+                        &update_public_keys(inner.size.clone(), Arc::clone(&inner.services)),
+                        command,
+                    )
+                    .await?;
             }
         }
         None => {}
@@ -1214,6 +1252,7 @@ impl Identity {
             .added_verification_method(public_key.clone())
             .map_err(IdentityError::Document)?
             .id;
+        let keys_locked = inner.document_keys.lock().await;
         inner
             .execute_on_document(
                 &add_public_key(inner.size.clone()),
@@ -1225,10 +1264,13 @@ impl Identity {
             )
             .await?;
         inner
-            .tell_keys_and_documents(vec![(
-                method.clone(),
-                agent_secret_manager::subject::MethodKey::Available(Box::new(signer)),
-            )])
+            .tell_keys_and_documents(
+                &keys_locked,
+                vec![(
+                    method.clone(),
+                    agent_secret_manager::subject::MethodKey::Available(Box::new(signer)),
+                )],
+            )
             .await;
         Ok(method)
     }
@@ -1249,10 +1291,11 @@ impl Identity {
             document_id: document_id(&document.document_id)?,
             verification_method_id: method.clone(),
         };
+        let keys_locked = inner.document_keys.lock().await;
         inner
             .execute_on_document(&remove_public_key(inner.size.clone()), command)
             .await?;
-        inner.tell_documents().await;
+        inner.tell_documents(&keys_locked).await;
         Ok(())
     }
 
@@ -1272,8 +1315,9 @@ impl Identity {
             document_id: document_id(&document.document_id)?,
             algorithm,
         };
+        let keys_locked = inner.document_keys.lock().await;
         inner.execute_on_document(&deselect_signing_key(), command).await?;
-        inner.tell_documents().await;
+        inner.tell_documents(&keys_locked).await;
         Ok(())
     }
 
@@ -1301,6 +1345,7 @@ impl Identity {
         access
             .authorize_command(&document.document_id, SelectSigningKey::OPERATION)
             .await?;
+        let keys_locked = inner.document_keys.lock().await;
         if document.added_keys.contains_key(method) {
             if let Some(reason) = inner.signing_cache.unavailability(method).await {
                 return Err(IdentityError::KeyNotAvailable {
@@ -1314,7 +1359,7 @@ impl Identity {
             verification_method_id: method.clone(),
         };
         inner.execute_on_document(&select_signing_key(), command).await?;
-        inner.tell_documents().await;
+        inner.tell_documents(&keys_locked).await;
         Ok(())
     }
 
@@ -1326,9 +1371,14 @@ impl Identity {
     ///   names it: then it is overwritten.
     /// - For each configured DID method, and fixed algorithm for `did:key` and `did:jwk`: a document that is missing
     ///   is created and its keys updated, if the method is enabled; an enabled one is disabled if the method is not; a
-    ///   disabled one is enabled if it is; the keys of an existing `did:key` or `did:jwk` document are updated only if
-    ///   the configured keys differ from its own. An existing document is never created again, so the keys and
-    ///   services added to it stay.
+    ///   disabled one is enabled if it is. An existing document is never created again, so the keys and services
+    ///   added to it stay.
+    /// - The keys of an enabled `did:key` or `did:jwk` document are updated at every start, and the decision writes
+    ///   nothing when the configured key is the document's: a changed configured key gives the document the DID of
+    ///   the new key, and deselects what was selected under the earlier DID.
+    /// - The keys of an enabled `did:web` document are updated only if it has no verification method of a configured
+    ///   key, such as after a start that stopped between creating it and updating its keys. Otherwise they stay as
+    ///   they are, also when the enabled signing algorithms changed.
     ///
     /// # Errors
     ///
@@ -1365,7 +1415,8 @@ impl Identity {
                 .map(|(method, key_id)| async move { (method, load_key(keys, &key_id).await) }),
         )
         .await;
-        inner.tell_keys_and_documents(loaded).await;
+        let keys_locked = inner.document_keys.lock().await;
+        inner.tell_keys_and_documents(&keys_locked, loaded).await;
     }
 
     /// Asks `keys` again for every key of the enabled `did:web` document that cannot sign now but may again (see
@@ -1375,7 +1426,7 @@ impl Identity {
     /// key added or removed meanwhile keeps that change.
     pub async fn retry_unavailable_keys(&self, keys: &dyn KeySource) -> bool {
         let inner = &self.inner;
-        inner.tell_documents().await;
+        inner.tell_documents(&inner.document_keys.lock().await).await;
         let unavailable = inner.unavailable_keys().await;
         if unavailable.is_empty() {
             return false;
@@ -1386,7 +1437,9 @@ impl Identity {
                 .map(|(method, key_id)| async move { (method, signing_key(keys, &key_id).await) }),
         )
         .await;
-        inner.tell_keys_and_documents(retried).await;
+        let keys_locked = inner.document_keys.lock().await;
+        inner.tell_keys_and_documents(&keys_locked, retried).await;
+        drop(keys_locked);
         !inner.unavailable_keys().await.is_empty()
     }
 
@@ -1396,11 +1449,13 @@ impl Identity {
         self.inner.signing_cache.key_failures()
     }
 
-    /// Adds or replaces the service `service_id` of the document `id`, as the synchronization of services does.
+    /// Adds or replaces the service `service_id` of the document `id`, as the synchronization of services does. For
+    /// tests, which bring documents into states the use cases do not.
     ///
     /// # Errors
     ///
     /// If the command is refused or the store fails.
+    #[cfg(any(test, feature = "test_utils"))]
     pub async fn add_service_to_document(
         &self,
         id: &str,
@@ -1410,11 +1465,13 @@ impl Identity {
         self.inner.add_service(id, service_id, service).await
     }
 
-    /// Removes the service `service_id` of the document `id`, as the synchronization of services does.
+    /// Removes the service `service_id` of the document `id`, as the synchronization of services does. For tests,
+    /// which bring documents into states the use cases do not.
     ///
     /// # Errors
     ///
     /// If the command is refused or the store fails.
+    #[cfg(any(test, feature = "test_utils"))]
     pub async fn remove_service_of_document(&self, id: &str, service_id: &str) -> Result<(), IdentityError> {
         self.inner.remove_service(id, service_id).await
     }
@@ -1497,7 +1554,8 @@ impl Identity {
     }
 
     /// `POST /v0/add-linked-domains`: links `origins`, signing their credentials for every verification method of the
-    /// documents that can publish, then synchronizes the documents.
+    /// documents that can publish, then synchronizes the documents. A change after which a document could not take
+    /// the service entry is refused before anything is written (see `with_fitting_documents`).
     ///
     /// # Errors
     ///
@@ -1517,12 +1575,12 @@ impl Identity {
             verification_methods: inner.verification_methods().await,
             origins,
         };
-        inner
-            .execute_on_service(
-                &add_linked_domains(inner.size.clone(), Arc::clone(&inner.services)),
-                command,
-            )
-            .await?;
+        let decider = with_fitting_documents(
+            add_linked_domains(inner.size.clone(), Arc::clone(&inner.services)),
+            inner.all_documents().await,
+            inner.size.clone(),
+        );
+        inner.execute_on_service(&decider, command).await?;
         Ok(inner.synchronized().await)
     }
 
@@ -1552,7 +1610,8 @@ impl Identity {
     }
 
     /// `POST /v0/add-linked-verifiable-presentations`: publishes the presentations of the holder, then synchronizes
-    /// the documents.
+    /// the documents. A change after which a document could not take the service entry is refused before anything is
+    /// written (see `with_fitting_documents`).
     ///
     /// # Errors
     ///
@@ -1587,12 +1646,12 @@ impl Identity {
             signed_presentations,
             linkable_documents: inner.linkable_documents().await,
         };
-        inner
-            .execute_on_service(
-                &add_linked_verifiable_presentations(inner.size.clone(), inner.services.public_url.clone()),
-                command,
-            )
-            .await?;
+        let decider = with_fitting_documents(
+            add_linked_verifiable_presentations(inner.size.clone(), inner.services.public_url.clone()),
+            inner.all_documents().await,
+            inner.size.clone(),
+        );
+        inner.execute_on_service(&decider, command).await?;
         Ok(inner.synchronized().await)
     }
 
@@ -1739,67 +1798,180 @@ impl Inner {
     }
 
     /// Brings the service entries of every document that can be updated in line with the services, as
-    /// `synchronize_services` of the context before does, also after an interrupted removal.
+    /// `synchronize_services` of the context before does, also after an interrupted removal. A change of a document
+    /// that fails does not stop the others; the first failure is answered.
     async fn synchronize_services(&self) -> Result<(), IdentityError> {
         let Ok(services) = queries::all_services(&self.service_items.view).await;
         let documents = self.all_documents().await;
+        let mut failure = None;
         for service in services.values() {
-            for document in documents.values() {
-                let Some(did_document) = &document.document else {
-                    continue;
-                };
-                if !document.did_method.is_some_and(|method| method.supports_update()) {
+            let steps = match synchronization_steps(service, &documents) {
+                Ok(steps) => steps,
+                Err(error) => {
+                    failure.get_or_insert(IdentityError::Service(error));
                     continue;
                 }
-                let service_url = did_document
-                    .id
-                    .join(&format!("#{}", service.service_id))
-                    .map_err(|error| IdentityError::Service(ServiceError::InvalidDidError(error.to_string())))?;
-                let current = did_document.service(&service_url);
-                let desired = if service.service_id == LINKED_VERIFIABLE_PRESENTATION_SERVICE_ID {
-                    let presentations: Vec<_> = service
-                        .presentations
-                        .iter()
-                        .filter(|presentation| presentation.holder == did_document.id.as_str())
-                        .cloned()
-                        .collect();
-                    if service.is_active() && document_can_link(document) && !presentations.is_empty() {
-                        Some(
-                            linked_verifiable_presentation_service(
-                                &service.service_id,
-                                did_document.id.as_str(),
-                                &presentations,
-                            )
-                            .map_err(IdentityError::Service)?,
-                        )
-                    } else {
-                        None
-                    }
-                } else if service.is_active() && document_can_link(document) {
-                    let Some(mut entry) = service.service.clone() else {
-                        continue;
-                    };
-                    entry.id = service_url;
-                    Some(entry)
-                } else if service.is_active() {
-                    continue;
-                } else {
-                    None
+            };
+            for step in steps {
+                let done = match step {
+                    Step::Add {
+                        document_id,
+                        service_id,
+                        entry,
+                    } => self.add_service(&document_id, &service_id, *entry).await,
+                    Step::Remove {
+                        document_id,
+                        service_id,
+                    } => self.remove_service(&document_id, &service_id).await,
                 };
-                match desired {
-                    Some(entry) if current != Some(&entry) => {
-                        self.add_service(&document.document_id, &service.service_id, entry)
-                            .await?;
-                    }
-                    None if current.is_some() => {
-                        self.remove_service(&document.document_id, &service.service_id).await?;
-                    }
-                    _ => {}
+                if let Err(error) = done {
+                    failure.get_or_insert(error);
                 }
             }
         }
-        Ok(())
+        failure.map_or(Ok(()), Err)
     }
+}
+
+/// A change of a document that brings its entry of a service in line with the service.
+enum Step {
+    Add {
+        document_id: String,
+        service_id: String,
+        entry: Box<identity_kit::did::Service>,
+    },
+    Remove {
+        document_id: String,
+        service_id: String,
+    },
+}
+
+/// The changes of `documents` that bring their entries of `service` in line with it: in every document that can be
+/// updated, the entry of an active service where the document can publish it, none for a service that is not active.
+fn synchronization_steps(service: &Service, documents: &IndexMap<String, Document>) -> Result<Vec<Step>, ServiceError> {
+    let mut steps = Vec::new();
+    for document in documents.values() {
+        let Some(did_document) = &document.document else {
+            continue;
+        };
+        if !document.did_method.is_some_and(|method| method.supports_update()) {
+            continue;
+        }
+        let service_url = did_document
+            .id
+            .join(&format!("#{}", service.service_id))
+            .map_err(|error| ServiceError::InvalidDidError(error.to_string()))?;
+        let current = did_document.service(&service_url);
+        let desired = if service.service_id == LINKED_VERIFIABLE_PRESENTATION_SERVICE_ID {
+            let presentations: Vec<_> = service
+                .presentations
+                .iter()
+                .filter(|presentation| presentation.holder == did_document.id.as_str())
+                .cloned()
+                .collect();
+            if service.is_active() && document_can_link(document) && !presentations.is_empty() {
+                Some(linked_verifiable_presentation_service(
+                    &service.service_id,
+                    did_document.id.as_str(),
+                    &presentations,
+                )?)
+            } else {
+                None
+            }
+        } else if service.is_active() && document_can_link(document) {
+            let Some(mut entry) = service.service.clone() else {
+                continue;
+            };
+            entry.id = service_url;
+            Some(entry)
+        } else if service.is_active() {
+            continue;
+        } else {
+            None
+        };
+        match desired {
+            Some(entry) if current != Some(&entry) => steps.push(Step::Add {
+                document_id: document.document_id.clone(),
+                service_id: service.service_id.clone(),
+                entry: Box::new(entry),
+            }),
+            None if current.is_some() => steps.push(Step::Remove {
+                document_id: document.document_id.clone(),
+                service_id: service.service_id.clone(),
+            }),
+            _ => {}
+        }
+    }
+    Ok(steps)
+}
+
+/// `decider`, refusing with [`ServiceError::DocumentTooLarge`] a decision that writes events after which a document
+/// of `documents` could not take the entry of the service: the changes of the synchronization that would follow are
+/// decided on `documents` beforehand, and one too large for an event of its document refuses the command, so that
+/// nothing is written. A decision that writes nothing is not checked. `documents` are those of the read model, which
+/// the lock of the service lifecycle keeps from changing by the services.
+fn with_fitting_documents<C>(
+    decider: ServiceDecider<C>,
+    documents: IndexMap<String, Document>,
+    size: EventSize,
+) -> ServiceDecider<C>
+where
+    C: Send + 'static,
+{
+    let decider = Arc::new(decider);
+    let documents = Arc::new(documents);
+    architecturekit::Decider::new(move |command: C, state: ServiceState| {
+        let decider = Arc::clone(&decider);
+        let documents = Arc::clone(&documents);
+        let size = size.clone();
+        async move {
+            let events = decider.decide(command, state.clone()).await?;
+            if events.is_empty() {
+                return Ok(events);
+            }
+            let mut after = state;
+            for event in &events {
+                after.apply(event);
+            }
+            documents_take(&after.0, &documents, &size).await?;
+            Ok(events)
+        }
+    })
+}
+
+/// Whether every document of `documents` can take the changes that bring its entry of `service` in line with it,
+/// decided as the synchronization decides them.
+async fn documents_take(
+    service: &Service,
+    documents: &IndexMap<String, Document>,
+    size: &EventSize,
+) -> Result<(), ServiceError> {
+    for step in synchronization_steps(service, documents)? {
+        let Step::Add {
+            document_id,
+            service_id,
+            entry,
+        } = step
+        else {
+            continue;
+        };
+        let (Ok(id), Some(document)) = (Id::new(document_id.clone()), documents.get(&document_id)) else {
+            continue;
+        };
+        let state = DocumentState {
+            created: true,
+            document: document.clone(),
+        };
+        let command = AddService {
+            document_id: id,
+            service_id,
+            service: entry,
+        };
+        if let Err(DocumentError::TooLarge) = add_service(size.clone()).decide(command, state).await {
+            return Err(ServiceError::DocumentTooLarge);
+        }
+    }
+    Ok(())
 }
 
 impl Drop for Identity {

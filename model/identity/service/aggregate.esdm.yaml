@@ -10,7 +10,9 @@ description: >-
   ID `linked-verifiable-presentation-service`. Each command names the service it is for; the ID of the service is a
   segment of its subject (`A-Za-z0-9_-`), so it always makes a DID URL as a fragment. An event of more than 64 KiB,
   such as one with the Domain Linkage Credentials of very many linked origins and verification methods, is refused
-  before anything is written (`ServiceError::TooLarge`), which no scenario shows.
+  before anything is written (`ServiceError::TooLarge`), which no scenario shows. So is a command of the facade after
+  which a DID document could not take the entry of the service (`ServiceError::DocumentTooLarge`, constraint
+  `documents-take-the-entry`).
 identifiedBy:
   source: state
   field: service_id

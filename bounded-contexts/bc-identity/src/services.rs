@@ -28,12 +28,13 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::lookup_host;
-use tracing::{info, warn};
+use tracing::{debug, warn};
 use url::{Host, Url};
 
 const OUTBOUND_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const LINKED_VP_RESPONSE_LIMIT: usize = 5 * 1024 * 1024;
 const DID_CONFIGURATION_RESPONSE_LIMIT: usize = 1024 * 1024;
+const CREDENTIAL_ISSUER_METADATA_RESPONSE_LIMIT: usize = 1024 * 1024;
 
 /// Why a domain's DID configuration could not be fetched or parsed.
 #[derive(Debug, thiserror::Error)]
@@ -234,25 +235,32 @@ impl IdentityServices {
         Utc::now()
     }
 
-    /// The credential issuer metadata of the issuer at `issuer_url`, from its `.well-known` URL.
+    /// The credential issuer metadata of the issuer at `issuer_url`, from its `.well-known` URL, under the outbound
+    /// policy of the other fetches of a connection: the addresses of the host are checked and pinned, no redirect is
+    /// followed, the request has a time limit and the response a size limit.
     ///
     /// # Errors
     ///
-    /// [`ConnectionError::CredentialIssuerMetadataFetchFailed`] if it cannot be fetched or read.
+    /// [`ConnectionError::CredentialIssuerMetadataFetchFailed`] if it cannot be fetched or read. Its message says
+    /// which step failed, without the text of the remote answer.
     pub async fn fetch_credential_issuer_metadata(
         &self,
         issuer_url: &Url,
     ) -> Result<CredentialIssuerMetadata, ConnectionError> {
+        let failed = |reason: &str| ConnectionError::CredentialIssuerMetadataFetchFailed(reason.to_string());
         let mut url = issuer_url.clone();
         let path = url.path().trim_end_matches('/');
         url.set_path(&format!("/.well-known/openid-credential-issuer{path}"));
 
-        let response = self
-            .client
+        let addresses = resolve_outbound_url(&url, self.allow_local_network_outbound)
+            .await
+            .map_err(|_| failed("the address of the issuer is not permitted or could not be resolved"))?;
+        let client = pinned_outbound_client(&url, &addresses).map_err(|_| failed("no client for the issuer"))?;
+        let response = client
             .get(url.as_str())
             .send()
             .await
-            .map_err(|e| ConnectionError::CredentialIssuerMetadataFetchFailed(e.to_string()))?;
+            .map_err(|_| failed("the issuer could not be reached"))?;
 
         // Redirects are not followed, so anything but a success is a failed fetch.
         if !response.status().is_success() {
@@ -262,10 +270,18 @@ impl IdentityServices {
             )));
         }
 
-        response
-            .json()
-            .await
-            .map_err(|e| ConnectionError::CredentialIssuerMetadataFetchFailed(e.to_string()))
+        let body = read_limited_response(
+            response,
+            CREDENTIAL_ISSUER_METADATA_RESPONSE_LIMIT,
+            "Credential issuer metadata",
+        )
+        .await
+        .map_err(|_| {
+            failed(&format!(
+                "the response could not be read within the {CREDENTIAL_ISSUER_METADATA_RESPONSE_LIMIT}-byte limit"
+            ))
+        })?;
+        serde_json::from_slice(&body).map_err(|_| failed("the response is no credential issuer metadata"))
     }
 
     /// Fetches the domain's DID configuration and validates each linked DID against it.
@@ -282,7 +298,7 @@ impl IdentityServices {
         let linked_dids = extract_linked_dids(&config);
 
         if linked_dids.is_empty() {
-            info!("No linked DIDs found in configuration");
+            debug!(host = url.host_str(), "No linked DIDs found in the DID configuration");
             return Ok(vec![]);
         }
 
@@ -296,7 +312,7 @@ impl IdentityServices {
         for did in linked_dids {
             let result = match validator.validate_linkage(&config, &did, url, &options).await {
                 Ok(_) => {
-                    info!("Domain linkage verified for DID: {did}");
+                    debug!(%did, "Domain linkage verified");
                     LinkedDid {
                         did,
                         domain_linkage_valid: true,
@@ -304,7 +320,7 @@ impl IdentityServices {
                     }
                 }
                 Err(error) => {
-                    info!("Domain linkage verification failed for DID {did}: {error}");
+                    debug!(%did, error = %error, "Domain linkage verification failed");
                     LinkedDid::unverified(did, format!("Domain linkage verification failed: {error}"))
                 }
             };
@@ -631,7 +647,7 @@ impl IdentityServices {
         let mut url = url.clone();
         url.set_path("/.well-known/did-configuration.json");
 
-        info!("Fetching DID configuration from: {url}");
+        debug!(host = url.host_str(), "Fetching DID configuration");
 
         let addresses = resolve_outbound_url(&url, self.allow_local_network_outbound)
             .await
@@ -1762,6 +1778,62 @@ mod tests {
                 if message.contains("Refused to fetch DID configuration")
         ));
         assert!(mock_server.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn credential_issuer_metadata_fetch_rejects_local_destinations_by_default() {
+        let mock_server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/.well-known/openid-credential-issuer"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "credential_issuer": mock_server.uri(),
+                "credential_endpoint": format!("{}/credential", mock_server.uri()),
+                "credential_configurations_supported": {}
+            })))
+            .mount(&mock_server)
+            .await;
+
+        let subject = Arc::new(Subject::new().await);
+        let mut services = IdentityServices::new(subject, mock_server.uri().parse().unwrap());
+        services.allow_local_network_outbound = false;
+        let issuer: Url = mock_server.uri().replace("127.0.0.1", "localhost").parse().unwrap();
+
+        let error = services.fetch_credential_issuer_metadata(&issuer).await.unwrap_err();
+
+        assert_eq!(
+            error,
+            ConnectionError::CredentialIssuerMetadataFetchFailed(
+                "the address of the issuer is not permitted or could not be resolved".to_string()
+            )
+        );
+        assert!(mock_server.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn credential_issuer_metadata_over_the_size_limit_is_refused() {
+        let mock_server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/.well-known/openid-credential-issuer"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string("x".repeat(CREDENTIAL_ISSUER_METADATA_RESPONSE_LIMIT + 1)),
+            )
+            .mount(&mock_server)
+            .await;
+
+        let subject = Arc::new(Subject::new().await);
+        let mut services = IdentityServices::new(subject, mock_server.uri().parse().unwrap());
+        services.allow_local_network_outbound = true;
+
+        let error = services
+            .fetch_credential_issuer_metadata(&mock_server.uri().parse().unwrap())
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(&error, ConnectionError::CredentialIssuerMetadataFetchFailed(message)
+                if message.contains("-byte limit")),
+            "{error}"
+        );
     }
 
     #[tokio::test]

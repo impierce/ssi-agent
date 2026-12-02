@@ -31,7 +31,7 @@ Counts are taken from the files. Scenarios are those of aggregates plus those of
 | [Holder](holder/) | `bc-holder` | 3 | 6 | 7 | 29 + 16 | [`FINDINGS.md`](FINDINGS.md) (also the conventions) | [`BEHAVIOUR-CHANGES.md`](BEHAVIOUR-CHANGES.md) |
 | [Library](library/) | `bc-library` | 2 | 23 | 21 | 157 + 19 | [`library/FINDINGS.md`](library/FINDINGS.md) | [`library/BEHAVIOUR-CHANGES.md`](library/BEHAVIOUR-CHANGES.md) |
 | [Key management](key-management/) | `bc-key-management` | 2 | 5 | 5 | 38 + 13 | [`key-management/FINDINGS.md`](key-management/FINDINGS.md) | [`key-management/BEHAVIOUR-CHANGES.md`](key-management/BEHAVIOUR-CHANGES.md) |
-| [Identity](identity/) | `bc-identity` | 4 | 25 | 25 | 167 + 49 | [`identity/FINDINGS.md`](identity/FINDINGS.md) | [`identity/BEHAVIOUR-CHANGES.md`](identity/BEHAVIOUR-CHANGES.md) |
+| [Identity](identity/) | `bc-identity` | 4 | 25 | 25 | 169 + 49 | [`identity/FINDINGS.md`](identity/FINDINGS.md) | [`identity/BEHAVIOUR-CHANGES.md`](identity/BEHAVIOUR-CHANGES.md) |
 | [Authorization](authorization/) | `bc-authorization` | 4 | 8 | 8 | 53 + 20 | [`authorization/FINDINGS.md`](authorization/FINDINGS.md) | [`authorization/BEHAVIOUR-CHANGES.md`](authorization/BEHAVIOUR-CHANGES.md) |
 | [Verification](verification/) | `agent_verification` | 1 | 3 | 5 | 20 + 10 | [`verification/FINDINGS.md`](verification/FINDINGS.md) | none |
 | [Event publishing](event-publishing/) | `bc-event-publishing` | 1 | 5 | 5 | 42 + 9 | [`event-publishing/FINDINGS.md`](event-publishing/FINDINGS.md) | none |

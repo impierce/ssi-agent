@@ -17,7 +17,7 @@ out to be. The layout follows `model/library/FINDINGS.md`.
 - **Rule:** the model described `agent_identity` as it is when it was written (sections 1 to 7); since step 2 it
   describes `bc-identity` (section 8), which is the only implementation since the cut-over (section 9). A finding
   listed here is not fixed by changing the model.
-- **Size:** 4 aggregates, 25 commands, 25 events (26 variants in the code), 34 invariants, 167 aggregate scenarios, 4
+- **Size:** 4 aggregates, 25 commands, 25 events (26 variants in the code), 34 invariants, 169 aggregate scenarios, 4
   read models, 12 queries, 49 read-model scenarios, 1 event handler, 1 policy, 1 domain service.
 
 ## 1. Where the model differs from the code
@@ -300,8 +300,8 @@ presentations without the credentials (the credentials can be fetched again), or
 | --- | --- | --- |
 | `add_connection`, `sync_connection` | authorize (command, and the read of the answer); read the connection's events; fetch metadata, DID configuration, DID documents, presentations; decide; write | A refused question, a connection that refuses the command, or metadata that cannot be had: nothing fetched further, nothing written. A DID configuration or presentation that cannot be had is recorded in the event, as before. |
 | `add_key_to_document` | find the `did:web` document; authorize; ask the `KeySource`; decide; write; load the key into the signing cache; tell the cache | The key source failing or the command refused: nothing written, the cache unchanged. |
-| `add_linked_domains`, `renew` | authorize; lock; fill in the verification methods; sign inside the decision; write; synchronize the documents | A key that cannot sign: refused, nothing written. Synchronization failing: the service event stays written, the answer says so (I-B-20). |
-| `add_linked_verifiable_presentations` | authorize; lock; ask the holder; read the documents; validate; write; synchronize | The holder failing: nothing written; an invalid presentation refuses all. |
+| `add_linked_domains`, `renew` | authorize; lock; fill in the verification methods; sign inside the decision; decide the changes of the documents on the read model (`add_linked_domains` only); write; synchronize the documents | A key that cannot sign: refused, nothing written. A document that could not take the entry: refused, nothing written (I-B-34). Synchronization failing otherwise: the service event stays written, the answer says so (I-B-20). |
+| `add_linked_verifiable_presentations` | authorize; lock; ask the holder; read the documents; validate; decide the changes of the documents; write; synchronize | The holder failing: nothing written; an invalid presentation refuses all; a document that could not take the entry refuses it (I-B-34). |
 | `ensure_profile`, `ensure_documents` | read the events; send what differs | A command that fails ends the start; the commands before it stay written, and the next start continues from them. |
 
 ### Workarounds and sacrifices
@@ -310,7 +310,7 @@ presentations without the credentials (the credentials can be fetched again), or
 | --- | --- | --- | --- |
 | `bc-identity` depends on `agent_identity` for the code that reaches outside and the value types of its events: `IdentityServices` (fetching issuers, DID resolution, validation of presentations), the signing of Domain Linkage Credentials, the keys' bookkeeping in the `Subject`, `Document`, `Service`, `Validation` and their parts. Some of their functions became public for it. | `Cargo.toml`, `agent_identity` | Moving them now would change the crate the application runs beyond what step 2 needs. | The cut-over moves them into `bc-identity` and removes the dependency, and with it `cqrs-es` from `bc-identity`. |
 | The facade folds the events of a subject itself (`Inner::load`). | `facade.rs` | `Store::load` hands out no state outside a command. | A load of a state, as the key management context wishes too. |
-| The signing cache and the service lifecycle read the read models after the commands waited for them. | `facade.rs` | The documents of all subjects are needed; no event read spans them cheaply. | A read of the latest state of every subject below a root. |
+| The service lifecycle reads the read models after the commands waited for them; the signing cache folds the events of every document after a key use case (since the review of the cut-over, I-B-18). | `facade.rs` | The documents of all subjects are needed; no event read spans them cheaply. | A read of the latest state of every subject below a root. |
 | Hand-written `Event` and `Schema` implementations, the event type prefix repeated. | `schemas.rs`, `schemas.json` | As in the other contexts. | As the key management context wishes. |
 
 ### Wishes for ArchitectureKit and EventSourcingDB
@@ -324,7 +324,7 @@ presentations without the credentials (the credentials can be fetched again), or
 
 | Test | Verified |
 | --- | --- |
-| `bc-identity` conformance (no database) | The 167 aggregate scenarios of the four aggregates against the deciders (the three features of `document` with their services; connections against the fake issuers; services against the fake presentations and a secret manager with an unavailable key), the 49 read-model scenarios against the projections and queries in the shapes of the HTTP API, the event types and commands against the model, `schemas.json` and the registered schemas equal to the model's, the scenario data against both, coverage, the entries with scenarios of `BEHAVIOUR-CHANGES.md`. |
+| `bc-identity` conformance (no database) | The 169 aggregate scenarios of the four aggregates against the deciders (the three features of `document` with their services; connections against the fake issuers; services against the fake presentations and a secret manager with an unavailable key), the 49 read-model scenarios against the projections and queries in the shapes of the HTTP API, the event types and commands against the model, `schemas.json` and the registered schemas equal to the model's, the scenario data against both, coverage, the entries with scenarios of `BEHAVIOUR-CHANGES.md`. |
 | `agent_identity` conformance | The same scenarios against `agent_identity`, with the known differences of I-B-1 to I-B-6, and that list against the file. |
 | Database tests (EventSourcingDB 1.3.0 binary), `eventsourcingdb_tests.rs` | Every use case of the facade with subject and type of the written events; the profile observer told; creation once under concurrency (profile, connection); the idempotent starts (profile twice; documents twice, with an added key and a service, disabled and enabled again, a drifted public URL refused); size refusals at measured thresholds with nothing written; authorization before every external call (issuer, holder, key source, signer) with nothing written; a failing signer and a failing holder; a failing synchronization answered honestly; the integration events of connections from the first event; the signing cache following selection and deselection; the read models rebuilt on a new start. |
 
@@ -382,7 +382,7 @@ behaviour before. What a client or operator observes differently is in `BEHAVIOU
 | How do the routes reach the context? | `IdentityState` in `agent_api_http/src/v0/identity/state.rs`: the facade and the checker, which a deployment may replace; errors of the facade are mapped directly in `error.rs`. The response types of the routes stay in `agent_api_http`, built from the DTOs of `bc-identity`, so the OpenAPI schemas keep their names (`Connection`, `Profile`, `Document`, `SigningKey`, ...). | The DTOs of `bc-identity` as OpenAPI schemas | The schema names and descriptions are those of the routes; the DTOs serve the conformance tests too. |
 | How does a change of the services answer when its documents could not be synchronized (I-B-20)? | `500` `identity#documents-not-synchronized`, with a message that the change was carried out, listed in the OpenAPI documents (I-B-27). | `204`, logging only; `202` | The caller learns that the DID documents do not show the change yet, and that repeating the request changes nothing; every change of the services is idempotent. |
 | How does the application keep the process-local state other contexts read? | `facade::Settings::new` builds the settings with `SubjectSigningCache` on the subject of the services and `ConfigurationDisplay`; the settings that keep none (`Settings::isolated`, `NoSigningCache`, `NoProfileObserver`) exist only under `cfg(test)` or the feature `test_utils`, so a production build cannot choose them. | A `Default` for `Settings`; the application choosing the two | No way to start the context without the cache by accident. |
-| How does the start work? | `identity::ensure` in the application: `ensure_profile` with the first display and whether it is provisioned, `ensure_documents` with the configuration and the key source, `renew_existing_linked_domains_credentials` after an overwrite (a failure logged at `warn`), `maintain_services`; a failure of any but the renewal ends the start. The context starts after the holder context, whose presentations it publishes, and before the key management context, which asks it whether a key is in use. | Port `initialize` as is | Idempotent, decided from the events (I-B-8); the order of the steps is that of `initialize`. |
+| How does the start work? | `identity::ensure` in the application: `ensure_profile` with the first display and whether it is provisioned, `ensure_documents` with the configuration and the key source, `renew_existing_linked_domains_credentials` after an overwrite and `maintain_services` (a failure of either logged at `warn`, I-B-34); a failure of the profile or the documents ends the start. The context starts after the holder context, whose presentations it publishes, and before the key management context, which asks it whether a key is in use. | Port `initialize` as is | Idempotent, decided from the events (I-B-8); the order of the steps is that of `initialize`. |
 | How do the background tasks run? | `IdentityTasks` in the application: the hourly maintenance and the retry of signing keys as tasks, and the bridge as a projection, all on a child token of the context's, which the router keeps; the retry asks the facade (`retry_unavailable_keys`), which holds a lock of the documents' keys while it changes the cache, as `document_keys_lock` did. The loops are generic over what they maintain and retry, so their tests run on a paused clock with fakes. | Tasks inside the facade | The timing is the application's; the facade offers the use cases. |
 | How do the connection integration events reach the event bus? | `ConnectionBridge`, a projection of ArchitectureKit on the connection events (`Identity::start_connection_projection`), marked as a bridge that goes with the event bus: it counts the events of each connection from the first and publishes those after the revision of the `connections` read model at start, as `TemplateBridge` does; the event projector of `connection` only documents them (`EventProjector::documented`). The projection `ConnectionIntegrationEvents` and the sink of step 2 are removed. | The projection of step 2 with a sink | One bridge per context, in the application, as for the templates. |
 | What becomes of the stored events of `agent_identity`? | They stay in the event store, unread; the verification of persisted events accepts `profile`, `connection`, `document` and `service` unread (`retired`). | Carry them over | By decision of the team for every context; what is lost and the operator's steps are in I-B-23 and the migration guide. |
@@ -398,7 +398,9 @@ behaviour before. What a client or operator observes differently is in `BEHAVIOU
 | The bridge and the read models count or fold every connection event from the first at every start. | `agent_application/src/identity.rs`, `projections.rs` | The IDs of the integration events need the sequence of each connection. | A position of the bridge kept in EventSourcingDB, as for the templates. |
 | A connection event written but not yet bridged when a process stops is published by no instance (I-B-31). | `agent_application/src/identity.rs` | The bridge keeps its position in memory, as the template bridge does. | A position of the bridge kept in EventSourcingDB, or the event bus served from EventSourcingDB (step 8). |
 | Every instance runs the hourly maintenance, and with it the renewal and synchronization of the services. | `agent_application/src/identity.rs` | As before; the lock of the service lifecycle is per instance. | A process manager with a position in EventSourcingDB, or one instance per database. |
-| The signing cache follows the `documents` read model, which may lag a command by up to 5 seconds (I-B-18). | `facade.rs` | `Store::load` hands out no state of all subjects below a root. | A read of the latest state of every subject below a root (wish of section 8). |
+| Every instance publishes every connection integration event to its own event bus, so a consumer of several instances gets one copy per instance with the same ID; before, with PostgreSQL, only the writing instance published (I-B-31). | `agent_application/src/identity.rs` | The bridge reads all connection events; it cannot tell which instance wrote one. | The event bus served from EventSourcingDB (step 8), or a bridge with a position kept in EventSourcingDB that one instance runs. |
+| The signing cache of an instance follows changes of keys and selections that another instance made only at its own next key use case, retry of an unavailable key or restart, when it folds the document events again; as before, where the code said it assumes a single instance. | `facade.rs` | The cache is process-local, and nothing tells an instance of another's writes but the projections. | A projection of the document events that tells the cache, under the lock of the documents' keys. |
+| The signing cache is told every document folded from all document events after each key use case, at start and on each retry, not from the `documents` read model, which may lag (I-B-18). | `facade.rs` | `Store::load` hands out no state of all subjects below a root. | A read of the latest state of every subject below a root (wish of section 8). |
 | `bc-identity` depends on `cqrs-es` only through `agent_shared` (configuration, authorization of commands and queries) and `shared-kernel` (authorization, the event bus's `CloudEvent`, `IntegrationEvent`), as `bc-library` and `bc-key-management` do. | `Cargo.toml` | Those crates hold the `cqrs-es` parts of every context still on it. | Step 9 of `model/MIGRATION.md`. |
 
 Wishes for ArchitectureKit and EventSourcingDB, beyond those of section 8: a position of a projection kept in
@@ -427,7 +429,7 @@ applicable.
 | **`agent_identity`, all** | **152** | **63** | **85** | **4** | |
 | `agent_api_http` `v0/identity/error.rs` | 10 | 0 | 10 | 0 | into 9 tests of the problem details of the errors of `bc-identity`, the new variants included; `AddKeyError`, `DidWebDocumentError`, `SelectSigningKeyError` and `ServiceManagementError` are variants of `IdentityError` now |
 | `agent_api_http` `v0/identity/connections` | 15 | 1 | 14 | 0 | the URL tests unchanged; the routes on a database of their own. (a): `removed_connection_stays_hidden_after_repository_round_trip`, which wrote a view directly, by `a_removed_connection_is_no_longer_listed` |
-| `agent_api_http` `v0/identity/documents`, `services` | 29 | 0 | 29 | 0 | the same requests on the facade with a database per test; the hourly task of `automatic_renewal_only_runs_near_expiry_and_stops_after_removal` is tested in the application (`maintains_every_hour_and_logs_a_failure`), the renewals with `maintain_services` |
+| `agent_api_http` `v0/identity/documents`, `services` | 29 | 0 | 29 | 0 | the same requests on the facade with a database per test; the routes of documents (and of connections and the profile) run with the isolated settings, without a signing cache, so every key can sign there, while those of services run with the signing cache of their subject; the cache behind the key routes is tested in `keys_tests.rs` and in the application (`signs_through_the_cache_after_the_start_and_after_key_changes`, `a_key_that_cannot_sign_cannot_be_selected`); the hourly task of `automatic_renewal_only_runs_near_expiry_and_stops_after_removal` is tested in the application (`maintains_every_hour_and_logs_a_failure`), the renewals with `maintain_services` (`maintenance_renews_only_near_expiry_and_stops_after_removal`) |
 | `agent_api_http` `tests/profile.rs` | 4 | 0 | 4 | 0 | on a database each; one test added for `404` before the profile exists |
 | `agent_application` (`integration_projector.rs`, `tests/common/mod.rs`) | 2 | 0 | 2 | 0 | the connection projector documents and projects nothing; the restart flow adds and selects the key through the facade (Docker only) |
 
@@ -436,11 +438,15 @@ Unrecorded differences found by the ported tests: none.
 New tests at application level: a key that cannot sign cannot be selected (`a_key_that_cannot_sign_cannot_be_selected`);
 the issuance signer follows the start, a selection and a deselection
 (`signs_through_the_cache_after_the_start_and_after_key_changes`); the bridge publishes only events after the start,
-numbered per connection (`the_application_bridges_the_connection_events_after_its_start`); identity events are retired
+numbered per connection (`the_application_bridges_the_connection_events_after_its_start`); `/readyz` answers `503` once the
+projections of the context stopped (`the_application_is_not_ready_while_the_projections_of_the_identity_context_do_not_run`,
+added by the review of the cut-over); identity events are retired
 (`retired_identity_events_are_accepted_unread`).
 
 Verified: `cargo test --workspace` with the binary of EventSourcingDB 1.3.0; clippy of the workspace; the OpenAPI
-documents regenerated (changes: the `413` descriptions of seven routes, a `500` of the four changes of services); the
+documents regenerated (changes: the `413` descriptions of seven routes, a `500` of the four changes of services; at
+the review of the cut-over: the `404` of `update_profile`, the `413` of `remove_linked_domains` reduced to the request
+body, the `413` of `add_linked_domains` and `add_linked_verifiable_presentations` extended to the DID document); the
 read-model scenarios through the HTTP API; the integration events documentation unchanged.
 
 Not verified:
@@ -454,10 +460,9 @@ Not verified:
 
 ### Open questions of the team
 
-- **I-B-17:** whether a `did:key` or `did:jwk` document should get a new DID when the configured issuer key changes.
-  Since step 2 such a document is created once and keeps its DID; a changed key updates its keys at start, and the
-  verification method keeps the fragment of the DID it was created with. Before, it was created again at every start,
-  with a new DID.
+- **I-B-17**, decided by the review of the cut-over: a `did:key` or `did:jwk` document gets the DID of the
+  configured issuer key at every start, so a changed key gives it a new DID, as before the migration; what was selected
+  under the earlier DID is deselected.
 - **The start's handling of a provisioned profile:** a provisioned display overwrites every field of the profile that
   differs at every start, also changes made while the profile was not provisioned; a display that is no longer
   provisioned replaces a provisioned profile with the default display, and without a display the profile is cleared to

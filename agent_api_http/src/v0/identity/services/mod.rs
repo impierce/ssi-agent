@@ -847,7 +847,7 @@ mod tests {
     /// (`maintains_every_hour_and_logs_a_failure`).
     #[tokio::test]
     #[serial_test::serial]
-    async fn automatic_renewal_only_runs_near_expiry_and_stops_after_removal() {
+    async fn maintenance_renews_only_near_expiry_and_stops_after_removal() {
         let fixture = Fixture::new().await;
         fixture.link_own_origin(204).await;
         let original_document = fixture.did().await;

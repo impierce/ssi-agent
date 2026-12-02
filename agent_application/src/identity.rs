@@ -6,7 +6,7 @@
 //! The tasks and the bridge stop with the token of [`IdentityTasks`], a child of the context's own: when the tasks are
 //! dropped or stopped, or the context stops.
 
-use agent_shared::config::config;
+use agent_shared::config::{config, ApplicationConfiguration};
 use architecturekit::{
     wait_caught_up, CancellationToken, Envelope, Projection, ProjectionRun, Revision, Revisioned as _,
 };
@@ -86,14 +86,18 @@ pub(crate) async fn start_identity(services: Arc<IdentityServices>) -> io::Resul
     Ok(Arc::new(identity))
 }
 
-/// Brings the identity context in line with the configuration at start, deciding from its events, so that a start
+/// Brings the identity context in line with `configuration` at start, deciding from its events, so that a start
 /// changes nothing when nothing differs: the profile with the first display, the documents with the DID methods and
 /// signing algorithms (refusing a public URL that would change the `did:web` unless `overwrite_previous_did_web` names
 /// it), the keys added to the `did:web` document loaded from `keys`, the credentials of the linked domains renewed
-/// after the `did:web` was overwritten, and the services maintained.
-pub(crate) async fn ensure(identity: &Identity, keys: &dyn KeySource) -> io::Result<()> {
+/// after the `did:web` was overwritten, and the services maintained. A renewal or maintenance that fails is logged and
+/// does not end the start.
+pub(crate) async fn ensure(
+    identity: &Identity,
+    keys: &dyn KeySource,
+    configuration: &ApplicationConfiguration,
+) -> io::Result<()> {
     info!("Initializing the identity state ...");
-    let configuration = config().clone();
     let failed = |error: bc_identity::facade::IdentityError| {
         io::Error::other(format!(
             "Failed to initialize the identity context: {}",
@@ -105,7 +109,7 @@ pub(crate) async fn ensure(identity: &Identity, keys: &dyn KeySource) -> io::Res
         .ensure_profile(configuration.display.first(), configuration.is_display_provisioned())
         .await
         .map_err(failed)?;
-    let ensured = identity.ensure_documents(&configuration, keys).await.map_err(failed)?;
+    let ensured = identity.ensure_documents(configuration, keys).await.map_err(failed)?;
     if ensured.did_web_overwritten {
         if let Err(error) = identity.renew_existing_linked_domains_credentials().await {
             warn!(
@@ -114,7 +118,15 @@ pub(crate) async fn ensure(identity: &Identity, keys: &dyn KeySource) -> io::Res
             );
         }
     }
-    identity.maintain_services().await.map_err(failed)
+    // The services are maintained again within the hour, and a document that cannot take a service entry is put right
+    // through the HTTP API, which the start must not hold up.
+    if let Err(error) = identity.maintain_services().await {
+        warn!(
+            error = error_chain(&error),
+            "Maintaining the identity services at start failed; the hourly maintenance tries again"
+        );
+    }
+    Ok(())
 }
 
 /// What the application runs on the identity context: the hourly maintenance, the retry of signing keys and the
@@ -340,6 +352,38 @@ mod tests {
             self.maintained.notify_one();
             Err(IdentityError::NoDidWebDocument)
         }
+    }
+
+    /// A document that cannot take the entry of the linked domains fails the maintenance, and the start goes on:
+    /// the remedy needs the HTTP API.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_failing_maintenance_does_not_end_the_start() {
+        use agent_shared::config::{SupportedDidMethod, ToggleOptions};
+        use bc_identity::key_source::NoKeys;
+        use bc_identity::test_fakes::documents_that_cannot_take_the_linked_domains;
+
+        let database = bc_identity::test_database::Database::start().await;
+        let identity = Identity::start(
+            database.client(),
+            "https://unicore.test",
+            Settings::isolated(IdentityServices::default()),
+        )
+        .await
+        .unwrap();
+        let mut configuration = config().clone();
+        configuration.did_methods.insert(
+            SupportedDidMethod::Web,
+            ToggleOptions {
+                enabled: true,
+                preferred: None,
+            },
+        );
+        ensure(&identity, &NoKeys, &configuration).await.unwrap();
+        documents_that_cannot_take_the_linked_domains(&identity).await;
+        assert!(identity.maintain_services().await.is_err());
+
+        ensure(&identity, &NoKeys, &configuration).await.unwrap();
     }
 
     /// The maintenance runs an hour after the start and every hour after; a failure is logged and does not end it,

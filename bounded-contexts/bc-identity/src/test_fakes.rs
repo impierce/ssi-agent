@@ -485,3 +485,54 @@ impl crate::services::LinkedVerifiablePresentationSource for HolderPresentations
         )
     }
 }
+
+/// The origin of the linked domains of [`documents_that_cannot_take_the_linked_domains`], longer than the origins
+/// that fill the document.
+pub const LONG_ORIGIN: &str = "https://a-linked-domain-with-an-origin-longer-than-those-that-fill-the-document.example";
+
+/// Links [`LONG_ORIGIN`] and `https://b.example` through `identity`, takes the entry of the linked domains out of the
+/// enabled `did:web` document, and fills the document with services of other origins until none more fits an event:
+/// the document then cannot take an entry of the linked domains, and the documents cannot be synchronized with the
+/// services.
+pub async fn documents_that_cannot_take_the_linked_domains(identity: &crate::facade::Identity) {
+    use crate::error::DocumentError;
+    use crate::facade::IdentityError;
+
+    let access = crate::access::Access::internal();
+    let change = identity
+        .add_linked_domains(
+            &access,
+            vec![LONG_ORIGIN.parse().unwrap(), "https://b.example".parse().unwrap()],
+        )
+        .await
+        .unwrap();
+    assert!(change.documents_not_synchronized.is_none(), "{change:?}");
+    let web = identity
+        .documents(&access, Some(agent_shared::config::SupportedDidMethod::Web))
+        .await
+        .unwrap()
+        .remove(0);
+    identity
+        .remove_service_of_document(&web.document_id, crate::LINKED_DOMAINS_SERVICE_ID)
+        .await
+        .unwrap();
+    let mut index = 0;
+    let mut per_service = 20;
+    loop {
+        let origins: Vec<url::Url> = (0..per_service)
+            .map(|origin| format!("https://filler-{index}-{origin}.example").parse().unwrap())
+            .collect();
+        let service =
+            identity_kit::domain_linkage::service(format!("{DID_WEB}#filler-{index}").parse().unwrap(), origins)
+                .unwrap();
+        match identity
+            .add_service_to_document(&web.document_id, &format!("filler-{index}"), service)
+            .await
+        {
+            Ok(()) => index += 1,
+            Err(IdentityError::Document(DocumentError::TooLarge)) if per_service > 1 => per_service = 1,
+            Err(IdentityError::Document(DocumentError::TooLarge)) => break,
+            Err(other) => panic!("{other:?}"),
+        }
+    }
+}

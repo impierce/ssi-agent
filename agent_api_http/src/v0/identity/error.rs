@@ -37,10 +37,10 @@ impl IntoApiErrorExt for ConnectionError {
                 .type_url(type_url("identity#connection-not-found"))
                 .message("No connection found.".to_string())
                 .finish(),
-            CredentialIssuerMetadataFetchFailed(url) => ApiError::builder(StatusCode::BAD_GATEWAY)
+            CredentialIssuerMetadataFetchFailed(reason) => ApiError::builder(StatusCode::BAD_GATEWAY)
                 .title("Credential Issuer Metadata Fetch Failed")
                 .type_url(type_url("identity#credential-issuer-metadata-fetch-failed"))
-                .message(format!("Failed to fetch credential issuer metadata from: {url}"))
+                .message(format!("Failed to fetch credential issuer metadata: {reason}"))
                 .finish(),
             MissingDomain(connection_id) => ApiError::builder(StatusCode::BAD_REQUEST)
                 .title("Missing Domain")
@@ -177,6 +177,11 @@ impl IntoApiErrorExt for ServiceError {
                 "presentation-invalid",
             ),
             ServiceError::TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "Service Too Large", "service-too-large"),
+            ServiceError::DocumentTooLarge => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Document Too Large",
+                "document-too-large",
+            ),
             // TODO: Implement appropriate Problem Details responses
             _ => (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -460,6 +465,11 @@ mod tests {
                 TooLarge,
                 StatusCode::PAYLOAD_TOO_LARGE,
                 Some("identity#service-too-large"),
+            ),
+            (
+                DocumentTooLarge,
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Some("identity#document-too-large"),
             ),
         ]);
 

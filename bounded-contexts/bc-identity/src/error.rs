@@ -33,7 +33,7 @@ impl Categorized for ProfileError {
 pub enum ConnectionError {
     #[error("Connection not found")]
     ConnectionNotFound,
-    #[error("Failed to fetch credential issuer metadata for '{0}'")]
+    #[error("Failed to fetch credential issuer metadata: {0}")]
     CredentialIssuerMetadataFetchFailed(String),
     #[error("Domain Missing for connection '{0}'")]
     MissingDomain(String),
@@ -112,7 +112,8 @@ impl Categorized for DocumentError {
     }
 }
 
-/// Why a service refused a command. The variants and messages are those of the context before, and `TooLarge`.
+/// Why a service refused a command. The variants and messages are those of the context before, `TooLarge` and
+/// `DocumentTooLarge`.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum ServiceError {
     #[error("Service already exists")]
@@ -156,6 +157,10 @@ pub enum ServiceError {
     /// The event of the service would exceed the size limit of an event.
     #[error("The service is too large to be kept")]
     TooLarge,
+    /// A DID document could not take the service entry the change leads to: its event would exceed the size limit
+    /// of an event.
+    #[error("A DID document would be too large to be kept with the service entry")]
+    DocumentTooLarge,
 }
 
 impl Categorized for ServiceError {
