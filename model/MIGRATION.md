@@ -76,7 +76,7 @@ events, and `agent_identity` is removed (`model/identity/FINDINGS.md`, sections 
 | 1 | holder | `bc-holder` (was `agent_holder`) | 3 | 6 | cut over: `bc-holder` only, `agent_holder` removed; step 4: review of the cut-over worked off |
 | 2 | library | `bc-library` (was `agent_library`) | 2 | 23 | cut over: `bc-library` only, `agent_library` removed; step 4: review of the cut-over worked off |
 | 3 | key management | `bc-key-management` (was `agent_kms`) | 2 | 5 | cut over: `bc-key-management` only, `agent_kms` removed; step 4 open |
-| 4 | identity | `bc-identity` (was `agent_identity`) | 4 | 25 | cut over: `bc-identity` only, `agent_identity` removed (`model/identity/FINDINGS.md`, section 9); step 4 open |
+| 4 | identity | `bc-identity` (was `agent_identity`) | 4 | 25 | cut over: `bc-identity` only, `agent_identity` removed (`model/identity/FINDINGS.md`, section 9); step 4: review of the cut-over worked off (`model/identity/BEHAVIOUR-CHANGES.md`, section "Review of the cut-over") |
 | 5 | authorization | `agent_authorization` | 4 | 8 | step 1 done |
 | 6 | verification | `agent_verification` | 1 | 3 | step 1 done |
 | 7 | issuance | `agent_issuance` | 7 | 27 | step 1 done |
