@@ -22,6 +22,7 @@ use crate::size::EventSize;
 use crate::subjects::{HOLDER_CREDENTIALS, PRESENTATIONS, RECEIVED_OFFERS};
 use crate::Id;
 use agent_holder::services::HolderServices;
+use agent_shared::config::{get_preferred_did_method, get_preferred_signing_algorithm};
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use architecturekit::{
     decode, wait_caught_up, wait_for_written, CancellationToken, CaughtUpError, Command, Decider, Event as _,
@@ -226,7 +227,13 @@ impl Holder {
                 ),
                 reject_credential_offer: reject_credential_offer(),
                 add_credential: add_credential(Arc::clone(&services), chrono::Utc::now, size.clone()),
-                create_presentation: create_presentation(services, chrono::Utc::now, size),
+                create_presentation: create_presentation(
+                    services,
+                    get_preferred_did_method(),
+                    get_preferred_signing_algorithm(),
+                    chrono::Utc::now,
+                    size,
+                ),
             },
             received_offers,
             credentials: holder_credentials,

@@ -161,7 +161,18 @@ impl ScenarioAdapter for Adapter {
             }
             (PRESENTATION, "create-presentation") => {
                 let history = typed_events::<PresentationEvent>(aggregate, history)?;
-                decide(&create_presentation(Arc::clone(services), now, size()), history, data).await
+                decide(
+                    &create_presentation(
+                        Arc::clone(services),
+                        agent_shared::config::get_preferred_did_method(),
+                        agent_shared::config::get_preferred_signing_algorithm(),
+                        now,
+                        size(),
+                    ),
+                    history,
+                    data,
+                )
+                .await
             }
             (aggregate, command) => Err(format!("no command `{command}` of `{aggregate}`")),
         }

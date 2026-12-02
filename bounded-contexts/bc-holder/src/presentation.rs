@@ -12,11 +12,12 @@ use crate::Id;
 use agent_holder::credential::signed::SignedCredential;
 use agent_holder::presentation::aggregate::presentation_claims;
 use agent_holder::services::HolderServices;
-use agent_shared::config::{get_preferred_did_method, get_preferred_signing_algorithm};
+use agent_shared::config::SupportedDidMethod;
 use architecturekit::{Command, Decider, Event, Events, Precondition, State, Subject};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::{DateTime, Utc};
 use identity_kit::{did::Did, vc::Jwt};
+use jsonwebtoken::Algorithm;
 use oid4vc_core::{Sign as _, Subject as _};
 use serde::{Deserialize, Serialize};
 use shared_kernel::authorization::CommandOperation;
@@ -79,23 +80,26 @@ impl Command for CreatePresentation {
     }
 }
 
-/// Signs with the keys of `services`. The presentation is valid from `now`, which is read once per decision, before
-/// the decision. A presentation whose event would not fit into the database (`size`) is refused.
+/// Signs with the keys of `services`, with the DID method `did_method` and the algorithm `algorithm`. The presentation
+/// is valid from `now`, which is read once per decision, before the decision. A presentation whose event would not
+/// fit into the database (`size`) is refused.
 #[must_use]
 pub fn create_presentation(
     services: Arc<HolderServices>,
+    did_method: SupportedDidMethod,
+    algorithm: Algorithm,
     now: impl Fn() -> DateTime<Utc> + Send + Sync + 'static,
     size: EventSize,
 ) -> Decider<CreatePresentation, Presentation, PresentationError> {
+    let did_method = did_method.to_string();
     Decider::new(move |command: CreatePresentation, _presentation: Presentation| {
         let services = Arc::clone(&services);
         let size = size.clone();
+        let did_method = did_method.clone();
         let not_before = now().timestamp();
         async move {
             let subject = command.subject();
             let holder = &services.holder;
-            let did_method = get_preferred_did_method().to_string();
-            let algorithm = get_preferred_signing_algorithm();
             let holder_did: Did = holder
                 .identifier(&did_method, algorithm)
                 .await
