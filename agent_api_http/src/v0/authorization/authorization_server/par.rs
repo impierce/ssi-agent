@@ -54,6 +54,7 @@ pub enum AuthorizationRequestDto {
         ),
         (status = 401, description = "The client is invalid", body = OID4VCError<TokenErrorResponse>),
         (status = 422, description = "The request body is not a valid authorization request"),
+        (status = 503, description = "The interactive authorization request, or its OpenID4VP request, conflicted with another write; nothing was written, try again"),
     )
 )]
 #[axum_macros::debug_handler]

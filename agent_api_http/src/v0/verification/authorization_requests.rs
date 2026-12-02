@@ -132,6 +132,7 @@ pub struct AuthorizationRequestsEndpointRequest {
         (status = 400, description = "Malformed JSON request body"),
         (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the authorization request or its request object is too large to be kept: an event of it would exceed 64 KiB"),
         (status = 422, description = "Request body does not match the expected schema"),
+        (status = 503, description = "A response to the request, or another creation of it, was recorded at the same time; try again"),
     )
 )]
 #[axum_macros::debug_handler]

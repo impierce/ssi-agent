@@ -181,9 +181,9 @@ mod tests {
     use super::*;
     use architecturekit::testing::{project, StoredEvent};
     use architecturekit::Subject;
-    use futures::StreamExt as _;
+    use futures::{FutureExt as _, StreamExt as _};
     use serde_json::json;
-    use shared_kernel::event_bus::{EventBus as _, EventFilter};
+    use shared_kernel::event_bus::{BusEventStream, CloudEvent, EventBus as _, EventFilter};
 
     fn created(id: u32, state: &str) -> StoredEvent {
         StoredEvent::raw(
@@ -238,15 +238,10 @@ mod tests {
         .await
         .unwrap();
 
-        let mut ids = Vec::new();
-        for _ in 0..2 {
-            let event = tokio::time::timeout(Duration::from_secs(1), published.next())
-                .await
-                .expect("an event is published")
-                .unwrap()
-                .unwrap();
-            ids.push((event.id, event.event_type));
-        }
+        let ids: Vec<(String, String)> = published_now(&mut published)
+            .into_iter()
+            .map(|event| (event.id, event.event_type))
+            .collect();
         assert_eq!(
             ids,
             [
@@ -260,11 +255,71 @@ mod tests {
                 ),
             ]
         );
-        assert!(
-            tokio::time::timeout(Duration::from_millis(100), published.next())
-                .await
-                .is_err(),
-            "no further event is published"
+    }
+
+    fn form_url_encoded_created(id: u32, state: &str) -> StoredEvent {
+        StoredEvent::raw(
+            bc_verification::subjects::of(state),
+            id,
+            "com.impierce.unicore.verification.authorization-request.form-url-encoded-created",
+            json!({ "form_url_encoded_authorization_request": "openid://" }),
+        )
+    }
+
+    fn object_signed(id: u32, state: &str) -> StoredEvent {
+        StoredEvent::raw(
+            bc_verification::subjects::of(state),
+            id,
+            "com.impierce.unicore.verification.authorization-request.object-signed",
+            json!({ "signed_authorization_request_object": "example-object" }),
+        )
+    }
+
+    /// Every event published so far and not yet taken. Publishing happens within `project`, so the events are queued
+    /// when it returns.
+    fn published_now(published: &mut BusEventStream) -> Vec<CloudEvent> {
+        let mut events = Vec::new();
+        while let Some(Some(event)) = published.next().now_or_never() {
+            events.push(event.unwrap());
+        }
+        events
+    }
+
+    /// A request created again after a verified response, as the route creates it, continues the numbering of its
+    /// subject, as the event store of `cqrs-es` numbered the events of an aggregate.
+    #[tokio::test]
+    async fn the_numbering_continues_after_a_request_is_created_again() {
+        let event_bus = EventBusHandle::default();
+        let mut published = event_bus.subscribe(EventFilter::default());
+        let bridge = VerificationBridge::new(event_bus.clone(), None);
+
+        project(
+            &bridge,
+            [
+                created(0, "a"),
+                form_url_encoded_created(1, "a"),
+                object_signed(2, "a"),
+                verified(3, "a"),
+                created(4, "a"),
+                form_url_encoded_created(5, "a"),
+                verified(6, "a"),
+            ],
+        )
+        .await
+        .unwrap();
+
+        let ids: Vec<String> = published_now(&mut published)
+            .into_iter()
+            .map(|event| event.id)
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                "authorization_request:a:1",
+                "authorization_request:a:4",
+                "authorization_request:a:5",
+                "authorization_request:a:7",
+            ]
         );
     }
 }

@@ -60,6 +60,8 @@ pub(crate) struct VpTokenAuthorizationResponse {
         (status = 200, description = "Authorization response verified"),
         (status = 400, description = "The authorization response is malformed, has no `state`, or is invalid"),
         (status = 404, description = "No authorization request exists for the `state`"),
+        (status = 500, description = "The response could not be recorded: EventSourcingDB failed"),
+        (status = 503, description = "Another response to the request, or its creation, was recorded at the same time; nothing was written"),
     )
 )]
 #[axum_macros::debug_handler]
