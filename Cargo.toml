@@ -18,6 +18,7 @@ members = [
 
     "bounded-contexts/bc-event-publishing",
     "bounded-contexts/bc-holder",
+    "bounded-contexts/bc-identity",
     "bounded-contexts/bc-key-management",
     "bounded-contexts/bc-library",
 

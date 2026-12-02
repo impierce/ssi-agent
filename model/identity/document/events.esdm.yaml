@@ -31,6 +31,7 @@ metadata:
     unicore.rust-type: agent_identity::document::event::DocumentEvent::DocumentCreated
     unicore.event-type: DocumentCreated
     unicore.event-version: "1"
+    cloudevents.type: com.impierce.unicore.identity.document.created
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -63,6 +64,7 @@ metadata:
     unicore.rust-type: agent_identity::document::event::DocumentEvent::DocumentDidWebOverwritten
     unicore.event-type: DocumentDidWebOverwritten
     unicore.event-version: "1"
+    cloudevents.type: com.impierce.unicore.identity.document.did-web-overwritten
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -94,6 +96,7 @@ metadata:
     unicore.rust-type: agent_identity::document::event::DocumentEvent::PublicKeyUpdated
     unicore.event-type: PublicKeyUpdated
     unicore.event-version: "1"
+    cloudevents.type: com.impierce.unicore.identity.document.public-key-updated
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -115,6 +118,7 @@ metadata:
     unicore.rust-type: agent_identity::document::event::DocumentEvent::DocumentStatusUpdated
     unicore.event-type: DocumentStatusUpdated
     unicore.event-version: "1"
+    cloudevents.type: com.impierce.unicore.identity.document.status-updated
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -146,6 +150,7 @@ metadata:
     unicore.rust-type: agent_identity::document::event::DocumentEvent::ServiceAdded
     unicore.event-type: ServiceAdded
     unicore.event-version: "1"
+    cloudevents.type: com.impierce.unicore.identity.document.service-added
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -177,6 +182,7 @@ metadata:
     unicore.rust-type: agent_identity::document::event::DocumentEvent::ServiceRemoved
     unicore.event-type: ServiceRemoved
     unicore.event-version: "1"
+    cloudevents.type: com.impierce.unicore.identity.document.service-removed
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -210,6 +216,7 @@ metadata:
     unicore.rust-type: agent_identity::document::event::DocumentEvent::PublicKeyAdded
     unicore.event-type: PublicKeyAdded
     unicore.event-version: "1"
+    cloudevents.type: com.impierce.unicore.identity.document.public-key-added
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -242,6 +249,7 @@ metadata:
     unicore.rust-type: agent_identity::document::event::DocumentEvent::PublicKeyRemoved
     unicore.event-type: PublicKeyRemoved
     unicore.event-version: "1"
+    cloudevents.type: com.impierce.unicore.identity.document.public-key-removed
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -264,6 +272,7 @@ metadata:
     unicore.rust-type: agent_identity::document::event::DocumentEvent::SigningKeySelected
     unicore.event-type: SigningKeySelected
     unicore.event-version: "1"
+    cloudevents.type: com.impierce.unicore.identity.document.signing-key-selected
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -285,3 +294,4 @@ metadata:
     unicore.rust-type: agent_identity::document::event::DocumentEvent::SigningKeyDeselected
     unicore.event-type: SigningKeyDeselected
     unicore.event-version: "1"
+    cloudevents.type: com.impierce.unicore.identity.document.signing-key-deselected

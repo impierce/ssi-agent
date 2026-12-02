@@ -5,7 +5,7 @@ scope:
   domain: unicore
   boundedContext: identity
   aggregate: profile
-description: Creates the profile, or replaces every field of an existing one.
+description: Creates the profile.
 data:
   type: object
   properties:
@@ -29,9 +29,8 @@ actors:
 constraints:
   - name: created-at-start
     rule: >-
-      Sent only at start, by the instance, when the read model has no profile: with the first display of the
-      configuration, or with every field `null` without one. The profile is not checked to be new; created again, it
-      is replaced.
+      Sent only at start, by the instance, when the events of the profile hold none: with the first display of the
+      configuration, or with every field `null` without one. A profile created already refuses it.
 metadata:
   annotations:
     unicore.rust-type: agent_identity::profile::command::ProfileCommand::CreateProfile

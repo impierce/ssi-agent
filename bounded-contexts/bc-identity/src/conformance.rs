@@ -1,0 +1,350 @@
+//! Runs the scenarios of the model of the `identity` bounded context under `model/identity` against the deciders of
+//! this crate, with the given-when-then support of `ArchitectureKit`, and those of its read models against the
+//! projections and queries of this crate, answered in the shape of the HTTP API of `agent_identity`.
+//!
+//! The model describes this crate, so no scenario is listed as a known difference here.
+
+use crate::event_types;
+use crate::profile::{
+    create_profile, update_country, update_description, update_display_name, update_logo, update_source, ProfileEvent,
+};
+use crate::projections::Profiles;
+use crate::queries;
+use crate::responses::ProfileDto;
+use crate::subjects::PROFILE;
+use architecturekit::testing::{given, project, stored_events_at};
+use architecturekit::{Command, Decider, Events, ExecuteError, State};
+use eventsourcingdb::EventSize;
+use model_conformance::scenario::error_variant;
+use model_conformance::scenario_data::{scenario_data, validate, DataOf};
+use model_conformance::{
+    check_coverage, check_scenario_data, run_features, run_read_model_features, Fixtures, Message, Model, Outcome,
+    ReadModelAdapter, ScenarioAdapter, ScopedMessage, Tested,
+};
+use serde::Serialize;
+use serde_json::Value;
+use std::collections::{BTreeSet, HashMap};
+use std::fmt::Debug;
+
+pub(crate) const IDENTITY: &str = "identity";
+/// The annotation of an event of the model with its `CloudEvents` type in `EventSourcingDB`.
+const CLOUDEVENTS_TYPE: &str = "cloudevents.type";
+pub(crate) const PROFILE_AGGREGATE: &str = "profile";
+const ALL_AGGREGATES: [&str; 4] = [PROFILE_AGGREGATE, "connection", "document", "service"];
+/// The aggregates this crate implements so far.
+const AGGREGATES: [&str; 1] = [PROFILE_AGGREGATE];
+const READ_MODELS: [&str; 1] = ["profiles"];
+/// The aggregates and read models of the model that this crate does not implement yet.
+const PENDING: [&str; 6] = [
+    "connection",
+    "document",
+    "service",
+    "connections",
+    "documents",
+    "services",
+];
+
+/// The commands this crate decides, by aggregate, as the model names them.
+const PROFILE_COMMANDS: [&str; 6] = [
+    "create-profile",
+    "update-display-name",
+    "update-description",
+    "update-logo",
+    "update-country",
+    "update-source",
+];
+
+/// The time of every event of a read-model scenario, which no query of this context shows.
+fn time_of_event() -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::UNIX_EPOCH
+}
+
+pub(crate) fn model() -> Model {
+    Model::load().unwrap()
+}
+
+/// The size limit of the events of a store with the source of the database tests.
+pub(crate) fn size() -> EventSize {
+    EventSize::new("https://unicore.test")
+}
+
+/// The typed events of `aggregate` for the `given` events of a scenario, named as the model names them.
+pub(crate) fn typed_events<E: Events>(aggregate: &str, messages: Vec<Message>) -> Result<Vec<E>, String> {
+    messages
+        .into_iter()
+        .map(|message| {
+            let event_type = event_types::of(aggregate, &message.name);
+            E::from_data(&event_type, message.data)
+                .ok_or_else(|| format!("no event type `{event_type}`"))?
+                .map_err(|error| format!("event `{}` does not deserialize: {error}", message.name))
+        })
+        .collect()
+}
+
+/// An event as the model names it, with the data the store writes, after checking that data against the schema
+/// `EventSourcingDB` would check it against.
+pub(crate) fn message<E: Events>(event: &E) -> Result<Message, String> {
+    let event_type = event.event_type();
+    let (_, name) = event_types::name_of(event_type).ok_or_else(|| format!("`{event_type}` is no identity type"))?;
+    let data = event.to_data().map_err(|error| error.to_string())?;
+    let schema = E::schemas()
+        .into_iter()
+        .find(|schema| schema.event_type() == event_type)
+        .ok_or_else(|| format!("no schema for `{event_type}`"))?;
+    validate(schema.schema(), &data, &format!("the data of `{event_type}`"))?;
+    Ok(Message {
+        name: name.to_string(),
+        data,
+    })
+}
+
+/// Decides on `command` given `history`, as executing it would, and returns what the code did.
+pub(crate) async fn decide<C, S, E>(
+    decider: &Decider<C, S, E>,
+    history: Vec<S::Event>,
+    command: C,
+) -> Result<Outcome, String>
+where
+    C: Command,
+    S: State,
+    E: Debug,
+{
+    let decision = given(decider, history).when(command).await;
+    match decision.result() {
+        Ok(events) => events
+            .iter()
+            .map(message)
+            .collect::<Result<_, _>>()
+            .map(Outcome::Events),
+        Err(ExecuteError::Decider(error)) => Ok(Outcome::Rejected {
+            error: error_variant(error),
+        }),
+        Err(failure) => Err(format!("the kit refused the command: {failure:?}")),
+    }
+}
+
+pub(crate) fn data<T: serde::de::DeserializeOwned>(data: Value) -> Result<T, String> {
+    serde_json::from_value(data).map_err(|error| format!("the command does not deserialize: {error}"))
+}
+
+/// Runs the scenarios of the profile.
+struct ProfileAdapter;
+
+impl ScenarioAdapter for ProfileAdapter {
+    async fn run(&self, history: Vec<Message>, when: Message) -> Result<Outcome, String> {
+        let Message { name, data: when } = when;
+        let history = typed_events::<ProfileEvent>(PROFILE_AGGREGATE, history)?;
+        match name.as_str() {
+            "create-profile" => decide(&create_profile(size()), history, data(when)?).await,
+            "update-display-name" => decide(&update_display_name(size()), history, data(when)?).await,
+            "update-description" => decide(&update_description(size()), history, data(when)?).await,
+            "update-logo" => decide(&update_logo(size()), history, data(when)?).await,
+            "update-country" => decide(&update_country(size()), history, data(when)?).await,
+            "update-source" => decide(&update_source(size()), history, data(when)?).await,
+            other => Err(format!("no command `{other}` of `profile`")),
+        }
+    }
+}
+
+pub(crate) fn to_json(value: impl Serialize) -> Result<Value, String> {
+    serde_json::to_value(value).map_err(|error| error.to_string())
+}
+
+/// The read models of this crate after `given`, and the answer to a query in the shape of the HTTP API. Every event
+/// has its index in `given` as its ID.
+struct ProjectionsAdapter;
+
+impl ReadModelAdapter for ProjectionsAdapter {
+    async fn query(&self, given: Vec<ScopedMessage>, query: Message) -> Result<Value, String> {
+        let profiles = Profiles::default();
+        for (index, ScopedMessage { aggregate, event, .. }) in given.into_iter().enumerate() {
+            let event_id = u32::try_from(index).map_err(|error| error.to_string())?;
+            match aggregate.as_deref() {
+                Some(PROFILE_AGGREGATE) => {
+                    let events = typed_events::<ProfileEvent>(PROFILE_AGGREGATE, vec![event])?;
+                    project(&profiles, stored_events_at(&PROFILE, event_id, time_of_event(), events))
+                        .await
+                        .map_err(|error| format!("{error:?}"))?;
+                }
+                other => return Err(format!("event of `{other:?}` is no event of this context")),
+            }
+        }
+        match query.name.as_str() {
+            "get-profile" => {
+                let Ok(profile) = queries::profile(&profiles.view).await;
+                to_json(profile.map(ProfileDto::from))
+            }
+            other => Err(format!("no query `{other}`")),
+        }
+    }
+}
+
+/// Every aggregate and read model of the model that this crate implements is tested here, and every invariant,
+/// command, event and query of the model is exercised by a scenario.
+#[test]
+fn every_identity_aggregate_and_read_model_is_tested() {
+    let pending: Vec<String> = PENDING.iter().map(|name| format!("`{name}`")).collect();
+    let problems: Vec<String> = check_coverage(
+        &model(),
+        &Tested {
+            bounded_context: IDENTITY,
+            aggregates: &AGGREGATES,
+            read_models: &READ_MODELS,
+        },
+    )
+    .into_iter()
+    .filter(|problem| !pending.iter().any(|name| problem.contains(name.as_str())))
+    .collect();
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// The name inventory: the event types of each `Events` enum are those of the events of its aggregate in the model,
+/// no more and no fewer, each the `cloudevents.type` annotation of its event, which the names of the event and its
+/// aggregate give; the commands this crate decides are those of the model.
+#[test]
+fn names_are_those_of_the_model() {
+    let model = model();
+    let check_events = |aggregate: &str, event_types: &[&str]| {
+        let modelled: BTreeSet<String> = model
+            .events_of(IDENTITY, aggregate)
+            .map(|event| {
+                let annotated = event
+                    .metadata
+                    .annotations
+                    .get(CLOUDEVENTS_TYPE)
+                    .unwrap_or_else(|| panic!("event `{}` without `{CLOUDEVENTS_TYPE}`", event.name));
+                assert_eq!(*annotated, event_types::of(aggregate, &event.name), "{}", event.name);
+                annotated.clone()
+            })
+            .collect();
+        let coded: BTreeSet<String> = event_types.iter().map(ToString::to_string).collect();
+        assert_eq!(coded, modelled, "the event types of `{aggregate}`");
+    };
+    check_events(PROFILE_AGGREGATE, ProfileEvent::EVENT_TYPES);
+
+    let check_commands = |aggregate: &str, commands: &[&str]| {
+        let modelled: BTreeSet<&str> = model
+            .commands_of(IDENTITY, aggregate)
+            .map(|command| command.name.as_str())
+            .collect();
+        let coded: BTreeSet<&str> = commands.iter().copied().collect();
+        assert_eq!(coded, modelled, "the commands of `{aggregate}`");
+    };
+    check_commands(PROFILE_AGGREGATE, &PROFILE_COMMANDS);
+}
+
+/// The data schemas of the events of the model, by event type, for `aggregates`.
+fn modelled_schemas(model: &Model, aggregates: &[&str]) -> HashMap<String, Value> {
+    aggregates
+        .iter()
+        .flat_map(|aggregate| {
+            model.events_of(IDENTITY, aggregate).map(|event| {
+                (
+                    event_types::of(aggregate, &event.name),
+                    event.data.clone().unwrap_or(Value::Null),
+                )
+            })
+        })
+        .collect()
+}
+
+/// `schemas.json` holds the data schemas of every event of the model, and the schemas the store registers are those
+/// of the aggregates this crate implements.
+#[test]
+fn registered_schemas_are_those_of_the_model() {
+    let model = model();
+    let all = modelled_schemas(&model, &ALL_AGGREGATES);
+    let written: HashMap<String, Value> = crate::schemas::all().clone().into_iter().collect();
+    assert_eq!(
+        written,
+        all,
+        "`src/schemas.json` differs from the model; it should be:\n{}",
+        serde_json::to_string_pretty(&all).unwrap()
+    );
+    let registered: HashMap<String, Value> = crate::facade::schemas()
+        .into_iter()
+        .map(|schema| (schema.event_type().to_string(), schema.schema().clone()))
+        .collect();
+    assert_eq!(registered, modelled_schemas(&model, &AGGREGATES));
+}
+
+/// The data of every event and command in the scenarios of the model matches the schema the model gives it, and the
+/// data of every event also the schema this crate registers for its type.
+#[test]
+fn scenario_data_match_the_schemas() {
+    let model = model();
+    let registered = crate::schemas::all();
+    let mut mismatches = check_scenario_data(&model, IDENTITY);
+    for datum in scenario_data(&model, IDENTITY) {
+        let DataOf::Event {
+            bounded_context: IDENTITY,
+            aggregate,
+            event,
+        } = datum.of
+        else {
+            continue;
+        };
+        let what = datum.describe();
+        match registered.get(&event_types::of(aggregate, event)) {
+            Some(schema) => mismatches.extend(validate(schema, datum.data, &format!("{what}, registered")).err()),
+            None => mismatches.push(format!("{what}: no registered schema")),
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+#[tokio::test]
+async fn profile_behaves_as_modelled() {
+    run_features(
+        &model(),
+        IDENTITY,
+        PROFILE_AGGREGATE,
+        &Fixtures::new(),
+        &[],
+        &ProfileAdapter,
+    )
+    .await
+    .assert_conforms();
+}
+
+#[tokio::test]
+async fn profiles_answer_as_modelled() {
+    run_read_model_features(
+        &model(),
+        IDENTITY,
+        "profiles",
+        &Fixtures::new(),
+        &[],
+        &ProjectionsAdapter,
+    )
+    .await
+    .assert_conforms();
+}
+
+/// Every entry of `model/identity/BEHAVIOUR-CHANGES.md` with a heading of its own names the scenarios that show it,
+/// and each is a scenario of the model of the context, which this crate passes.
+#[test]
+fn behaviour_changes_with_a_heading_name_scenarios_of_the_model() {
+    let path = Model::default_directory().join("identity/BEHAVIOUR-CHANGES.md");
+    let markdown = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let documented = model_conformance::differences::documented_scenarios(&markdown).unwrap();
+    let model = model();
+    let headed: BTreeSet<&str> = markdown
+        .lines()
+        .filter_map(|line| line.strip_prefix("### "))
+        .filter_map(|heading| heading.split_once(':').map(|(id, _)| id))
+        .collect();
+    assert!(!headed.is_empty());
+    for entry in &headed {
+        let scenarios = documented
+            .get(*entry)
+            .unwrap_or_else(|| panic!("{entry} names no scenario"));
+        assert!(!scenarios.is_empty(), "{entry} names no scenario");
+        for scenario in scenarios {
+            assert!(
+                model.has_scenario(IDENTITY, scenario),
+                "{entry} names `{scenario}`, which no feature of `{IDENTITY}` has"
+            );
+        }
+    }
+}

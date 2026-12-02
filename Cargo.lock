@@ -1330,6 +1330,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "bc-identity"
+version = "0.1.0"
+dependencies = [
+ "agent_shared",
+ "architecturekit",
+ "async-trait",
+ "bc-identity",
+ "chrono",
+ "eventsourcingdb 0.1.0",
+ "futures",
+ "model-conformance",
+ "serde",
+ "serde_json",
+ "shared-kernel",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "tracing-test",
+ "url",
+]
+
+[[package]]
 name = "bc-key-management"
 version = "0.1.0"
 dependencies = [

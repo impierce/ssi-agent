@@ -215,3 +215,25 @@ What identity uses of other contexts:
 | holder | The signed presentations to publish and serve (`HolderPresentations`, `signed_presentation`). The model names the holder's query `get-signed-holder-presentation` in the constraint `presentations-from-the-holder` of `add-linked-verifiable-presentations` and in the query `get-linked-verifiable-presentation`. | `services::LinkedVerifiablePresentationSource` | port of this context, implemented by holder |
 | secret manager | The configured issuer keys, signing for verification methods, and DID resolution. | `agent_secret_manager::subject::Subject` | shared code |
 | configuration | Public URL, DID methods, signing algorithms, displays, `overwrite_previous_did_web`. | `agent_shared::config` | configuration |
+
+## 8. The new implementation: `bc-identity`
+
+**State:** `profile` done (deciders, scenarios, read model, facade, database tests); `connection`, `service` and
+`document` open.
+
+`bounded-contexts/bc-identity` implements the identity context a second time, on ArchitectureKit 1.0.2 and
+EventSourcingDB 1.3.0, next to `agent_identity`, which the application keeps running (step 2 of `model/MIGRATION.md`).
+The model describes it. Its behaviour is the as-is behaviour, findings of section 3 included, but for what
+`BEHAVIOUR-CHANGES.md` lists; `agent_identity` passes the model with the known differences listed there.
+
+### Decisions
+
+| Question | Decision | Alternative not taken | Why |
+| --- | --- | --- | --- |
+| Which subjects and event types? | `/identity/profile`, `/identity/connection/<id>`, `/identity/document/<id>`, `/identity/service/<id>`; `com.impierce.unicore.identity.<aggregate>.<event>`, annotated as `cloudevents.type` on the events of the model. | `/identity/profile/PROFILE-001` | The profile is one per instance; its ID is a constant that `create-profile` carries as data, so the subject names none. The service IDs (`linked-domains-service`, `linked-verifiable-presentation-service`) and the UUIDs of connections and documents are segments of a subject. |
+| How is existence checked? | By the deciders from the events of the subject, with "state as read" on every command. A creation is refused on a subject that has one, every other command on a subject without one (I-B-1, I-B-2). | `on_pristine_subject`; reading the read model | As in the library and key management contexts; the read model lags, and a refusal names the error the model names. |
+| In which order are refusals checked? | As `agent_identity` checks them, the new existence checks after: a runtime creation over a provisioned profile is refused with `ConfigurationConflict`, not `AlreadyCreated`. | Existence first | The scenario `create-profile-at-runtime-over-provisioned-profile` pins the order. |
+| What does the start of the application do with the profile? | `Identity::ensure_profile` decides from the events of the profile and sends a command only for a field or source that differs (I-B-4). | Port `initialize_display` as is | The start must be idempotent: starting twice writes nothing the second time. |
+| How is the copy of the profile into the global configuration kept? | The facade tells a `ProfileObserver` the profile, folded from its events, after `update_profile` and `ensure_profile`, the points at which `agent_identity` calls `query_profile`. `configuration::ConfigurationDisplay` copies it as `query_profile` does. The application chooses it at the cut-over. | A projection | The copy must follow the request that changed the profile before it answers, as today; a projection follows later. |
+| How are the event schemas written? | `schemas.json`, the data schemas of all 25 events of the model; a test compares them, and the store registers those of the aggregates implemented. | The `Event` derive | The values in the events belong to other crates (`Logo` of `agent_shared`, IdentityKit's DID documents) and cannot derive `Schema`. |
+| How does a command answer? | From the events it wrote or from the events of its subject, then it waits up to 5 seconds for its read model. | The read model | As in the other contexts. |

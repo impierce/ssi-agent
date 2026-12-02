@@ -41,6 +41,7 @@ metadata:
     unicore.rust-type: agent_identity::service::event::ServiceEvent::LinkedDomainsAdded
     unicore.event-type: LinkedDomainsAdded
     unicore.event-version: "1"
+    cloudevents.type: com.impierce.unicore.identity.service.linked-domains-added
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -85,6 +86,7 @@ metadata:
     unicore.rust-type: agent_identity::service::event::ServiceEvent::LinkedDomainsCredentialsRenewed
     unicore.event-type: LinkedDomainsCredentialsRenewed
     unicore.event-version: "1"
+    cloudevents.type: com.impierce.unicore.identity.service.linked-domains-credentials-renewed
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -129,6 +131,7 @@ metadata:
     unicore.rust-type: agent_identity::service::event::ServiceEvent::LinkedDomainsRemoved
     unicore.event-type: LinkedDomainsRemoved
     unicore.event-version: "1"
+    cloudevents.type: com.impierce.unicore.identity.service.linked-domains-removed
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -160,6 +163,7 @@ metadata:
     unicore.rust-type: agent_identity::service::event::ServiceEvent::LinkedVerifiablePresentationsAdded
     unicore.event-type: LinkedVerifiablePresentationsAdded
     unicore.event-version: "1"
+    cloudevents.type: com.impierce.unicore.identity.service.linked-verifiable-presentations-added
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -182,3 +186,4 @@ metadata:
     unicore.rust-type: agent_identity::service::event::ServiceEvent::LinkedVerifiablePresentationsRemoved
     unicore.event-type: LinkedVerifiablePresentationsRemoved
     unicore.event-version: "1"
+    cloudevents.type: com.impierce.unicore.identity.service.linked-verifiable-presentations-removed

@@ -3,7 +3,8 @@
 //! with the `cqrs-es` test framework, and those of the read models' features (layer 3), answered by the HTTP API of
 //! `agent_api_http`, or, for a query without a route, as the code that asks it reads the views.
 //!
-//! The model describes this crate as it is, so there are no known differences.
+//! The model describes `bc-identity`. Where this crate behaves differently, the scenario is listed as a known
+//! difference with what this crate does instead, documented in `model/identity/BEHAVIOUR-CHANGES.md`.
 
 use crate::connection::{aggregate::Connection, command::ConnectionCommand, event::ConnectionEvent};
 use crate::document::{aggregate::Document, command::DocumentCommand, event::DocumentEvent};
@@ -19,10 +20,12 @@ use cqrs_es::{Aggregate, EventEnvelope, Query as _, View};
 use model_conformance::model::Names;
 use model_conformance::scenario::from_tagged;
 use model_conformance::{
-    assert_coverage, assert_inventory, assert_inventory_except, assert_scenario_data, run_features,
-    run_read_model_features, Fixtures, Inventory, Message, Model, ReadModelAdapter, ScopedMessage, Tested,
+    assert_coverage, assert_documented, assert_inventory, assert_inventory_except, assert_scenario_data, run_features,
+    run_read_model_features, Fixtures, Inventory, KnownDifference, Message, Model, ReadModelAdapter, ScopedMessage,
+    Tested,
 };
 use serde::de::DeserializeOwned;
+use serde_json::json;
 use serde_json::Value;
 use shared_kernel::test_utils::in_memory::MemViewRepository;
 use std::any::type_name;
@@ -834,9 +837,62 @@ async fn profile_behaves_as_modelled() {
     let model = model();
     let adapter = CqrsAdapter::<Profile>::new(&model, IDENTITY, PROFILE, IdentityServices::default(), profile_command);
 
-    run_features(&model, IDENTITY, PROFILE, &Fixtures::new(), &[], &adapter)
-        .await
-        .assert_conforms();
+    run_features(
+        &model,
+        IDENTITY,
+        PROFILE,
+        &Fixtures::new(),
+        &known_differences(),
+        &adapter,
+    )
+    .await
+    .assert_conforms();
+}
+
+/// The scenarios on which this crate does not behave as the model, which describes `bc-identity`, says, with the
+/// entry of `model/identity/BEHAVIOUR-CHANGES.md` that documents each and what this crate does instead.
+fn known_differences() -> Vec<KnownDifference> {
+    vec![
+        KnownDifference::events(
+            PROFILE,
+            "create-profile-again",
+            "I-B-1",
+            [(
+                "created",
+                json!({
+                    "profile_id": "PROFILE-001",
+                    "display_name": "Example Organisation",
+                    "description": "Issues diplomas.",
+                    "logo": { "uri": "https://example.org/logo.png", "alt_text": "Logo" },
+                    "country": "NL",
+                    "source": "Provisioned",
+                }),
+            )],
+        ),
+        KnownDifference::events(
+            PROFILE,
+            "update-display-name-without-profile",
+            "I-B-2",
+            [(
+                "display-name-updated",
+                json!({ "display_name": "Other Organisation", "source": "Runtime" }),
+            )],
+        ),
+    ]
+}
+
+/// The known differences are those `model/identity/BEHAVIOUR-CHANGES.md` names.
+#[test]
+fn known_differences_are_documented() {
+    let path = Model::default_directory().join("identity/BEHAVIOUR-CHANGES.md");
+    let markdown = std::fs::read_to_string(&path).unwrap();
+    assert_documented(
+        &markdown,
+        "model/identity/BEHAVIOUR-CHANGES.md",
+        &model(),
+        IDENTITY,
+        &known_differences(),
+    );
 }
 
 /// The views of one aggregate, by ID and of all, fed one event at a time through the queries the application

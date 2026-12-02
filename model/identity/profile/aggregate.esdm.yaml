@@ -6,26 +6,35 @@ scope:
   boundedContext: identity
 description: >-
   The display of the organisation, one per instance under the fixed ID `PROFILE-001`, with the source that set it
-  last.
+  last. An event of more than 64 KiB, such as one with a logo embedded as a `data:` URI, is refused before anything is
+  written (`ProfileError::TooLarge`), which no scenario shows.
 identifiedBy:
   source: static
   value: PROFILE-001
 state:
   type: object
   description: >-
-    What the decisions on the profile need: the source of the last change, `None` before the first event. The profile
-    is not checked to exist; the display fields are kept for the read model only.
+    What the decisions on the profile need: whether it was created, and the source of the last change, `None` before
+    the first event. The display fields are kept for the read model only.
   properties:
+    created:
+      type: boolean
+      default: false
     source:
       enum: [Provisioned, Default, Runtime, None]
       default: None
-  required: [source]
+  required: [created, source]
 invariants:
   - name: provisioned-profile-unchanged-at-runtime
     rule: >-
       A profile whose source is `Provisioned` is not created or changed by a command with the source `Runtime`
-      (`ProfileError::ConfigurationConflict`). Commands with another source change it; `update-source` is never
-      refused.
+      (`ProfileError::ConfigurationConflict`). Commands with another source change it; `update-source` is not refused
+      for its source.
+  - name: profile-created-once
+    rule: The profile is created once; `create-profile` on a created profile is refused (`ProfileError::AlreadyCreated`).
+  - name: profile-exists
+    rule: >-
+      An update, `update-source` included, needs a created profile; on none it is refused (`ProfileError::NotFound`).
 metadata:
   annotations:
     unicore.rust-type: agent_identity::profile::aggregate::Profile
