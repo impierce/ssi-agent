@@ -17,7 +17,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use http::StatusCode;
 use serde_json::{json, Value};
 use shared_kernel::authorization::{
-    AuthorizationChecker, AuthorizationError, AuthorizationOperation, AuthorizationRequest, Caller,
+    Actor, ActorSubject, AuthorizationChecker, AuthorizationError, AuthorizationOperation, AuthorizationRequest, Caller,
 };
 use std::ops::Deref;
 use std::sync::{Arc, Mutex};
@@ -52,8 +52,13 @@ impl Deref for TestApp {
     }
 }
 
-/// The holder routes on `backend`, with every call authorized by `authorization_checker`, if any.
-async fn setup_with(backend: Backend, authorization_checker: Option<Arc<dyn AuthorizationChecker>>) -> TestApp {
+/// The holder routes on `backend`, with every call authorized by `authorization_checker`, if any, and made by
+/// `actor`, if any.
+async fn setup_as(
+    backend: Backend,
+    authorization_checker: Option<Arc<dyn AuthorizationChecker>>,
+    actor: Option<Actor>,
+) -> TestApp {
     let services = HolderServices::default().await;
     #[cfg(feature = "docker-tests")]
     let mut database = None;
@@ -77,11 +82,20 @@ async fn setup_with(backend: Backend, authorization_checker: Option<Arc<dyn Auth
         state.authorization_checker = authorization_checker;
     }
 
+    let mut router = router(Arc::new(state));
+    if let Some(actor) = actor {
+        router = router.layer(axum::Extension(actor));
+    }
     TestApp {
-        router: router(Arc::new(state)),
+        router,
         #[cfg(feature = "docker-tests")]
         _database: database,
     }
+}
+
+/// The holder routes on `backend`, with every call authorized by `authorization_checker`, if any.
+async fn setup_with(backend: Backend, authorization_checker: Option<Arc<dyn AuthorizationChecker>>) -> TestApp {
+    setup_as(backend, authorization_checker, None).await
 }
 
 async fn setup(backend: Backend) -> TestApp {
@@ -130,6 +144,7 @@ on_both_adapters!(
     adding_a_credential_too_large_for_an_event,
     accepting_an_offer_of_an_unlisted_configuration,
     accepting_an_unknown_offer_without_leave_to_accept,
+    a_refused_internal_step_of_accepting_keeps_what_was_written,
 );
 
 /// An unsigned JWT: the holder only decodes a credential's claims when storing it.
@@ -620,18 +635,28 @@ async fn accepting_an_unknown_offer_without_leave_to_accept(backend: Backend) {
     }
 }
 
-/// Allows every call and records what it was asked.
+/// Records what it was asked, and allows every call but the one it refuses, counted from 0, if any.
 #[derive(Default)]
 struct RecordingAuthorization {
     requests: Mutex<Vec<AuthorizationRequest>>,
+    refuse: Option<usize>,
 }
 
 #[async_trait::async_trait]
 impl AuthorizationChecker for RecordingAuthorization {
     async fn is_authorized(&self, request: &AuthorizationRequest) -> Result<(), AuthorizationError> {
-        self.requests.lock().unwrap().push(request.clone());
-        Ok(())
+        let mut requests = self.requests.lock().unwrap();
+        requests.push(request.clone());
+        if self.refuse == Some(requests.len() - 1) {
+            Err(AuthorizationError::Forbidden)
+        } else {
+            Ok(())
+        }
     }
+}
+
+fn actor() -> Actor {
+    Actor::new(ActorSubject::User("ferris@example.org".to_string()))
 }
 
 fn command(caller: &Caller, aggregate_id: &str, operation_name: &'static str) -> AuthorizationRequest {
@@ -660,7 +685,7 @@ fn query(caller: &Caller, resource_id: Option<&str>, operation_name: &'static st
 /// operations, and the public credential offer endpoint nothing.
 async fn every_call_is_authorized_as_before_the_port(backend: Backend) {
     let authorization = Arc::new(RecordingAuthorization::default());
-    let app = setup_with(backend, Some(authorization.clone())).await;
+    let app = setup_as(backend, Some(authorization.clone()), Some(actor())).await;
     let mock_server = mock_issuer().await;
 
     let offer_id = receive_offer(&app, &mock_server.uri()).await;
@@ -703,7 +728,7 @@ async fn every_call_is_authorized_as_before_the_port(backend: Backend) {
     let (status, _) = post(&app, &format!("/v0/holder/offers/{offer_id}/reject"), json!({})).await;
     assert_eq!(status, StatusCode::CONFLICT);
 
-    let (actor, internal) = (Caller::Anonymous, Caller::Internal);
+    let (actor, internal) = (Caller::Actor(actor()), Caller::Internal);
     let offer_id = offer_id.as_str();
     let presentation_id = presentation_id.as_str();
     assert_eq!(
@@ -735,4 +760,36 @@ async fn every_call_is_authorized_as_before_the_port(backend: Backend) {
             command(&actor, offer_id, "holder.offers.reject"),
         ]
     );
+}
+
+/// The checker refuses the internal step that adds the received credential. The request answers `403`; the offer has
+/// been accepted and its credential received, and no credential is kept, the same on both adapters.
+async fn a_refused_internal_step_of_accepting_keeps_what_was_written(backend: Backend) {
+    // The questions: the list of offers (0), the offer (1), accepting it (2), the credential request (3), the offer
+    // (4), adding the credential (5).
+    let authorization = Arc::new(RecordingAuthorization {
+        refuse: Some(5),
+        ..RecordingAuthorization::default()
+    });
+    let app = setup_as(backend, Some(authorization.clone()), Some(actor())).await;
+    let mock_server = mock_issuer().await;
+    let offer_id = receive_offer(&app, &mock_server.uri()).await;
+
+    let (status, body) = post(&app, &format!("/v0/holder/offers/{offer_id}/accept"), json!({})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let refused = authorization.requests.lock().unwrap()[5].clone();
+    assert_eq!(refused.caller, Caller::Internal);
+    assert!(matches!(
+        refused.operation,
+        AuthorizationOperation::Command {
+            operation_name: "holder.credentials.add",
+            ..
+        }
+    ));
+
+    let (_, offer) = get(&app, &format!("/v0/holder/offers/{offer_id}")).await;
+    assert_eq!(offer["status"], "CredentialsReceived");
+    assert_eq!(offer["credentials"].as_array().unwrap().len(), 1);
+    let (_, credentials) = get(&app, "/v0/holder/credentials").await;
+    assert_eq!(credentials, json!([]));
 }
