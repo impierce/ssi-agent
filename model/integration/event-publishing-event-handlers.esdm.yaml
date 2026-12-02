@@ -282,8 +282,10 @@ constraints:
     rule: >-
       With a MongoDB event store, the history is read from the stored events of the aggregates that have integration
       events, at most 10000 documents per request, with types, `since` and `until` filtered after reading and
-      `subject` as the aggregate ID; a read failure answers `500`. With any other event store, the history is the last
-      500 events this process published, lost at restart.
+      `subject` as the aggregate ID; a read failure answers `500`. Template events are not stored there, so with
+      MongoDB the history holds none (`publish-template-integration-events`), and a `Last-Event-ID` of a template event
+      is not found. With any other event store, the history is the last 500 events this process published, template
+      events included, lost at restart.
   - name: authorized
     rule: The route asks the authorization checker of `EventsState` for the operation `events.stream`.
 metadata:

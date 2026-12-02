@@ -4,8 +4,9 @@ name: derive-credential-configurations-from-templates
 scope:
   domain: unicore
 description: >-
-  As is: `CredentialConfigurationProjection`, a query of the `cqrs-es` framework on the library's templates, registered
-  by the application when it builds the library context. A published template has a credential configuration under
+  As is: `TemplateReaction`, a task of the application that observes the library's template events in EventSourcingDB
+  and keeps each template as its events say; `CredentialConfigurationProjection` decides on each event with the
+  template as it is right after it. A published template has a credential configuration under
   its ID, derived from it: `jwt_vc_json` for the W3C VC data model 1.1 or an organisation as holder, else
   `vc+sd-jwt`; its `type` values, or `VerifiableCredential` (and `OpenBadgeCredential` for Open Badges) without them;
   a display of the display name, or the title, and the logo; for `vc+sd-jwt`, claim descriptions of the schema under
@@ -31,9 +32,9 @@ emits:
 constraints:
   - name: by-event
     rule: >-
-      `created` of a published template derives the configuration from the event; of another status, nothing.
+      `created` of a published template derives the configuration from the template; of another status, nothing.
       `status-updated` to archived or deleted, and `deleted`, remove it. `status-updated` to another status and the
-      other events handled read the template from the library's `templates` read model and derive it again if it is
+      other events handled take the template as its events say after the event, and derive it again if it is
       published, remove it if it is a draft, and remove it if it is archived or deleted. The tags, visibility,
       description, credential expiration and origin of a template change nothing.
   - name: skipped-when-unchanged
@@ -44,20 +45,24 @@ constraints:
       none of that ID. Archiving and deleting always send the command.
   - name: failures-logged
     rule: >-
-      A failure of reading the template or of the command is logged at `warn` and not retried; a template not in the
-      read model, or a read model not wired yet, is logged and skipped. The next event of the template derives the
-      configuration again.
+      A failure of the command is logged at `warn` and not retried. The next event of the template derives the
+      configuration again, and so does the resync at the next start.
   - name: at-start
     rule: >-
-      At start, after the server config is initialized, `resync_credential_configurations` derives the configuration
-      of every published template in the library's view of all templates again, with the same check of the read model.
-  - name: after-commit-in-process
+      At every start, the reaction observes the template events from the first one on. Those up to the revision of
+      the library's `templates` read model when the library context started are folded only; at that revision it
+      derives the configuration of every published template again, and removes that of every other template unless
+      the `server-configs` read model lists it as provisioned or, advertising its configurations exactly, does not
+      list it. A configuration whose ID is no template is left alone. The events after it are reacted to.
+  - name: after-the-command
     rule: >-
-      Runs after the template's events are committed, in the same process, within the command of the library; events
-      committed by a process that stops before it runs are only caught up by the resync at the next start.
+      Runs after the template's command was answered, in every instance, each sending the same commands. A template
+      route waits after its command until every reaction has handled the template events the `templates` read model
+      shows, up to 5 seconds, then answers. When the observation stops, it starts again after the last event handled,
+      after a delay of 100 milliseconds that doubles up to 10 seconds.
 metadata:
   annotations:
-    unicore.rust-fn: agent_issuance::application::credential_configuration_projection::CredentialConfigurationProjection::dispatch, agent_issuance::application::credential_configuration_projection::resync_credential_configurations
+    unicore.rust-fn: agent_issuance::application::template_reaction::react_to_template_events, agent_issuance::application::credential_configuration_projection::CredentialConfigurationProjection::react, agent_issuance::application::credential_configuration_projection::CredentialConfigurationProjection::resync
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: policy

@@ -199,7 +199,7 @@ What other contexts use of authorization:
 | issuance | Advertises `/auth/authorize`, `/auth/token` and `/auth/par` in its authorization server metadata, and whether interactive authorization is required. | `agent_issuance::state` | configuration of the routes |
 | application | Wires the context with `VerificationAuthorizationAdapter`, registers `unime` at start, and checks that the stored events of the four aggregates deserialize. | `agent_application::lib`, `event_verification` | wiring, start-up check |
 | API | Serves the routes under `/auth`. | `agent_api_http::v0::authorization` | routes |
-| holder (tests) | Its tests run this context as the authorization server of a fake issuer. | `agent_holder::offer::aggregate` tests | tests |
+| holder (tests) | Until the cut-over of the holder, its tests ran this context as the authorization server of a fake issuer; `bc-holder` tests against a fake credential issuer of its own. | `agent_holder::offer::aggregate` tests (removed) | tests |
 
 What authorization uses of other contexts:
 

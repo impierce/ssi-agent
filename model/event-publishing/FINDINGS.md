@@ -107,7 +107,7 @@ is in the code but not in the model"), every scenario that sends it ("the model 
 | Delivery is at most once: an event is sent once, without retry; a failure or non-`2xx` answer is only logged. Events published while a publisher had no worker (disabled, process down, worker starting) are never sent to it. ADR 0008 states the same. | `HttpEventPublisherWorker::run`, `NatsEventPublisherWorker::run` | reading; ADR 0008 |
 | Workers run in the process that handled the command. Another instance on the same event store learns of a change only at its next start; with MongoDB, every instance's workers deliver every event, so a publisher on two instances delivers twice. The supervisor's documentation calls this single-replica for v0. | `EventPublisherSupervisor` | reading |
 | A worker delivers one event at a time; a target slow to answer (up to 10 seconds) delays the following ones, and after 1024 waiting events the oldest are dropped with a warning. | `HttpEventPublisherWorker::run`, `EventBusHandle` | reading |
-| With a store other than MongoDB, only events of this process reach the bus. | `agent_application::lib` | reading |
+| With a store other than MongoDB, only events of this process reach the bus; template events, since the cut-over of the library, from every instance (`publish-template-integration-events`). | `agent_application::lib`, `agent_application::library` | reading |
 
 ### Across the context
 
@@ -208,7 +208,7 @@ the same or record the difference.
 
 | Function | Publishers' workers | `GET /v0/events` |
 | --- | --- | --- |
-| Feeding | Each context registers the bus as a query of the `cqrs-es` framework (`EventBusHandle::query`). After an aggregate's events are committed, the framework dispatches them in the same process, and the bus projects each with `ProjectIntegrationEvent` into a CloudEvent, skipping events without an integration event. With MongoDB, the change stream feeds it as well. | the same |
+| Feeding | Each context registers the bus as a query of the `cqrs-es` framework (`EventBusHandle::query`). After an aggregate's events are committed, the framework dispatches them in the same process, and the bus projects each with `ProjectIntegrationEvent` into a CloudEvent, skipping events without an integration event. With MongoDB, the change stream feeds it as well. Since the cut-over of the library, the template events come from a task of the application that observes them in EventSourcingDB (`publish-template-integration-events`). | the same |
 | Identity of an event | `aggregate_type:aggregate_id:sequence`, the same from both feeds; `time` and the caller extensions come from the event's metadata. | the same; the ID is the frame's `id`, with `%`, CR and LF percent-encoded |
 | Delivery guarantee | At most once. A tokio broadcast channel of 1024 events: a subscriber more than 1024 behind loses the oldest and gets `Lagged(n)`; publishing never waits for subscribers. Nothing is persisted for a subscriber. | the same for the live part; a `lagged` frame with the number |
 | Ordering | The order of `publish` calls in the process: per aggregate, commit order; across aggregates, the order in which the commits' queries ran, interleaved with change stream events. | catch-up in history order, then live order |
@@ -220,7 +220,7 @@ the same or record the difference.
 
 | Function | Without MongoDB | With MongoDB (`MongoEventSource` as `EventHistoryReader`) |
 | --- | --- | --- |
-| What it holds | The last 500 events this process published, in memory, lost at restart. | The stored domain events of the aggregates whose projector is registered, projected again on each read. |
+| What it holds | The last 500 events this process published, in memory, lost at restart. | The stored domain events of the aggregates whose projector is registered, projected again on each read; no template events since the cut-over of the library, which stores them in EventSourcingDB. |
 | Order | publish order | the `_id` of the stored documents, ascending |
 | Resume after an ID | events after it; an ID no longer held sets `gap_detected` and returns the latest `limit` | the document of `aggregate_type`, `aggregate_id`, `sequence` of the ID; events after its `_id`; not found sets `gap_detected` |
 | Limits | `limit` | `limit`, and at most 10000 documents examined per request; types, `since` and `until` are applied after reading, `sources` maps to aggregate types and `subject` to the aggregate ID before; `truncated` and `resume_after` report a cut |
