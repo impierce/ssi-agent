@@ -194,3 +194,57 @@ projections:
 metadata:
   annotations:
     unicore.rust-views: agent_issuance::server_config::views::ServerConfigView
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: credentials
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  Every credential, by its ID, with the fields of the aggregate: template, notification ID, data, credential
+  configuration, signed credential, status (`Pending` or `Issued`), the holder's notifications, the status list entry
+  and the times. The view of all credentials holds the same per ID, in the order of their first event.
+paradigm: document
+schema:
+  type: object
+  additionalProperties:
+    type: object
+    properties:
+      id: { type: string }
+      template_id: { type: [string, "null"] }
+      notification_id: { type: [string, "null"] }
+      data: { type: [object, "null"] }
+      credential_configuration: { type: object }
+      signed: {}
+      status: { enum: [Pending, Issued] }
+      holder_notifications: { type: array }
+      credential_status: { type: object }
+      created_at: { type: [string, "null"] }
+      expires_at: { type: [string, "null"] }
+projections:
+  - boundedContext: issuance
+    aggregate: credential
+    event: unsigned-credential-created
+    rule: Set the ID, template, data, configuration, notification ID and times; keep a signed credential.
+  - boundedContext: issuance
+    aggregate: credential
+    event: signed-credential-created
+    rule: Set the ID, template, signed credential and notification ID; the status stays `Pending`.
+  - boundedContext: issuance
+    aggregate: credential
+    event: signed
+    rule: Set the signed credential, the entry and `Issued`.
+  - boundedContext: issuance
+    aggregate: credential
+    event: notification-received
+    rule: Append the notification.
+  - boundedContext: issuance
+    aggregate: credential
+    event: status-updated
+    rule: Set the entry.
+metadata:
+  annotations:
+    unicore.rust-views: >-
+      agent_issuance::credential::views::CredentialView,
+      agent_issuance::credential::views::all_credentials::AllCredentialsView

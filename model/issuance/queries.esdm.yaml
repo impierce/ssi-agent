@@ -287,3 +287,55 @@ actors:
 metadata:
   annotations:
     unicore.openapi-operation-id: vct_type_metadata
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-credential
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  Reads one credential: `GET /v0/credentials/<credential_id>`. The credential endpoint reads the same view to decide
+  how to sign each credential of an offer and to hand out the signed one; `POST /v0/credentials` to answer with the
+  credential it created; the reissuance service and `PATCH /v0/credentials/<credential_id>` before their commands.
+readModel: credentials
+parameters:
+  type: object
+  properties:
+    credential_id: { type: string }
+  required: [credential_id]
+result:
+  type: [object, "null"]
+  description: The fields of the read model; `null` for a credential never created, which the route answers with `404`.
+actors:
+  - api-client
+  - instance
+metadata:
+  annotations:
+    unicore.operation: issuance.credentials.get
+    unicore.openapi-operation-id: get_credential_by_id
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-credentials
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  Reads every credential: `GET /v0/credentials`. The notification endpoint reads the same view of all credentials to
+  find the credential of a notification ID.
+readModel: credentials
+parameters:
+  type: object
+  additionalProperties: false
+result:
+  type: array
+  description: The credentials, newest first by their first event; empty without any.
+  items: { type: object }
+actors:
+  - api-client
+  - wallet
+metadata:
+  annotations:
+    unicore.operation: issuance.credentials.list
+    unicore.openapi-operation-id: get_all_credentials

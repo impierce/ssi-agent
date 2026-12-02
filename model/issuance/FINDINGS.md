@@ -81,3 +81,21 @@ out to be. The layout follows `model/authorization/FINDINGS.md`.
 | The SD-JWT VC type metadata name the configuration by its ID (`name`), give displays and claim displays the empty `locale`, which is no language tag, leave out the `format` of claim displays, and ignore the version of the path but echo it in `vct`. | `type_metadata` | test: `read-type-metadata-of-vc-sd-jwt-configuration`, `read-type-metadata-of-dc-sd-jwt-configuration` |
 | The authorization server metadata are kept and served by this context (a TODO says to move them to the authorization context). | `load_server_metadata` | reading |
 | The untagged `ServerConfigCommand` deserializes a command for a credential configuration as `UpdateIssuerDisplay`, the first variant whose fields all may be absent. Nothing in production deserializes it. | `server_config/command.rs` | test (a probe while writing the conformance tests) |
+
+### Credentials
+
+| Finding | Where | Verified |
+| --- | --- | --- |
+| `create-unsigned-credential` is not checked to be new; created again, the data are replaced and a signed credential and its status list entry are kept. | `Credential::apply` | test: `create-unsigned-credential-again` |
+| A credential the API client signed stays `Pending` in the read model and has the default credential configuration of the OpenID4VCI library; the integration event of `signed-credential-created` says `issued`. | `Credential`, `IssuanceIntegrationEvent` | test: `read-credential-signed-by-the-api-client`; the integration event by reading |
+| A credential the API client signed cannot be signed by the instance (`credential-data-present`). The credential endpoint signs every credential of a public offer again, so a public offer with such a credential answers `500`. | `Credential::handle`, `credential` route | test: `sign-credential-signed-by-the-api-client`; the route by reading |
+| A `dc+sd-jwt` credential gets no `sub`; the holder is only in `cnf`, and only with a key proof. | `sign_dc_sd_jwt` | test: `sign-dc-sd-jwt-credential` |
+| A `vc+sd-jwt` credential has no `iat`, `nbf` or `exp`; the times are only in `issuanceDate`, `validFrom` and `validUntil` of the data. `jwt_vc_json` and `dc+sd-jwt` credentials have `iat`, `nbf` and, with an expiry, `exp`. | `Credential::handle` | test: `sign-vc-sd-jwt-credential-bound-to-a-key`, `sign-jwt-vc-json-credential` |
+| A `jwt_vc_json` credential has the header `typ` `JWT`. | `Credential::handle` | test: `sign-jwt-vc-json-credential` |
+| Every claim of a `vc+sd-jwt` credential subject, `id` included, and every top-level claim of a `dc+sd-jwt` credential is concealed, each as a whole. | `Credential::handle`, `sign_dc_sd_jwt` | test: the matchers of the SD-JWT scenarios |
+| The aggregate takes every notification, for a credential never created too, and keeps duplicates. | `Credential::handle` | test: `add-notification-to-unknown-credential`, `add-notification-again` |
+| `PATCH /v0/credentials/<id>` changes the credential's status, then the status list's, in two commands; a failure of the second leaves the credential's status changed and the list as it was. | `patch_credential` | reading |
+| Under the feature `test_utils` every W3C credential gets the `id` `urn:uuid:123e4567-e89b-12d3-a456-426614174000`, whatever its ID, and every notification ID is `notification_id`; every build of the tests has the feature. | `build_unsigned_w3c_credential_data`, `Credential::handle` | reading; the scenarios use that UUID as ID |
+| The schema errors dropped at creation, for what signing adds, are those whose text contains `issuer/id`, `credentialSubject/id`, `issuanceDate`, `validFrom`, `issued`, or `issuer` and `id`; any other error mentioning these words is dropped too. | `filter_schema_errors` | reading |
+| `InvalidIdentifierError`, `InvalidExpirationDateError` are never built; `InvalidCredentialStatus` needs a status list URL that cannot take a path segment; `KeyIdError` needs a verification method that has a DID but no key ID, the same lookup. | `credential/error.rs` | reading; `credential_names_match` |
+| The ELM `displayParameter` carries the image content `[PLACEHOLDER]` (a TODO). | `build_unsigned_w3c_credential_data` | reading |

@@ -10,6 +10,7 @@
 //! status list ID and the first status list index; the model names these values by placeholders, and the fixtures
 //! accept what this build produces. One module per aggregate.
 
+mod credential;
 mod nonce;
 mod public_offer;
 mod reissuance;
@@ -29,7 +30,8 @@ use std::sync::Arc;
 const ISSUANCE: &str = "issuance";
 
 /// The aggregates of the `issuance` bounded context, by their name in the model. Each has a module below.
-const AGGREGATES: [&str; 5] = [
+const AGGREGATES: [&str; 6] = [
+    credential::CREDENTIAL,
     server_config::SERVER_CONFIG,
     nonce::NONCE,
     status_list::STATUS_LIST,
@@ -38,7 +40,8 @@ const AGGREGATES: [&str; 5] = [
 ];
 
 /// The read models of the `issuance` bounded context, by their name in the model.
-const READ_MODELS: [&str; 5] = [
+const READ_MODELS: [&str; 6] = [
+    credential::CREDENTIALS,
     server_config::SERVER_CONFIGS,
     nonce::NONCES,
     status_list::STATUS_LISTS,
@@ -122,10 +125,10 @@ macro_rules! command_of {
             $(stringify!($name) => {
                 #[derive(serde::Deserialize)]
                 #[serde(deny_unknown_fields)]
-                struct Data {
+                struct Fields {
                     $($field: $ty),*
                 }
-                let Data { $($field),* } = $crate::conformance::from_data($data)?;
+                let Fields { $($field),* } = $crate::conformance::from_data($data)?;
                 Ok(Command::$name { $($field),* })
             })*
             other => Err(format!("no command `{other}`")),
@@ -281,4 +284,13 @@ fn time_of_the_command_or_test_time() -> impl Fn(&serde_json::Value) -> Result<(
             time_of_the_command(value)
         }
     }
+}
+
+/// The model with only the feature `feature` among the features of aggregates of this bounded context.
+fn with_only_feature(feature: &str) -> Model {
+    let mut model = model();
+    model
+        .features
+        .retain(|candidate| candidate.scope.bounded_context.as_deref() != Some(ISSUANCE) || candidate.name == feature);
+    model
 }

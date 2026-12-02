@@ -60,6 +60,7 @@ identity-kit = { workspace = true, features = ["in-memory"] }
 
 axum.workspace = true
 serial_test = "3.0"
+sha2.workspace = true
 tokio.workspace = true
 tower.workspace = true
 tracing-test.workspace = true
