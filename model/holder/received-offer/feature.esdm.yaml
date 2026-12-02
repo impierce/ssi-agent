@@ -279,6 +279,43 @@ scenarios:
               - holder_credential_id: <generated holder credential ID>
                 credential: <credential JWT>
 
+  - name: request-vc-sd-jwt-credential-for-accepted-offer
+    description: >-
+      The credential issuer at `<vc+sd-jwt credential issuer URL>` answers the credential request with a
+      `vc+sd-jwt` credential whose issuer signature and validity period hold.
+    given:
+      - event: credential-offer-received
+        data:
+          received_offer_id: offer-1
+          credential_offer:
+            credential_issuer: <vc+sd-jwt credential issuer URL>
+            credential_configuration_ids: [badge]
+            grants:
+              "urn:ietf:params:oauth:grant-type:pre-authorized_code":
+                "pre-authorized_code": code-1
+          credential_configurations:
+            badge:
+              format: jwt_vc_json
+              credential_definition:
+                type: [VerifiableCredential]
+      - event: credential-offer-accepted
+        data: *accepted
+      - event: token-response-received
+        data: *token
+    when:
+      command: send-credential-request
+      data:
+        received_offer_id: offer-1
+    then:
+      events:
+        - event: credential-response-received
+          data:
+            received_offer_id: offer-1
+            status: CredentialsReceived
+            credentials:
+              - holder_credential_id: <generated holder credential ID>
+                credential: <vc+sd-jwt credential>
+
   - name: request-credential-before-acceptance
     given:
       - event: credential-offer-received

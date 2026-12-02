@@ -831,3 +831,49 @@ async fn failures_of_the_store_map_to_errors_of_the_port() {
         HolderError::Store(StoreError::Unavailable(_))
     ));
 }
+
+/// B-22: of two receipts under one new ID at the same time, the one that decided first on the pristine offer but
+/// writes second fails with a conflict instead of replacing the other.
+#[tokio::test]
+async fn a_receipt_racing_another_under_the_same_id_fails_with_a_conflict() {
+    use agent_holder::test_utils::serve_credential_offer_with_gate;
+
+    let database = Database::start().await;
+    let services = HolderServices::default().await;
+    let credential = credential_jwt(&services.holder, None).await;
+    let issuer_url = issuer(&credential).await;
+    let holder = Arc::new(start(&database, &services).await);
+    let received_offer_id = id();
+
+    let by_value = receive(&received_offer_id, &issuer_url);
+    let oid4vci::credential_offer::CredentialOffer::CredentialOffer(parameters) = by_value.credential_offer.clone()
+    else {
+        unreachable!()
+    };
+    let gate = Arc::new(TokenGate::default());
+    let uri = serve_credential_offer_with_gate(serde_json::to_value(&*parameters).unwrap(), Arc::clone(&gate)).await;
+    let by_reference = ReceiveCredentialOffer {
+        received_offer_id: received_offer_id.clone(),
+        credential_offer: oid4vci::credential_offer::CredentialOffer::CredentialOfferUri(uri),
+    };
+
+    let racing = tokio::spawn({
+        let holder = Arc::clone(&holder);
+        async move { holder.receive_credential_offer(by_reference).await }
+    });
+    gate.arrived().await;
+    holder.receive_credential_offer(by_value).await.unwrap();
+    gate.release();
+
+    let raced = racing.await.unwrap();
+    assert!(
+        matches!(raced, Err(ExecuteError::Transient(Transient::Conflict(_)))),
+        "{raced:?}"
+    );
+    let offer: ReceivedOffer = Store::builder(database.client(), SOURCE)
+        .build()
+        .load(&RECEIVED_OFFERS.build(&[&received_offer_id]))
+        .await
+        .unwrap();
+    assert!(offer.credential_offer.is_some());
+}

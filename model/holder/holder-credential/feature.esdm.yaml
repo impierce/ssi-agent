@@ -49,6 +49,27 @@ scenarios:
                 "@context": [https://www.w3.org/2018/credentials/v1]
                 type: [VerifiableCredential]
 
+  - name: add-vc-sd-jwt-credential
+    description: >-
+      The issuer signature and validity period of the `vc+sd-jwt` credential hold. It is kept with the credential it
+      carries, its disclosures applied, as `<decoded vc+sd-jwt credential>`.
+    given: []
+    when:
+      command: add-credential
+      actor: api-client
+      data:
+        holder_credential_id: credential-1
+        credential: <vc+sd-jwt credential>
+    then:
+      events:
+        - event: credential-added
+          data:
+            holder_credential_id: credential-1
+            received_offer_id: null
+            credential: <vc+sd-jwt credential>
+            data:
+              raw: <decoded vc+sd-jwt credential>
+
   - name: add-sd-jwt-vc
     description: An SD-JWT VC (`dc+sd-jwt`) is not a `vc+sd-jwt` credential.
     given: []

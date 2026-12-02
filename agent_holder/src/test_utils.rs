@@ -168,6 +168,24 @@ pub async fn unreachable_url() -> Url {
     url
 }
 
+/// Serves `credential_offer` at the returned `credential_offer_uri`, answering a request for it only once `gate`
+/// releases it, so that a test can act while an offer by reference is being fetched.
+pub async fn serve_credential_offer_with_gate(credential_offer: Value, gate: Arc<TokenGate>) -> Url {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let uri: Url = format!("http://{}/offer", listener.local_addr().unwrap())
+        .parse()
+        .unwrap();
+    let router = axum::Router::new().route(
+        "/offer",
+        axum::routing::get(move || async move {
+            gate.pass().await;
+            axum::Json(credential_offer)
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    uri
+}
+
 /// The pre-authorized code the issuers of [`serve_fake_issuer`] redeem; they refuse a token request with another one.
 pub const PRE_AUTHORIZED_CODE: &str = "code-1";
 
@@ -308,7 +326,7 @@ pub async fn serve_status_list(holder: &Subject, revoked_index: u64) -> String {
 /// The fixtures of the `received-offer` scenarios. The issuer is a local server: its metadata lists the credential
 /// configurations `badge` and `diploma`, its authorization server answers a token request for `code-1` with the access
 /// token `token-1`, and its credential endpoint a credential request with that token for a supported configuration
-/// with `<credential JWT>`. A command that generates
+/// with `<credential JWT>`. A second issuer, `<vc+sd-jwt credential issuer URL>`, issues `<vc+sd-jwt credential>`. A command that generates
 /// a holder credential ID generates `generated_holder_credential_id`.
 pub async fn received_offer_fixtures(holder: &Subject, generated_holder_credential_id: &str) -> Fixtures {
     let credential = credential_jwt(holder, None).await;
@@ -322,8 +340,22 @@ pub async fn received_offer_fixtures(holder: &Subject, generated_holder_credenti
         json!({ "credentials": [{ "credential": credential }] }),
     )
     .await;
+    let vc_sd_jwt = issue_vc_sd_jwt(holder, chrono::Utc::now() + chrono::Days::new(1))
+        .await
+        .to_string();
+    let vc_sd_jwt_issuer_url = serve_fake_issuer(
+        json!({ "badge": configuration }),
+        json!({ "access_token": "token-1", "token_type": "bearer" }),
+        json!({ "credentials": [{ "credential": vc_sd_jwt }] }),
+    )
+    .await;
     Fixtures::new()
         .value("<credential issuer URL>", issuer_url.as_str().trim_end_matches('/'))
+        .value(
+            "<vc+sd-jwt credential issuer URL>",
+            vc_sd_jwt_issuer_url.as_str().trim_end_matches('/'),
+        )
+        .value("<vc+sd-jwt credential>", vc_sd_jwt)
         .value("<credential JWT>", credential)
         .value("<generated holder credential ID>", generated_holder_credential_id)
 }
@@ -341,8 +373,17 @@ pub async fn holder_credential_fixtures(holder: &Subject) -> Fixtures {
     .await;
     let valid_vc_sd_jwt = issue_vc_sd_jwt(holder, chrono::Utc::now() + chrono::Days::new(1)).await;
     let expired_vc_sd_jwt = issue_vc_sd_jwt(holder, chrono::Utc::now() - chrono::Days::new(1)).await;
+    let decoded_vc_sd_jwt = serde_json::to_value(
+        crate::credential::signed::verify_sd_jwt_credential(&valid_vc_sd_jwt, holder)
+            .await
+            .unwrap()
+            .credential(),
+    )
+    .unwrap();
     Fixtures::new()
         .value("<credential JWT>", credential_jwt(holder, None).await)
+        .value("<vc+sd-jwt credential>", valid_vc_sd_jwt.to_string())
+        .value("<decoded vc+sd-jwt credential>", decoded_vc_sd_jwt)
         .value("<dc+sd-jwt credential>", SD_JWT)
         .value(
             "<vc+sd-jwt credential with a forged issuer signature>",

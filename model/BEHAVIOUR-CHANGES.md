@@ -85,7 +85,8 @@ Each entry is fixed in `bc-holder` only. `agent_holder` keeps the behaviour unde
 - **After:** it is refused with `OfferError::CredentialOfferAlreadyReceivedError` (category `Domain`), before the offer
   is fetched by reference or the issuer metadata is fetched. Nothing is written. The command declares "state as
   read" instead of "unconditionally", so of two receipts under one new ID at the same time, one fails with
-  `Transient::Conflict` instead of replacing the other.
+  `Transient::Conflict` instead of replacing the other (test
+  `a_receipt_racing_another_under_the_same_id_fails_with_a_conflict`).
 - **Why it is a bug:** an accepted or completed offer silently gets another offer and other configurations beside its
   token response and credentials.
 - **Over HTTP:** not reachable through the API, which receives every offer under a new UUID. Were it reached, the
