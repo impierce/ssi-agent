@@ -11,8 +11,9 @@ out to be. The layout follows `model/FINDINGS.md` and `model/library/FINDINGS.md
   `agent_api_http` (or, for `get-key-by-id`, which has no route, as the services read the view), validates the
   scenario data against the model's schemas, and fails on an aggregate, read model, invariant, command, event or query
   that no test runs.
-- **Rule:** the model describes `agent_kms` as it is. There is no second implementation yet, so there are no known
-  differences. A finding listed here is not fixed by changing the model.
+- **Rule:** the model was written to describe `agent_kms` as it is (sections 1 to 7). It now describes
+  `bc-key-management` (section 8); where `agent_kms` differs, its conformance test lists the scenario as a known
+  difference, documented in `BEHAVIOUR-CHANGES.md`. A finding listed here is not fixed by changing the model.
 - **Size:** 2 aggregates, 5 commands, 5 events, 9 invariants, 38 aggregate scenarios (24 of `key-providers` in two
   features, 14 of `key`), 2 read models, 3 queries, 13 read-model scenarios, no event handler, no policy.
 
@@ -169,3 +170,88 @@ and actors, as below. The one context mapping is `issuance-conforms-to-library-t
 | application | The stored events of both aggregates are checked to deserialize at start. | `agent_application::event_verification` | start-up check |
 | HTTP API | Nine routes under `/v0`, mounted only with a `KmsState`. | `agent_api_http::v0::kms` | API |
 | adapters | `kms-aws` and `kms-stackit` implement `KeyProviderAdapter` and `KeyProviderFactory`. | `infrastructure/adapters/kms-*` | port of this context |
+
+## 8. The new implementation: `bc-key-management`
+
+`bounded-contexts/bc-key-management` implements the key management context a second time, on ArchitectureKit 1.0.2
+and EventSourcingDB 1.3.0, next to `agent_kms`. The model describes it. Its behaviour is the as-is behaviour, findings
+of section 3 included, but for what `BEHAVIOUR-CHANGES.md` lists. What it shares with the holder and library contexts
+is in the crate `eventsourcingdb` (`infrastructure/stores/eventsourcingdb`). The last commit at which both
+implementations pass the model is `abfb59c2`.
+
+### Decisions
+
+| Question | Decision | Alternative not taken | Why |
+| --- | --- | --- | --- |
+| Which subjects and event types? | `/key-management/key-providers` (the one list) and `/key-management/key/<id>`; `com.impierce.unicore.key-management.<aggregate>.<event>`. | One subject per provider type | "One provider per type" and "unique names" are decided against every provider in one write, as the aggregate of `agent_kms` does. |
+| Where are the calls to providers and to the identity context? | In the facade, around one `execute`: authorize every question, then call, then write. The deciders decide on the state and the command alone. | Calls inside the deciders, as `bc-holder` does | A provider call is not repeatable on a replay, and the decision does not depend on its outcome beyond what the command carries. |
+| How is a key identified? | (a) The ID is derived from where the key is: a name-based UUID (version 8, SHA-256, as RFC 9562 describes it) of the provider type, the location of the provider's settings (STACKIT project, region, key ring; not the service account), and the provider's name for the key (`KeyProviderAdapter::key_identity`: the ARN for AWS KMS, the key ID without its version for STACKIT KMS, the label or thumbprint for the in-memory provider). The subject is the consistency boundary of every record of one provider key. | (b) Random IDs, guarded by a precondition. The only precondition that can say "no subject below `/key-management/key` records this provider key" is an EventQL query (`isEventQlQueryTrue`), which, as the library context found, makes every other write wait while it runs and fails as a conflict, not as the refusal the model names. | (a) is native: the decider refuses a second record with `KeyError::AlreadyRecorded` from the events of the subject, and "state as read" turns a race into a conflict. Version 8 needs no new dependency (`sha2` is in the workspace); version 5 would need the `uuid` feature `v5` (SHA-1). |
+| What becomes of a deleted key that is recorded again? | It is recorded again under its ID (`not-recorded-already` replaces `recorded-once`; K-B-1). | Refuse it for good, as `agent_kms` does | With (a), a key whose deletion was cancelled in AWS KMS, or an in-memory key created again under its label, would otherwise never be recordable. No reference to the ID can be left at the deletion, which refuses a key in use (but see the race below). |
+| How is `create-key` identified, when the provider's name for the key is known only after the provider call? | Authorization is asked on the provider type, the ID derived after the provider answered, and the command executed then; a refusal or failure of the command deletes the key from the provider again. | Generate an ID first and record a mapping | A mapping would be a second record of the key, and an adopted key would get another ID. |
+| How is existence checked? | By the deciders from the events of the subject, with "state as read" on every command; the facade reads the key's events before it calls the provider, so that a key that is not recorded is refused before its provider is asked. | `on_pristine_subject`; reading the read model | As in the library context; the read model lags. |
+| Where does a use case read the provider and its settings? | From the events of `key-providers`; a command that records a key requires `key-providers` to be still at the event read (`on_event_id`). | The read model, as `agent_kms` does | The read model lags; the precondition is cheap (the index of one subject) and keeps a key from being recorded with the settings of a provider removed or changed meanwhile (K-B-4). |
+| How are the cross-aggregate checks done? | As before: removing a provider reads the `keys` read model (`HasKeys`); deleting a key asks the identity context (`KeyUsage`). | A precondition that no key of the provider type exists (EventQL, blocking); a lock | No native, cheap precondition expresses either. The races are recorded below. |
+| How is the profile handled? | The deciders of `key-providers` are built with the flag; the query filters by it. The inconsistency of finding 1 (keys of a hidden in-memory provider are listed) is kept. | State | Configuration, as modelled; the inconsistency is a design question. |
+| Which error types? | `bc-key-management` owns `KeyProviderError` and `KeyError`, with the variants and messages of `agent_kms` and `TooLarge` each (category `Domain`), and the facade's `KeyManagementError`, one variant per refusal the services of `agent_kms` made, and `SigningKeyError` for identity. | The enums of `agent_kms` | They lack the new refusals and cannot implement `Categorized`. |
+| How are the event schemas written? | `schemas.json`, the data schemas of the model's events; a test compares them. | The `Event` derive | The JWK and the settings belong to other crates and cannot derive `Schema`. |
+| How does a command answer? | From the event it wrote (`written_event`), then it waits up to 5 seconds for its read model. | The read model | As in the other contexts. |
+| What does the identity context sign with? | `KeyManagement::signing_key`, which reads the key from its events. | The read model | A key created by a request that has answered signs at once (K-B-12). |
+| How does the facade ask the identity context? | Through `bc_key_management::usage::KeyUsage`, with an error type of its own (`KeyUsageError`). | The `cqrs-es` `PersistenceError` of `agent_kms`'s port | The new crate does not depend on `cqrs-es`. |
+| May a command be retried after a conflict? | No. | Retries | A conflict after a provider call would repeat the call or decide on a provider that changed. |
+| How is a creation finished when the caller gives up? | The provider call and the record run in a task of their own, as in `agent_kms`. | Cancel with the caller | A key created but neither recorded nor deleted again is worse than a late answer. |
+
+### What a failing step leaves behind
+
+| Use case | Steps | Left behind when a step after an external call fails | Compared with `agent_kms` |
+| --- | --- | --- | --- |
+| `create-key` | authorize; read providers (events); `check_spec`; `create_key`; `public_jwk`; record | `public_jwk` or the record fails (refusal, conflict, too large, store unavailable): the key is deleted from the provider; if that fails too, it is left there unrecorded, reported as `Abandoned` (`500`), and can be adopted. The store cannot tell whether it wrote: the key is kept in the provider and may be recorded; adopting it records it or answers that it is recorded (K-B-7). | The same, but `agent_kms` deleted the key also when the outcome was unknown, which could leave a record of a key the provider no longer has. |
+| `adopt-key` | authorize; read providers; `find_key`; read the key's events; `public_jwk`; `check_spec`; record | Nothing: the key stays in the provider as it was, unrecorded. | The same. |
+| `delete-key` | authorize; read the key's events; ask `KeyUsage`; `delete` in the provider; record | The record fails: the key is gone from the provider (AWS KMS: scheduled) but still recorded and listed; deleting it again records it, since a key the provider no longer has counts as deleted there. | The same. |
+| `remove-key-provider`, `add-key-provider` | authorize; (read `keys`); record | No external call. | The same. |
+| `test-key-provider-connection`, `get-key-provider-keys` | authorize twice; read providers; call | Nothing is recorded. | The same. |
+| `signing-key` | read the key's events; `exists` | Nothing is recorded. | The same, but read from the events. |
+
+### Races that stay
+
+| Race | Where | Why it stays |
+| --- | --- | --- |
+| A key recorded while its provider is removed outlives the provider: the removal reads the `keys` read model, which may not show the key yet. A provider removed before the key is recorded is caught (K-B-4). | `remove_key_provider` | A precondition "no key of this type is recorded" needs an EventQL query, which makes every other write wait. The key keeps signing with the settings it was recorded with, as before. |
+| A key in use is deleted when a verification method is added to a DID document while the deletion runs: the identity context is asked once, before the provider call. | `delete_key`, `KeyUsage` | Identity is on `cqrs-es`; no precondition spans both stores. |
+
+### Workarounds and sacrifices
+
+| What | Where | Why | What would remove it |
+| --- | --- | --- | --- |
+| The facade folds the events of a subject itself to know the ID of its last event (for `on_event_id` on `key-providers`). | `facade.rs` (`Inner::load`) | `Store::load` hands out the state without the ID of its last event. | A load that returns the last event ID with the state (also a wish of the library context). |
+| Hand-written `Event` and `Schema` implementations for every event. | `schemas.rs`, `key_providers.rs`, `key.rs` | The values belong to `agent_kms` and `identity-kit`. | A schema for a field at its use site. |
+| The event type prefix is repeated in every event. | `key_providers.rs`, `key.rs` | The `Event` derive takes a string literal only. | A prefix on the `Events` enum. |
+| Authorization of creating and adopting is asked on the provider type, an ID that is no key. | `facade.rs` | The key's ID is known only after the provider call, and nothing may be asked of the provider before authorization. | None needed; a checker that scopes keys by ID cannot scope a key that does not exist yet. |
+
+### Wishes for ArchitectureKit and EventSourcingDB
+
+- A load of a state together with the ID of its last event.
+- A cheap precondition that no subject below a root holds an event of a type with a given value (an index on a field),
+  which would close the race of removing a provider with keys without blocking other writes.
+- A schema for a field at its use site, or a derive that takes a schema for a foreign type; an event type prefix on the
+  `Events` enum.
+
+### What is verified
+
+| Test | Verified |
+| --- | --- |
+| `bc-key-management` conformance (no database) | The 38 aggregate scenarios against the deciders (the features of `key-providers` under their profiles), the 13 read-model scenarios against the projections and queries in the shapes of the HTTP API, the event types and commands against the model, the registered schemas equal to the model's, the scenario data against the model's and the registered schemas, coverage, the entry with scenarios of `BEHAVIOUR-CHANGES.md`. |
+| `agent_kms` conformance | The same scenarios against `agent_kms`, with the 2 known differences of K-B-1, and that list against the file. |
+| Database tests (EventSourcingDB 1.3.0 binary), `eventsourcingdb_tests.rs` | Every use case of the facade, with subject, type and source of the written events; a key signs as soon as its creation has answered; two adoptions of one key record it once (the race of finding "Whether a key is adopted already ..." closed); another version of a key is the same key; two deletions of one key record it once; a deleted key adopted again keeps its ID; the read models are rebuilt on a new start; events too large are refused before anything is written, and the key deleted again; a refused question of any use case leaves the provider unasked and nothing written; the questions of every use case; a creation failing at each step (refusal, `create_key`, `public_jwk`, `public_jwk` and `delete`), refused by the decider, or racing a change of the providers; a creation the caller gives up on is recorded; an adoption failing at each step; a deletion failing at each step (`KeyUsage` failing, key in use, `delete` failing) and retried after the provider lost the key; signing while the provider fails or lost the key; calls that record nothing; a stopped database. |
+
+The fake provider (`test_utils::FakeProvider`) is the in-memory provider of `identity-kit` that records every call of
+the port in order and fails or refuses what a test tells it, optionally naming keys by version as STACKIT KMS does. It
+checks what is asked of a provider and in which order, what is left in it when a later step fails, and which ID a key
+gets. It does not check the behaviour of AWS KMS or STACKIT KMS, which the tests of `kms-aws` and `kms-stackit` check
+against their own fakes of the providers' HTTP APIs.
+
+Not verified:
+
+- the facade behind the HTTP routes and the identity context on it (step 3);
+- a database restart while projections run, several instances on one database;
+- an unknown outcome of a write and a failed verification of an event, which no test can make the database produce;
+  the handling of an unknown outcome in `create_key` is read.

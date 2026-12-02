@@ -5,7 +5,7 @@ on `agent_kms` and `cqrs-es`, as a caller or an operator would observe it. The d
 `FINDINGS.md`, section 8.
 
 - **Both pass:** the last commit at which both implementations pass the model, with the known differences of the
-  entries below, is named here once it is pushed.
+  entries below, is `abfb59c2` (branch `claude/foundation-key-management`).
 - **Scope:** the commands, events, read models and queries of the context, and the facade
   (`bc-key-management/src/facade.rs`) with what it asks of key providers and of the identity context.
 - **Type of an entry:** "bug fix" where `bc-key-management` fixes a bug of `agent_kms`; "foundation (ArchitectureKit)"
