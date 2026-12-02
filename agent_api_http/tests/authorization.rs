@@ -13,6 +13,7 @@ use bc_authorization::facade::{Authorization, Settings};
 use bc_authorization::subjects::{self, Aggregate};
 use bc_authorization::test_database::Database;
 use bc_authorization::test_utils::{FakeOffers, FakeSigner, FakeVerifier, ManualClock};
+use bc_authorization::values::ConsentPageViewModel;
 use model_conformance::{run_read_model_features, Fixtures, Message, Model, ReadModelAdapter, ScopedMessage};
 use serde_json::Value;
 use std::sync::Arc;
@@ -43,6 +44,32 @@ fn parameter(query: &Message, name: &str) -> Result<String, String> {
 
 fn to_json(value: impl serde::Serialize) -> Result<Value, String> {
     serde_json::to_value(value).map_err(|error| error.to_string())
+}
+
+/// Checks that `html` shows what the consent page shows of `page`: the client ID, each credential configuration of
+/// the authorization details or, without them, that the client asks for access to the data, and the client ID and
+/// request URI the form sends back. The page does not show `client_name`.
+fn shows(html: &str, page: &ConsentPageViewModel) -> Result<(), String> {
+    let mut expected = vec![
+        format!("<strong>{}</strong>", page.client_id),
+        format!(r#"name="client_id" value="{}""#, page.client_id),
+        format!(r#"name="request_uri" value="{}""#, page.request_uri),
+    ];
+    match &page.authorization_details {
+        Some(details) => {
+            expected.push("Credentials to be Shared".to_string());
+            expected.extend(
+                details
+                    .iter()
+                    .map(|detail| format!("<strong>{}</strong>", detail.credential_configuration_id)),
+            );
+        }
+        None => expected.push("is requesting access to your data.".to_string()),
+    }
+    match expected.iter().find(|shown| !html.contains(shown.as_str())) {
+        Some(missing) => Err(format!("the page does not show `{missing}`")),
+        None => Ok(()),
+    }
 }
 
 struct HttpAdapter;
@@ -122,9 +149,7 @@ impl ReadModelAdapter for HttpAdapter {
                             .consent_page(&request_uri)
                             .await
                             .map_err(|error| error.to_string())?;
-                        if !html.contains(&page.client_id) {
-                            return Err(format!("the page does not show `{}`", page.client_id));
-                        }
+                        shows(&html, &page)?;
                         to_json(page)
                     }
                     StatusCode::BAD_REQUEST => serde_json::from_slice(&body).map_err(|error| error.to_string()),

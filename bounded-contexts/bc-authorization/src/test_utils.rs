@@ -188,9 +188,20 @@ impl TokenSigner for FakeSigner {
     }
 }
 
-/// A clock a test sets and moves.
+/// A clock a test sets and moves. A test can also make the next reads of the clock wait for one another
+/// ([`ManualClock::hold_next_reads`]): the deciders read it once they have read the state they decide on, so two
+/// commands held so have both read their state before either writes.
 #[derive(Debug, Clone)]
-pub struct ManualClock(Arc<AtomicI64>);
+pub struct ManualClock {
+    time: Arc<AtomicI64>,
+    rendezvous: Arc<Mutex<Option<Rendezvous>>>,
+}
+
+#[derive(Debug)]
+struct Rendezvous {
+    barrier: Arc<std::sync::Barrier>,
+    left: usize,
+}
 
 /// Starts at the time of the machine, so that what a test writes is not older than the time `EventSourcingDB` gives
 /// its events.
@@ -203,22 +214,59 @@ impl Default for ManualClock {
 impl ManualClock {
     /// A clock that starts at `seconds`, Unix time.
     pub fn at(seconds: i64) -> Self {
-        Self(Arc::new(AtomicI64::new(seconds)))
+        Self {
+            time: Arc::new(AtomicI64::new(seconds)),
+            rendezvous: Arc::default(),
+        }
     }
 
     /// The time now, Unix seconds.
     pub fn now(&self) -> i64 {
-        self.0.load(Ordering::SeqCst)
+        self.time.load(Ordering::SeqCst)
     }
 
     /// Moves the clock on by `seconds`.
     pub fn advance(&self, seconds: i64) {
-        self.0.fetch_add(seconds, Ordering::SeqCst);
+        self.time.fetch_add(seconds, Ordering::SeqCst);
+    }
+
+    /// Makes each of the next `count` reads of the clock wait until all of them have come. A read waits in
+    /// [`tokio::task::block_in_place`], so the test runs on the multi-threaded runtime, and each reader in a task of
+    /// its own.
+    pub fn hold_next_reads(&self, count: usize) {
+        *self.rendezvous.lock().unwrap() = Some(Rendezvous {
+            barrier: Arc::new(std::sync::Barrier::new(count)),
+            left: count,
+        });
+    }
+
+    /// Whether every read held by [`ManualClock::hold_next_reads`] has come.
+    pub fn held_reads_came(&self) -> bool {
+        self.rendezvous.lock().unwrap().is_none()
     }
 
     /// The clock for the settings of the facade.
     pub fn clock(&self) -> Clock {
-        let time = Arc::clone(&self.0);
-        Arc::new(move || time.load(Ordering::SeqCst))
+        let time = Arc::clone(&self.time);
+        let rendezvous = Arc::clone(&self.rendezvous);
+        Arc::new(move || {
+            let barrier = {
+                let mut held = rendezvous.lock().unwrap();
+                let barrier = held.as_mut().map(|held| {
+                    held.left -= 1;
+                    (Arc::clone(&held.barrier), held.left == 0)
+                });
+                if let Some((_, true)) = barrier {
+                    *held = None;
+                }
+                barrier.map(|(barrier, _)| barrier)
+            };
+            if let Some(barrier) = barrier {
+                tokio::task::block_in_place(|| {
+                    barrier.wait();
+                });
+            }
+            time.load(Ordering::SeqCst)
+        })
     }
 }

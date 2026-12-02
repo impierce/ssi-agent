@@ -39,7 +39,7 @@ const PRE_AUTHORIZED_CODE: &str = "example-pre-authorized-code";
 
 /// The context on a database of its own, with its fakes and clock.
 struct Context {
-    authorization: Authorization,
+    authorization: Arc<Authorization>,
     verifier: Arc<FakeVerifier>,
     offers: Arc<FakeOffers>,
     signer: Arc<FakeSigner>,
@@ -63,7 +63,7 @@ async fn start_with(database: &Database, offers: FakeOffers, clock: ManualClock)
     .await
     .unwrap();
     Context {
-        authorization,
+        authorization: Arc::new(authorization),
         verifier,
         offers,
         signer,
@@ -452,22 +452,33 @@ async fn registering_is_authorized_before_anything_is_written() {
     assert!(stored(&database).await.is_empty());
 }
 
-#[tokio::test]
+/// Of two redemptions of one code that have both read the code, held at the clock their deciders read, one is
+/// written and the other conflicts, answered as an invalid code (`invalid_grant` at the token endpoint).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_redemptions_of_one_code_redeem_it_once() {
     let database = Database::start().await;
     let context = start(&database).await;
     let code = granted_code(&context).await;
 
-    let (one, other) = tokio::join!(
-        context.authorization.issue_token(token_request(&code)),
-        context.authorization.issue_token(token_request(&code)),
-    );
+    context.clock.hold_next_reads(2);
+    let redeem = || {
+        let authorization = Arc::clone(&context.authorization);
+        let request = token_request(&code);
+        tokio::spawn(async move { authorization.issue_token(request).await })
+    };
+    let (one, other) = (redeem(), redeem());
+    let outcomes = [one.await.unwrap(), other.await.unwrap()];
 
-    let outcomes = [one, other];
+    assert!(context.clock.held_reads_came(), "both deciders read the code");
     assert_eq!(outcomes.iter().filter(|outcome| outcome.is_ok()).count(), 1);
-    assert!(outcomes
-        .iter()
-        .any(|outcome| matches!(outcome, Err(TokenIssuanceError::InvalidAuthorizationCodeError(_)))));
+    let conflict = StoreFailure::Conflict.to_string();
+    assert!(
+        outcomes.iter().any(|outcome| matches!(
+            outcome,
+            Err(TokenIssuanceError::InvalidAuthorizationCodeError(message)) if *message == conflict
+        )),
+        "{outcomes:?}"
+    );
     let types = stored_types(&database).await;
     assert_eq!(
         types.iter().filter(|ty| *ty == "authorization-code.redeemed").count(),
@@ -477,7 +488,9 @@ async fn two_redemptions_of_one_code_redeem_it_once() {
     assert_eq!(context.signer.signed().len(), 1);
 }
 
-#[tokio::test]
+/// Of two decisions on one request that have both read the request, held at the clock their deciders read, one is
+/// written and the other conflicts, answered as a decided request (`invalid_request` at `POST /auth/consent`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_decisions_on_one_request_record_one() {
     let database = Database::start().await;
     let context = start(&database).await;
@@ -488,16 +501,20 @@ async fn two_decisions_on_one_request_record_one() {
         .unwrap()
         .request_uri;
 
-    let (grant, reject) = tokio::join!(
-        context
-            .authorization
-            .decide_consent(UNIME_CLIENT_ID.to_string(), request_uri.clone(), true),
-        context
-            .authorization
-            .decide_consent(UNIME_CLIENT_ID.to_string(), request_uri.clone(), false),
-    );
+    context.clock.hold_next_reads(2);
+    let decide = |consent_given: bool| {
+        let authorization = Arc::clone(&context.authorization);
+        let request_uri = request_uri.clone();
+        tokio::spawn(async move {
+            authorization
+                .decide_consent(UNIME_CLIENT_ID.to_string(), request_uri, consent_given)
+                .await
+        })
+    };
+    let (grant, reject) = (decide(true), decide(false));
+    let outcomes = [grant.await.unwrap(), reject.await.unwrap()];
 
-    let outcomes = [grant, reject];
+    assert!(context.clock.held_reads_came(), "both deciders read the request");
     assert_eq!(outcomes.iter().filter(|outcome| outcome.is_ok()).count(), 1);
     assert!(outcomes
         .iter()
@@ -1012,12 +1029,60 @@ async fn any_string_a_caller_sends_as_an_id_is_refused_as_unknown() {
     assert_eq!(stored_types(&database).await, ["client.registered"]);
 }
 
-/// Neither a code nor a request URI reaches a log line of this crate, also at `debug`. The lines of executing a command
-/// (`eventsourcingdb::execute`) name the aggregate by the segment of its subject, which `every_string_has_a_subject`
-/// shows to be no ID.
+/// The log lines a test writes on its thread, of every crate and at every level, `debug` and `trace` included.
+#[derive(Clone, Default)]
+struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Captured {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Captured {
+    type Writer = Self;
+
+    fn make_writer(&'a self) -> Self {
+        self.clone()
+    }
+}
+
+impl Captured {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+    }
+}
+
+/// The lines of the crates of the authorization context, at every level, of every test of this binary from the first
+/// call on: the global subscriber, since a thread's own default does not see the lines of a callsite another thread
+/// reached first.
+fn captured() -> &'static Captured {
+    static CAPTURED: std::sync::OnceLock<Captured> = std::sync::OnceLock::new();
+    CAPTURED.get_or_init(|| {
+        let captured = Captured::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::new(
+                "bc_authorization=trace,eventsourcingdb=trace,architecturekit=trace",
+            ))
+            .with_ansi(false)
+            .with_writer(captured.clone())
+            .finish();
+        tracing::subscriber::set_global_default(subscriber).unwrap();
+        captured
+    })
+}
+
+/// Neither a code, a request URI, a token nor a `state` reaches a log line, of this crate or of the crates it runs
+/// on, among them the lines `eventsourcingdb::execute` writes for the commands, which name the aggregate by the segment
+/// of its subject. The lines of other tests may be among those captured; their IDs are others.
 #[tokio::test]
-#[tracing_test::traced_test]
 async fn codes_and_request_uris_are_not_logged() {
+    let captured = captured();
     let database = Database::start().await;
     let context = start(&database).await;
     let request_uri = context
@@ -1035,11 +1100,32 @@ async fn codes_and_request_uris_are_not_logged() {
         .await
         .unwrap();
 
-    assert!(logs_contain("Client already registered"));
-    assert!(!logs_contain(&code));
-    assert!(!logs_contain(&request_uri));
-    assert!(!logs_contain(&token.access_token));
-    assert!(!logs_contain("example-client-state"));
+    let logs = captured.text();
+    let segment_of = |subject: architecturekit::Subject| subject.as_str().rsplit('/').next().unwrap().to_string();
+    let code_segment = segment_of(crate::code::subject(&code));
+    let request_segment = segment_of(crate::request::subject(&request_uri));
+    for (message, segment) in [
+        ("Executing command", &request_segment),
+        ("Event committed", &request_segment),
+        ("Executing command", &code_segment),
+        ("Event committed", &code_segment),
+        ("Command rejected", &code_segment),
+    ] {
+        assert!(
+            logs.lines()
+                .any(|line| line.contains(message) && line.contains(segment.as_str())),
+            "no line `{message}` of {segment}"
+        );
+    }
+    assert!(logs.contains("Client already registered"));
+    for secret in [
+        code.as_str(),
+        request_uri.as_str(),
+        token.access_token.as_str(),
+        "example-client-state",
+    ] {
+        assert!(!logs.contains(secret), "`{secret}` is logged");
+    }
 }
 
 #[cfg(feature = "docker-tests")]
