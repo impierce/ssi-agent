@@ -23,7 +23,7 @@ impl IntoApiErrorExt for StoreFailure {
         match self {
             StoreFailure::Conflict => aggregate_conflict(),
             StoreFailure::Unavailable(error) => database_connection_error(Box::new(error)),
-            StoreFailure::Unexpected(error) => unexpected_error(Box::new(error)),
+            StoreFailure::Unexpected(error) => unexpected_error(error),
             StoreFailure::Unverified(error) => ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
                 .title("Event Verification Failed")
                 .type_url(type_url("persistence#event-verification-failed"))

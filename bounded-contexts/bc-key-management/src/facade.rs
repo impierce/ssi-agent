@@ -150,13 +150,14 @@ impl KeyManagementError {
     }
 }
 
-/// The failure of the store a failed read is.
+/// The failure of the store a failed read is. A read writes nothing, so none is of unknown outcome: a range without
+/// room for an event, which no read of the context asks for, is unexpected.
 fn read_failure(error: ReadError) -> StoreFailure {
     match error {
         ReadError::Transient(error) => StoreFailure::Unavailable(error),
         ReadError::Permanent(error @ Permanent::Unverified(_)) => StoreFailure::Unverified(error),
-        ReadError::Permanent(error) => StoreFailure::Unexpected(error),
-        ReadError::EmptyRange(range) => StoreFailure::OutcomeUnknown(range.to_string()),
+        ReadError::Permanent(error) => StoreFailure::Unexpected(Box::new(error)),
+        ReadError::EmptyRange(range) => StoreFailure::Unexpected(Box::new(range)),
     }
 }
 
@@ -286,7 +287,12 @@ impl Inner {
         while let Some(stored) = events.next().await {
             let stored = stored.map_err(read_failure)?;
             state = step_stored(&state, &stored).map_err(|error| read_failure(error.into()))?;
-            last = stored.id().parse::<Revision>().ok();
+            last = Some(
+                stored
+                    .id()
+                    .parse::<Revision>()
+                    .map_err(|error| StoreFailure::Unexpected(Box::new(error)))?,
+            );
         }
         Ok((state, last))
     }
@@ -365,7 +371,9 @@ impl Inner {
         read_your_writes(&self.keys.view, &written, "keys").await;
         // The key is recorded from here on: a failure is answered, and the key kept in the provider.
         let created = written_event::<KeyCreated>(&written)
-            .map_err(|error| RecordFailure::Written(KeyManagementError::Store(StoreFailure::Unexpected(error))))?
+            .map_err(|error| {
+                RecordFailure::Written(KeyManagementError::Store(StoreFailure::Unexpected(Box::new(error))))
+            })?
             .ok_or_else(|| {
                 RecordFailure::Written(KeyManagementError::Store(StoreFailure::OutcomeUnknown(
                     "no key was written".to_string(),
@@ -596,7 +604,7 @@ impl KeyManagement {
             .map_err(|error| KeyManagementError::store(error, KeyManagementError::KeyProvider))?;
         read_your_writes(&self.inner.key_providers.view, &written, "key-providers").await;
         written_event::<KeyProviderAdded>(&written)
-            .map_err(|error| KeyManagementError::Store(StoreFailure::Unexpected(error)))?
+            .map_err(|error| KeyManagementError::Store(StoreFailure::Unexpected(Box::new(error))))?
             .map(|added| added.data)
             .ok_or_else(|| {
                 KeyManagementError::Store(StoreFailure::OutcomeUnknown("no provider was written".to_string()))
@@ -804,7 +812,7 @@ impl KeyManagement {
             .map_err(|error| KeyManagementError::store(error, KeyManagementError::Key))?;
         read_your_writes(&self.inner.keys.view, &written, "keys").await;
         let adopted = written_event::<KeyAdopted>(&written)
-            .map_err(|error| KeyManagementError::Store(StoreFailure::Unexpected(error)))?
+            .map_err(|error| KeyManagementError::Store(StoreFailure::Unexpected(Box::new(error))))?
             .ok_or_else(|| KeyManagementError::Store(StoreFailure::OutcomeUnknown("no key was written".to_string())))?;
         Ok(RecordedKey {
             id: id.to_string(),
@@ -958,5 +966,26 @@ impl KeyManagement {
 impl Drop for KeyManagement {
     fn drop(&mut self) {
         self.token.cancel();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use architecturekit::{check_read_options, UpperBound};
+
+    /// A read writes nothing: a range without room for an event is unexpected, not of unknown outcome.
+    #[test]
+    fn a_read_of_an_empty_range_is_unexpected() {
+        let options = ReadOptions {
+            upper_bound: UpperBound::BeforeEvent(Revision::from(0)),
+            ..ReadOptions::default()
+        };
+        let error = ReadError::from(check_read_options(&options).unwrap_err());
+
+        assert!(
+            matches!(read_failure(error), StoreFailure::Unexpected(_)),
+            "an empty range"
+        );
     }
 }
