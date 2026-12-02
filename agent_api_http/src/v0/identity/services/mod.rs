@@ -5,16 +5,14 @@ use crate::error::IntoApiErrorExt;
 use crate::extractors::PathParams;
 use crate::extractors::RequestActor;
 use crate::handlers::caller;
-use agent_identity::{
-    queries,
-    service::aggregate::{LinkedVerifiablePresentation, Service, ServiceResource},
-    state::IdentityState,
-};
+use crate::v0::identity::IdentityState;
 use axum::{
     extract::State,
     response::{IntoResponse, Response},
     Json,
 };
+use bc_identity::responses::ServiceDto;
+use bc_identity::values::service::{LinkedVerifiablePresentation, ServiceResource};
 use http_api_problem::ApiError;
 use hyper::StatusCode;
 use identity_kit::{did::Service as DidService, domain_linkage::DomainLinkageConfiguration};
@@ -46,8 +44,8 @@ enum ServiceResourceSchema {
     LinkedDomains(DomainLinkageConfiguration),
 }
 
-impl From<Service> for ServiceResponse {
-    fn from(service: Service) -> Self {
+impl From<ServiceDto> for ServiceResponse {
+    fn from(service: ServiceDto) -> Self {
         Self {
             service_id: service.service_id,
             service: service.service,
@@ -73,10 +71,12 @@ pub(crate) async fn services(
     State(state): State<Arc<IdentityState>>,
     RequestActor(actor): RequestActor,
 ) -> Result<Response, ApiError> {
-    let all_services = queries::list_services(&state, caller(actor))
+    let all_services = state
+        .identity
+        .services(&state.access(caller(actor)))
         .await
-        .map_err(IntoApiErrorExt::into_api_error)?;
-    let all_services = crate::utils::newest_first(all_services.services)
+        .map_err(IntoApiErrorExt::into_api_error)?
+        .into_iter()
         .map(ServiceResponse::from)
         .collect::<Vec<_>>();
 
@@ -104,7 +104,9 @@ pub(crate) async fn service(
     RequestActor(actor): RequestActor,
     PathParams(service_id): PathParams<String>,
 ) -> Result<Response, ApiError> {
-    queries::get_service(&state, caller(actor), &service_id)
+    state
+        .identity
+        .service(&state.access(caller(actor)), &service_id)
         .await
         .map_err(IntoApiErrorExt::into_api_error)?
         .map(|service_view| (StatusCode::OK, Json(ServiceResponse::from(service_view))).into_response())
@@ -114,13 +116,7 @@ pub(crate) async fn service(
 #[cfg(test)]
 #[allow(deprecated, reason = "VCDM 1.1 JWT profile")]
 mod tests {
-    use agent_identity::{
-        dns::CnameResolver,
-        document::{aggregate::Document, key_source::NoKeys},
-        service::lifecycle::{maintain_services, spawn_maintenance},
-        services::{IdentityServices, LinkedVerifiablePresentationSource},
-        state::{initialize_documents, IdentityState},
-    };
+    use crate::v0::identity::IdentityState;
     use agent_secret_manager::subject::{StorageKey, Subject};
     use agent_shared::config::{config, ApplicationConfiguration, SupportedDidMethod, ToggleOptions};
     use axum::{
@@ -129,6 +125,13 @@ mod tests {
         Router,
     };
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    use bc_identity::configuration::SubjectSigningCache;
+    use bc_identity::dns::CnameResolver;
+    use bc_identity::facade::{Identity, Settings};
+    use bc_identity::key_source::NoKeys;
+    use bc_identity::services::{IdentityServices, LinkedVerifiablePresentationSource};
+    use bc_identity::test_database::Database;
+    use bc_identity::values::document::Document;
     use identity_kit::{
         did::{Did, DidDocument, DidUrl, Uri},
         domain_linkage::{DomainLinkageConfiguration, DomainLinkageValidator},
@@ -159,7 +162,7 @@ mod tests {
 
     #[test]
     fn service_resource_schema_matches_its_serialization() {
-        use agent_identity::service::aggregate::ServiceResource;
+        use bc_identity::values::service::ServiceResource;
         use utoipa::PartialSchema as _;
 
         let resource = ServiceResource::LinkedDomains(
@@ -254,9 +257,12 @@ mod tests {
         }
     }
 
+    /// The identity context on a database of its own, behind the routes, with the signing cache of its subject.
     struct Fixture {
-        state: Arc<IdentityState>,
-        app: Router,
+        database: Database,
+        services: Arc<IdentityServices>,
+        /// The context and the routes, which a restart replaces.
+        running: Mutex<(Arc<Identity>, Router)>,
         configuration: ApplicationConfiguration,
         clock: Arc<AtomicI64>,
         authorization: Arc<RecordingAuthorization>,
@@ -298,25 +304,14 @@ mod tests {
                 let clock = clock.clone();
                 Arc::new(move || chrono::DateTime::from_timestamp(clock.load(Ordering::SeqCst), 0).unwrap())
             };
-            let event_bus = shared_kernel::EventBusHandle::default();
-            let mut state =
-                agent_identity::identity_state(&agent_store::in_memory::InMemory, Arc::new(services), &event_bus).await;
-            initialize_documents(&state, &configuration, &NoKeys).await.unwrap();
+            let services = Arc::new(services);
+            let database = Database::start().await;
             let authorization = Arc::new(RecordingAuthorization::default());
-            state.authorization_checker = authorization.clone();
-            let state = Arc::new(state);
-            let app = crate::app_with_base_path(
-                crate::ApiState {
-                    identity_state: Some(state.clone()),
-                    events_state: Some(Arc::new(crate::v0::events::EventsState::from(event_bus))),
-                    ..Default::default()
-                },
-                Arc::new(HeaderActor),
-                configuration.application_url.path(),
-            );
+            let running = Self::start(&database, &services, &configuration, &authorization).await;
             Self {
-                state,
-                app,
+                database,
+                services,
+                running: Mutex::new(running),
                 configuration,
                 clock,
                 authorization,
@@ -325,9 +320,47 @@ mod tests {
             }
         }
 
+        /// Starts the context on `database` and brings its documents in line with `configuration`, as the start of
+        /// the application does, and builds the routes on it.
+        async fn start(
+            database: &Database,
+            services: &Arc<IdentityServices>,
+            configuration: &ApplicationConfiguration,
+            authorization: &Arc<RecordingAuthorization>,
+        ) -> (Arc<Identity>, Router) {
+            let settings = Settings {
+                signing_cache: Arc::new(SubjectSigningCache(Arc::clone(&services.subject))),
+                ..Settings::isolated(Arc::clone(services))
+            };
+            let identity = Arc::new(
+                Identity::start(database.client(), "https://unicore.test", settings)
+                    .await
+                    .unwrap(),
+            );
+            identity.ensure_documents(configuration, &NoKeys).await.unwrap();
+            let mut state = IdentityState::new(Arc::clone(&identity));
+            state.authorization_checker = authorization.clone();
+            let app = crate::app_with_base_path(
+                crate::ApiState {
+                    identity_state: Some(Arc::new(state)),
+                    ..Default::default()
+                },
+                Arc::new(HeaderActor),
+                configuration.application_url.path(),
+            );
+            (identity, app)
+        }
+
+        fn identity(&self) -> Arc<Identity> {
+            Arc::clone(&self.running.lock().unwrap().0)
+        }
+
+        fn app(&self) -> Router {
+            self.running.lock().unwrap().1.clone()
+        }
+
         async fn create_presentation(&self, presentation_id: &str) {
             let holder = self
-                .state
                 .services
                 .subject
                 .identifier(
@@ -343,7 +376,7 @@ mod tests {
         async fn create_presentation_for(&self, presentation_id: &str, credential_subjects: &[&str]) {
             let method = SupportedDidMethod::Web.to_string();
             let algorithm = Algorithm::EdDSA;
-            let subject = &self.state.services.subject;
+            let subject = &self.services.subject;
             let holder: Did = subject.identifier(&method, algorithm).await.unwrap().parse().unwrap();
             let mut presentation = LinkedPresentationBuilder::new(holder.clone());
             for credential_subject in credential_subjects {
@@ -380,7 +413,7 @@ mod tests {
                         .unwrap_or_else(Body::empty),
                 )
                 .unwrap();
-            let response = self.app.clone().oneshot(request).await.unwrap();
+            let response = self.app().oneshot(request).await.unwrap();
             (
                 response.status().as_u16(),
                 to_bytes(response.into_body(), usize::MAX).await.unwrap().to_vec(),
@@ -456,12 +489,15 @@ mod tests {
             body
         }
 
+        /// Starts the context again on the same database, as after a restart of the application: its read models
+        /// are rebuilt from the events, the documents brought in line with the configuration and the services
+        /// maintained, with a signing cache that starts empty.
         async fn restart(&self) {
-            self.state.services.subject.verification_method_ids.lock().await.clear();
-            initialize_documents(&self.state, &self.configuration, &NoKeys)
-                .await
-                .unwrap();
-            maintain_services(&self.state).await.unwrap();
+            self.identity().stop().await;
+            self.services.subject.verification_method_ids.lock().await.clear();
+            let running = Self::start(&self.database, &self.services, &self.configuration, &self.authorization).await;
+            running.0.maintain_services().await.unwrap();
+            *self.running.lock().unwrap() = running;
         }
 
         /// Validates the published linkage exactly as an external verifier would, once per linked
@@ -561,7 +597,6 @@ mod tests {
         assert_eq!(fixture.did().await, document);
         assert_eq!(fixture.linkage().await, linkage);
         assert!(fixture
-            .state
             .services
             .subject
             .get_verification_method_id(StorageKey::new(SupportedDidMethod::Web, jsonwebtoken::Algorithm::EdDSA))
@@ -807,7 +842,10 @@ mod tests {
         assert!(endpoints.iter().any(|url| url.as_str().unwrap().ends_with("/second")));
     }
 
-    #[tokio::test(start_paused = true)]
+    /// The maintenance renews the credentials only near their expiry, keeps the DID document, and renews nothing after
+    /// the domains were unlinked. The hourly task that runs it is tested in the application
+    /// (`maintains_every_hour_and_logs_a_failure`).
+    #[tokio::test]
     #[serial_test::serial]
     async fn automatic_renewal_only_runs_near_expiry_and_stops_after_removal() {
         let fixture = Fixture::new().await;
@@ -815,33 +853,24 @@ mod tests {
         let original_document = fixture.did().await;
         let initial_linkage = fixture.linkage().await;
         fixture.clock.fetch_add(334 * 86400, Ordering::SeqCst);
-        maintain_services(&fixture.state).await.unwrap();
+        fixture.identity().maintain_services().await.unwrap();
         assert_eq!(fixture.linkage().await, initial_linkage);
         fixture.clock.fetch_add(86400, Ordering::SeqCst);
-        let maintenance = spawn_maintenance(&fixture.state);
-        tokio::task::yield_now().await;
-        tokio::time::advance(std::time::Duration::from_secs(3600)).await;
-        for _ in 0..100 {
-            tokio::task::yield_now().await;
-            if fixture.linkage().await != initial_linkage {
-                break;
-            }
-        }
+        fixture.identity().maintain_services().await.unwrap();
         let renewed = fixture.linkage().await;
         assert_ne!(renewed, initial_linkage);
         assert_eq!(fixture.did().await, original_document);
         fixture
             .validate(&[fixture.configuration.public_url.origin().ascii_serialization().as_str()])
             .await;
-        maintain_services(&fixture.state).await.unwrap();
+        fixture.identity().maintain_services().await.unwrap();
         assert_eq!(fixture.linkage().await, renewed);
 
         fixture
             .remove_linked_domains(&[fixture.configuration.public_url.as_str()], 204)
             .await;
         fixture.clock.fetch_add(400 * 86400, Ordering::SeqCst);
-        tokio::time::advance(std::time::Duration::from_secs(3600)).await;
-        tokio::task::yield_now().await;
+        fixture.identity().maintain_services().await.unwrap();
         fixture.restart().await;
         assert_eq!(
             fixture
@@ -850,7 +879,6 @@ mod tests {
                 .0,
             404
         );
-        maintenance.abort();
     }
 
     #[tokio::test]
@@ -861,7 +889,9 @@ mod tests {
         let mut configuration = fixture.configuration.clone();
         configuration.public_url = "https://new.example.org/".parse().unwrap();
 
-        let error = initialize_documents(&fixture.state, &configuration, &NoKeys)
+        let error = fixture
+            .identity()
+            .ensure_documents(&configuration, &NoKeys)
             .await
             .unwrap_err();
 
@@ -883,7 +913,9 @@ mod tests {
             .unwrap()
             .enabled = false;
 
-        let error = initialize_documents(&fixture.state, &configuration, &NoKeys)
+        let error = fixture
+            .identity()
+            .ensure_documents(&configuration, &NoKeys)
             .await
             .unwrap_err();
 
@@ -901,7 +933,9 @@ mod tests {
         configuration.public_url = "https://new.example.org/".parse().unwrap();
         configuration.overwrite_previous_did_web = Some("did:web:example.org".into());
 
-        initialize_documents(&fixture.state, &configuration, &NoKeys)
+        fixture
+            .identity()
+            .ensure_documents(&configuration, &NoKeys)
             .await
             .unwrap();
 
@@ -930,7 +964,9 @@ mod tests {
         configuration.public_url = "https://new.example.org/".parse().unwrap();
         configuration.overwrite_previous_did_web = Some("did:web:somewhere-else.example".into());
 
-        let error = initialize_documents(&fixture.state, &configuration, &NoKeys)
+        let error = fixture
+            .identity()
+            .ensure_documents(&configuration, &NoKeys)
             .await
             .unwrap_err();
 
@@ -968,8 +1004,7 @@ mod tests {
             ),
         ] {
             let response = fixture
-                .app
-                .clone()
+                .app()
                 .oneshot(
                     Request::builder()
                         .method(method)
@@ -1032,13 +1067,14 @@ mod tests {
         assert_eq!([first.0, second.0], [204, 204]);
 
         fixture.clock.fetch_add(365 * 86400, Ordering::SeqCst);
+        let identity = fixture.identity();
         let (renewed, removed) = tokio::join!(
-            maintain_services(&fixture.state),
+            identity.maintain_services(),
             fixture.request("POST", "/unicore/v0/remove-linked-domains", origins),
         );
         renewed.unwrap();
         assert_eq!(removed.0, 204);
-        maintain_services(&fixture.state).await.unwrap();
+        fixture.identity().maintain_services().await.unwrap();
         assert_eq!(fixture.did().await, original);
         assert_eq!(
             fixture
@@ -1068,7 +1104,9 @@ mod tests {
             .get_mut(&SupportedDidMethod::Web)
             .unwrap()
             .enabled = false;
-        initialize_documents(&fixture.state, &configuration, &NoKeys)
+        fixture
+            .identity()
+            .ensure_documents(&configuration, &NoKeys)
             .await
             .unwrap();
         fixture

@@ -1,17 +1,16 @@
 use crate::error::IntoApiErrorExt;
 use crate::extractors::{JsonBody, RequestActor};
-use crate::handlers::{command_handler, query_handler};
+use crate::handlers::caller;
 use crate::utils::serde_explicit_null;
-use agent_identity::profile::aggregate::Source;
-use agent_identity::profile::command::ProfileCommand;
-use agent_identity::state::IdentityState;
-use agent_identity::state::{query_profile, PROFILE_ID};
+use crate::v0::identity::IdentityState;
 use agent_shared::config::Logo;
 use axum::{
     extract::State,
     response::{IntoResponse, Response},
     Json,
 };
+use bc_identity::facade::ProfileChanges;
+use bc_identity::profile::Source;
 use http_api_problem::ApiError;
 use hyper::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -44,6 +43,7 @@ pub struct PatchProfileEndpointRequest {
         (status = 200, description = "Profile updated successfully"),
         (status = 400, description = "Malformed JSON request body"),
         (status = 409, description = "The profile was provisioned through configuration and cannot be modified at runtime"),
+        (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the profile is too large to be kept, such as with a logo embedded as a `data:` URI: an event of it would exceed 64 KiB"),
         (status = 422, description = "Request body does not match the expected schema"),
     )
 )]
@@ -58,73 +58,19 @@ pub(crate) async fn patch_profile(
         country,
     }): JsonBody<PatchProfileEndpointRequest>,
 ) -> Result<Response, ApiError> {
-    let profile_id = PROFILE_ID.to_string();
-
-    if let Some(display_name) = display_name {
-        let command = ProfileCommand::UpdateDisplayName {
-            display_name: display_name.unwrap_or_default(),
-            source: Source::Runtime,
-        };
-
-        command_handler(
-            state.authorization_checker.clone(),
-            actor.clone(),
-            &profile_id,
-            &state.command.profile,
-            command,
+    state
+        .identity
+        .update_profile(
+            &state.access(caller(actor)),
+            ProfileChanges {
+                display_name,
+                description,
+                logo,
+                country,
+            },
         )
-        .await?;
-    }
-
-    if let Some(description) = description {
-        let command = ProfileCommand::UpdateDescription {
-            description,
-            source: Source::Runtime,
-        };
-
-        command_handler(
-            state.authorization_checker.clone(),
-            actor.clone(),
-            &profile_id,
-            &state.command.profile,
-            command,
-        )
-        .await?;
-    }
-
-    if let Some(logo) = logo {
-        let command = ProfileCommand::UpdateLogo {
-            logo,
-            source: Source::Runtime,
-        };
-
-        command_handler(
-            state.authorization_checker.clone(),
-            actor.clone(),
-            &profile_id,
-            &state.command.profile,
-            command,
-        )
-        .await?;
-    }
-
-    if let Some(country) = country {
-        let command = ProfileCommand::UpdateCountry {
-            country,
-            source: Source::Runtime,
-        };
-
-        command_handler(
-            state.authorization_checker.clone(),
-            actor.clone(),
-            &profile_id,
-            &state.command.profile,
-            command,
-        )
-        .await?;
-    }
-
-    query_profile(&state).await.map_err(IntoApiErrorExt::into_api_error)?;
+        .await
+        .map_err(IntoApiErrorExt::into_api_error)?;
 
     Ok(StatusCode::OK.into_response())
 }
@@ -159,26 +105,23 @@ pub(crate) async fn get_profile(
     State(state): State<Arc<IdentityState>>,
     RequestActor(actor): RequestActor,
 ) -> Result<Response, ApiError> {
-    query_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        PROFILE_ID,
-        Some(PROFILE_ID),
-        &state.query.profile,
-    )
-    .await?
-    .map(|profile_view| {
-        (
-            StatusCode::OK,
-            Json(GetProfileEndpointResponse {
-                display_name: profile_view.display_name,
-                description: profile_view.description,
-                logo: profile_view.logo,
-                country: profile_view.country,
-                source: profile_view.source,
-            }),
-        )
-            .into_response()
-    })
-    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND))
+    state
+        .identity
+        .profile(&state.access(caller(actor)))
+        .await
+        .map_err(IntoApiErrorExt::into_api_error)?
+        .map(|profile| {
+            (
+                StatusCode::OK,
+                Json(GetProfileEndpointResponse {
+                    display_name: profile.display_name,
+                    description: profile.description,
+                    logo: profile.logo,
+                    country: profile.country,
+                    source: profile.source,
+                }),
+            )
+                .into_response()
+        })
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND))
 }

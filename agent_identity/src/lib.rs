@@ -12,8 +12,5 @@ pub mod state;
 #[cfg(feature = "test_utils")]
 pub mod test_fakes;
 
-#[cfg(test)]
-mod conformance;
-
 pub use integration_events::ConnectionIntegrationEvent;
 pub use state::identity_state;

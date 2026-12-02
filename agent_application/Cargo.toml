@@ -11,7 +11,6 @@ publish.workspace = true
 [dependencies]
 agent_api_http = { path = "../agent_api_http" }
 agent_authorization = { path = "../agent_authorization" }
-agent_identity = { path = "../agent_identity" }
 agent_issuance = { path = "../agent_issuance" }
 agent_secret_manager = { path = "../agent_secret_manager" }
 agent_shared = { path = "../agent_shared" }
@@ -19,6 +18,7 @@ agent_store = { path = "../agent_store" }
 agent_verification = { path = "../agent_verification" }
 bc-event-publishing.workspace = true
 bc-holder = { path = "../bounded-contexts/bc-holder" }
+bc-identity = { path = "../bounded-contexts/bc-identity" }
 bc-key-management = { path = "../bounded-contexts/bc-key-management" }
 bc-library = { path = "../bounded-contexts/bc-library" }
 eventsourcingdb = { path = "../infrastructure/stores/eventsourcingdb" }
@@ -62,6 +62,7 @@ agent_secret_manager = { path = "../agent_secret_manager", features = [
 ] }
 agent_shared = { path = "../agent_shared", features = ["test_utils"] }
 bc-holder = { path = "../bounded-contexts/bc-holder", features = ["test_utils"] }
+bc-identity = { path = "../bounded-contexts/bc-identity", features = ["test_utils"] }
 bc-key-management = { path = "../bounded-contexts/bc-key-management", features = ["test_utils"] }
 
 architecturekit = { version = "1.0.2", features = ["testing"] }

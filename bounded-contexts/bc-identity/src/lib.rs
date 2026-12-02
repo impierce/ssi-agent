@@ -31,6 +31,62 @@ pub mod queries;
 pub mod responses;
 mod schemas;
 pub mod service;
+pub mod verification;
+
+/// The resolution of `CNAME` records, which the verification of linked domains reports.
+pub mod dns {
+    pub use agent_identity::dns::*;
+}
+
+/// What reaches outside: fetching from credential issuers, resolving DIDs, validating presentations, signing.
+pub mod services {
+    pub use agent_identity::services::*;
+}
+
+/// Where the keys added to the `did:web` document come from.
+pub mod key_source {
+    pub use agent_identity::document::key_source::*;
+}
+
+/// The keys of the documents in the signing cache of the secret manager.
+pub mod keys {
+    pub use agent_identity::document::keys::{
+        load_key, set_loaded_keys, signing_key, signing_keys_of, synchronize_subject_with, unavailability, SigningKey,
+    };
+}
+
+/// The `did:web` of the public URL, and the origins of linked domains.
+pub mod web {
+    pub use agent_identity::document::web::*;
+}
+
+/// The values the events and read models of the context hold.
+pub mod values {
+    /// Of connections.
+    pub mod connection {
+        pub use agent_identity::connection::aggregate::*;
+    }
+    /// Of documents.
+    pub mod document {
+        pub use agent_identity::document::aggregate::*;
+    }
+    /// Of services.
+    pub mod service {
+        pub use agent_identity::service::aggregate::*;
+    }
+}
+
+/// Fakes of the outside world for the tests of the identity context and of the crates that run it.
+#[cfg(feature = "test_utils")]
+pub mod test_fakes {
+    pub use agent_identity::test_fakes::*;
+}
+
+/// The ID of the service of the linked domains, also its fragment in every published DID document.
+pub const LINKED_DOMAINS_SERVICE_ID: &str = "linked-domains-service";
+
+/// The ID of the service of the linked verifiable presentations.
+pub const LINKED_VERIFIABLE_PRESENTATION_SERVICE_ID: &str = "linked-verifiable-presentation-service";
 
 /// A real `EventSourcingDB` for tests, shared by every bounded context on it.
 #[cfg(feature = "test_utils")]

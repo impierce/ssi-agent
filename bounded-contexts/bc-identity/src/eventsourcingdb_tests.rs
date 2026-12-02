@@ -8,7 +8,6 @@ use crate::connection::{add_connection, AddConnection, ConnectionEvent, Fetched}
 use crate::document::{add_public_key, AddPublicKey};
 use crate::error::{ConnectionError, DocumentError, ProfileError, ServiceError};
 use crate::facade::{Identity, IdentityError, ProfileChanges, Settings};
-use crate::integration_events::IntegrationEventSink;
 use crate::profile::{Profile, Source};
 use crate::test_database::Database;
 use crate::Id;
@@ -54,7 +53,7 @@ async fn start_with(database: &Database, settings: Settings) -> Identity {
 
 /// The settings of the tests: the test services of `agent_identity`, which may fetch from the local network.
 fn settings() -> Settings {
-    Settings::new(IdentityServices::default())
+    Settings::isolated(IdentityServices::default())
 }
 
 async fn start(database: &Database) -> Identity {
@@ -413,24 +412,33 @@ async fn issuer(name: &str) -> FakeIssuer {
     issuer
 }
 
-/// Records every integration event it is handed.
+/// Counts the events of each connection, as the bridge of the application does, and records the integration event of
+/// every connection event.
 #[derive(Default)]
-struct RecordingSink(Mutex<Vec<CloudEvent>>);
-
-impl IntegrationEventSink for RecordingSink {
-    fn publish(&self, event: CloudEvent) {
-        self.0.lock().unwrap().push(event);
-    }
+struct RecordingIntegrationEvents {
+    sequences: Mutex<HashMap<String, usize>>,
+    published: Mutex<Vec<CloudEvent>>,
 }
 
-async fn until(condition: impl Fn() -> bool) {
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        while !condition() {
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+impl architecturekit::Projection for RecordingIntegrationEvents {
+    type Event = ConnectionEvent;
+    type Error = std::convert::Infallible;
+
+    async fn apply(&self, event: architecturekit::Envelope<ConnectionEvent>) -> Result<(), Self::Error> {
+        let Some(id) = crate::subjects::CONNECTIONS.value(&event.subject, "connection_id") else {
+            return Ok(());
+        };
+        let sequence = {
+            let mut sequences = self.sequences.lock().unwrap();
+            let sequence = sequences.entry(id.to_string()).or_default();
+            *sequence += 1;
+            *sequence
+        };
+        if let Some(published) = crate::integration_events::cloud_event(&event.data, id, sequence, event.time) {
+            self.published.lock().unwrap().push(published);
         }
-    })
-    .await
-    .expect("the condition did not hold within 10 seconds");
+        Ok(())
+    }
 }
 
 #[tokio::test]
@@ -497,12 +505,16 @@ async fn serves_the_use_cases_of_connections() {
         "metadata and DID configuration, at the addition and the sync only"
     );
 
-    // The integration events, from the first event on.
-    let sink = Arc::new(RecordingSink::default());
-    let _run = identity.start_connection_integration_events(Arc::clone(&sink) as Arc<dyn IntegrationEventSink>);
-    until(|| sink.0.lock().unwrap().len() == 2).await;
-    let published: Vec<(String, String)> = sink
-        .0
+    // The integration events, from the first event on, once the projection has caught up.
+    let recording = Arc::new(RecordingIntegrationEvents::default());
+    let run = identity.start_connection_projection(
+        Arc::clone(&recording),
+        "recording-integration-events",
+        identity.child_token(),
+    );
+    architecturekit::wait_caught_up(&[&run]).await.unwrap();
+    let published: Vec<(String, String)> = recording
+        .published
         .lock()
         .unwrap()
         .iter()
@@ -704,7 +716,7 @@ async fn start_with_signing_cache(database: &Database) -> (Identity, Arc<Identit
     let services = IdentityServices::default();
     let settings = Settings {
         signing_cache: Arc::new(SubjectSigningCache(Arc::clone(&services.subject))),
-        ..Settings::new(Arc::clone(&services))
+        ..Settings::isolated(Arc::clone(&services))
     };
     (start_with(database, settings).await, services)
 }
@@ -942,7 +954,7 @@ async fn with_documents(database: &Database, holder: Arc<RecordingHolder>) -> (I
     });
     let settings = Settings {
         signing_cache: Arc::new(SubjectSigningCache(Arc::clone(&services.subject))),
-        ..Settings::new(Arc::clone(&services))
+        ..Settings::isolated(Arc::clone(&services))
     };
     let identity = start_with(database, settings).await;
     identity

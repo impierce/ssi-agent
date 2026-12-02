@@ -71,6 +71,7 @@ dependencies = [
  "base64 0.22.1",
  "bc-event-publishing",
  "bc-holder",
+ "bc-identity",
  "bc-key-management",
  "bc-library",
  "chrono",
@@ -123,7 +124,6 @@ version = "0.1.0"
 dependencies = [
  "agent_api_http",
  "agent_authorization",
- "agent_identity",
  "agent_issuance",
  "agent_secret_manager",
  "agent_shared",
@@ -135,6 +135,7 @@ dependencies = [
  "axum",
  "bc-event-publishing",
  "bc-holder",
+ "bc-identity",
  "bc-key-management",
  "bc-library",
  "chrono",
@@ -212,7 +213,6 @@ dependencies = [
 name = "agent_identity"
 version = "0.1.0"
 dependencies = [
- "agent_api_http",
  "agent_identity",
  "agent_issuance",
  "agent_secret_manager",
@@ -1358,6 +1358,7 @@ dependencies = [
  "tracing",
  "tracing-test",
  "url",
+ "utoipa",
  "wiremock",
 ]
 

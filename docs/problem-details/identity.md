@@ -46,3 +46,43 @@ This error occurs when `add-key-to-document` names a key that exists, but that t
 ## Key Unavailable
 
 This error occurs when `add-key-to-document` names a key that can't be had right now, such as when its key provider doesn't answer or the key's record can't be read. The message names the key and the reason. Nothing was added; try again later.
+
+## Documents Not Synchronized
+
+This error occurs when `add-linked-domains`, `remove-linked-domains`, `add-linked-verifiable-presentations` or `remove-linked-verifiable-presentations` was carried out, but the DID documents could not be brought in line with it afterwards. It is returned with status `500 Internal Server Error`, and the change is kept: repeating the request changes nothing. The DID documents are brought in line by the next change of the services or by the hourly maintenance.
+
+## Profile Not Found
+
+This error occurs when `PATCH /v0/profile` is called before the profile exists. UniCore creates the profile when it starts, so this does not happen in a running instance.
+
+## Profile Already Created
+
+This error occurs when the profile is created a second time. UniCore creates the profile once, when it starts for the first time; it does not happen through the HTTP API.
+
+## Profile Too Large
+
+This error occurs when a change would make the profile too large to be kept: each change of the profile is stored as an event, and an event takes at most 64 KiB. A logo embedded as a `data:` URI is the usual cause. Nothing is changed. Refer to a logo by its URL instead of embedding it.
+
+## Connection Already Exists
+
+This error occurs when a connection is added under the ID of a connection that was added before, removed or not. The HTTP API generates the ID of every connection it adds, so it does not happen through it.
+
+## Pending Changes Without DIDs
+
+This error occurs when `accept-pending-changes` names a connection whose pending changes name no DIDs. No sync records such changes, so it does not happen with connections UniCore recorded.
+
+## Connection Too Large
+
+This error occurs when adding or syncing a connection would record more than an event can hold: the connection is stored with what the issuer's DIDs link, every linked presentation with its credentials, and an event takes at most 64 KiB. Credentials that embed images, such as Open Badges, are the usual cause. Nothing is changed.
+
+## Document Already Created
+
+This error occurs when a DID document is created a second time. UniCore creates each document once, when it starts; it does not happen through the HTTP API.
+
+## Document Too Large
+
+This error occurs when a change would make a DID document too large to be kept: every change of a document is stored as an event with the whole DID document, and an event takes at most 64 KiB. Very many added keys, linked domains or published presentations are the usual cause. Nothing is changed.
+
+## Service Too Large
+
+This error occurs when linking domains, or renewing their Domain Linkage Credentials, would make the service of the linked domains too large to be kept: it holds a credential per linked domain and verification method, and an event takes at most 64 KiB. About 35 linked domains with the two configured keys of a `did:web` document reach it. Nothing is changed. It also occurs when the presentation IDs to publish or withdraw would not fit an event.

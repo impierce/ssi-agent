@@ -21,9 +21,11 @@ pub trait ProfileObserver: Send + Sync {
     fn profile_changed(&self, profile: &Profile);
 }
 
-/// Tells nobody, for the context on its own.
+/// Tells nobody, for tests of the context on its own.
+#[cfg(any(test, feature = "test_utils"))]
 pub struct NoProfileObserver;
 
+#[cfg(any(test, feature = "test_utils"))]
 impl ProfileObserver for NoProfileObserver {
     fn profile_changed(&self, _profile: &Profile) {}
 }
@@ -71,11 +73,18 @@ pub trait SigningCache: Send + Sync {
     async fn keys_loaded(&self, keys: Vec<(DidUrl, MethodKey)>);
     /// Why the key of the added verification method `method` cannot sign, or `None` when it can.
     async fn unavailability(&self, method: &DidUrl) -> Option<String>;
+    /// Whether the key of the added verification method `method` cannot sign now but may again once it is asked for
+    /// again, such as one whose provider did not answer or that failed to sign.
+    async fn retriable(&self, method: &DidUrl) -> bool;
+    /// Notified whenever a key that could sign fails to sign; a failure while nobody waits is kept for the next wait.
+    fn key_failures(&self) -> Arc<tokio::sync::Notify>;
 }
 
-/// Keeps no cache, for the context on its own: every key can sign.
+/// Keeps no cache, for tests of the context on its own: every key can sign.
+#[cfg(any(test, feature = "test_utils"))]
 pub struct NoSigningCache;
 
+#[cfg(any(test, feature = "test_utils"))]
 #[async_trait]
 impl SigningCache for NoSigningCache {
     async fn documents_changed(&self, _documents: &IndexMap<String, Document>) {}
@@ -84,6 +93,14 @@ impl SigningCache for NoSigningCache {
 
     async fn unavailability(&self, _method: &DidUrl) -> Option<String> {
         None
+    }
+
+    async fn retriable(&self, _method: &DidUrl) -> bool {
+        false
+    }
+
+    fn key_failures(&self) -> Arc<tokio::sync::Notify> {
+        Arc::default()
     }
 }
 
@@ -102,6 +119,14 @@ impl SigningCache for SubjectSigningCache {
 
     async fn unavailability(&self, method: &DidUrl) -> Option<String> {
         unavailability(&self.0, method).await
+    }
+
+    async fn retriable(&self, method: &DidUrl) -> bool {
+        matches!(self.0.method_key(method).await, Some(MethodKey::Unavailable(_)))
+    }
+
+    fn key_failures(&self) -> Arc<tokio::sync::Notify> {
+        self.0.key_failures()
     }
 }
 

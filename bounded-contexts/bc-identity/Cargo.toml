@@ -30,6 +30,7 @@ thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 url.workspace = true
+utoipa.workspace = true
 
 [dev-dependencies]
 anyhow.workspace = true
@@ -50,7 +51,7 @@ wiremock.workspace = true
 # database tests run in every test run, on the binary that `EVENTSOURCINGDB_BINARY` names, or else in a container.
 docker-tests = ["test_utils"]
 # The test helpers: `test_database`, for the tests of this crate and of the crates that run the identity context.
-test_utils = ["eventsourcingdb/test_utils"]
+test_utils = ["agent_identity/test_utils", "eventsourcingdb/test_utils"]
 
 [lints]
 workspace = true

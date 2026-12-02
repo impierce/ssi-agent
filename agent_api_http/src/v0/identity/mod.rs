@@ -7,12 +7,15 @@ pub mod well_known;
 
 pub mod error;
 pub mod openapi;
+mod state;
 
-use agent_identity::{document::key_source::KeySource, state::IdentityState};
+pub use state::IdentityState;
+
 use axum::{
     routing::{get, post},
     Router,
 };
+use bc_identity::key_source::KeySource;
 use connections::{
     accept_connection_changes, get_connection, get_connections, post_connection, remove_connection, sync_connection,
 };
@@ -94,4 +97,46 @@ pub fn well_known_router(identity_state: Arc<IdentityState>) -> Router {
         .route("/.well-known/did.json", get(did))
         .route("/.well-known/did-configuration.json", get(did_configuration))
         .with_state(identity_state)
+}
+
+/// The identity context on a database of its own, for the tests of the routes.
+#[cfg(test)]
+pub(crate) mod test_identity {
+    use bc_identity::facade::{Identity, Settings};
+    use bc_identity::services::IdentityServices;
+    use bc_identity::test_database::Database;
+    use std::sync::Arc;
+
+    /// The identity context and the database it runs on, which lives as long as this.
+    pub(crate) struct TestIdentity {
+        _database: Database,
+        pub identity: Arc<Identity>,
+    }
+
+    impl TestIdentity {
+        /// The context on a new database, with `services`, without copying the profile into the global configuration
+        /// or keeping a signing cache.
+        pub(crate) async fn start(services: Arc<IdentityServices>) -> Self {
+            let database = Database::start().await;
+            let identity = Self::start_on(&database, services).await;
+            Self {
+                _database: database,
+                identity,
+            }
+        }
+
+        /// The context on `database`, as after a restart.
+        pub(crate) async fn start_on(database: &Database, services: Arc<IdentityServices>) -> Arc<Identity> {
+            Arc::new(
+                Identity::start(database.client(), "https://unicore.test", Settings::isolated(services))
+                    .await
+                    .unwrap(),
+            )
+        }
+
+        /// The state of the routes, which allows every caller.
+        pub(crate) fn state(&self) -> super::IdentityState {
+            super::IdentityState::new(Arc::clone(&self.identity))
+        }
+    }
 }

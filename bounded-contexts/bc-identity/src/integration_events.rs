@@ -1,18 +1,12 @@
-//! The integration events of connections, `ConnectionIntegrationEvent` of `agent_identity`, with the types, payloads
-//! and IDs it publishes (`docs/integration-events.md`), from the stored connection events of this crate. Nothing
-//! publishes them yet: [`ConnectionIntegrationEvents`] is a projection that hands each to an
-//! [`IntegrationEventSink`], for the application to start at the cut-over.
+//! The integration events of connections, with the types, payloads and IDs `docs/integration-events.md` documents,
+//! from the stored connection events of this crate. The application publishes them to its event bus with a projection
+//! of the connection events (`Identity::start_connection_projection`).
 
 use crate::connection::ConnectionEvent;
-use crate::subjects::CONNECTIONS;
-use agent_identity::integration_events::ConnectionIntegrationEvent;
-use architecturekit::{Envelope, Projection};
+pub use agent_identity::integration_events::ConnectionIntegrationEvent;
 use chrono::{DateTime, Utc};
 use shared_kernel::event_bus::CloudEvent;
 use shared_kernel::IntegrationEvent as _;
-use std::collections::HashMap;
-use std::convert::Infallible;
-use std::sync::{Arc, Mutex};
 
 /// The aggregate type in the ID of a connection's integration event, `connection:<connection ID>:<sequence>`, as
 /// `agent_identity` names its events.
@@ -53,50 +47,6 @@ pub fn cloud_event(
     Some(cloud_event)
 }
 
-/// Where the integration events of connections go.
-pub trait IntegrationEventSink: Send + Sync {
-    fn publish(&self, event: CloudEvent);
-}
-
-/// A projection of the connection events that hands the integration event of each to a sink, in the order of the
-/// events, counting the events of each connection for its sequence. It keeps the counts in memory, so a run from the
-/// first event hands out every integration event again.
-pub struct ConnectionIntegrationEvents {
-    sink: Arc<dyn IntegrationEventSink>,
-    sequences: Mutex<HashMap<String, usize>>,
-}
-
-impl ConnectionIntegrationEvents {
-    #[must_use]
-    pub fn new(sink: Arc<dyn IntegrationEventSink>) -> Self {
-        Self {
-            sink,
-            sequences: Mutex::default(),
-        }
-    }
-}
-
-impl Projection for ConnectionIntegrationEvents {
-    type Event = ConnectionEvent;
-    type Error = Infallible;
-
-    async fn apply(&self, event: Envelope<ConnectionEvent>) -> Result<(), Infallible> {
-        let Some(id) = CONNECTIONS.value(&event.subject, "connection_id") else {
-            return Ok(());
-        };
-        let sequence = {
-            let mut sequences = self.sequences.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let sequence = sequences.entry(id.to_string()).or_default();
-            *sequence += 1;
-            *sequence
-        };
-        if let Some(cloud_event) = cloud_event(&event.data, id, sequence, event.time) {
-            self.sink.publish(cloud_event);
-        }
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -104,6 +54,7 @@ mod tests {
     use agent_identity::connection::{aggregate::Connection, event::ConnectionEvent as AgentConnectionEvent};
     use cqrs_es::EventEnvelope;
     use shared_kernel::ProjectIntegrationEvent as _;
+    use std::collections::HashMap;
 
     /// The same event, in `agent_identity` and here, projects to the same integration event with the same ID.
     #[test]

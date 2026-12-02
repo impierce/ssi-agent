@@ -13,11 +13,12 @@
 //! - **Conflicts:** no command is decided again after a conflict; the store has no conflict retries.
 
 use crate::access::queries::{
-    ConnectionQuery, ConnectionsQuery, DocumentQuery, DocumentsQuery, ProfileQuery, ServiceQuery, ServicesQuery,
+    ConnectionQuery, ConnectionsQuery, DocumentQuery, DocumentsQuery, LinkedDomainsVerificationQuery, ProfileQuery,
+    ServiceQuery, ServicesQuery,
 };
 use crate::access::Access;
-use crate::configuration::{NoProfileObserver, ProfileObserver};
-use crate::configuration::{NoSigningCache, SigningCache};
+use crate::configuration::{ConfigurationDisplay, ProfileObserver};
+use crate::configuration::{SigningCache, SubjectSigningCache};
 use crate::connection::{
     self, accept_connection_changes, add_connection, remove_connection, sync_connection, url_to_sync,
     AcceptConnectionChanges, AddConnection, Connection, ConnectionAdded, ConnectionEvent, Fetched, RemoveConnection,
@@ -32,7 +33,7 @@ use crate::document::{
 };
 use crate::error::ServiceError;
 use crate::error::{ConnectionError, DocumentError, ProfileError};
-use crate::integration_events::{ConnectionIntegrationEvents, IntegrationEventSink};
+use crate::keys::{load_key, signing_key, signing_keys_of};
 use crate::profile::{
     create_profile, update_country, update_description, update_display_name, update_logo, update_source, CreateProfile,
     Profile, ProfileDecider, ProfileEvent, Source, UpdateCountry, UpdateDescription, UpdateDisplayName, UpdateLogo,
@@ -49,21 +50,21 @@ use crate::service::{
     RenewLinkedDomainsCredentials, ServiceDecider, ServiceEvent,
 };
 use crate::subjects::{CONNECTIONS, DOCUMENTS, PROFILE, SERVICES};
+use crate::verification::LinkedDomainsVerification;
 use crate::{Id, PROFILE_ID};
+use crate::{LINKED_DOMAINS_SERVICE_ID, LINKED_VERIFIABLE_PRESENTATION_SERVICE_ID};
 use agent_identity::document::aggregate::{Document, Status};
 use agent_identity::document::key_source::{KeySource, KeySourceError};
-use agent_identity::document::keys::{load_key, signing_keys_of};
 use agent_identity::service::aggregate::linked_verifiable_presentation_service;
 use agent_identity::services::document_can_link;
 use agent_identity::services::IdentityServices;
-use agent_identity::state::{LINKED_DOMAINS_SERVICE_ID, LINKED_VERIFIABLE_PRESENTATION_SERVICE_ID};
 use agent_shared::config::{ApplicationConfiguration, SupportedDidMethod, ToggleOptions};
 use agent_shared::config::{Display, Logo};
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use architecturekit::{
     step_stored, wait_caught_up, CancellationToken, CaughtUpError, Command, EventSchema, Events, ExecuteError,
-    InMemoryView, Permanent, ProjectionOptions, ProjectionRun, ReadError, ReadOptions, Reconnect, RegisterSchemasError,
-    Revisioned, State, Store, Subject, Subjects,
+    InMemoryView, Permanent, Projection, ProjectionOptions, ProjectionRun, ReadError, ReadOptions, Reconnect,
+    RegisterSchemasError, Revisioned, State, Store, Subject, Subjects,
 };
 use chrono::{DateTime, Utc};
 use eventsourcingdb::read_your_writes::written_event;
@@ -172,30 +173,45 @@ fn read_failure(error: ReadError) -> StoreFailure {
 /// The time of a use case.
 pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 
-/// What the context runs with besides its database.
+/// What the context runs with besides its database. Built with [`Settings::new`], which keeps the process-local state
+/// other contexts read: there is no `Default`, and the settings that keep none exist for tests only.
 pub struct Settings {
     /// What reaches outside: the HTTP client and the resolver of DIDs that fetch from other organisations, the secret
     /// manager, the public URL.
     pub services: Arc<IdentityServices>,
     /// The time of the use cases, recorded in their events.
     pub clock: Clock,
-    /// Told the profile after each use case that may have changed it, such as
-    /// [`ConfigurationDisplay`](crate::configuration::ConfigurationDisplay).
+    /// Told the profile after each use case that may have changed it: [`ConfigurationDisplay`].
     pub profile_observer: Arc<dyn ProfileObserver>,
-    /// The signing cache of the secret manager, kept in step with the documents, such as
-    /// [`SubjectSigningCache`](crate::configuration::SubjectSigningCache).
+    /// The signing cache of the secret manager, kept in step with the documents: [`SubjectSigningCache`].
     pub signing_cache: Arc<dyn SigningCache>,
 }
 
 impl Settings {
-    /// With `services`, the system clock, and no profile observer.
+    /// With `services` and the system clock; the profile is copied into the display of the global configuration
+    /// ([`ConfigurationDisplay`]), and the signing cache of the secret manager of `services` follows the documents
+    /// ([`SubjectSigningCache`]), which issuance, verification, authorization and the holder sign through.
     #[must_use]
     pub fn new(services: Arc<IdentityServices>) -> Self {
         Self {
+            signing_cache: Arc::new(SubjectSigningCache(Arc::clone(&services.subject))),
             services,
             clock: Arc::new(Utc::now),
-            profile_observer: Arc::new(NoProfileObserver),
-            signing_cache: Arc::new(NoSigningCache),
+            profile_observer: Arc::new(ConfigurationDisplay),
+        }
+    }
+
+    /// With `services` and the system clock, keeping no process-local state: no profile is copied and no signing
+    /// cache kept, every key can sign. For tests of the context on its own, which must not change the global
+    /// configuration other tests read.
+    #[cfg(any(test, feature = "test_utils"))]
+    #[must_use]
+    pub fn isolated(services: Arc<IdentityServices>) -> Self {
+        Self {
+            services,
+            clock: Arc::new(Utc::now),
+            profile_observer: Arc::new(crate::configuration::NoProfileObserver),
+            signing_cache: Arc::new(crate::configuration::NoSigningCache),
         }
     }
 }
@@ -262,6 +278,9 @@ pub(crate) struct Inner {
     /// Held while a use case on services runs, from filling in its command to synchronizing the documents, as
     /// `agent_identity` holds its service lifecycle lock.
     service_lifecycle: tokio::sync::Mutex<()>,
+    /// Held while the signing cache changes with the documents' keys, so that no load or retry of keys undoes a change
+    /// of another use case, as `document_keys_lock` of the context before.
+    document_keys: tokio::sync::Mutex<()>,
     services: Arc<IdentityServices>,
     clock: Clock,
     profile_observer: Arc<dyn ProfileObserver>,
@@ -443,9 +462,38 @@ impl Inner {
         })
     }
 
-    /// Tells the signing cache every document.
+    /// Tells the signing cache every document, holding the lock of the documents' keys.
     async fn tell_documents(&self) {
+        let _guard = self.document_keys.lock().await;
         self.signing_cache.documents_changed(&self.all_documents().await).await;
+    }
+
+    /// Gives the signing cache `keys` as a key source gave them, then every document, holding the lock of the
+    /// documents' keys.
+    async fn tell_keys_and_documents(&self, keys: Vec<(DidUrl, agent_secret_manager::subject::MethodKey)>) {
+        let _guard = self.document_keys.lock().await;
+        self.signing_cache.keys_loaded(keys).await;
+        self.signing_cache.documents_changed(&self.all_documents().await).await;
+    }
+
+    /// The added verification methods of the enabled `did:web` document, with the ID of their key.
+    async fn added_keys(&self) -> IndexMap<DidUrl, String> {
+        self.did_web_document()
+            .await
+            .map(|document| document.added_keys)
+            .unwrap_or_default()
+    }
+
+    /// The added verification methods of the enabled `did:web` document whose key the signing cache holds as
+    /// retriable, with the ID of their key.
+    async fn unavailable_keys(&self) -> Vec<(DidUrl, String)> {
+        let mut unavailable = Vec::new();
+        for (method, key_id) in self.added_keys().await {
+            if self.signing_cache.retriable(&method).await {
+                unavailable.push((method, key_id));
+            }
+        }
+        unavailable
     }
 
     /// Tells the observer the profile as its events say. A profile that cannot be read is logged and not told: the
@@ -539,6 +587,7 @@ impl Identity {
                 documents,
                 service_items,
                 service_lifecycle: tokio::sync::Mutex::default(),
+                document_keys: tokio::sync::Mutex::default(),
                 services,
                 clock,
                 profile_observer,
@@ -577,17 +626,30 @@ impl Identity {
         &self.inner.connections.view
     }
 
-    /// Starts a projection of the connection events from the first on that hands the integration event of each to
-    /// `sink`, with the types, payloads and IDs of `agent_identity`, until the context is stopped. Nothing starts it
-    /// yet; the application does at the cut-over.
-    #[must_use]
-    pub fn start_connection_integration_events(&self, sink: Arc<dyn IntegrationEventSink>) -> ProjectionRun {
+    /// Starts `projection` on the connection events of the context, from the first one on, as a projection of the
+    /// store of the context named `name`: the kit verifies every event, reconnects after a failure that may pass, from
+    /// the last event applied, and ends the run after one that will not. It stops when `token` is cancelled; take it
+    /// from [`Identity::child_token`] to stop it with the context too. The bridge of the connection integration events
+    /// to the event bus is such a projection.
+    pub fn start_connection_projection<P: Projection>(
+        &self,
+        projection: Arc<P>,
+        name: &str,
+        token: CancellationToken,
+    ) -> ProjectionRun {
         self.inner.store.start_projection(
             Subjects::tree(CONNECTIONS.root()),
-            Arc::new(ConnectionIntegrationEvents::new(sink)),
-            self.token.clone(),
-            ProjectionOptions::named("identity-connection-integration-events"),
+            projection,
+            token,
+            ProjectionOptions::named(name),
         )
+    }
+
+    /// A token that is cancelled when the context stops, for what runs on the context, such as the projections of
+    /// [`Identity::start_connection_projection`] and the tasks of the application.
+    #[must_use]
+    pub fn child_token(&self) -> CancellationToken {
+        self.token.child_token()
     }
 
     /// The projections of the read models, watched since the start: a run that ends with a failure has been logged at
@@ -1164,13 +1226,11 @@ impl Identity {
             )
             .await?;
         inner
-            .signing_cache
-            .keys_loaded(vec![(
+            .tell_keys_and_documents(vec![(
                 method.clone(),
                 agent_secret_manager::subject::MethodKey::Available(Box::new(signer)),
             )])
             .await;
-        inner.tell_documents().await;
         Ok(method)
     }
 
@@ -1293,21 +1353,48 @@ impl Identity {
     }
 
     /// Loads the key of every verification method added to the enabled `did:web` document from `keys` into the
-    /// signing cache, then tells it every document, as `agent_identity::document::keys::load_signing_keys` does.
+    /// signing cache, then tells it every document, as `load_signing_keys` of the context before did. The keys are
+    /// asked for without the lock of the documents' keys, so a slow provider holds up no change of the documents; a key
+    /// the cache holds available meanwhile is kept.
     pub async fn load_signing_keys(&self, keys: &dyn KeySource) {
         let inner = &self.inner;
-        let added_keys = inner
-            .did_web_document()
-            .await
-            .map(|document| document.added_keys)
-            .unwrap_or_default();
-        let mut loaded = Vec::new();
-        for (method, key_id) in added_keys {
-            let key = load_key(keys, &key_id).await;
-            loaded.push((method, key));
-        }
-        inner.signing_cache.keys_loaded(loaded).await;
+        let loaded = futures::future::join_all(
+            inner
+                .added_keys()
+                .await
+                .into_iter()
+                .map(|(method, key_id)| async move { (method, load_key(keys, &key_id).await) }),
+        )
+        .await;
+        inner.tell_keys_and_documents(loaded).await;
+    }
+
+    /// Asks `keys` again for every key of the enabled `did:web` document that cannot sign now but may again (see
+    /// [`SigningCache::retriable`]), and tells whether any still cannot. A key counts as available again only once it
+    /// signs. Before it asks, the signing cache is brought in line with the documents, so that every method whose key
+    /// failed to sign gives way to the configured key. Keys are asked for without the lock of the documents' keys; a
+    /// key added or removed meanwhile keeps that change.
+    pub async fn retry_unavailable_keys(&self, keys: &dyn KeySource) -> bool {
+        let inner = &self.inner;
         inner.tell_documents().await;
+        let unavailable = inner.unavailable_keys().await;
+        if unavailable.is_empty() {
+            return false;
+        }
+        let retried = futures::future::join_all(
+            unavailable
+                .into_iter()
+                .map(|(method, key_id)| async move { (method, signing_key(keys, &key_id).await) }),
+        )
+        .await;
+        inner.tell_keys_and_documents(retried).await;
+        !inner.unavailable_keys().await.is_empty()
+    }
+
+    /// Notified whenever a key of the signing cache that could sign fails to sign.
+    #[must_use]
+    pub fn key_failures(&self) -> Arc<tokio::sync::Notify> {
+        self.inner.signing_cache.key_failures()
     }
 
     /// Adds or replaces the service `service_id` of the document `id`, as the synchronization of services does.
@@ -1394,6 +1481,20 @@ impl Identity {
             .signed_presentation(presentation_id)
             .await
             .map_err(|error| IdentityError::Holder(error.to_string()))
+    }
+
+    /// `GET /v0/verify-linked-domains`: verifies every linked domain the way an external verifier would, over the
+    /// network and DNS (the domain service `linked-domains-verification` of the model). Writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not.
+    pub async fn verify_linked_domains(&self, access: &Access) -> Result<LinkedDomainsVerification, IdentityError> {
+        access
+            .authorize_query::<LinkedDomainsVerificationQuery>(Some(LINKED_DOMAINS_SERVICE_ID))
+            .await?;
+        let Ok(linked_domains) = queries::service(&self.inner.service_items.view, LINKED_DOMAINS_SERVICE_ID).await;
+        Ok(crate::verification::verify(&self.inner.services, linked_domains).await)
     }
 
     /// `POST /v0/add-linked-domains`: links `origins`, signing their credentials for every verification method of the

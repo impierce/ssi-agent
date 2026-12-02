@@ -1,15 +1,15 @@
 mod document_keys;
 pub mod event_verification;
+mod identity;
 mod library;
 mod metadata;
 pub mod openapi;
 mod probes;
 pub mod telemetry;
 
+use agent_api_http::v0::identity::IdentityState as IdentityRoutesState;
 use agent_api_http::{app, metrics::track_metrics, ApiState, API_VERSION};
 use agent_authorization::services::{AuthorizationServices, OAuth2AuthorizationRequestDomainServices};
-use agent_identity::document::key_source::{KeySource, NoKeys};
-use agent_identity::services::{IdentityServices, LinkedVerifiablePresentationSource};
 use agent_issuance::services::IssuanceServices;
 use agent_secret_manager::{service::Service as _, subject::Subject};
 use agent_shared::{
@@ -25,6 +25,8 @@ use bc_event_publishing::{
     domain::event_publisher::services::KnownEventTypes,
 };
 use bc_holder::{access::Access, services::HolderServices};
+use bc_identity::key_source::{KeySource, NoKeys};
+use bc_identity::services::{IdentityServices, LinkedVerifiablePresentationSource};
 use bc_key_management::facade::KeyManagement;
 use bc_key_management::usage::KeyUsage;
 use bc_key_management::values::{InMemoryKeyStore, KeyProviderAdapter, KeyProviderAdapters, KeyProviderType};
@@ -49,19 +51,19 @@ use tracing::{error, info, warn};
 use verification_authorization::VerificationAuthorizationAdapter;
 
 // Re-export states
+pub use agent_api_http::v0::identity::IdentityState;
 pub use agent_api_http::v0::kms::KmsState;
 pub use agent_api_http::v0::library::state::LibraryState;
 pub use agent_authorization::state::AuthorizationState;
-pub use agent_identity::state::IdentityState;
 pub use agent_issuance::state::{IssuanceState, SERVER_CONFIG_ID};
 pub use agent_verification::state::VerificationState;
 pub use bc_holder::state::HolderState;
 
 use agent_authorization::authorization_state;
-use agent_identity::identity_state;
 use agent_issuance::issuance_state;
 use agent_verification::verification_state;
 pub mod integration_projector;
+pub use identity::IdentityTasks;
 pub use integration_projector::{
     core_event_projectors, core_integration_event_docs, EventProjector, IntegrationEventGroupDoc,
 };
@@ -77,6 +79,10 @@ pub struct ApplicationState {
     /// The tasks that consume the template events of the library context. The router keeps them running; they stop
     /// when it is dropped, or with [`LibraryTasks::stop`].
     pub library_tasks: Arc<LibraryTasks>,
+    /// The tasks that run on the identity context: its maintenance, the retry of signing keys and the bridge of the
+    /// connection integration events. The router keeps them running; they stop when it is dropped, or with
+    /// [`IdentityTasks::stop`].
+    pub identity_tasks: Arc<IdentityTasks>,
 }
 
 /// Publishes the holder's own signed presentations as Linked Verifiable Presentations.
@@ -192,122 +198,116 @@ pub async fn state_with_holder_services(
     let readiness = ReadinessState::default();
 
     // TODO: Refactor this to reduce code duplication.
-    let (
-        identity_state,
-        authorization_state,
-        issuance_state,
-        holder_state,
-        verification_state,
-        event_publishing_context,
-    ) = match event_store_type {
-        EventStoreType::Postgres => {
-            let builder = Postgres::new().await;
+    let (authorization_state, issuance_state, holder_state, verification_state, event_publishing_context) =
+        match event_store_type {
+            EventStoreType::Postgres => {
+                let builder = Postgres::new().await;
 
-            let issuance_state = Arc::new(issuance_state(&builder, issuance_services, &event_bus).await);
+                let issuance_state = Arc::new(issuance_state(&builder, issuance_services, &event_bus).await);
 
-            let verification_state = Arc::new(verification_state(&builder, verification_services, &event_bus).await);
+                let verification_state =
+                    Arc::new(verification_state(&builder, verification_services, &event_bus).await);
 
-            let oauth2_authorization_request_domain_services = OAuth2AuthorizationRequestDomainServices::new(Box::new(
-                VerificationAuthorizationAdapter::new(verification_state.clone()),
-            ));
+                let oauth2_authorization_request_domain_services = OAuth2AuthorizationRequestDomainServices::new(
+                    Box::new(VerificationAuthorizationAdapter::new(verification_state.clone())),
+                );
 
-            let holder_state = Arc::new(holder_state(holder_services).await?);
-            let event_publishing_context =
-                build_event_publishing_context(&builder, &event_bus, known_event_types.clone()).await?;
+                let holder_state = Arc::new(holder_state(holder_services).await?);
+                let event_publishing_context =
+                    build_event_publishing_context(&builder, &event_bus, known_event_types.clone()).await?;
 
-            let states = (
-                Arc::new(identity_state(&builder, identity_services(&holder_state), &event_bus).await),
-                Arc::new(
-                    authorization_state(
-                        &builder,
-                        authorization_services,
-                        &event_bus,
-                        oauth2_authorization_request_domain_services,
-                    )
-                    .await,
-                ),
-                issuance_state,
-                holder_state,
-                verification_state,
-                event_publishing_context,
-            );
-            event_verification = EventVerification::Postgres(builder);
-            states
-        }
-        EventStoreType::MongoDb => {
-            let builder = MongoDB::new().await;
-            let mongo_source =
-                agent_store::MongoEventSource::new(builder.client.clone()).with_projectors(core_event_projectors());
-            // 1. Stream live database writes from MongoDB Change Stream into the local EventBus.
-            event_bus.attach_source(mongo_source.clone());
-            // 2. Register MongoDB as the persistent history reader for complete historical catch-up queries.
-            event_bus.set_history_reader(Arc::new(mongo_source.clone()));
-            mongo_event_source = Some(mongo_source);
+                let states = (
+                    Arc::new(
+                        authorization_state(
+                            &builder,
+                            authorization_services,
+                            &event_bus,
+                            oauth2_authorization_request_domain_services,
+                        )
+                        .await,
+                    ),
+                    issuance_state,
+                    holder_state,
+                    verification_state,
+                    event_publishing_context,
+                );
+                event_verification = EventVerification::Postgres(builder);
+                states
+            }
+            EventStoreType::MongoDb => {
+                let builder = MongoDB::new().await;
+                let mongo_source =
+                    agent_store::MongoEventSource::new(builder.client.clone()).with_projectors(core_event_projectors());
+                // 1. Stream live database writes from MongoDB Change Stream into the local EventBus.
+                event_bus.attach_source(mongo_source.clone());
+                // 2. Register MongoDB as the persistent history reader for complete historical catch-up queries.
+                event_bus.set_history_reader(Arc::new(mongo_source.clone()));
+                mongo_event_source = Some(mongo_source);
 
-            let issuance_state = Arc::new(issuance_state(&builder, issuance_services, &event_bus).await);
+                let issuance_state = Arc::new(issuance_state(&builder, issuance_services, &event_bus).await);
 
-            let verification_state = Arc::new(verification_state(&builder, verification_services, &event_bus).await);
+                let verification_state =
+                    Arc::new(verification_state(&builder, verification_services, &event_bus).await);
 
-            let oauth2_authorization_request_domain_services = OAuth2AuthorizationRequestDomainServices::new(Box::new(
-                VerificationAuthorizationAdapter::new(verification_state.clone()),
-            ));
+                let oauth2_authorization_request_domain_services = OAuth2AuthorizationRequestDomainServices::new(
+                    Box::new(VerificationAuthorizationAdapter::new(verification_state.clone())),
+                );
 
-            let holder_state = Arc::new(holder_state(holder_services).await?);
-            let event_publishing_context =
-                build_event_publishing_context(&builder, &event_bus, known_event_types.clone()).await?;
+                let holder_state = Arc::new(holder_state(holder_services).await?);
+                let event_publishing_context =
+                    build_event_publishing_context(&builder, &event_bus, known_event_types.clone()).await?;
 
-            let states = (
-                Arc::new(identity_state(&builder, identity_services(&holder_state), &event_bus).await),
-                Arc::new(
-                    authorization_state(
-                        &builder,
-                        authorization_services,
-                        &event_bus,
-                        oauth2_authorization_request_domain_services,
-                    )
-                    .await,
-                ),
-                issuance_state,
-                holder_state,
-                verification_state,
-                event_publishing_context,
-            );
-            event_verification = EventVerification::MongoDb(builder);
-            states
-        }
-        EventStoreType::InMemory => {
-            let issuance_state = Arc::new(issuance_state(&InMemory, issuance_services, &event_bus).await);
+                let states = (
+                    Arc::new(
+                        authorization_state(
+                            &builder,
+                            authorization_services,
+                            &event_bus,
+                            oauth2_authorization_request_domain_services,
+                        )
+                        .await,
+                    ),
+                    issuance_state,
+                    holder_state,
+                    verification_state,
+                    event_publishing_context,
+                );
+                event_verification = EventVerification::MongoDb(builder);
+                states
+            }
+            EventStoreType::InMemory => {
+                let issuance_state = Arc::new(issuance_state(&InMemory, issuance_services, &event_bus).await);
 
-            let verification_state = Arc::new(verification_state(&InMemory, verification_services, &event_bus).await);
+                let verification_state =
+                    Arc::new(verification_state(&InMemory, verification_services, &event_bus).await);
 
-            let oauth2_authorization_request_domain_services = OAuth2AuthorizationRequestDomainServices::new(Box::new(
-                VerificationAuthorizationAdapter::new(verification_state.clone()),
-            ));
+                let oauth2_authorization_request_domain_services = OAuth2AuthorizationRequestDomainServices::new(
+                    Box::new(VerificationAuthorizationAdapter::new(verification_state.clone())),
+                );
 
-            let holder_state = Arc::new(holder_state(holder_services).await?);
-            let event_publishing_context =
-                build_event_publishing_context(&InMemory, &event_bus, known_event_types.clone()).await?;
+                let holder_state = Arc::new(holder_state(holder_services).await?);
+                let event_publishing_context =
+                    build_event_publishing_context(&InMemory, &event_bus, known_event_types.clone()).await?;
 
-            let states = (
-                Arc::new(identity_state(&InMemory, identity_services(&holder_state), &event_bus).await),
-                Arc::new(
-                    authorization_state(
-                        &InMemory,
-                        authorization_services,
-                        &event_bus,
-                        oauth2_authorization_request_domain_services,
-                    )
-                    .await,
-                ),
-                issuance_state,
-                holder_state,
-                verification_state,
-                event_publishing_context,
-            );
-            event_verification = EventVerification::InMemory;
-            states
-        }
-    };
+                let states = (
+                    Arc::new(
+                        authorization_state(
+                            &InMemory,
+                            authorization_services,
+                            &event_bus,
+                            oauth2_authorization_request_domain_services,
+                        )
+                        .await,
+                    ),
+                    issuance_state,
+                    holder_state,
+                    verification_state,
+                    event_publishing_context,
+                );
+                event_verification = EventVerification::InMemory;
+                states
+            }
+        };
 
     info!(configuration = %config().redacted(), "Configuration");
     if agent_shared::config::log_sensitive_values() {
@@ -317,18 +317,18 @@ pub async fn state_with_holder_services(
     agent_authorization::state::initialize(&authorization_state)
         .await
         .unwrap();
-    // The key management context starts after the holder context, on the same EventSourcingDB, and before the identity
-    // context loads the keys of its documents from it.
-    let key_management = key_management_if_enabled(Arc::new(DocumentKeyUsage(identity_state.clone()))).await?;
+    // The key management context starts after the holder and identity contexts, on the same EventSourcingDB, and
+    // before the identity context loads the keys of its documents from it.
+    // The identity context starts after the holder context, whose presentations it publishes, on the same
+    // EventSourcingDB.
+    let identity = identity::start_identity(identity_services(&holder_state)).await?;
+    let key_management = key_management_if_enabled(Arc::new(DocumentKeyUsage(Arc::clone(&identity)))).await?;
     let kms_keys = key_management
         .clone()
         .map(|key_management| Arc::new(KmsKeySource(key_management)) as Arc<dyn KeySource>);
     let key_source = kms_keys.clone().unwrap_or_else(|| Arc::new(NoKeys));
-    agent_identity::state::initialize(&identity_state, key_source.as_ref())
-        .await
-        .map_err(io::Error::other)?;
-    agent_identity::service::lifecycle::spawn_maintenance(&identity_state);
-    agent_identity::document::keys::spawn_key_retry(&identity_state, key_source);
+    identity::ensure(&identity, key_source.as_ref()).await?;
+    let identity_tasks = IdentityTasks::start(Arc::clone(&identity), key_source, event_bus.clone()).await;
     agent_issuance::state::initialize(&issuance_state).await.unwrap();
     // Issuance reacts to template events from here on; it first advertises the templates published under an earlier
     // version as this version derives them.
@@ -338,6 +338,8 @@ pub async fn state_with_holder_services(
         LibraryTasks::start(Arc::clone(&library), issuance_state.clone(), event_bus.clone()).await;
     let mut readiness = readiness
         .with_projections(holder_state.holder.supervision().clone())
+        .with_projections(identity.supervision().clone())
+        .with_projections(identity_tasks.supervision().clone())
         .with_projections(library.supervision().clone())
         .with_projections(library_tasks.supervision().clone());
     if let Some(key_management) = &key_management {
@@ -349,7 +351,7 @@ pub async fn state_with_holder_services(
 
     Ok(ApplicationState {
         api: ApiState {
-            identity_state: Some(identity_state),
+            identity_state: Some(Arc::new(IdentityRoutesState::new(identity))),
             library_state: Some(library_state),
             authorization_state: Some(authorization_state),
             issuance_state: Some(issuance_state),
@@ -368,6 +370,7 @@ pub async fn state_with_holder_services(
         event_verification,
         readiness,
         library_tasks: Arc::new(library_tasks),
+        identity_tasks: Arc::new(identity_tasks),
     })
 }
 
@@ -533,6 +536,7 @@ where
         event_verification: _,
         readiness,
         library_tasks,
+        identity_tasks,
     } = application_state;
     let actor_extractor = Arc::new(actor_extractor);
     let app = app(api, actor_extractor);
@@ -561,8 +565,9 @@ where
 
     // Record the OpenTelemetry HTTP request metrics (a no-op when OpenTelemetry is not enabled).
     app.route_layer(axum::middleware::from_fn(track_metrics))
-        // Keeps the tasks of the library context running as long as the router serves.
+        // Keeps the tasks of the library and identity contexts running as long as the router serves.
         .layer(axum::Extension(library_tasks))
+        .layer(axum::Extension(identity_tasks))
 }
 
 /// Builds the application configuration router without the API version prefix.

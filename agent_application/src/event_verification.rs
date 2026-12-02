@@ -2,10 +2,6 @@ use agent_authorization::domain::{
     access_token::aggregate::AccessToken, authorization_code::aggregate::AuthorizationCode, client::aggregate::Client,
     oauth2_authorization_request::aggregate::OAuth2AuthorizationRequest,
 };
-use agent_identity::{
-    connection::aggregate::Connection, document::aggregate::Document, profile::aggregate::Profile,
-    service::aggregate::Service,
-};
 use agent_issuance::{
     credential::aggregate::Credential as IssuanceCredential, nonce::aggregate::Nonce,
     offer::aggregate::Offer as IssuanceOffer, public_offer::aggregate::PublicOffer, reissuance::aggregate::Reissuance,
@@ -28,10 +24,10 @@ static CORE_EVENT_VERIFIERS: LazyLock<[EventVerifier; 24]> = LazyLock::new(|| {
         EventVerifier::for_aggregate::<AuthorizationCode>(),
         EventVerifier::for_aggregate::<Client>(),
         EventVerifier::for_aggregate::<OAuth2AuthorizationRequest>(),
-        EventVerifier::for_aggregate::<Connection>(),
-        EventVerifier::for_aggregate::<Document>(),
-        EventVerifier::for_aggregate::<Profile>(),
-        EventVerifier::for_aggregate::<Service>(),
+        EventVerifier::new("connection", retired),
+        EventVerifier::new("document", retired),
+        EventVerifier::new("profile", retired),
+        EventVerifier::new("service", retired),
         EventVerifier::new("template", retired),
         EventVerifier::new("catalog", retired),
         EventVerifier::for_aggregate::<ServerConfig>(),
@@ -53,8 +49,9 @@ static CORE_EVENT_VERIFIERS: LazyLock<[EventVerifier; 24]> = LazyLock::new(|| {
 
 /// Accepts an event of an aggregate type no context reads any more: the events of the `cqrs-es` implementations of the
 /// holder context (`holder_credential`, `presentation`, `received_offer`), of the library context (`template`,
-/// `catalog`) and of the key management context (`key_providers`, `key`), which stay in an event store written before
-/// the context moved to EventSourcingDB. They are neither read nor carried over, so they cannot be incompatible, and
+/// `catalog`), of the key management context (`key_providers`, `key`) and of the identity context (`connection`,
+/// `document`, `profile`, `service`), which stay in an event store written before the context moved to
+/// EventSourcingDB. They are neither read nor carried over, so they cannot be incompatible, and
 /// an event store that holds them still becomes ready.
 fn retired(_: &RawStoredEvent) -> Result<(), String> {
     Ok(())
@@ -166,6 +163,26 @@ mod tests {
         );
 
         assert_eq!(report.checked, 3);
+        assert!(report.is_compatible(), "{:?}", report.incompatible);
+    }
+
+    /// The identity's events of its `cqrs-es` implementation, left in an event store, are accepted unread, whatever
+    /// their payload.
+    #[test]
+    fn retired_identity_events_are_accepted_unread() {
+        let report = verify_events_with(
+            ["connection", "document", "profile", "service"].map(|aggregate_type| RawStoredEvent {
+                aggregate_type: aggregate_type.to_string(),
+                aggregate_id: "id".to_string(),
+                sequence: 1,
+                event_type: "Retired".to_string(),
+                event_version: "1".to_string(),
+                payload: serde_json::json!({ "no longer": "read" }),
+            }),
+            core_event_verifiers(),
+        );
+
+        assert_eq!(report.checked, 4);
         assert!(report.is_compatible(), "{:?}", report.incompatible);
     }
 

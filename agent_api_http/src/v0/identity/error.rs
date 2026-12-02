@@ -1,14 +1,7 @@
-use crate::error::{type_url, IntoApiErrorExt};
-use agent_identity::{
-    connection::error::ConnectionError,
-    document::{
-        error::DocumentError,
-        key_source::KeySourceError,
-        keys::{AddKeyError, DidWebDocumentError, SelectSigningKeyError},
-    },
-    profile::error::ProfileError,
-    service::error::ServiceError,
-};
+use crate::error::{type_url, unexpected_error, IntoApiErrorExt};
+use bc_identity::error::{ConnectionError, DocumentError, ProfileError, ServiceError};
+use bc_identity::facade::IdentityError;
+use bc_identity::key_source::KeySourceError;
 use http_api_problem::ApiError;
 use hyper::StatusCode;
 
@@ -54,6 +47,24 @@ impl IntoApiErrorExt for ConnectionError {
                 .type_url(type_url("identity#missing-domain"))
                 .message(format!("Connection with id '{connection_id}' is missing a domain"))
                 .finish(),
+            AlreadyExists => problem(
+                StatusCode::CONFLICT,
+                "Connection Already Exists",
+                "connection-already-exists",
+                self,
+            ),
+            PendingChangesWithoutDids => problem(
+                StatusCode::CONFLICT,
+                "Pending Changes Without DIDs",
+                "pending-changes-without-dids",
+                self,
+            ),
+            TooLarge => problem(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Connection Too Large",
+                "connection-too-large",
+                self,
+            ),
         }
     }
 }
@@ -88,6 +99,18 @@ impl IntoApiErrorExt for DocumentError {
                 "selected-signing-key",
                 self,
             ),
+            AlreadyCreated => problem(
+                StatusCode::CONFLICT,
+                "Document Already Created",
+                "document-already-created",
+                self,
+            ),
+            TooLarge => problem(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Document Too Large",
+                "document-too-large",
+                self,
+            ),
             // TODO: Implement appropriate Problem Details responses
             _ => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
         }
@@ -104,6 +127,19 @@ impl IntoApiErrorExt for ProfileError {
                 .type_url(type_url("conflict#resource-provisioned-by-configuration"))
                 .message("This resource was provisioned and cannot be modified during runtime")
                 .finish(),
+            AlreadyCreated => problem(
+                StatusCode::CONFLICT,
+                "Profile Already Created",
+                "profile-already-created",
+                self,
+            ),
+            NotFound => problem(StatusCode::NOT_FOUND, "Profile Not Found", "profile-not-found", self),
+            TooLarge => problem(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Profile Too Large",
+                "profile-too-large",
+                self,
+            ),
         }
     }
 }
@@ -140,6 +176,7 @@ impl IntoApiErrorExt for ServiceError {
                 "Presentation Invalid",
                 "presentation-invalid",
             ),
+            ServiceError::TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "Service Too Large", "service-too-large"),
             // TODO: Implement appropriate Problem Details responses
             _ => (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -152,19 +189,6 @@ impl IntoApiErrorExt for ServiceError {
             .type_url(type_url(&format!("identity#{kind}")))
             .message(self.to_string())
             .finish()
-    }
-}
-
-impl IntoApiErrorExt for AddKeyError {
-    fn into_api_error(self) -> ApiError {
-        match self {
-            AddKeyError::Authorization(error) => error.into_api_error(),
-            AddKeyError::Persistence(error) => error.into_api_error(),
-            AddKeyError::NoDidWebDocument => undocumented(StatusCode::CONFLICT, self),
-            AddKeyError::Key(error) => error.into_api_error(),
-            AddKeyError::Document(error) => error.into_api_error(),
-            AddKeyError::Command(error) => error.into_api_error(),
-        }
     }
 }
 
@@ -185,49 +209,47 @@ impl IntoApiErrorExt for KeySourceError {
     }
 }
 
-impl IntoApiErrorExt for DidWebDocumentError {
+impl IntoApiErrorExt for IdentityError {
     fn into_api_error(self) -> ApiError {
         match self {
-            DidWebDocumentError::Persistence(error) => error.into_api_error(),
-            DidWebDocumentError::NoDidWebDocument => undocumented(StatusCode::CONFLICT, self),
-            DidWebDocumentError::Command(error) => error.into_api_error(),
-        }
-    }
-}
-
-impl IntoApiErrorExt for SelectSigningKeyError {
-    fn into_api_error(self) -> ApiError {
-        match self {
-            SelectSigningKeyError::Authorization(error) => error.into_api_error(),
-            SelectSigningKeyError::Persistence(error) => error.into_api_error(),
-            SelectSigningKeyError::UnknownDid(_) => undocumented(StatusCode::NOT_FOUND, self),
-            SelectSigningKeyError::NotAvailable { .. } => undocumented(StatusCode::CONFLICT, self),
-            SelectSigningKeyError::Command(error) => error.into_api_error(),
-        }
-    }
-}
-
-impl IntoApiErrorExt for agent_identity::service::lifecycle::ServiceManagementError {
-    fn into_api_error(self) -> ApiError {
-        use agent_identity::service::lifecycle::ServiceManagementError::*;
-        match self {
-            Authorization(error) => error.into_api_error(),
-            Command(error) => error.into_api_error(),
-            Infrastructure(error) => {
-                tracing::error!("Service management failed: {error:#}");
-                ApiError::new(StatusCode::INTERNAL_SERVER_ERROR)
+            IdentityError::Authorization(error) => error.into_api_error(),
+            IdentityError::Profile(error) => error.into_api_error(),
+            IdentityError::Connection(error) => error.into_api_error(),
+            IdentityError::Document(error) => error.into_api_error(),
+            IdentityError::Service(error) => error.into_api_error(),
+            IdentityError::Key(error) => error.into_api_error(),
+            IdentityError::NoDidWebDocument | IdentityError::KeyNotAvailable { .. } => {
+                undocumented(StatusCode::CONFLICT, self)
             }
+            IdentityError::UnknownDid(_) => undocumented(StatusCode::NOT_FOUND, self),
+            // What failed in the holder context or at start is no detail of this request: it is only the source,
+            // logged.
+            IdentityError::Holder(_) | IdentityError::Start(_) => unexpected_error(Box::new(self)),
+            IdentityError::Store(failure) => failure.into_api_error(),
         }
     }
+}
+
+/// The answer to a change of the services whose event was written, but whose documents could not be brought in line
+/// with it: `500`, saying that the change was carried out. The next change of the services or the hourly maintenance
+/// tries again.
+pub(crate) fn documents_not_synchronized(error: IdentityError) -> ApiError {
+    ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
+        .title("Documents Not Synchronized")
+        .type_url(type_url("identity#documents-not-synchronized"))
+        .message(
+            "The change was carried out, but the DID documents could not be brought in line with it. They are \
+             brought in line by the next change of the services or the hourly maintenance.",
+        )
+        .source(error)
+        .finish()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::error::tests::assert_problems;
-    use agent_identity::service::lifecycle::ServiceManagementError;
-    use agent_shared::handlers::CommandHandlerError;
-    use cqrs_es::AggregateError;
+    use eventsourcingdb::StoreFailure;
     use shared_kernel::authorization::AuthorizationError;
 
     #[test]
@@ -239,7 +261,7 @@ mod tests {
                 Some("identity#connection-not-found"),
             ),
             (
-                ConnectionError::CredentialIssuerMetadataFetchFailed("https://example.com".parse().unwrap()),
+                ConnectionError::CredentialIssuerMetadataFetchFailed("https://example.com".to_string()),
                 StatusCode::BAD_GATEWAY,
                 Some("identity#credential-issuer-metadata-fetch-failed"),
             ),
@@ -247,6 +269,21 @@ mod tests {
                 ConnectionError::MissingDomain("connection-1".to_string()),
                 StatusCode::BAD_REQUEST,
                 Some("identity#missing-domain"),
+            ),
+            (
+                ConnectionError::AlreadyExists,
+                StatusCode::CONFLICT,
+                Some("identity#connection-already-exists"),
+            ),
+            (
+                ConnectionError::PendingChangesWithoutDids,
+                StatusCode::CONFLICT,
+                Some("identity#pending-changes-without-dids"),
+            ),
+            (
+                ConnectionError::TooLarge,
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Some("identity#connection-too-large"),
             ),
         ]);
     }
@@ -276,24 +313,34 @@ mod tests {
             ),
             (DocumentError::DidWebOnlyError, StatusCode::CONFLICT, None),
             (
-                DocumentError::NoKeyAlgorithmError(method()),
+                DocumentError::NoKeyAlgorithmError(method().to_string()),
                 StatusCode::BAD_REQUEST,
                 None,
             ),
             (
-                DocumentError::UnknownVerificationMethodError(method()),
+                DocumentError::UnknownVerificationMethodError(method().to_string()),
                 StatusCode::NOT_FOUND,
                 None,
             ),
             (
-                DocumentError::NotAnAddedKeyError(method()),
+                DocumentError::NotAnAddedKeyError(method().to_string()),
                 StatusCode::CONFLICT,
                 Some("identity#not-an-added-key"),
             ),
             (
-                DocumentError::SelectedSigningKeyError(method()),
+                DocumentError::SelectedSigningKeyError(method().to_string()),
                 StatusCode::CONFLICT,
                 Some("identity#selected-signing-key"),
+            ),
+            (
+                DocumentError::AlreadyCreated,
+                StatusCode::CONFLICT,
+                Some("identity#document-already-created"),
+            ),
+            (
+                DocumentError::TooLarge,
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Some("identity#document-too-large"),
             ),
         ]);
     }
@@ -303,21 +350,14 @@ mod tests {
     }
 
     #[test]
-    fn add_key_errors_successfully_convert_to_problem_details() {
-        assert_problems([
-            (AddKeyError::NoDidWebDocument, StatusCode::CONFLICT, None),
-            (
-                AddKeyError::Key(KeySourceError::NotFound("key-id".to_string())),
-                StatusCode::NOT_FOUND,
-                Some("kms#key-not-found"),
-            ),
-        ]);
-    }
-
-    #[test]
     fn key_source_errors_successfully_convert_to_problem_details() {
         let reason = || "connection refused".to_string();
         assert_problems([
+            (
+                KeySourceError::NotFound("key-id".to_string()),
+                StatusCode::NOT_FOUND,
+                Some("kms#key-not-found"),
+            ),
             (
                 KeySourceError::Unusable {
                     id: "key-id".to_string(),
@@ -353,36 +393,29 @@ mod tests {
     }
 
     #[test]
-    fn did_web_document_errors_successfully_convert_to_problem_details() {
-        assert_problems([(DidWebDocumentError::NoDidWebDocument, StatusCode::CONFLICT, None)]);
-    }
-
-    #[test]
-    fn select_signing_key_errors_successfully_convert_to_problem_details() {
+    fn profile_errors_successfully_convert_to_problem_details() {
         assert_problems([
             (
-                SelectSigningKeyError::UnknownDid("did:web:example.org".parse().unwrap()),
-                StatusCode::NOT_FOUND,
-                None,
+                ProfileError::ConfigurationConflict,
+                StatusCode::CONFLICT,
+                Some("conflict#resource-provisioned-by-configuration"),
             ),
             (
-                SelectSigningKeyError::NotAvailable {
-                    method: method(),
-                    reason: "its provider no longer holds it".to_string(),
-                },
+                ProfileError::AlreadyCreated,
                 StatusCode::CONFLICT,
-                None,
+                Some("identity#profile-already-created"),
+            ),
+            (
+                ProfileError::NotFound,
+                StatusCode::NOT_FOUND,
+                Some("identity#profile-not-found"),
+            ),
+            (
+                ProfileError::TooLarge,
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Some("identity#profile-too-large"),
             ),
         ]);
-    }
-
-    #[test]
-    fn profile_errors_successfully_convert_to_problem_details() {
-        assert_problems([(
-            ProfileError::ConfigurationConflict,
-            StatusCode::CONFLICT,
-            Some("conflict#resource-provisioned-by-configuration"),
-        )]);
     }
 
     #[test]
@@ -423,6 +456,11 @@ mod tests {
                 StatusCode::SERVICE_UNAVAILABLE,
                 Some("identity#signing-key-failed"),
             ),
+            (
+                TooLarge,
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Some("identity#service-too-large"),
+            ),
         ]);
 
         assert_problems(
@@ -449,26 +487,82 @@ mod tests {
         );
     }
 
+    /// The errors of the use cases: those of the deciders as above, the questions to the checker as authorization
+    /// answers them, the failures of EventSourcingDB as the other contexts on it answer them, and what failed outside
+    /// the request without its text.
     #[test]
-    fn service_management_errors_successfully_convert_to_problem_details() {
+    fn identity_errors_successfully_convert_to_problem_details() {
         assert_problems([
             (
-                ServiceManagementError::Authorization(AuthorizationError::Forbidden),
+                IdentityError::Authorization(AuthorizationError::Forbidden),
                 StatusCode::FORBIDDEN,
                 Some("authorization#forbidden"),
             ),
             (
-                ServiceManagementError::Command(CommandHandlerError::Aggregate(AggregateError::UserError(
-                    ServiceError::NotFound,
-                ))),
+                IdentityError::Service(ServiceError::NotFound),
                 StatusCode::NOT_FOUND,
                 Some("identity#service-not-found"),
             ),
             (
-                ServiceManagementError::Infrastructure(anyhow::anyhow!("database unavailable")),
-                StatusCode::INTERNAL_SERVER_ERROR,
+                IdentityError::Profile(ProfileError::TooLarge),
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Some("identity#profile-too-large"),
+            ),
+            (IdentityError::NoDidWebDocument, StatusCode::CONFLICT, None),
+            (
+                IdentityError::KeyNotAvailable {
+                    method: method().to_string(),
+                    reason: "its provider no longer holds it".to_string(),
+                },
+                StatusCode::CONFLICT,
                 None,
             ),
+            (
+                IdentityError::UnknownDid("did:web:example.org".to_string()),
+                StatusCode::NOT_FOUND,
+                None,
+            ),
+            (
+                IdentityError::Key(KeySourceError::NotFound("key-id".to_string())),
+                StatusCode::NOT_FOUND,
+                Some("kms#key-not-found"),
+            ),
+            (
+                IdentityError::Holder("the holder is unavailable".to_string()),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Some("unexpected#unexpected-error"),
+            ),
+            (
+                IdentityError::Store(StoreFailure::Conflict),
+                StatusCode::SERVICE_UNAVAILABLE,
+                Some("persistence#aggregate-conflict"),
+            ),
+            (
+                IdentityError::Store(StoreFailure::OutcomeUnknown("failed".to_string())),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Some("persistence#outcome-unknown"),
+            ),
         ]);
+    }
+
+    /// A failure of the holder is no detail of the request: the answer does not carry its text.
+    #[test]
+    fn a_failure_of_the_holder_is_answered_without_its_text() {
+        let api_error = IdentityError::Holder("connection refused".to_string()).into_api_error();
+
+        assert!(!api_error.message().unwrap_or_default().contains("connection refused"));
+    }
+
+    #[test]
+    fn a_change_whose_documents_were_not_synchronized_says_it_was_carried_out() {
+        let api_error = documents_not_synchronized(IdentityError::Store(StoreFailure::Conflict));
+
+        assert_eq!(api_error.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(api_error.message().unwrap().starts_with("The change was carried out"));
+        assert_problems([(
+            api_error,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Some("identity#documents-not-synchronized"),
+        )]);
     }
 }

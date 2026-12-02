@@ -11,9 +11,9 @@ use eventsourcingdb::EventSize;
 use serde::{Deserialize, Serialize};
 use shared_kernel::authorization::CommandOperation;
 
-/// Who set the profile last: the configuration of a provisioned display, the default configuration, a caller at
-/// runtime, or nobody yet.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+// Who set the profile last: the configuration of a provisioned display, the default configuration, a caller at
+// runtime, or nobody yet. Not a doc comment, which the OpenAPI documents would publish as the description of `Source`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq, utoipa::ToSchema)]
 pub enum Source {
     Provisioned,
     Default,

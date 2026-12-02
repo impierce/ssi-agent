@@ -51,6 +51,13 @@ pub mod queries {
         const OPERATION_NAME: &'static str = "identity.services.list";
     }
 
+    /// `verify-linked-domains`, of the service of the linked domains.
+    pub struct LinkedDomainsVerificationQuery;
+
+    impl QueryOperation for LinkedDomainsVerificationQuery {
+        const OPERATION_NAME: &'static str = "identity.services.linked_domains.verify";
+    }
+
     /// `get-all-connections`.
     pub struct ConnectionsQuery;
 
