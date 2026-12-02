@@ -1,0 +1,475 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: services
+scope:
+  domain: unicore
+  boundedContext: identity
+  readModel: services
+description: What the queries of the identity services answer, as the HTTP API answers them. A query without an answer is
+  `null`, which the HTTP API answers with `404`. `<unsigned credential for O>` stands for a Domain Linkage Credential, a
+  JWT, that claims O; the read model passes it on as it is.
+scenarios:
+- name: list-services-newest-first
+  description: The presentations service has no entry of its own; the documents get one per holder.
+  given:
+  - boundedContext: identity
+    aggregate: service
+    event: linked-domains-added
+    data:
+      service_id: linked-domains-service
+      service: &linked-domains-entry
+        id: did:place:holder#linked-domains-service
+        type: LinkedDomains
+        serviceEndpoint: https://a.example
+      resource:
+        LinkedDomains: &did-configuration
+          '@context': https://identity.foundation/.well-known/did-configuration/v1
+          linked_dids:
+          - <unsigned credential for https://a.example>
+      is_deleted: false
+      origins:
+      - https://a.example/
+  - boundedContext: identity
+    aggregate: service
+    event: linked-verifiable-presentations-added
+    data:
+      service_id: linked-verifiable-presentation-service
+      presentations:
+      - presentation_id: presentation-1
+        holder: did:web:my-domain.example.org
+        url: https://my-domain.example.org/linked-verifiable-presentations/presentation-1
+      - presentation_id: presentation-2
+        holder: did:web:my-domain.example.org
+        url: https://my-domain.example.org/linked-verifiable-presentations/presentation-2
+  when:
+    query: list-identity-services
+    parameters: {}
+  then:
+    result:
+    - id: linked-verifiable-presentation-service
+      service: null
+      presentations:
+      - presentation_id: presentation-1
+        holder: did:web:my-domain.example.org
+        url: https://my-domain.example.org/linked-verifiable-presentations/presentation-1
+      - presentation_id: presentation-2
+        holder: did:web:my-domain.example.org
+        url: https://my-domain.example.org/linked-verifiable-presentations/presentation-2
+      resource: null
+      origins: []
+    - &linked-domains-response
+      id: linked-domains-service
+      service: *linked-domains-entry
+      presentations: []
+      resource:
+        LinkedDomains: *did-configuration
+      origins:
+      - https://a.example/
+- name: list-without-services
+  given: []
+  when:
+    query: list-identity-services
+    parameters: {}
+  then:
+    result: []
+- name: list-leaves-out-deleted-services
+  given:
+  - boundedContext: identity
+    aggregate: service
+    event: linked-domains-added
+    data:
+      service_id: linked-domains-service
+      service: *linked-domains-entry
+      resource:
+        LinkedDomains: *did-configuration
+      is_deleted: false
+      origins:
+      - https://a.example/
+  - boundedContext: identity
+    aggregate: service
+    event: linked-domains-removed
+    data:
+      service_id: linked-domains-service
+      service: null
+      resource: null
+      is_deleted: true
+      origins: []
+  - boundedContext: identity
+    aggregate: service
+    event: linked-verifiable-presentations-added
+    data:
+      service_id: linked-verifiable-presentation-service
+      presentations:
+      - presentation_id: presentation-1
+        holder: did:web:my-domain.example.org
+        url: https://my-domain.example.org/linked-verifiable-presentations/presentation-1
+      - presentation_id: presentation-2
+        holder: did:web:my-domain.example.org
+        url: https://my-domain.example.org/linked-verifiable-presentations/presentation-2
+  - boundedContext: identity
+    aggregate: service
+    event: linked-verifiable-presentations-removed
+    data:
+      service_id: linked-verifiable-presentation-service
+      presentation_ids:
+      - presentation-1
+      - presentation-2
+  when:
+    query: list-identity-services
+    parameters: {}
+  then:
+    result: []
+- name: list-revived-service
+  description: A deleted service is revived by its next event.
+  given:
+  - boundedContext: identity
+    aggregate: service
+    event: linked-verifiable-presentations-added
+    data:
+      service_id: linked-verifiable-presentation-service
+      presentations:
+      - presentation_id: presentation-1
+        holder: did:web:my-domain.example.org
+        url: https://my-domain.example.org/linked-verifiable-presentations/presentation-1
+      - presentation_id: presentation-2
+        holder: did:web:my-domain.example.org
+        url: https://my-domain.example.org/linked-verifiable-presentations/presentation-2
+  - boundedContext: identity
+    aggregate: service
+    event: linked-verifiable-presentations-removed
+    data:
+      service_id: linked-verifiable-presentation-service
+      presentation_ids:
+      - presentation-1
+      - presentation-2
+  - boundedContext: identity
+    aggregate: service
+    event: linked-verifiable-presentations-added
+    data:
+      service_id: linked-verifiable-presentation-service
+      presentations:
+      - presentation_id: presentation-2
+        holder: did:web:my-domain.example.org
+        url: https://my-domain.example.org/linked-verifiable-presentations/presentation-2
+  when:
+    query: list-identity-services
+    parameters: {}
+  then:
+    result:
+    - id: linked-verifiable-presentation-service
+      service: null
+      presentations:
+      - presentation_id: presentation-2
+        holder: did:web:my-domain.example.org
+        url: https://my-domain.example.org/linked-verifiable-presentations/presentation-2
+      resource: null
+      origins: []
+- name: read-linked-domains-service
+  given:
+  - boundedContext: identity
+    aggregate: service
+    event: linked-domains-added
+    data:
+      service_id: linked-domains-service
+      service: *linked-domains-entry
+      resource:
+        LinkedDomains: *did-configuration
+      is_deleted: false
+      origins:
+      - https://a.example/
+  - boundedContext: identity
+    aggregate: service
+    event: linked-verifiable-presentations-added
+    data:
+      service_id: linked-verifiable-presentation-service
+      presentations:
+      - presentation_id: presentation-1
+        holder: did:web:my-domain.example.org
+        url: https://my-domain.example.org/linked-verifiable-presentations/presentation-1
+      - presentation_id: presentation-2
+        holder: did:web:my-domain.example.org
+        url: https://my-domain.example.org/linked-verifiable-presentations/presentation-2
+  when:
+    query: get-identity-service
+    parameters:
+      service_id: linked-domains-service
+  then:
+    result: *linked-domains-response
+- name: read-renewed-linked-domains-service
+  given:
+  - boundedContext: identity
+    aggregate: service
+    event: linked-domains-added
+    data:
+      service_id: linked-domains-service
+      service: *linked-domains-entry
+      resource:
+        LinkedDomains: *did-configuration
+      is_deleted: false
+      origins:
+      - https://a.example/
+  - boundedContext: identity
+    aggregate: service
+    event: linked-domains-credentials-renewed
+    data:
+      service_id: linked-domains-service
+      service: *linked-domains-entry
+      resource:
+        LinkedDomains:
+          '@context': https://identity.foundation/.well-known/did-configuration/v1
+          linked_dids:
+          - <unsigned credential for https://b.example>
+      is_deleted: false
+      origins:
+      - https://a.example/
+  when:
+    query: get-identity-service
+    parameters:
+      service_id: linked-domains-service
+  then:
+    result:
+      id: linked-domains-service
+      service: *linked-domains-entry
+      presentations: []
+      resource:
+        LinkedDomains:
+          '@context': https://identity.foundation/.well-known/did-configuration/v1
+          linked_dids:
+          - <unsigned credential for https://b.example>
+      origins:
+      - https://a.example/
+- name: read-presentations-service-after-withdrawal
+  given:
+  - boundedContext: identity
+    aggregate: service
+    event: linked-verifiable-presentations-added
+    data:
+      service_id: linked-verifiable-presentation-service
+      presentations:
+      - presentation_id: presentation-1
+        holder: did:web:my-domain.example.org
+        url: https://my-domain.example.org/linked-verifiable-presentations/presentation-1
+      - presentation_id: presentation-2
+        holder: did:web:my-domain.example.org
+        url: https://my-domain.example.org/linked-verifiable-presentations/presentation-2
+  - boundedContext: identity
+    aggregate: service
+    event: linked-verifiable-presentations-removed
+    data:
+      service_id: linked-verifiable-presentation-service
+      presentation_ids:
+      - presentation-1
+  when:
+    query: get-identity-service
+    parameters:
+      service_id: linked-verifiable-presentation-service
+  then:
+    result:
+      id: linked-verifiable-presentation-service
+      service: null
+      presentations:
+      - presentation_id: presentation-2
+        holder: did:web:my-domain.example.org
+        url: https://my-domain.example.org/linked-verifiable-presentations/presentation-2
+      resource: null
+      origins: []
+- name: read-deleted-service
+  given:
+  - boundedContext: identity
+    aggregate: service
+    event: linked-domains-added
+    data:
+      service_id: linked-domains-service
+      service: *linked-domains-entry
+      resource:
+        LinkedDomains: *did-configuration
+      is_deleted: false
+      origins:
+      - https://a.example/
+  - boundedContext: identity
+    aggregate: service
+    event: linked-domains-removed
+    data:
+      service_id: linked-domains-service
+      service: null
+      resource: null
+      is_deleted: true
+      origins: []
+  when:
+    query: get-identity-service
+    parameters:
+      service_id: linked-domains-service
+  then:
+    result: null
+- name: read-unknown-service
+  given:
+  - boundedContext: identity
+    aggregate: service
+    event: linked-domains-added
+    data:
+      service_id: linked-domains-service
+      service: *linked-domains-entry
+      resource:
+        LinkedDomains: *did-configuration
+      is_deleted: false
+      origins:
+      - https://a.example/
+  when:
+    query: get-identity-service
+    parameters:
+      service_id: linked-verifiable-presentation-service
+  then:
+    result: null
+- name: read-did-configuration
+  given:
+  - boundedContext: identity
+    aggregate: service
+    event: linked-domains-added
+    data:
+      service_id: linked-domains-service
+      service: *linked-domains-entry
+      resource:
+        LinkedDomains: *did-configuration
+      is_deleted: false
+      origins:
+      - https://a.example/
+  when:
+    query: get-did-configuration
+    parameters: {}
+  then:
+    result: *did-configuration
+- name: read-did-configuration-after-unlinking-all
+  given:
+  - boundedContext: identity
+    aggregate: service
+    event: linked-domains-added
+    data:
+      service_id: linked-domains-service
+      service: *linked-domains-entry
+      resource:
+        LinkedDomains: *did-configuration
+      is_deleted: false
+      origins:
+      - https://a.example/
+  - boundedContext: identity
+    aggregate: service
+    event: linked-domains-removed
+    data:
+      service_id: linked-domains-service
+      service: null
+      resource: null
+      is_deleted: true
+      origins: []
+  when:
+    query: get-did-configuration
+    parameters: {}
+  then:
+    result: null
+- name: read-did-configuration-without-linked-domains
+  given:
+  - boundedContext: identity
+    aggregate: service
+    event: linked-verifiable-presentations-added
+    data:
+      service_id: linked-verifiable-presentation-service
+      presentations:
+      - presentation_id: presentation-1
+        holder: did:web:my-domain.example.org
+        url: https://my-domain.example.org/linked-verifiable-presentations/presentation-1
+      - presentation_id: presentation-2
+        holder: did:web:my-domain.example.org
+        url: https://my-domain.example.org/linked-verifiable-presentations/presentation-2
+  when:
+    query: get-did-configuration
+    parameters: {}
+  then:
+    result: null
+- name: read-published-presentation
+  description: The holder of the test has a signed presentation for `presentation-1` and `presentation-3` only.
+  given:
+  - boundedContext: identity
+    aggregate: service
+    event: linked-verifiable-presentations-added
+    data:
+      service_id: linked-verifiable-presentation-service
+      presentations:
+      - presentation_id: presentation-1
+        holder: did:web:my-domain.example.org
+        url: https://my-domain.example.org/linked-verifiable-presentations/presentation-1
+      - presentation_id: presentation-2
+        holder: did:web:my-domain.example.org
+        url: https://my-domain.example.org/linked-verifiable-presentations/presentation-2
+  when:
+    query: get-linked-verifiable-presentation
+    parameters:
+      presentation_id: presentation-1
+  then:
+    result: <signed presentation of presentation-1>
+- name: read-withdrawn-presentation
+  given:
+  - boundedContext: identity
+    aggregate: service
+    event: linked-verifiable-presentations-added
+    data:
+      service_id: linked-verifiable-presentation-service
+      presentations:
+      - presentation_id: presentation-1
+        holder: did:web:my-domain.example.org
+        url: https://my-domain.example.org/linked-verifiable-presentations/presentation-1
+      - presentation_id: presentation-2
+        holder: did:web:my-domain.example.org
+        url: https://my-domain.example.org/linked-verifiable-presentations/presentation-2
+  - boundedContext: identity
+    aggregate: service
+    event: linked-verifiable-presentations-removed
+    data:
+      service_id: linked-verifiable-presentation-service
+      presentation_ids:
+      - presentation-1
+  when:
+    query: get-linked-verifiable-presentation
+    parameters:
+      presentation_id: presentation-1
+  then:
+    result: null
+- name: read-unpublished-presentation
+  description: The holder has the presentation, but it is not published.
+  given:
+  - boundedContext: identity
+    aggregate: service
+    event: linked-verifiable-presentations-added
+    data:
+      service_id: linked-verifiable-presentation-service
+      presentations:
+      - presentation_id: presentation-1
+        holder: did:web:my-domain.example.org
+        url: https://my-domain.example.org/linked-verifiable-presentations/presentation-1
+      - presentation_id: presentation-2
+        holder: did:web:my-domain.example.org
+        url: https://my-domain.example.org/linked-verifiable-presentations/presentation-2
+  when:
+    query: get-linked-verifiable-presentation
+    parameters:
+      presentation_id: presentation-3
+  then:
+    result: null
+- name: read-published-presentation-the-holder-lost
+  given:
+  - boundedContext: identity
+    aggregate: service
+    event: linked-verifiable-presentations-added
+    data:
+      service_id: linked-verifiable-presentation-service
+      presentations:
+      - presentation_id: presentation-1
+        holder: did:web:my-domain.example.org
+        url: https://my-domain.example.org/linked-verifiable-presentations/presentation-1
+      - presentation_id: presentation-2
+        holder: did:web:my-domain.example.org
+        url: https://my-domain.example.org/linked-verifiable-presentations/presentation-2
+  when:
+    query: get-linked-verifiable-presentation
+    parameters:
+      presentation_id: presentation-2
+  then:
+    result: null

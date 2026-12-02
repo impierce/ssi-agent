@@ -47,7 +47,9 @@ scope:
   domain: unicore
   boundedContext: identity
   aggregate: document
-description: Behaviour of a DID document on an instance whose configured issuer key IDs name no key of the secret manager.
+description: Behaviour of a DID document on an instance whose secret manager holds no key under the configured issuer key
+  IDs. The secret manager generates missing issuer keys when it opens, so this happens only if its keys are lost while the
+  instance runs.
 scenarios:
 - name: create-did-key-document-without-issuer-key
   given: []

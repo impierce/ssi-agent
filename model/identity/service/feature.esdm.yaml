@@ -1,0 +1,1343 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: service
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: service
+description: 'Behaviour of the identity services, with the test services: the public URL `https://my-domain.example.org/`,
+  the secret manager of the tests, whose configured issuer keys sign for the verification methods of the `did:web` document,
+  and the linkage clock at 1970-01-01T00:00:00Z. `<credential for O signed by the A issuer key>` stands for a Domain Linkage
+  Credential, a JWT, that claims the origin O for `did:web:my-domain.example.org`, valid from the linkage clock for 365
+  days, whose signature the public key of that issuer key verifies under the `kid` of its verification method. `<unsigned
+  credential for O>` stands for such a credential with a signature that verifies nothing, as the commands keep credentials
+  without checking them; `<presentation ...>` stands for a presentation JWT the test signs.'
+scenarios:
+- name: link-domain
+  description: One credential per verification method, in the order given; a single origin is written as a string.
+  given: []
+  when:
+    command: add-linked-domains
+    actor: api-client
+    data:
+      service_id: linked-domains-service
+      verification_methods: &issuer-methods
+      - &es256-method
+        id: did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        type: JsonWebKey2020
+        controller: did:web:my-domain.example.org
+        publicKeyJwk: &issuer-es256-key
+          kty: EC
+          crv: P-256
+          x: Fmk13gO2SGLbuXeL24qJPHCNncnI6lBu6ZQL2EVZv4E
+          y: fz2KvMhufzUpMeL9-K2re9fwA3mzg1bpfbceIQSuihY
+          alg: ES256
+          kid: oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+      - id: did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        type: JsonWebKey2020
+        controller: did:web:my-domain.example.org
+        publicKeyJwk: &issuer-eddsa-key
+          kty: OKP
+          crv: Ed25519
+          x: GlnK9ePs802XxAglROQzoGurm9Qpv0IFPEbdMCILN_U
+          alg: EdDSA
+          kid: bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+      origins:
+      - https://a.example
+  then:
+    events:
+    - event: linked-domains-added
+      data:
+        service_id: linked-domains-service
+        service:
+          id: did:place:holder#linked-domains-service
+          type: LinkedDomains
+          serviceEndpoint: https://a.example
+        resource:
+          LinkedDomains:
+            '@context': https://identity.foundation/.well-known/did-configuration/v1
+            linked_dids:
+            - <credential for https://a.example signed by the ES256 issuer key>
+            - <credential for https://a.example signed by the EdDSA issuer key>
+        is_deleted: false
+        origins:
+        - https://a.example/
+- name: link-domains-out-of-order
+  description: Origins are canonical, sorted and without duplicates; credentials go by origin, then verification method;
+    several origins are written as a list.
+  given: []
+  when:
+    command: add-linked-domains
+    actor: api-client
+    data:
+      service_id: linked-domains-service
+      verification_methods: *issuer-methods
+      origins:
+      - https://b.example/some/path
+      - https://a.example
+  then:
+    events:
+    - event: linked-domains-added
+      data:
+        service_id: linked-domains-service
+        service:
+          id: did:place:holder#linked-domains-service
+          type: LinkedDomains
+          serviceEndpoint:
+            origins:
+            - https://a.example
+            - https://b.example
+        resource:
+          LinkedDomains:
+            '@context': https://identity.foundation/.well-known/did-configuration/v1
+            linked_dids:
+            - <credential for https://a.example signed by the ES256 issuer key>
+            - <credential for https://a.example signed by the EdDSA issuer key>
+            - <credential for https://b.example signed by the ES256 issuer key>
+            - <credential for https://b.example signed by the EdDSA issuer key>
+        is_deleted: false
+        origins:
+        - https://a.example/
+        - https://b.example/
+- name: link-further-domain
+  description: The credentials of every linked origin are issued again.
+  given:
+  - event: linked-domains-added
+    data:
+      service_id: linked-domains-service
+      service:
+        id: did:place:holder#linked-domains-service
+        type: LinkedDomains
+        serviceEndpoint: https://a.example
+      resource:
+        LinkedDomains:
+          '@context': https://identity.foundation/.well-known/did-configuration/v1
+          linked_dids:
+          - <unsigned credential for https://a.example>
+      is_deleted: false
+      origins:
+      - https://a.example/
+  when:
+    command: add-linked-domains
+    actor: api-client
+    data:
+      service_id: linked-domains-service
+      verification_methods: *issuer-methods
+      origins:
+      - https://b.example
+  then:
+    events:
+    - event: linked-domains-added
+      data:
+        service_id: linked-domains-service
+        service:
+          id: did:place:holder#linked-domains-service
+          type: LinkedDomains
+          serviceEndpoint:
+            origins:
+            - https://a.example
+            - https://b.example
+        resource:
+          LinkedDomains:
+            '@context': https://identity.foundation/.well-known/did-configuration/v1
+            linked_dids:
+            - <credential for https://a.example signed by the ES256 issuer key>
+            - <credential for https://a.example signed by the EdDSA issuer key>
+            - <credential for https://b.example signed by the ES256 issuer key>
+            - <credential for https://b.example signed by the EdDSA issuer key>
+        is_deleted: false
+        origins:
+        - https://a.example/
+        - https://b.example/
+- name: link-linked-domain-again
+  description: The origin of the URL is linked already.
+  given:
+  - event: linked-domains-added
+    data:
+      service_id: linked-domains-service
+      service:
+        id: did:place:holder#linked-domains-service
+        type: LinkedDomains
+        serviceEndpoint: https://a.example
+      resource:
+        LinkedDomains:
+          '@context': https://identity.foundation/.well-known/did-configuration/v1
+          linked_dids:
+          - <unsigned credential for https://a.example>
+      is_deleted: false
+      origins:
+      - https://a.example/
+  when:
+    command: add-linked-domains
+    actor: api-client
+    data:
+      service_id: linked-domains-service
+      verification_methods: *issuer-methods
+      origins:
+      - https://a.example/other/path
+  then:
+    events: []
+- name: link-domain-after-unlinking-all
+  description: An inactive service links the origin anew, even one linked before.
+  given:
+  - event: linked-domains-added
+    data:
+      service_id: linked-domains-service
+      service:
+        id: did:place:holder#linked-domains-service
+        type: LinkedDomains
+        serviceEndpoint: https://a.example
+      resource:
+        LinkedDomains:
+          '@context': https://identity.foundation/.well-known/did-configuration/v1
+          linked_dids:
+          - <unsigned credential for https://a.example>
+      is_deleted: false
+      origins:
+      - https://a.example/
+  - event: linked-domains-removed
+    data:
+      service_id: linked-domains-service
+      service: null
+      resource: null
+      is_deleted: true
+      origins: []
+  when:
+    command: add-linked-domains
+    actor: api-client
+    data:
+      service_id: linked-domains-service
+      verification_methods: *issuer-methods
+      origins:
+      - https://a.example
+  then:
+    events:
+    - event: linked-domains-added
+      data:
+        service_id: linked-domains-service
+        service:
+          id: did:place:holder#linked-domains-service
+          type: LinkedDomains
+          serviceEndpoint: https://a.example
+        resource:
+          LinkedDomains:
+            '@context': https://identity.foundation/.well-known/did-configuration/v1
+            linked_dids:
+            - <credential for https://a.example signed by the ES256 issuer key>
+            - <credential for https://a.example signed by the EdDSA issuer key>
+        is_deleted: false
+        origins:
+        - https://a.example/
+- name: link-domain-with-one-method
+  given: []
+  when:
+    command: add-linked-domains
+    actor: api-client
+    data:
+      service_id: linked-domains-service
+      verification_methods:
+      - *es256-method
+      origins:
+      - https://a.example
+  then:
+    events:
+    - event: linked-domains-added
+      data:
+        service_id: linked-domains-service
+        service:
+          id: did:place:holder#linked-domains-service
+          type: LinkedDomains
+          serviceEndpoint: https://a.example
+        resource:
+          LinkedDomains:
+            '@context': https://identity.foundation/.well-known/did-configuration/v1
+            linked_dids:
+            - <credential for https://a.example signed by the ES256 issuer key>
+        is_deleted: false
+        origins:
+        - https://a.example/
+- name: link-without-origin
+  given: []
+  when:
+    command: add-linked-domains
+    actor: api-client
+    data:
+      service_id: linked-domains-service
+      verification_methods: *issuer-methods
+      origins: []
+  then:
+    rejection:
+      invariant: origins-given
+- name: link-without-verification-method
+  description: Without a document that can publish services there is no verification method.
+  given: []
+  when:
+    command: add-linked-domains
+    actor: api-client
+    data:
+      service_id: linked-domains-service
+      verification_methods: []
+      origins:
+      - https://a.example
+  then:
+    rejection:
+      invariant: linked-domains-signed
+- name: link-with-method-without-algorithm
+  given: []
+  when:
+    command: add-linked-domains
+    actor: api-client
+    data:
+      service_id: linked-domains-service
+      verification_methods:
+      - id: did:web:my-domain.example.org#no-algorithm
+        type: JsonWebKey2020
+        controller: did:web:my-domain.example.org
+        publicKeyJwk:
+          kty: EC
+          crv: P-256
+          x: f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU
+          y: x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0
+      origins:
+      - https://a.example
+  then:
+    rejection:
+      invariant: signing-methods-name-their-algorithm
+- name: link-with-method-of-unsupported-algorithm
+  given: []
+  when:
+    command: add-linked-domains
+    actor: api-client
+    data:
+      service_id: linked-domains-service
+      verification_methods:
+      - id: did:web:my-domain.example.org#rsa
+        type: JsonWebKey2020
+        controller: did:web:my-domain.example.org
+        publicKeyJwk:
+          kty: EC
+          crv: P-256
+          x: f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU
+          y: x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0
+          alg: RS256
+      origins:
+      - https://a.example
+  then:
+    rejection:
+      invariant: signing-methods-of-a-supported-algorithm
+- name: link-with-key-that-cannot-sign
+  description: The secret manager of the test holds the key of `#unavailable-key` as unavailable.
+  given: []
+  when:
+    command: add-linked-domains
+    actor: api-client
+    data:
+      service_id: linked-domains-service
+      verification_methods:
+      - *es256-method
+      - id: did:web:my-domain.example.org#unavailable-key
+        type: JsonWebKey2020
+        controller: did:web:my-domain.example.org
+        publicKeyJwk:
+          kty: EC
+          crv: P-256
+          x: f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU
+          y: x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0
+          alg: ES256
+      origins:
+      - https://a.example
+  then:
+    rejection:
+      invariant: signing-keys-sign
+- name: link-opaque-origin
+  given: []
+  when:
+    command: add-linked-domains
+    actor: api-client
+    data:
+      service_id: linked-domains-service
+      verification_methods: *issuer-methods
+      origins:
+      - data:text/plain,a.example
+  then:
+    rejection:
+      invariant: origins-have-a-host
+- name: link-under-invalid-service-id
+  description: The credentials are signed before the service entry is built.
+  given: []
+  when:
+    command: add-linked-domains
+    actor: api-client
+    data:
+      service_id: linked domains
+      verification_methods: *issuer-methods
+      origins:
+      - https://a.example
+  then:
+    rejection:
+      invariant: service-id-makes-a-did-url
+- name: renew-credentials
+  given:
+  - event: linked-domains-added
+    data:
+      service_id: linked-domains-service
+      service:
+        id: did:place:holder#linked-domains-service
+        type: LinkedDomains
+        serviceEndpoint:
+          origins:
+          - https://a.example
+          - https://b.example
+      resource:
+        LinkedDomains:
+          '@context': https://identity.foundation/.well-known/did-configuration/v1
+          linked_dids:
+          - <unsigned credential for https://a.example>
+          - <unsigned credential for https://b.example>
+      is_deleted: false
+      origins:
+      - https://a.example/
+      - https://b.example/
+  when:
+    command: renew-linked-domains-credentials
+    actor: instance
+    data:
+      service_id: linked-domains-service
+      verification_methods: *issuer-methods
+      only_if_expiring: false
+  then:
+    events:
+    - event: linked-domains-credentials-renewed
+      data:
+        service_id: linked-domains-service
+        service:
+          id: did:place:holder#linked-domains-service
+          type: LinkedDomains
+          serviceEndpoint:
+            origins:
+            - https://a.example
+            - https://b.example
+        resource:
+          LinkedDomains:
+            '@context': https://identity.foundation/.well-known/did-configuration/v1
+            linked_dids:
+            - <credential for https://a.example signed by the ES256 issuer key>
+            - <credential for https://a.example signed by the EdDSA issuer key>
+            - <credential for https://b.example signed by the ES256 issuer key>
+            - <credential for https://b.example signed by the EdDSA issuer key>
+        is_deleted: false
+        origins:
+        - https://a.example/
+        - https://b.example/
+- name: renew-credentials-with-other-methods
+  description: The credentials are those of the verification methods given now.
+  given:
+  - event: linked-domains-added
+    data:
+      service_id: linked-domains-service
+      service:
+        id: did:place:holder#linked-domains-service
+        type: LinkedDomains
+        serviceEndpoint: https://a.example
+      resource:
+        LinkedDomains:
+          '@context': https://identity.foundation/.well-known/did-configuration/v1
+          linked_dids:
+          - <unsigned credential for https://a.example>
+      is_deleted: false
+      origins:
+      - https://a.example/
+  when:
+    command: renew-linked-domains-credentials
+    actor: instance
+    data:
+      service_id: linked-domains-service
+      verification_methods:
+      - *es256-method
+      only_if_expiring: false
+  then:
+    events:
+    - event: linked-domains-credentials-renewed
+      data:
+        service_id: linked-domains-service
+        service:
+          id: did:place:holder#linked-domains-service
+          type: LinkedDomains
+          serviceEndpoint: https://a.example
+        resource:
+          LinkedDomains:
+            '@context': https://identity.foundation/.well-known/did-configuration/v1
+            linked_dids:
+            - <credential for https://a.example signed by the ES256 issuer key>
+        is_deleted: false
+        origins:
+        - https://a.example/
+- name: renew-credentials-not-expiring
+  description: The given credential expires 365 days after the linkage clock of the test, more than 30 days away.
+  given:
+  - event: linked-domains-added
+    data:
+      service_id: linked-domains-service
+      service:
+        id: did:place:holder#linked-domains-service
+        type: LinkedDomains
+        serviceEndpoint: https://a.example
+      resource:
+        LinkedDomains:
+          '@context': https://identity.foundation/.well-known/did-configuration/v1
+          linked_dids:
+          - <unsigned credential for https://a.example>
+      is_deleted: false
+      origins:
+      - https://a.example/
+  when:
+    command: renew-linked-domains-credentials
+    actor: instance
+    data:
+      service_id: linked-domains-service
+      verification_methods: *issuer-methods
+      only_if_expiring: true
+  then:
+    events: []
+- name: renew-expiring-credentials
+  given:
+  - event: linked-domains-added
+    data:
+      service_id: linked-domains-service
+      service:
+        id: did:place:holder#linked-domains-service
+        type: LinkedDomains
+        serviceEndpoint: https://a.example
+      resource:
+        LinkedDomains:
+          '@context': https://identity.foundation/.well-known/did-configuration/v1
+          linked_dids:
+          - <unsigned credential for https://a.example expiring in 20 days>
+      is_deleted: false
+      origins:
+      - https://a.example/
+  when:
+    command: renew-linked-domains-credentials
+    actor: instance
+    data:
+      service_id: linked-domains-service
+      verification_methods: *issuer-methods
+      only_if_expiring: true
+  then:
+    events:
+    - event: linked-domains-credentials-renewed
+      data:
+        service_id: linked-domains-service
+        service:
+          id: did:place:holder#linked-domains-service
+          type: LinkedDomains
+          serviceEndpoint: https://a.example
+        resource:
+          LinkedDomains:
+            '@context': https://identity.foundation/.well-known/did-configuration/v1
+            linked_dids:
+            - <credential for https://a.example signed by the ES256 issuer key>
+            - <credential for https://a.example signed by the EdDSA issuer key>
+        is_deleted: false
+        origins:
+        - https://a.example/
+- name: renew-unreadable-credentials
+  description: A credential whose expiry cannot be read counts as expiring.
+  given:
+  - event: linked-domains-added
+    data:
+      service_id: linked-domains-service
+      service:
+        id: did:place:holder#linked-domains-service
+        type: LinkedDomains
+        serviceEndpoint: https://a.example
+      resource:
+        LinkedDomains:
+          '@context': https://identity.foundation/.well-known/did-configuration/v1
+          linked_dids:
+          - <JWT without claims>
+      is_deleted: false
+      origins:
+      - https://a.example/
+  when:
+    command: renew-linked-domains-credentials
+    actor: instance
+    data:
+      service_id: linked-domains-service
+      verification_methods: *issuer-methods
+      only_if_expiring: true
+  then:
+    events:
+    - event: linked-domains-credentials-renewed
+      data:
+        service_id: linked-domains-service
+        service:
+          id: did:place:holder#linked-domains-service
+          type: LinkedDomains
+          serviceEndpoint: https://a.example
+        resource:
+          LinkedDomains:
+            '@context': https://identity.foundation/.well-known/did-configuration/v1
+            linked_dids:
+            - <credential for https://a.example signed by the ES256 issuer key>
+            - <credential for https://a.example signed by the EdDSA issuer key>
+        is_deleted: false
+        origins:
+        - https://a.example/
+- name: renew-unknown-service
+  given: []
+  when:
+    command: renew-linked-domains-credentials
+    actor: instance
+    data:
+      service_id: linked-domains-service
+      verification_methods: *issuer-methods
+      only_if_expiring: false
+  then:
+    rejection:
+      invariant: renewed-only-while-linked
+- name: renew-after-unlinking-all
+  given:
+  - event: linked-domains-added
+    data:
+      service_id: linked-domains-service
+      service:
+        id: did:place:holder#linked-domains-service
+        type: LinkedDomains
+        serviceEndpoint: https://a.example
+      resource:
+        LinkedDomains:
+          '@context': https://identity.foundation/.well-known/did-configuration/v1
+          linked_dids:
+          - <unsigned credential for https://a.example>
+      is_deleted: false
+      origins:
+      - https://a.example/
+  - event: linked-domains-removed
+    data:
+      service_id: linked-domains-service
+      service: null
+      resource: null
+      is_deleted: true
+      origins: []
+  when:
+    command: renew-linked-domains-credentials
+    actor: instance
+    data:
+      service_id: linked-domains-service
+      verification_methods: *issuer-methods
+      only_if_expiring: false
+  then:
+    rejection:
+      invariant: renewed-only-while-linked
+- name: renew-with-key-that-cannot-sign
+  given:
+  - event: linked-domains-added
+    data:
+      service_id: linked-domains-service
+      service:
+        id: did:place:holder#linked-domains-service
+        type: LinkedDomains
+        serviceEndpoint: https://a.example
+      resource:
+        LinkedDomains:
+          '@context': https://identity.foundation/.well-known/did-configuration/v1
+          linked_dids:
+          - <unsigned credential for https://a.example>
+      is_deleted: false
+      origins:
+      - https://a.example/
+  when:
+    command: renew-linked-domains-credentials
+    actor: instance
+    data:
+      service_id: linked-domains-service
+      verification_methods:
+      - id: did:web:my-domain.example.org#unavailable-key
+        type: JsonWebKey2020
+        controller: did:web:my-domain.example.org
+        publicKeyJwk:
+          kty: EC
+          crv: P-256
+          x: f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU
+          y: x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0
+          alg: ES256
+      only_if_expiring: false
+  then:
+    rejection:
+      invariant: signing-keys-sign
+- name: renew-without-verification-method
+  given:
+  - event: linked-domains-added
+    data:
+      service_id: linked-domains-service
+      service:
+        id: did:place:holder#linked-domains-service
+        type: LinkedDomains
+        serviceEndpoint: https://a.example
+      resource:
+        LinkedDomains:
+          '@context': https://identity.foundation/.well-known/did-configuration/v1
+          linked_dids:
+          - <unsigned credential for https://a.example>
+      is_deleted: false
+      origins:
+      - https://a.example/
+  when:
+    command: renew-linked-domains-credentials
+    actor: instance
+    data:
+      service_id: linked-domains-service
+      verification_methods: []
+      only_if_expiring: false
+  then:
+    rejection:
+      invariant: linked-domains-signed
+- name: unlink-domain
+  description: The credential of the origin that stays is kept as it was issued.
+  given:
+  - event: linked-domains-added
+    data:
+      service_id: linked-domains-service
+      service:
+        id: did:place:holder#linked-domains-service
+        type: LinkedDomains
+        serviceEndpoint:
+          origins:
+          - https://a.example
+          - https://b.example
+      resource:
+        LinkedDomains:
+          '@context': https://identity.foundation/.well-known/did-configuration/v1
+          linked_dids:
+          - <unsigned credential for https://a.example>
+          - <unsigned credential for https://b.example>
+      is_deleted: false
+      origins:
+      - https://a.example/
+      - https://b.example/
+  when:
+    command: remove-linked-domains
+    actor: api-client
+    data:
+      service_id: linked-domains-service
+      origins:
+      - https://b.example
+  then:
+    events:
+    - event: linked-domains-removed
+      data:
+        service_id: linked-domains-service
+        service:
+          id: did:place:holder#linked-domains-service
+          type: LinkedDomains
+          serviceEndpoint: https://a.example
+        resource:
+          LinkedDomains:
+            '@context': https://identity.foundation/.well-known/did-configuration/v1
+            linked_dids:
+            - <unsigned credential for https://a.example>
+        is_deleted: false
+        origins:
+        - https://a.example/
+- name: unlink-domain-given-with-path
+  given:
+  - event: linked-domains-added
+    data:
+      service_id: linked-domains-service
+      service:
+        id: did:place:holder#linked-domains-service
+        type: LinkedDomains
+        serviceEndpoint:
+          origins:
+          - https://a.example
+          - https://b.example
+      resource:
+        LinkedDomains:
+          '@context': https://identity.foundation/.well-known/did-configuration/v1
+          linked_dids:
+          - <unsigned credential for https://a.example>
+          - <unsigned credential for https://b.example>
+      is_deleted: false
+      origins:
+      - https://a.example/
+      - https://b.example/
+  when:
+    command: remove-linked-domains
+    actor: api-client
+    data:
+      service_id: linked-domains-service
+      origins:
+      - https://b.example/path
+  then:
+    events:
+    - event: linked-domains-removed
+      data:
+        service_id: linked-domains-service
+        service:
+          id: did:place:holder#linked-domains-service
+          type: LinkedDomains
+          serviceEndpoint: https://a.example
+        resource:
+          LinkedDomains:
+            '@context': https://identity.foundation/.well-known/did-configuration/v1
+            linked_dids:
+            - <unsigned credential for https://a.example>
+        is_deleted: false
+        origins:
+        - https://a.example/
+- name: unlink-last-domain
+  given:
+  - event: linked-domains-added
+    data:
+      service_id: linked-domains-service
+      service:
+        id: did:place:holder#linked-domains-service
+        type: LinkedDomains
+        serviceEndpoint: https://a.example
+      resource:
+        LinkedDomains:
+          '@context': https://identity.foundation/.well-known/did-configuration/v1
+          linked_dids:
+          - <unsigned credential for https://a.example>
+      is_deleted: false
+      origins:
+      - https://a.example/
+  when:
+    command: remove-linked-domains
+    actor: api-client
+    data:
+      service_id: linked-domains-service
+      origins:
+      - https://a.example
+  then:
+    events:
+    - event: linked-domains-removed
+      data:
+        service_id: linked-domains-service
+        service: null
+        resource: null
+        is_deleted: true
+        origins: []
+- name: unlink-every-domain
+  given:
+  - event: linked-domains-added
+    data:
+      service_id: linked-domains-service
+      service:
+        id: did:place:holder#linked-domains-service
+        type: LinkedDomains
+        serviceEndpoint:
+          origins:
+          - https://a.example
+          - https://b.example
+      resource:
+        LinkedDomains:
+          '@context': https://identity.foundation/.well-known/did-configuration/v1
+          linked_dids:
+          - <unsigned credential for https://a.example>
+          - <unsigned credential for https://b.example>
+      is_deleted: false
+      origins:
+      - https://a.example/
+      - https://b.example/
+  when:
+    command: remove-linked-domains
+    actor: api-client
+    data:
+      service_id: linked-domains-service
+      origins:
+      - https://a.example
+      - https://b.example
+      - https://c.example
+  then:
+    events:
+    - event: linked-domains-removed
+      data:
+        service_id: linked-domains-service
+        service: null
+        resource: null
+        is_deleted: true
+        origins: []
+- name: unlink-unlinked-domain
+  given:
+  - event: linked-domains-added
+    data:
+      service_id: linked-domains-service
+      service:
+        id: did:place:holder#linked-domains-service
+        type: LinkedDomains
+        serviceEndpoint: https://a.example
+      resource:
+        LinkedDomains:
+          '@context': https://identity.foundation/.well-known/did-configuration/v1
+          linked_dids:
+          - <unsigned credential for https://a.example>
+      is_deleted: false
+      origins:
+      - https://a.example/
+  when:
+    command: remove-linked-domains
+    actor: api-client
+    data:
+      service_id: linked-domains-service
+      origins:
+      - https://c.example
+  then:
+    events: []
+- name: unlink-without-linked-domains
+  given: []
+  when:
+    command: remove-linked-domains
+    actor: api-client
+    data:
+      service_id: linked-domains-service
+      origins:
+      - https://a.example
+  then:
+    events: []
+- name: unlink-opaque-origin-without-linked-domains
+  description: An inactive service does not check the origins.
+  given: []
+  when:
+    command: remove-linked-domains
+    actor: api-client
+    data:
+      service_id: linked-domains-service
+      origins:
+      - data:text/plain,a.example
+  then:
+    events: []
+- name: unlink-without-origin
+  given:
+  - event: linked-domains-added
+    data:
+      service_id: linked-domains-service
+      service:
+        id: did:place:holder#linked-domains-service
+        type: LinkedDomains
+        serviceEndpoint: https://a.example
+      resource:
+        LinkedDomains:
+          '@context': https://identity.foundation/.well-known/did-configuration/v1
+          linked_dids:
+          - <unsigned credential for https://a.example>
+      is_deleted: false
+      origins:
+      - https://a.example/
+  when:
+    command: remove-linked-domains
+    actor: api-client
+    data:
+      service_id: linked-domains-service
+      origins: []
+  then:
+    rejection:
+      invariant: origins-given
+- name: unlink-opaque-origin
+  given:
+  - event: linked-domains-added
+    data:
+      service_id: linked-domains-service
+      service:
+        id: did:place:holder#linked-domains-service
+        type: LinkedDomains
+        serviceEndpoint: https://a.example
+      resource:
+        LinkedDomains:
+          '@context': https://identity.foundation/.well-known/did-configuration/v1
+          linked_dids:
+          - <unsigned credential for https://a.example>
+      is_deleted: false
+      origins:
+      - https://a.example/
+  when:
+    command: remove-linked-domains
+    actor: api-client
+    data:
+      service_id: linked-domains-service
+      origins:
+      - data:text/plain,a.example
+  then:
+    rejection:
+      invariant: origins-have-a-host
+- name: unlink-domain-without-credential-of-the-rest
+  description: A history whose resource lacks the credential of a linked origin, which no command writes.
+  given:
+  - event: linked-domains-added
+    data:
+      service_id: linked-domains-service
+      service:
+        id: did:place:holder#linked-domains-service
+        type: LinkedDomains
+        serviceEndpoint:
+          origins:
+          - https://a.example
+          - https://b.example
+      resource:
+        LinkedDomains:
+          '@context': https://identity.foundation/.well-known/did-configuration/v1
+          linked_dids:
+          - <unsigned credential for https://b.example>
+      is_deleted: false
+      origins:
+      - https://a.example/
+      - https://b.example/
+  when:
+    command: remove-linked-domains
+    actor: api-client
+    data:
+      service_id: linked-domains-service
+      origins:
+      - https://b.example
+  then:
+    rejection:
+      invariant: linked-domains-signed
+- name: publish-presentation
+  description: The organisation presents a credential it issued to its own `did:web`, signed with its ES256 issuer key.
+  given: []
+  when:
+    command: add-linked-verifiable-presentations
+    actor: api-client
+    data:
+      presentation_ids:
+      - presentation-1
+      signed_presentations:
+        presentation-1: <presentation of the organisation>
+      linkable_documents: &linkable-documents
+      - '@context':
+        - https://www.w3.org/ns/did/v1
+        - https://w3id.org/security/suites/jws-2020/v1
+        id: did:web:my-domain.example.org
+        verificationMethod:
+        - id: did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          type: JsonWebKey2020
+          controller: did:web:my-domain.example.org
+          publicKeyJwk: *issuer-es256-key
+        - id: did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          type: JsonWebKey2020
+          controller: did:web:my-domain.example.org
+          publicKeyJwk: *issuer-eddsa-key
+        authentication:
+        - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        assertionMethod:
+        - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        keyAgreement:
+        - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        capabilityInvocation:
+        - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        capabilityDelegation:
+        - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+  then:
+    events:
+    - event: linked-verifiable-presentations-added
+      data:
+        service_id: linked-verifiable-presentation-service
+        presentations:
+        - presentation_id: presentation-1
+          holder: did:web:my-domain.example.org
+          url: https://my-domain.example.org/linked-verifiable-presentations/presentation-1
+- name: publish-presentations-in-request-order
+  description: Published IDs and IDs given twice are skipped.
+  given:
+  - event: linked-verifiable-presentations-added
+    data:
+      service_id: linked-verifiable-presentation-service
+      presentations:
+      - presentation_id: presentation-1
+        holder: did:web:my-domain.example.org
+        url: https://my-domain.example.org/linked-verifiable-presentations/presentation-1
+  when:
+    command: add-linked-verifiable-presentations
+    actor: api-client
+    data:
+      presentation_ids:
+      - presentation-3
+      - presentation-1
+      - presentation-2
+      - presentation-3
+      signed_presentations:
+        presentation-1: <presentation of the organisation>
+        presentation-2: <presentation of the organisation>
+        presentation-3: <presentation of the organisation>
+      linkable_documents: *linkable-documents
+  then:
+    events:
+    - event: linked-verifiable-presentations-added
+      data:
+        service_id: linked-verifiable-presentation-service
+        presentations:
+        - presentation_id: presentation-3
+          holder: did:web:my-domain.example.org
+          url: https://my-domain.example.org/linked-verifiable-presentations/presentation-3
+        - presentation_id: presentation-2
+          holder: did:web:my-domain.example.org
+          url: https://my-domain.example.org/linked-verifiable-presentations/presentation-2
+- name: publish-published-presentation
+  description: A published ID is skipped before its presentation is looked at.
+  given:
+  - event: linked-verifiable-presentations-added
+    data:
+      service_id: linked-verifiable-presentation-service
+      presentations:
+      - presentation_id: presentation-1
+        holder: did:web:my-domain.example.org
+        url: https://my-domain.example.org/linked-verifiable-presentations/presentation-1
+  when:
+    command: add-linked-verifiable-presentations
+    actor: api-client
+    data:
+      presentation_ids:
+      - presentation-1
+      signed_presentations: {}
+      linkable_documents: *linkable-documents
+  then:
+    events: []
+- name: publish-presentation-under-path-like-id
+  given: []
+  when:
+    command: add-linked-verifiable-presentations
+    actor: api-client
+    data:
+      presentation_ids:
+      - a b/c
+      signed_presentations:
+        a b/c: <presentation of the organisation>
+      linkable_documents: *linkable-documents
+  then:
+    events:
+    - event: linked-verifiable-presentations-added
+      data:
+        service_id: linked-verifiable-presentation-service
+        presentations:
+        - presentation_id: a b/c
+          holder: did:web:my-domain.example.org
+          url: https://my-domain.example.org/linked-verifiable-presentations/a%20b%2Fc
+- name: publish-after-withdrawing-all
+  given:
+  - event: linked-verifiable-presentations-added
+    data:
+      service_id: linked-verifiable-presentation-service
+      presentations:
+      - presentation_id: presentation-1
+        holder: did:web:my-domain.example.org
+        url: https://my-domain.example.org/linked-verifiable-presentations/presentation-1
+  - event: linked-verifiable-presentations-removed
+    data:
+      service_id: linked-verifiable-presentation-service
+      presentation_ids:
+      - presentation-1
+  when:
+    command: add-linked-verifiable-presentations
+    actor: api-client
+    data:
+      presentation_ids:
+      - presentation-1
+      signed_presentations:
+        presentation-1: <presentation of the organisation>
+      linkable_documents: *linkable-documents
+  then:
+    events:
+    - event: linked-verifiable-presentations-added
+      data:
+        service_id: linked-verifiable-presentation-service
+        presentations:
+        - presentation_id: presentation-1
+          holder: did:web:my-domain.example.org
+          url: https://my-domain.example.org/linked-verifiable-presentations/presentation-1
+- name: publish-without-presentation-ids
+  given: []
+  when:
+    command: add-linked-verifiable-presentations
+    actor: api-client
+    data:
+      presentation_ids: []
+      signed_presentations: {}
+      linkable_documents: *linkable-documents
+  then:
+    rejection:
+      invariant: presentation-ids-given
+- name: publish-unsigned-presentation
+  description: The holder has no signed presentation of the ID.
+  given: []
+  when:
+    command: add-linked-verifiable-presentations
+    actor: api-client
+    data:
+      presentation_ids:
+      - presentation-1
+      signed_presentations: {}
+      linkable_documents: *linkable-documents
+  then:
+    rejection:
+      invariant: published-presentations-signed
+- name: publish-presentation-without-linkable-document
+  description: No document of the holder can publish services.
+  given: []
+  when:
+    command: add-linked-verifiable-presentations
+    actor: api-client
+    data:
+      presentation_ids:
+      - presentation-1
+      signed_presentations:
+        presentation-1: <presentation of the organisation>
+      linkable_documents: []
+  then:
+    rejection:
+      invariant: published-presentations-valid
+- name: publish-presentation-of-another-subject
+  given: []
+  when:
+    command: add-linked-verifiable-presentations
+    actor: api-client
+    data:
+      presentation_ids:
+      - presentation-1
+      signed_presentations:
+        presentation-1: <presentation of a credential about another subject>
+      linkable_documents: *linkable-documents
+  then:
+    rejection:
+      invariant: published-presentations-valid
+- name: publish-presentation-without-credentials
+  given: []
+  when:
+    command: add-linked-verifiable-presentations
+    actor: api-client
+    data:
+      presentation_ids:
+      - presentation-1
+      signed_presentations:
+        presentation-1: <presentation without credentials>
+      linkable_documents: *linkable-documents
+  then:
+    rejection:
+      invariant: published-presentations-valid
+- name: publish-presentation-signed-by-another-key
+  given: []
+  when:
+    command: add-linked-verifiable-presentations
+    actor: api-client
+    data:
+      presentation_ids:
+      - presentation-1
+      signed_presentations:
+        presentation-1: <presentation signed by a key not in the document>
+      linkable_documents: *linkable-documents
+  then:
+    rejection:
+      invariant: published-presentations-valid
+- name: publish-valid-and-invalid-presentations
+  description: One presentation that fails refuses the whole request.
+  given: []
+  when:
+    command: add-linked-verifiable-presentations
+    actor: api-client
+    data:
+      presentation_ids:
+      - presentation-1
+      - presentation-2
+      signed_presentations:
+        presentation-1: <presentation of the organisation>
+      linkable_documents: *linkable-documents
+  then:
+    rejection:
+      invariant: published-presentations-signed
+- name: withdraw-presentation
+  description: Unknown IDs and IDs given twice count once.
+  given:
+  - event: linked-verifiable-presentations-added
+    data:
+      service_id: linked-verifiable-presentation-service
+      presentations:
+      - presentation_id: presentation-1
+        holder: did:web:my-domain.example.org
+        url: https://my-domain.example.org/linked-verifiable-presentations/presentation-1
+      - presentation_id: presentation-2
+        holder: did:web:my-domain.example.org
+        url: https://my-domain.example.org/linked-verifiable-presentations/presentation-2
+      - presentation_id: presentation-3
+        holder: did:web:my-domain.example.org
+        url: https://my-domain.example.org/linked-verifiable-presentations/presentation-3
+  when:
+    command: remove-linked-verifiable-presentations
+    actor: api-client
+    data:
+      presentation_ids:
+      - presentation-2
+      - missing
+      - presentation-2
+  then:
+    events:
+    - event: linked-verifiable-presentations-removed
+      data:
+        service_id: linked-verifiable-presentation-service
+        presentation_ids:
+        - presentation-2
+- name: withdraw-presentations-in-published-order
+  given:
+  - event: linked-verifiable-presentations-added
+    data:
+      service_id: linked-verifiable-presentation-service
+      presentations:
+      - presentation_id: presentation-1
+        holder: did:web:my-domain.example.org
+        url: https://my-domain.example.org/linked-verifiable-presentations/presentation-1
+      - presentation_id: presentation-2
+        holder: did:web:my-domain.example.org
+        url: https://my-domain.example.org/linked-verifiable-presentations/presentation-2
+  when:
+    command: remove-linked-verifiable-presentations
+    actor: api-client
+    data:
+      presentation_ids:
+      - presentation-2
+      - presentation-1
+  then:
+    events:
+    - event: linked-verifiable-presentations-removed
+      data:
+        service_id: linked-verifiable-presentation-service
+        presentation_ids:
+        - presentation-1
+        - presentation-2
+- name: withdraw-unpublished-presentation
+  given:
+  - event: linked-verifiable-presentations-added
+    data:
+      service_id: linked-verifiable-presentation-service
+      presentations:
+      - presentation_id: presentation-1
+        holder: did:web:my-domain.example.org
+        url: https://my-domain.example.org/linked-verifiable-presentations/presentation-1
+  when:
+    command: remove-linked-verifiable-presentations
+    actor: api-client
+    data:
+      presentation_ids:
+      - missing
+  then:
+    events: []
+- name: withdraw-without-presentation-ids
+  given:
+  - event: linked-verifiable-presentations-added
+    data:
+      service_id: linked-verifiable-presentation-service
+      presentations:
+      - presentation_id: presentation-1
+        holder: did:web:my-domain.example.org
+        url: https://my-domain.example.org/linked-verifiable-presentations/presentation-1
+  when:
+    command: remove-linked-verifiable-presentations
+    actor: api-client
+    data:
+      presentation_ids: []
+  then:
+    rejection:
+      invariant: presentation-ids-given

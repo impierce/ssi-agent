@@ -7,6 +7,7 @@
 
 use crate::document::{aggregate::Document, command::DocumentCommand, event::DocumentEvent};
 use crate::profile::{aggregate::Profile, command::ProfileCommand, event::ProfileEvent};
+use crate::service::{aggregate::Service, command::ServiceCommand, event::ServiceEvent};
 use crate::services::IdentityServices;
 use agent_shared::conformance::{from_data, CqrsAdapter};
 use agent_shared::custom_queries::ListAllQuery;
@@ -32,13 +33,14 @@ use tower::ServiceExt as _;
 const IDENTITY: &str = "identity";
 const PROFILE: &str = "profile";
 const DOCUMENT: &str = "document";
+const SERVICE: &str = "service";
 
 /// The aggregates of the `identity` bounded context, by their name in the model. Each has a name inventory test and a
 /// scenario test below.
-const AGGREGATES: [&str; 2] = [PROFILE, DOCUMENT];
+const AGGREGATES: [&str; 3] = [PROFILE, DOCUMENT, SERVICE];
 
 /// The read models of the `identity` bounded context, by their name in the model. Each has a scenario test below.
-const READ_MODELS: [&str; 2] = ["profiles", "documents"];
+const READ_MODELS: [&str; 3] = ["profiles", "documents", "services"];
 
 /// The ID of the profile, which its events do not carry.
 const PROFILE_ID: &str = "PROFILE-001";
@@ -135,6 +137,23 @@ fn document_names_match() {
     );
 }
 
+#[test]
+fn service_names_match() {
+    assert_inventory(
+        &model(),
+        &Inventory {
+            bounded_context: IDENTITY,
+            aggregate: SERVICE,
+            aggregate_type: Service::TYPE,
+            aggregate_rust_type: type_name::<Service>(),
+            command_enum: type_name::<ServiceCommand>(),
+            command_variants: ServiceCommand::VARIANTS,
+            event_enum: type_name::<ServiceEvent>(),
+            event_variants: ServiceEvent::VARIANTS,
+        },
+    );
+}
+
 /// Builds the command `variant` of an enum whose variants are structs, from the data of a scenario, which must have
 /// exactly the fields of the variant.
 macro_rules! command_of {
@@ -220,52 +239,264 @@ async fn document_behaves_as_modelled_with_the_test_services() {
 #[tokio::test]
 #[serial_test::serial]
 async fn document_behaves_as_modelled_with_an_ip_public_url() {
-    let services = IdentityServices::default();
-    let services = Arc::new(IdentityServices {
+    let services = with_services(IdentityServices::default(), |services| {
+        services.public_url = "https://192.0.2.1/".parse().unwrap();
+    });
+    document_behaves_as_modelled("document-of-ip-public-url", services).await;
+}
+
+/// With a secret manager whose key store holds no keys, so none under the configured issuer key IDs.
+#[tokio::test]
+#[serial_test::serial]
+async fn document_behaves_as_modelled_without_issuer_keys() {
+    use agent_secret_manager::subject::Subject;
+    use identity_kit::keys::InMemoryKeyStore;
+
+    let mut subject = Subject::new().await;
+    subject.key_store = Arc::new(InMemoryKeyStore::new());
+    let services = with_services(IdentityServices::default(), |services| {
+        services.subject = Arc::new(subject)
+    });
+    document_behaves_as_modelled("document-without-issuer-keys", services).await;
+}
+
+/// `services` changed by `change`.
+fn with_services(services: Arc<IdentityServices>, change: impl FnOnce(&mut IdentityServices)) -> Arc<IdentityServices> {
+    let mut services = IdentityServices {
         subject: Arc::clone(&services.subject),
-        public_url: "https://192.0.2.1/".parse().unwrap(),
+        public_url: services.public_url.clone(),
         linkage_clock: Arc::clone(&services.linkage_clock),
         cname_resolver: Arc::clone(&services.cname_resolver),
         client: services.client.clone(),
         allow_local_network_outbound: services.allow_local_network_outbound,
         linked_verifiable_presentations: Arc::clone(&services.linked_verifiable_presentations),
-    });
-    document_behaves_as_modelled("document-of-ip-public-url", services).await;
+    };
+    change(&mut services);
+    Arc::new(services)
 }
 
-/// With configured issuer key IDs the secret manager of the tests has no key for. The secret manager generates the
-/// configured issuer keys it lacks when it is opened, so the services are built before the key IDs change. The
-/// configuration is global, so the test runs alone and puts the key IDs back afterwards.
-#[tokio::test]
-#[serial_test::serial]
-async fn document_behaves_as_modelled_without_issuer_keys() {
-    use agent_shared::config::set_config;
-    use identity_kit::keys::KeyId;
+/// The command `variant` of a service, from the data of a scenario.
+fn service_command(variant: &str, data: Value) -> Result<ServiceCommand, String> {
+    use identity_kit::did::{DidDocument, VerificationMethod};
+    use identity_kit::vc::Jwt;
+    use url::Url;
 
-    /// Puts the configured issuer key IDs back when dropped, also when the scenarios fail.
-    struct Restore(KeyId, KeyId);
+    command_of!(variant, data, ServiceCommand {
+        AddLinkedDomains { service_id: String, verification_methods: Vec<VerificationMethod>, origins: Vec<Url> },
+        RenewLinkedDomainsCredentials {
+            service_id: String,
+            verification_methods: Vec<VerificationMethod>,
+            only_if_expiring: bool,
+        },
+        RemoveLinkedDomains { service_id: String, origins: Vec<Url> },
+        AddLinkedVerifiablePresentations {
+            presentation_ids: Vec<String>,
+            signed_presentations: HashMap<String, Jwt>,
+            linkable_documents: Vec<DidDocument>,
+        },
+        RemoveLinkedVerifiablePresentations { presentation_ids: Vec<String> },
+    })
+}
 
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            let mut configuration = set_config();
-            configuration.secret_manager.issuer_es256_key_id = self.0.clone();
-            configuration.secret_manager.issuer_eddsa_key_id = self.1.clone();
+/// The test services' `did:web` and the fragments of the verification methods of its configured issuer keys.
+const DID_WEB: &str = "did:web:my-domain.example.org";
+const ES256_METHOD: &str = "did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg";
+const EDDSA_METHOD: &str = "did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0";
+
+/// The verification method whose key the secret manager of the service scenarios holds as unavailable.
+const UNAVAILABLE_METHOD: &str = "did:web:my-domain.example.org#unavailable-key";
+
+/// The origins the service scenarios link.
+const ORIGINS: [&str; 2] = ["https://a.example", "https://b.example"];
+
+/// A Domain Linkage Credential claiming `origin` for the test `did:web`, valid from `from` to `until`, with a
+/// signature that verifies nothing.
+fn unsigned_credential(
+    origin: &str,
+    from: chrono::DateTime<chrono::Utc>,
+    until: chrono::DateTime<chrono::Utc>,
+) -> Value {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    use identity_kit::domain_linkage::DomainLinkageCredentialBuilder;
+
+    let claims = DomainLinkageCredentialBuilder::new(DID_WEB.parse().unwrap(), &origin.parse().unwrap(), from, until)
+        .unwrap()
+        .jwt_claims();
+    Value::String(format!(
+        "eyJhbGciOiJFUzI1NiJ9.{}.c2lnbmF0dXJl",
+        URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap())
+    ))
+}
+
+/// Checks that `value` is a Domain Linkage Credential of the test `did:web` for `origin`, valid from the linkage clock
+/// of the test services (the Unix epoch) for 365 days, signed under the `kid` `method` with the key of `public_key`.
+fn signed_credential(
+    origin: &'static str,
+    method: &'static str,
+    public_key: identity_kit::jose::Jwk,
+) -> impl Fn(&Value) -> Result<(), String> {
+    use identity_kit::domain_linkage::UnverifiedLinkage;
+    use identity_kit::jose::{CompactJws, DefaultVerifier};
+
+    move |value| {
+        let text = value.as_str().ok_or_else(|| format!("{value} is no string"))?;
+        let jws = CompactJws::decode(text).map_err(|error| format!("no JWS: {error}"))?;
+        if jws.kid() != Some(method) {
+            return Err(format!("signed under the `kid` {:?}, not `{method}`", jws.kid()));
+        }
+        jws.verify(&DefaultVerifier, &public_key)
+            .map_err(|error| format!("the signature does not verify with the key of `{method}`: {error}"))?;
+        let jwt = text.parse().map_err(|error| format!("no JWT: {error}"))?;
+        let linkage = UnverifiedLinkage::from_jwt(&jwt).map_err(|error| format!("no linkage: {error}"))?;
+        let expected_expiry = chrono::DateTime::UNIX_EPOCH + chrono::TimeDelta::days(365);
+        match (linkage.origin.as_str(), linkage.did.as_str(), linkage.expires) {
+            (claimed, DID_WEB, Some(expires)) if claimed == origin && expires == expected_expiry => Ok(()),
+            other => Err(format!(
+                "claims {other:?}, not `{origin}` for `{DID_WEB}` until {expected_expiry}"
+            )),
         }
     }
+}
 
-    let services = IdentityServices::default();
-    let _restore = {
-        let mut configuration = set_config();
-        let secret_manager = &mut configuration.secret_manager;
-        let restore = Restore(
+/// The signed presentations of the service scenarios, each by its placeholder. The organisation presents, as the
+/// holder `did:web:my-domain.example.org`, credentials it issued, signed with its configured ES256 issuer key.
+#[allow(deprecated, reason = "VCDM 1.1 JWT profile")]
+async fn presentations(services: &IdentityServices) -> Vec<(&'static str, Value)> {
+    use identity_kit::jose::{JwsAlgorithm, JwsHeader, KeyType};
+    use identity_kit::keys::{InMemoryKeyStore, KeySigner, KeySpec, KeyStore};
+    use identity_kit::linked_vp::LinkedPresentationBuilder;
+    use identity_kit::vc::{Credential, Jwt, Subject as CredentialSubject};
+
+    let holder: identity_kit::did::Did = DID_WEB.parse().unwrap();
+    let method: identity_kit::did::DidUrl = ES256_METHOD.parse().unwrap();
+    let signer = services
+        .subject
+        .issuer_signer(jsonwebtoken::Algorithm::ES256)
+        .await
+        .unwrap();
+    let credential = |subject: &str| {
+        Credential::new(
+            holder.clone(),
+            "2026-03-04T12:00:00Z".parse().unwrap(),
+            CredentialSubject::new(subject.parse::<identity_kit::did::Did>().unwrap())
+                .with_property("name", "Example Organisation"),
+        )
+        .with_type("OrganizationCredential")
+    };
+    let header = JwsHeader::new(JwsAlgorithm::ES256)
+        .with_typ("JWT")
+        .with_kid(method.as_str());
+    let own = Jwt::sign(&header, &credential(DID_WEB).to_jwt_claims().unwrap(), &signer)
+        .await
+        .unwrap();
+    let other = Jwt::sign(
+        &header,
+        &credential("did:web:other.example").to_jwt_claims().unwrap(),
+        &signer,
+    )
+    .await
+    .unwrap();
+    let store: Arc<dyn KeyStore> = Arc::new(InMemoryKeyStore::new());
+    let key = store
+        .generate(KeySpec::new(KeyType::P256, JwsAlgorithm::ES256))
+        .await
+        .unwrap();
+    let stranger = KeySigner::new(store, key, JwsAlgorithm::ES256).await.unwrap();
+
+    let presentation = |credentials: Vec<Jwt>| {
+        credentials.into_iter().fold(
+            LinkedPresentationBuilder::new(holder.clone()),
+            LinkedPresentationBuilder::with_credential,
+        )
+    };
+    let text = |jwt: Jwt| Value::String(jwt.as_str().to_string());
+    vec![
+        (
+            "<presentation of the organisation>",
+            text(presentation(vec![own.clone()]).sign(&method, &signer).await.unwrap()),
+        ),
+        (
+            "<presentation of a credential about another subject>",
+            text(presentation(vec![other]).sign(&method, &signer).await.unwrap()),
+        ),
+        (
+            "<presentation without credentials>",
+            text(presentation(vec![]).sign(&method, &signer).await.unwrap()),
+        ),
+        (
+            "<presentation signed by a key not in the document>",
+            text(presentation(vec![own]).sign(&method, &stranger).await.unwrap()),
+        ),
+    ]
+}
+
+/// The fixtures of the service scenarios, for `services`.
+async fn service_fixtures(services: &IdentityServices) -> Fixtures {
+    use agent_shared::config::config;
+
+    let epoch = chrono::DateTime::UNIX_EPOCH;
+    let year = chrono::TimeDelta::days(365);
+    let (es256_key, eddsa_key) = {
+        let secret_manager = &config().secret_manager;
+        (
             secret_manager.issuer_es256_key_id.clone(),
             secret_manager.issuer_eddsa_key_id.clone(),
-        );
-        secret_manager.issuer_es256_key_id = KeyId::new("missing-es256-key");
-        secret_manager.issuer_eddsa_key_id = KeyId::new("missing-eddsa-key");
-        restore
+        )
     };
-    document_behaves_as_modelled("document-without-issuer-keys", services).await;
+    let es256 = services.subject.get_public_key(es256_key).await.unwrap();
+    let eddsa = services.subject.get_public_key(eddsa_key).await.unwrap();
+    let mut fixtures = Fixtures::new()
+        .value(
+            "<unsigned credential for https://a.example expiring in 20 days>",
+            unsigned_credential(
+                ORIGINS[0],
+                epoch + chrono::TimeDelta::days(20) - year,
+                epoch + chrono::TimeDelta::days(20),
+            ),
+        )
+        .value("<JWT without claims>", "eyJhbGciOiJFUzI1NiJ9.e30.c2lnbmF0dXJl");
+    for origin in ORIGINS {
+        fixtures = fixtures
+            .value(
+                &format!("<unsigned credential for {origin}>"),
+                unsigned_credential(origin, epoch, epoch + year),
+            )
+            .matcher(
+                &format!("<credential for {origin} signed by the ES256 issuer key>"),
+                signed_credential(origin, ES256_METHOD, es256.clone()),
+            )
+            .matcher(
+                &format!("<credential for {origin} signed by the EdDSA issuer key>"),
+                signed_credential(origin, EDDSA_METHOD, eddsa.clone()),
+            );
+    }
+    for (placeholder, presentation) in presentations(services).await {
+        fixtures = fixtures.value(placeholder, presentation);
+    }
+    fixtures
+}
+
+/// With the test services, whose secret manager holds the key of [`UNAVAILABLE_METHOD`] as unavailable.
+#[tokio::test]
+#[serial_test::serial]
+async fn service_behaves_as_modelled() {
+    use agent_secret_manager::subject::MethodKey;
+
+    let model = model();
+    let services = IdentityServices::default();
+    services
+        .subject
+        .set_method_key(
+            UNAVAILABLE_METHOD.parse().unwrap(),
+            MethodKey::Unavailable("its key provider does not answer".to_string()),
+        )
+        .await;
+    let fixtures = service_fixtures(&services).await;
+    let adapter = CqrsAdapter::<Service>::new(&model, IDENTITY, SERVICE, services, service_command);
+
+    run_features(&model, IDENTITY, SERVICE, &fixtures, &[], &adapter)
+        .await
+        .assert_conforms();
 }
 
 #[tokio::test]
@@ -360,12 +591,27 @@ impl ReadModelAdapter for HttpAdapter {
             aggregate::Document, key_source::NoKeys, keys, views::all_documents::AllDocumentsView,
         };
         use ::agent_identity::profile::aggregate::Profile;
+        use ::agent_identity::service::{aggregate::Service, views::all_services::AllServicesView};
 
-        let services = ::agent_identity::services::IdentityServices::default();
-        let mut state =
-            ::agent_identity::identity_state(&agent_store::in_memory::InMemory, services, &Default::default()).await;
+        let defaults = ::agent_identity::services::IdentityServices::default();
+        let identity_services = Arc::new(::agent_identity::services::IdentityServices {
+            subject: Arc::clone(&defaults.subject),
+            public_url: defaults.public_url.clone(),
+            linkage_clock: Arc::clone(&defaults.linkage_clock),
+            cname_resolver: Arc::clone(&defaults.cname_resolver),
+            client: defaults.client.clone(),
+            allow_local_network_outbound: defaults.allow_local_network_outbound,
+            linked_verifiable_presentations: Arc::new(HolderPresentations),
+        });
+        let mut state = ::agent_identity::identity_state(
+            &agent_store::in_memory::InMemory,
+            identity_services,
+            &Default::default(),
+        )
+        .await;
         let mut profiles = Views::<Profile, Profile, Profile>::new(PROFILE, "all_profiles")?;
         let mut documents = Views::<Document, Document, AllDocumentsView>::new(DOCUMENT, "all_documents")?;
+        let mut services = Views::<Service, Service, AllServicesView>::new(SERVICE, "all_services")?;
 
         for ScopedMessage { aggregate, event, .. } in given {
             match aggregate.as_deref() {
@@ -373,6 +619,10 @@ impl ReadModelAdapter for HttpAdapter {
                 Some(DOCUMENT) => {
                     let document_id = field(&event.data, "document_id", &event.name)?;
                     documents.feed(&document_id, event).await?;
+                }
+                Some(SERVICE) => {
+                    let service_id = field(&event.data, "service_id", &event.name)?;
+                    services.feed(&service_id, event).await?;
                 }
                 other => {
                     return Err(format!(
@@ -385,6 +635,8 @@ impl ReadModelAdapter for HttpAdapter {
         state.query.profile = profiles.one;
         state.query.document = documents.one;
         state.query.all_documents = documents.all;
+        state.query.service = services.one;
+        state.query.all_services = services.all;
         let state = Arc::new(state);
 
         let router = || agent_api_http::v0::identity::router(Arc::clone(&state));
@@ -421,12 +673,46 @@ impl ReadModelAdapter for HttpAdapter {
                     .map_err(|error| error.to_string())?;
                 serde_json::to_value(method).map_err(|error| error.to_string())
             }
+            "list-identity-services" => get(router(), "/v0/services").await,
+            "get-identity-service" => {
+                let service_id = parameter(&query, "service_id")?;
+                get(router(), &format!("/v0/services/{service_id}")).await
+            }
+            "get-did-configuration" => {
+                get(
+                    agent_api_http::v0::identity::well_known_router(Arc::clone(&state)),
+                    "/.well-known/did-configuration.json",
+                )
+                .await
+            }
+            "get-linked-verifiable-presentation" => {
+                let presentation_id = parameter(&query, "presentation_id")?;
+                get(router(), &format!("/linked-verifiable-presentations/{presentation_id}")).await
+            }
             other => Err(format!("no query `{other}`")),
         }
     }
 }
 
-/// The answer of `router` to `GET path`; `404` is `null`.
+/// The signed presentation the holder of the read-model scenarios has for `presentation-1` and `presentation-3`.
+const HOLDER_PRESENTATION: &str = "eyJhbGciOiJFUzI1NiJ9.eyJ2cCI6e319.c2lnbmF0dXJl";
+
+/// The holder of the read-model scenarios: it has [`HOLDER_PRESENTATION`] for `presentation-1` and `presentation-3`,
+/// and nothing else.
+struct HolderPresentations;
+
+#[async_trait::async_trait]
+impl ::agent_identity::services::LinkedVerifiablePresentationSource for HolderPresentations {
+    async fn signed_presentation(&self, presentation_id: &str) -> anyhow::Result<Option<identity_kit::vc::Jwt>> {
+        Ok(
+            matches!(presentation_id, "presentation-1" | "presentation-3")
+                .then(|| HOLDER_PRESENTATION.parse().unwrap()),
+        )
+    }
+}
+
+/// The answer of `router` to `GET path`: the JSON of the body, or the body as a string for `application/jwt`; `404`
+/// is `null`.
 async fn get(router: axum::Router, path: &str) -> Result<Value, String> {
     let response = router
         .oneshot(
@@ -437,10 +723,15 @@ async fn get(router: axum::Router, path: &str) -> Result<Value, String> {
         .await
         .map_err(|error| error.to_string())?;
     let status = response.status();
+    let jwt = response
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .is_some_and(|content_type| content_type == "application/jwt");
     let body = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
         .map_err(|error| error.to_string())?;
     match status {
+        StatusCode::OK if jwt => Ok(Value::String(String::from_utf8_lossy(&body).into_owned())),
         StatusCode::OK => serde_json::from_slice(&body).map_err(|error| error.to_string()),
         StatusCode::NOT_FOUND => Ok(Value::Null),
         other => Err(format!(
@@ -459,6 +750,20 @@ async fn read_model_answers_as_modelled(read_model: &str, fixtures: &Fixtures) {
 #[tokio::test]
 async fn profiles_answer_as_modelled() {
     read_model_answers_as_modelled("profiles", &Fixtures::new()).await;
+}
+
+#[tokio::test]
+async fn services_answer_as_modelled() {
+    let epoch = chrono::DateTime::UNIX_EPOCH;
+    let year = chrono::TimeDelta::days(365);
+    let mut fixtures = Fixtures::new().value("<signed presentation of presentation-1>", HOLDER_PRESENTATION);
+    for origin in ORIGINS {
+        fixtures = fixtures.value(
+            &format!("<unsigned credential for {origin}>"),
+            unsigned_credential(origin, epoch, epoch + year),
+        );
+    }
+    read_model_answers_as_modelled("services", &fixtures).await;
 }
 
 #[tokio::test]

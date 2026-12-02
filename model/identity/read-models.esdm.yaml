@@ -122,3 +122,51 @@ projections:
 metadata:
   annotations:
     unicore.rust-views: agent_identity::document::views::DocumentView, agent_identity::document::views::all_documents::AllDocumentsView
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: services
+scope:
+  domain: unicore
+  boundedContext: identity
+description: >-
+  Both identity services, by service ID, in the order they first had an event, with the fields of the aggregate.
+  Deleted services stay, flagged, since a later event can revive them (`docs/adr/0007`); the queries treat them as
+  missing.
+paradigm: document
+schema:
+  type: object
+  additionalProperties:
+    type: object
+    properties:
+      id: { type: string }
+      service: { type: [object, "null"] }
+      presentations: { type: array, items: { type: object } }
+      resource: { type: [object, "null"] }
+      is_deleted: { type: boolean }
+      origins: { type: array, items: { type: string } }
+    required: [id, service, presentations, resource, is_deleted, origins]
+projections:
+  - boundedContext: identity
+    aggregate: service
+    event: linked-domains-added
+    rule: Set `service`, `resource`, `is_deleted` and `origins`.
+  - boundedContext: identity
+    aggregate: service
+    event: linked-domains-credentials-renewed
+    rule: Set `service`, `resource`, `is_deleted` and `origins`.
+  - boundedContext: identity
+    aggregate: service
+    event: linked-domains-removed
+    rule: Set `service`, `resource`, `is_deleted` and `origins`, each `null` or empty once the last origin is unlinked.
+  - boundedContext: identity
+    aggregate: service
+    event: linked-verifiable-presentations-added
+    rule: Append each presentation not published yet, and clear `is_deleted`.
+  - boundedContext: identity
+    aggregate: service
+    event: linked-verifiable-presentations-removed
+    rule: Take the presentations out, keeping the order of the others; set `is_deleted` once none is left.
+metadata:
+  annotations:
+    unicore.rust-views: agent_identity::service::views::ServiceView, agent_identity::service::views::all_services::AllServicesView

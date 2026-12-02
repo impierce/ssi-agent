@@ -6,8 +6,8 @@ scope:
   boundedContext: identity
   aggregate: document
 description: 'Behaviour of a DID document, with the test services: the public URL `https://my-domain.example.org/`, the
-  secret manager of the tests with its configured issuer keys `es256-0` and `ed25519-0`, and the signing algorithms `ES256`
-  and `EdDSA` enabled.'
+  secret manager of the tests with its configured issuer keys (ES256 `es256-0`, EdDSA `UVDxWhG2rB39FkaR7I27mHeUNrGtUgcr`),
+  and the signing algorithms `ES256` and `EdDSA` enabled.'
 scenarios:
 - name: create-did-web-document
   description: The `did:web` is derived from the public URL `https://my-domain.example.org/` of the test services.

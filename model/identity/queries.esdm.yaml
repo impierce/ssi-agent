@@ -155,3 +155,104 @@ actors:
 metadata:
   annotations:
     unicore.rust-fn: agent_identity::document::keys::verification_method_of_key
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-identity-services
+scope:
+  domain: unicore
+  boundedContext: identity
+description: Lists the identity services that are not deleted, as the management API shows them.
+readModel: services
+result:
+  type: array
+  description: The services in the reverse order of their first event.
+  items:
+    type: object
+    description: The service without `is_deleted`.
+    properties:
+      id: { type: string }
+      service: { type: [object, "null"] }
+      presentations: { type: array, items: { type: object } }
+      resource: { type: [object, "null"] }
+      origins: { type: array, items: { type: string } }
+    required: [id, service, presentations, resource, origins]
+actors:
+  - api-client
+metadata:
+  annotations:
+    unicore.operation: identity.services.list
+    unicore.openapi-operation-id: list_identity_services
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-identity-service
+scope:
+  domain: unicore
+  boundedContext: identity
+description: Reads one identity service, as the management API shows it.
+readModel: services
+parameters:
+  type: object
+  properties:
+    service_id: { type: string }
+  required: [service_id]
+result:
+  type: [object, "null"]
+  description: The service as `list-identity-services` shows it; `null` if there is none or it is deleted (`404`).
+actors:
+  - api-client
+metadata:
+  annotations:
+    unicore.operation: identity.services.get
+    unicore.openapi-operation-id: get_identity_service
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-did-configuration
+scope:
+  domain: unicore
+  boundedContext: identity
+description: >-
+  Serves the DID configuration resource of the linked domains at `/.well-known/did-configuration.json`, without
+  authentication.
+readModel: services
+result:
+  type: [object, "null"]
+  description: >-
+    The resource of `linked-domains-service`, its `@context` and Domain Linkage Credentials; `null` if no domain is
+    linked (`404`).
+actors:
+  - public-resolver
+metadata:
+  annotations:
+    unicore.openapi-operation-id: well_known_did_configuration_json
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-linked-verifiable-presentation
+scope:
+  domain: unicore
+  boundedContext: identity
+description: >-
+  Serves a published presentation at `/linked-verifiable-presentations/<ID>`, without authentication, as
+  `application/jwt`.
+readModel: services
+parameters:
+  type: object
+  properties:
+    presentation_id: { type: string }
+  required: [presentation_id]
+result:
+  type: [string, "null"]
+  description: The signed presentation; `null` if it is not published or the holder no longer has it (`404`).
+constraints:
+  - name: from-the-holder
+    rule: >-
+      Whether the presentation is published is read from `linked-verifiable-presentation-service`; the presentation
+      itself is asked from the holder context each time (`LinkedVerifiablePresentationSource`).
+actors:
+  - public-resolver
+metadata:
+  annotations:
+    unicore.openapi-operation-id: get_linked_verifiable_presentation_by_id
