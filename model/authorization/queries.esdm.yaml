@@ -1,0 +1,24 @@
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-client-by-id
+scope:
+  domain: unicore
+  boundedContext: authorization
+description: >-
+  Reads the registration of one client. Internal: it has no route and is not authorized. `initialize` asks it before
+  it registers `unime`; the services of `/auth/par`, `/auth/authorize`, `/auth/consent` and `/auth/token` ask it for
+  the client of a request.
+readModel: clients
+parameters:
+  type: object
+  properties:
+    client_id: { type: string }
+  required: [client_id]
+result:
+  type: [object, "null"]
+  description: The registration as the `clients` read model holds it; `null` for a client never registered.
+actors:
+  - instance
+metadata:
+  annotations:
+    unicore.rust-fn: agent_shared::handlers::public_query_handler

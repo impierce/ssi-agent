@@ -1,0 +1,44 @@
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: registered
+scope:
+  domain: unicore
+  boundedContext: authorization
+  aggregate: client
+description: A client was registered with the data of the command.
+data:
+  type: object
+  properties:
+    client_id: { type: string }
+    client_secret: { type: [string, "null"] }
+    client_name: { type: [string, "null"] }
+    logo_uri: { type: [string, "null"] }
+    policy_uri: { type: [string, "null"] }
+    tos_uri: { type: [string, "null"] }
+    redirect_uris: { type: array, items: { type: string } }
+    grant_types: { type: array, items: { type: string } }
+    response_types: { type: array, items: { type: string } }
+    token_endpoint_auth_method: { type: string }
+    require_pkce: { type: boolean }
+    code_challenge_methods_supported: { type: array, items: { enum: [S256, plain] } }
+    require_pushed_authorization_request: { type: boolean }
+  required:
+    - client_id
+    - client_secret
+    - client_name
+    - logo_uri
+    - policy_uri
+    - tos_uri
+    - redirect_uris
+    - grant_types
+    - response_types
+    - token_endpoint_auth_method
+    - require_pkce
+    - code_challenge_methods_supported
+    - require_pushed_authorization_request
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_authorization::domain::client::event::ClientEvent::ClientRegistered
+    unicore.event-type: ClientRegistered
+    unicore.event-version: "1"

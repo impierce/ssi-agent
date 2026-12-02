@@ -1,0 +1,14 @@
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: instance
+scope:
+  domain: unicore
+  boundedContext: authorization
+type: system
+description: >-
+  The instance itself, as `Caller::Internal`: at start, `initialize` registers the client `unime` unless the
+  `clients` read model has it already. The services of the routes read the read models directly, without
+  authorization.
+responsibilities:
+  - registers the client `unime`
+  - reads clients, authorization requests, authorization codes and access tokens for the services of the routes

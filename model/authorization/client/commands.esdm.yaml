@@ -1,0 +1,64 @@
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: register-client
+scope:
+  domain: unicore
+  boundedContext: authorization
+  aggregate: client
+description: Registers a client with everything the authorization server checks its requests against.
+data:
+  type: object
+  properties:
+    client_id: { type: string }
+    client_secret: { type: [string, "null"], description: The secret of a confidential client; `null` for a public one. }
+    client_name: { type: [string, "null"] }
+    logo_uri: { type: [string, "null"] }
+    policy_uri: { type: [string, "null"] }
+    tos_uri: { type: [string, "null"] }
+    redirect_uris: { type: array, items: { type: string } }
+    grant_types: { type: array, items: { type: string } }
+    response_types: { type: array, items: { type: string } }
+    token_endpoint_auth_method: { type: string }
+    require_pkce: { type: boolean }
+    code_challenge_methods_supported: { type: array, items: { enum: [S256, plain] } }
+    require_pushed_authorization_request: { type: boolean }
+  required:
+    - client_id
+    - client_secret
+    - client_name
+    - logo_uri
+    - policy_uri
+    - tos_uri
+    - redirect_uris
+    - grant_types
+    - response_types
+    - token_endpoint_auth_method
+    - require_pkce
+    - code_challenge_methods_supported
+    - require_pushed_authorization_request
+  additionalProperties: false
+publishes:
+  - registered
+actors:
+  - instance
+constraints:
+  - name: registered-at-start
+    rule: >-
+      Only `initialize` sends the command, at start, for `unime`, and only if the `clients` read model does not have
+      it: public, without secret, named `UniMe`, with the redirect URI `unime://callback`, the grant types
+      `authorization_code` and `urn:ietf:params:oauth:grant-type:pre-authorized_code`, the response type `code`, the
+      token endpoint authentication method `none`, PKCE required with `S256`, and pushed authorization requests
+      required.
+  - name: nothing-checked
+    rule: >-
+      The aggregate checks nothing (a TODO marks the missing validation): a client registered again under its ID is
+      replaced.
+  - name: registration-not-enforced
+    rule: >-
+      Of the registration, the services of the routes use the redirect URIs, the response types, `require_pkce` and
+      the code challenge methods, for `unime` alone, and the client ID. The secret, the grant types, the token endpoint
+      authentication method and `require_pushed_authorization_request` are recorded and read by nothing.
+metadata:
+  annotations:
+    unicore.rust-type: agent_authorization::domain::client::command::ClientCommand::RegisterClient
+    unicore.operation: authorization.clients.register

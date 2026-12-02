@@ -1,0 +1,38 @@
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: clients
+scope:
+  domain: unicore
+  boundedContext: authorization
+description: >-
+  Every registered client, by its client ID, with every field of its registration and `id` for the client ID. The
+  view of all clients is written as well; nothing reads it.
+paradigm: document
+schema:
+  type: object
+  additionalProperties:
+    type: object
+    properties:
+      id: { type: string }
+      client_secret: { type: [string, "null"] }
+      client_name: { type: [string, "null"] }
+      logo_uri: { type: [string, "null"] }
+      policy_uri: { type: [string, "null"] }
+      tos_uri: { type: [string, "null"] }
+      redirect_uris: { type: array, items: { type: string } }
+      grant_types: { type: array, items: { type: string } }
+      response_types: { type: array, items: { type: string } }
+      token_endpoint_auth_method: { type: string }
+      require_pkce: { type: boolean }
+      code_challenge_methods_supported: { type: array, items: { enum: [S256, plain] } }
+      require_pushed_authorization_request: { type: boolean }
+projections:
+  - boundedContext: authorization
+    aggregate: client
+    event: registered
+    rule: Set every field from the event, replacing an earlier registration.
+metadata:
+  annotations:
+    unicore.rust-views: >-
+      agent_authorization::domain::client::views::ClientView,
+      agent_authorization::domain::client::views::all_clients::AllClientsView

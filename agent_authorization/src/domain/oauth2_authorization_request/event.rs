@@ -7,7 +7,7 @@ use url::Url;
 
 // TODO: remove this clippy allow
 #[allow(clippy::large_enum_variant)]
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Display)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Display, strum::VariantNames)]
 pub enum OAuth2AuthorizationRequestEvent {
     OAuth2AuthorizationRequestCreated {
         oauth2_authorization_request_id: String,

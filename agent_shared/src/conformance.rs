@@ -11,14 +11,17 @@ use std::fmt::Debug;
 
 /// Runs scenarios against an aggregate with the `cqrs-es` test framework. Events are read from and written as their
 /// externally tagged serialization, `{"Variant": data}`, or `"Variant"` for a unit variant, whose data are `{}`;
-/// commands, which deserialize untagged, are built by `command`, by variant. A refused command writes no event.
+/// commands, which deserialize untagged, are built by `command`, by variant. A refused command writes no event. Each
+/// scenario runs with services of its own, made by `services`.
 pub struct CqrsAdapter<A: Aggregate> {
     names: Names,
-    services: A::Services,
+    services: Box<dyn Fn() -> A::Services>,
     command: fn(&str, Value) -> Result<A::Command, String>,
 }
 
 impl<A: Aggregate> CqrsAdapter<A> {
+    /// Runs every scenario with a clone of `services`.
+    ///
     /// # Panics
     ///
     /// If the model has no names for `aggregate` of `bounded_context`.
@@ -28,10 +31,28 @@ impl<A: Aggregate> CqrsAdapter<A> {
         aggregate: &str,
         services: A::Services,
         command: fn(&str, Value) -> Result<A::Command, String>,
+    ) -> Self
+    where
+        A::Services: Clone + 'static,
+    {
+        Self::with_services(model, bounded_context, aggregate, move || services.clone(), command)
+    }
+
+    /// Runs every scenario with services `services` makes, for services that cannot be cloned.
+    ///
+    /// # Panics
+    ///
+    /// If the model has no names for `aggregate` of `bounded_context`.
+    pub fn with_services(
+        model: &Model,
+        bounded_context: &str,
+        aggregate: &str,
+        services: impl Fn() -> A::Services + 'static,
+        command: fn(&str, Value) -> Result<A::Command, String>,
     ) -> Self {
         Self {
             names: model.names(bounded_context, aggregate).unwrap(),
-            services,
+            services: Box::new(services),
             command,
         }
     }
@@ -42,7 +63,6 @@ where
     A: Aggregate,
     A::Event: Serialize + DeserializeOwned,
     A::Error: Debug,
-    A::Services: Clone,
 {
     async fn run(&self, given: Vec<Message>, when: Message) -> Result<Outcome, String> {
         let given = given
@@ -57,7 +77,7 @@ where
         let command = (self.command)(variant, when.data)
             .map_err(|error| format!("command `{}` does not deserialize as `{variant}`: {error}", when.name))?;
 
-        let result = TestFramework::<A>::with(self.services.clone())
+        let result = TestFramework::<A>::with((self.services)())
             .given(given)
             .when_async(command)
             .await
