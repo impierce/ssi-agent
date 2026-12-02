@@ -45,5 +45,5 @@ invariants:
       templates count. IDs the catalog lists already are checked too.
 metadata:
   annotations:
-    unicore.rust-type: agent_library::catalog::aggregate::Catalog
+    unicore.rust-type: bc_library::catalog::Catalog
     unicore.aggregate-type: catalog

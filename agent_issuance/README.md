@@ -68,7 +68,7 @@ Credentials can be issued in 4 different **Digital Credential Data Formats**:
 - Verifiable Credential Data Model 2.0 (VC DM 2.0)
 - Open Badges 3.0 (OB 3.0)
 - European Digital Credential 3.3 (ELM 3.3)
-> For more resources on these specifications please refer to the `README.md` file in the `agent_library/src/json_schemas` folder.
+> For more resources on these specifications please refer to the `README.md` file in the `bounded-contexts/bc-library/src/json_schemas` folder.
 
 Furthermore, there are 3 supported formats in which these credentials can be made verifiable, all of which are **envelopping methods**:
 - [W3C Verifiable Credentials 1.1](https://openid.net/specs/openid-4-verifiable-credential-issuance-1_0.html#name-w3c-verifiable-credentials) (`jwt_vc_json`)

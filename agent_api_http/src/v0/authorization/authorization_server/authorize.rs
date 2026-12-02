@@ -145,7 +145,7 @@ pub mod tests {
         let library_state = setup_library_state(&issuance_state).await;
         create_test_template_with_auth(&library_state, false).await;
 
-        let mut app = router((issuance_state.clone(), library_state));
+        let mut app = router((issuance_state.clone(), library_state.state()));
 
         credentials(&mut app).await;
         let (authorization_code, _pre_authorized_code) = offers(&mut app, TEMPLATE_ID).await.unwrap();

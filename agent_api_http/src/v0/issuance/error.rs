@@ -518,8 +518,8 @@ pub mod tests {
     use super::*;
     use crate::error::tests::{assert_problems, into_json_value};
     use crate::DOCUMENTATION_URL;
-    use agent_library::json_schema_validation::JsonSchemaError;
     use axum::response::IntoResponse as _;
+    use bc_library::json_schema_validation::JsonSchemaError;
     use identity_kit::status_list::StatusListError as TokenStatusListError;
     use serde_json::{json, Value};
 

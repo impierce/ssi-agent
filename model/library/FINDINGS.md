@@ -8,14 +8,16 @@ out to be. The layout follows `model/FINDINGS.md`.
   queries, and the integration events of templates.
 - **How the model is checked:** `bc-library/src/conformance.rs` runs every scenario of both aggregates against the
   deciders of `bc-library` and every read-model scenario against its projections and queries, checks its event types
-  and commands against the model, and its registered schemas against the model's event schemas.
-  `agent_library/src/conformance.rs` compares names with the code, runs every scenario with the `cqrs-es` test
-  framework and answers every read-model scenario through the HTTP API of `agent_api_http`, with the known
-  differences of `BEHAVIOUR-CHANGES.md`. Both validate the scenario data against the model's schemas and fail on an
-  aggregate, read model, invariant, command, event or query that no test runs.
-- **Rule:** the model describes `bc-library` (section 8). Where `agent_library` differs, the scenario is a known
-  difference, documented in `BEHAVIOUR-CHANGES.md`. Sections 1 to 7 were written for `agent_library` as it is; a
-  finding of section 3 that `bc-library` fixes says so.
+  and commands against the model, and its registered schemas against the model's event schemas;
+  `agent_api_http/tests/library.rs` answers every read-model scenario through the HTTP API on `bc-library` and a real
+  EventSourcingDB. Until the cut-over (section 9), `agent_library/src/conformance.rs` compared names with the code,
+  ran every scenario with the `cqrs-es` test framework and answered every read-model scenario through the HTTP API,
+  with the known differences of `BEHAVIOUR-CHANGES.md`. The scenario data are validated against the model's schemas,
+  and the tests fail on an aggregate, read model, invariant, command, event or query that no test runs.
+- **Rule:** the model describes `bc-library` (section 8), the only implementation since the cut-over (section 9).
+  Sections 1 to 7 were written for `agent_library` as it was; a finding of section 3 that `bc-library` fixes says so.
+  The annotations `unicore.rust-type`, `unicore.rust-views` and `unicore.crate` name the code of `bc-library` since the
+  cut-over; `unicore.aggregate-type` names the aggregate types the events of `agent_library` are stored under.
 - **Size:** 2 aggregates, 23 commands, 21 events, 26 invariants, 157 aggregate scenarios, 2 read models, 5 queries,
   19 read-model scenarios, 1 event handler, no policy.
 
@@ -180,8 +182,8 @@ None of the other sides is modelled yet, so there is no context mapping.
 
 `bounded-contexts/bc-library` implements the library context a second time, on ArchitectureKit 1.0.2 and
 EventSourcingDB 1.3.0, next to `agent_library`. The model describes it. Its behaviour is the as-is behaviour, findings
-of section 3 included, but for the bugs it fixes and what the new stack changes (`BEHAVIOUR-CHANGES.md`). No route
-and no other context calls it yet. What the crates share with `bc-holder` is in the crate `eventsourcingdb`
+of section 3 included, but for the bugs it fixes and what the new stack changes (`BEHAVIOUR-CHANGES.md`). This section
+was written before the cut-over; section 9 says what the cut-over changed of it. What the crates share with `bc-holder` is in the crate `eventsourcingdb`
 (`infrastructure/stores/eventsourcingdb`).
 
 ### Decisions
@@ -199,7 +201,7 @@ and no other context calls it yet. What the crates share with `bc-holder` is in 
 | How are the event schemas written? | `schemas.json`, the data schemas of the model's events, implemented by hand for each event; a test compares them with the model. | The `Event` derive | The value types belong to other crates and cannot derive `Schema`; the model already holds the schemas. |
 | What does the facade answer with? | The types callers use today: `Template` and `CatalogView` of `agent_library`. A command answers from the events it wrote, folded from the database. | Own answer types | Step 3 can switch the handlers and issuance without new conversions. |
 | How is authorization done? | `Access` of `bc-library`, as `Access` of the holder port, asking the same questions as the handlers, with the operation names of `agent_library` and its view types for queries. | Authorization in the handlers | As in the holder context; a test compares the questions of every use case with the handlers. |
-| How do other contexts get template events? | `Library::observe_template_events(after)`: a resumable projection over the tree of templates that hands each typed event with its envelope to a stream. | Reading `observe_events` of the client | The projection verifies events, reconnects and runs upcasters as the read models do. |
+| How do other contexts get template events? | `Library::observe_template_events(after)`: a resumable projection over the tree of templates that hands each typed event with its envelope to a stream. Since the review, `Library::start_template_projection` instead (section 9). | Reading `observe_events` of the client | The projection verifies events, reconnects and runs upcasters as the read models do. |
 | How are known differences named? | IDs `L-B-<n>`; `model-conformance` takes a prefix of capital letters before `B-`. | `B-<n>` continuing the holder's numbers | One file per context. |
 | How does `agent_library` run a model without `modified_at` and without `update-template`? | `TimedAdapter` adds `modified_at` to given events and checks and removes it from published ones; `Inventory::commands_not_in_code` skips `update-template`, whose scenarios are known differences that cannot be expressed. | Keep `modified_at` in the model | The model describes `bc-library`. |
 | How do the read-model features give times? | The n-th given event was stored at 2024-01-01 plus n - 1 days; both adapters stamp events so. The tie of two templates changed at the same time is no scenario any more. | Placeholders with fixtures | Literal times keep the results readable; a tie cannot be given with event times. |
@@ -210,13 +212,13 @@ and no other context calls it yet. What the crates share with `bc-holder` is in 
 
 | What | Where | Why | What would remove it |
 | --- | --- | --- | --- |
-| Hand-written `Event` and `Schema` implementations for every event. | `schemas.rs`, `catalog.rs`, `template.rs` | The value types belong to `agent_library` and `agent_shared`. | Value types owned by `bc-library` after the cut-over, deriving `Schema`. |
+| Hand-written `Event` and `Schema` implementations for every event. | `schemas.rs`, `catalog.rs`, `template.rs` | The value types belonged to `agent_library`; since the cut-over they are `bc-library`'s, but `Authorization` still belongs to `agent_shared`. | Deriving `Schema` for the value types of `bc-library`, and a schema for `Authorization`. |
 | The event data repeat the ID, and the visibility events their constant value. | `catalog.rs`, `template.rs` | The scenarios compare the as-is data. | Leaner events under new types. |
 | `add-template-ids` refuses with a conflict when a listed template changed in any way between the read and the write. | `catalog.rs` | `on_event_id` checks the last event, not whether the template is deleted. | A precondition "subject has no event of type X", cheaper than an EventQL query. |
 | `update-template` has an operation name, `library.templates.update`, only for the log. | `template.rs` | `execute` logs the operation of a command; authorization asks per field. | None needed. |
 | The facade folds stored events itself to answer with the time of the last event. | `facade.rs` (`fold`) | `Store::load` hands out the state without the envelope. | A load that returns the last event with the state. |
 | Read models are rebuilt from the first event at every start. | `facade.rs` | As decided for the holder context. | A view in a database with a checkpoint. |
-| The Open Badges 3.0 checks of `agent_library` are `pub` now, for `bc-library`. | `agent_library/src/template/open_badges.rs` | Copying 600 lines would risk drift. | Moving them into `bc-library` with the cut-over. |
+| The Open Badges 3.0 checks of `agent_library` were made `pub` for `bc-library`. | `agent_library/src/template/open_badges.rs` | Copying 600 lines would risk drift. | Done at the cut-over: `bc-library/src/open_badges.rs`. |
 
 ### Wishes for ArchitectureKit and EventSourcingDB
 
@@ -241,3 +243,127 @@ Not verified:
 - a database restart while projections run, large numbers of events, several instances on one database;
 - an unknown outcome or a failed verification of an event;
 - the `isEventQlQueryTrue` alternative of the template check, which was not built.
+
+## 9. Cut-over
+
+Step 3 of `model/MIGRATION.md`: the routes of `agent_api_http/src/v0/library`, `v0/templates` and
+`public/templates.rs` call `bc_library::facade::Library`; the issuance context reads templates through a port of its
+own and reacts to template events in a projection (a task of the application until the review, see "Review of the cut-over"); the template integration events reach the event bus
+through a bridge; `agent_library` (the `cqrs-es` aggregates, command handlers, views, view repositories, queries,
+services, the known differences and the differential tests) is deleted. The last commit at which both implementations
+passed is `22a47199` (branch `claude/foundation-library`); the `beta` branch is the reference for the behaviour
+before. What a client or operator observes differently is in `BEHAVIOUR-CHANGES.md`, section "Cut-over".
+
+### Decisions
+
+| Question | Decision | Alternative not taken | Why |
+| --- | --- | --- | --- |
+| Where do the value types, the template and catalog as callers see them, the response types and the checks go? | Into `bc-library`, with `git mv` where a file moved whole: `values.rs` (was `template/aggregate.rs`, the value types kept, the aggregate removed), `views.rs` (was `template/views/mod.rs`; `Template`, `CatalogView` and the query operation names), `origin.rs`, `public_content.rs`, `open_badges.rs`, `json_schema_validation.rs` with `json_schemas/`, `integration_events.rs`, `structured_template_fixture.json`. The response types of the routes (`TemplateDto`, `PublicTemplateDto`, `CatalogDto`) moved from `agent_api_http` into `responses.rs`; the routes re-export them. `is_array_schema` is in `rules.rs`, exported. | A crate of their own; keep the DTOs in `agent_api_http` | One crate per bounded context. The conformance tests answer in the shapes of the HTTP API, and `bc-library` cannot depend on `agent_api_http`, which depends on it. |
+| How are the errors answered? | `LibraryError` and the error enums of `bc-library` are mapped directly in `agent_api_http/src/v0/library/error.rs`. Problem types, titles and details of the existing refusals are unchanged; `TemplateAlreadyCreated` and `CatalogAlreadyCreated` are `409`, `TemplateTooLarge` and `CatalogTooLarge` `413`; a failure of the store is answered as the holder routes answer one. | Convert to the error enums of `agent_library` | They are gone; the holder cut-over did the same. |
+| Where does the state of the routes live? | `LibraryState` in `agent_api_http/src/v0/library/state.rs`: the facade, the checker, and the progress of the reactions a template route waits for. | `bc-library`, as `HolderState` is in `bc-holder` | The wait for a reaction of another context belongs to the composition, not to the context. |
+| How does issuance read templates? | Through `agent_issuance::application::templates::Templates`, a port with one method (`template(caller, id)`), which issuing and reissuing use. `LibraryState` implements it in `agent_api_http`, with the checker of the routes; the tests of issuance use `InMemoryTemplates`. Issuance depends on `bc-library` for its values (`Template`, `Status`, `Expiration`, the JSON Schema validator), not for the facade. | A dependency on `Library`; the port implemented in `agent_application` | The port lets the issuance tests run without a database. It is implemented where the routes are composed (`issuance_state.zip(library_state)`), since a deployment replaces the checker of the state the routes serve with, which an implementation captured at start in `agent_application` would not see. |
+| How does issuance react to template events? | `TemplateReaction` (`agent_issuance/src/application/template_reaction.rs`) folds every template event into the template as its events say, and hands the event and the template after it to `CredentialConfigurationProjection::react`, which decides as the `cqrs-es` query did. Since the review, it is a projection of the kit ("Review of the cut-over" below). | Keep a query of the read model per event, as `sync_from_view` did | The template after the event is exact: a read model may lag or already show a later change. |
+| How are restarts and the gap between resync and observing handled? | The reaction observes from the first template event on. `start` is the revision of the read model of templates once the library context has started. Events up to `start` are folded only; at `start` the configurations of all published templates are derived again, as `resync_credential_configurations` did, which leaves a configuration that is current alone; events after `start` are reacted to. A derived command is issued only where it was issued before. | Resync from the read model, then observe after its revision | The read model's list and its revision cannot be read together; a template changed between them would be derived twice or not at all. Folding from the first event costs one more pass over the template events at start. |
+| How do the routes keep read-your-writes across the reaction? | Until the review (see "Review of the cut-over" for what holds now): a template route waits, after its command, until every reaction shows the revision of the read model of templates, up to `READ_YOUR_WRITES` (5 seconds), then answers; a timeout is logged at `warn`. The wait is in `LibraryState::wait_for_template_reactions`. | Plain eventual consistency: answer at once | Clients publish a template and issue from it in the next request; the configuration existed when the request was answered before. The revision of the read model, not of the command's own events, is waited for, because the facade does not hand out the IDs of the events a command wrote; it may wait for a later write too, within the same bound. |
+| How do the template integration events reach the event bus? | Until the review, a task of the application (`bridge_template_events` in `agent_application/src/library.rs`, marked as a bridge; now the projection `TemplateBridge`, see "Review of the cut-over") observes the template events, counts the events of each template, and publishes each event after `start` as `TemplateIntegrationEvent` with the ID `template:<id>:<sequence>`. The template projector of `core_event_projectors` documents the events and makes their types known to the event publishers, and projects nothing from the event store (`EventProjector::documented`, new in `shared-kernel`). | Publish from inside the facade; a projector over EventSourcingDB in the event bus | The library publishes nothing through `cqrs-es`; the bus goes away with step 8 and its bridge with it. |
+| What becomes of SSE catch-up with MongoDB? | Not kept: the history reader of MongoDB holds no template events since the cut-over (`BEHAVIOUR-CHANGES.md`, L-B-22). | A history reader that merges MongoDB's history with the template events of EventSourcingDB, ordered by time, resolving `Last-Event-ID` in either | Merging two stores into one ordered history with resume positions in both is a workaround the event bus on EventSourcingDB makes unnecessary. |
+| Do the tasks stop? | `LibraryTasks` holds the token and the tasks; `stop` cancels them, waits for them and stops the projections of the library context. The router keeps a handle; when the last handle is dropped the token is cancelled. The application has no graceful shutdown today, so `stop` is called by nobody but tests. | A graceful shutdown of the server | It changes how every context ends; out of scope. |
+| Which tests need a database? | Every library test that needs one runs in every test run: `bc-library`'s database tests, the routes of `agent_api_http` (`TestLibrary`, one database per test, the issuance reaction running against the test's issuance state), the read-model scenarios through HTTP and the end-to-end test of the application. `docker-tests` of `bc-library` keeps `runs_on_a_database_in_a_container`. | Keep them behind `docker-tests` | As decided for the holder. |
+| How do tests that named their templates get them? | `Library::create_template_with_id` (feature `test_utils`) creates a template under a given ID, which must be a subject segment; the tests that used IDs with spaces (`SD-JWT VC`) use one without. | Generate IDs and pass them on | Many issuance tests use the template ID as the credential configuration ID of their requests. |
+| What of the tests of `agent_library`? | The model's scenarios and the tests moved with their files (origin, public content, JSON Schema validation, Open Badges, integration events) cover the rules. The differential test of a structured template is `a_structured_template_goes_through_its_life`, on `bc-library` alone; the comparison of the authorization questions with the handlers is a list of the questions the handlers asked. The aggregate tests that no scenario or test of `bc-library` covered were ported after the cut-over ("Ported tests of the aggregates" below). | Drop them | Edge cases of the rules, of Open Badges 3.0 schemas and of attributes in particular, were tested only there. |
+| What do the model's annotations name? | `unicore.rust-type`, `unicore.rust-views`, `unicore.crate` and `unicore.rust-fn` name `bc-library` and the application; `unicore.event-type` and `unicore.event-version` are removed; `unicore.aggregate-type` stays, as the retired aggregate types. | Keep the names of `agent_library` | As for the holder. |
+
+### Workarounds and findings
+
+| What | Where | Why | What would remove it |
+| --- | --- | --- | --- |
+| EventSourcingDB stores the members of every JSON object of an event in lexicographic order (probed: `{"zeta":1,"alpha":{"y":1,"b":2}}` is read back as `{"alpha":{"b":2,"y":1},"zeta":1}`). A template's schema loses the order of its `properties`, which the issuer's claims follow (L-B-20). Not worked around; the test of the SD-JWT VC type metadata expects the new order. | EventSourcingDB | Storing the schema as JSON text, or an order list next to it, would change the events and the model. | An option of EventSourcingDB to keep the data of an event as written, or a decision of the team to store schemas as text. |
+| Both the reaction and the bridge fold or count every template event from the first one at every start. | `template_reaction.rs`, `library.rs` | The resync needs every template; the IDs need the sequence of each template. | A checkpoint kept in EventSourcingDB or with the reaction; a read of the template events up to a revision with their states. |
+| Every instance reacts to every template event and issues the same commands of the server configuration as the others; most are left out because the configuration is current, and the rest are no-ops recorded by the aggregate. | issuance on the event store | The issuance context is not on EventSourcingDB yet, so there is no shared position. | Issuance on EventSourcingDB (step 7). |
+| The wait of a route for the reaction and the wait for the read model share one deadline of `READ_YOUR_WRITES` from the write (since the review; two waits of that time each before). | `LibraryState` | One bound for both waits. | None since the review: commands hand out the revision of the events they wrote (`Written<T>`). |
+| The code moved from `agent_library` did not follow the lints of the workspace; `bc-library` does. It was changed where the lints asked for it (`LazyLock` for `lazy_static`, `let ... else`, `# Errors` sections); the descriptions of `PropertyAttribute`'s fields keep their wording, which the OpenAPI document publishes, under an allowed `doc_markdown`. | `bc-library` | The OpenAPI documents stay unchanged. | Rewording them in a change of the API's documentation. |
+| `agent_shared::conformance` (the adapter on `cqrs-es` for the model's scenarios) is used by no crate now; it stays for the contexts still on `cqrs-es` when they are modelled. | `agent_shared` | Later contexts need it. | Their cut-overs. |
+
+Not ported, and why:
+
+- The `cqrs-es` plumbing among the tests of the aggregates ("Ported tests of the aggregates" below, category (c)).
+- The tests of the handlers that seeded the views directly with chosen times (`public/templates.rs`) now create the
+  templates through the facade; they check the order by time, not given times.
+
+Verified:
+
+- `cargo test --workspace` with the binary of EventSourcingDB 1.3.0; clippy of the workspace; the OpenAPI documents
+  regenerated (changes: `413` descriptions of seven routes, a `503` of `add-templates-to-catalog`).
+- The end-to-end test of the application: a template published over HTTP is advertised when the request is answered;
+  its integration event reaches the event bus with the ID `template:<id>:1`; a new start derives the configuration
+  again, publishes no event from before it, and goes on with `template:<id>:2`.
+- The reaction: resync at the start revision, events up to it folded only, a second start changes nothing
+  (`agent_issuance/tests/credential_configuration_projection.rs`).
+
+Not verified:
+
+- several instances on one EventSourcingDB and one event store, and their duplicate commands of the server
+  configuration;
+- a failure of the observing projection while the application runs, and the reconnect of the tasks after it;
+- a reaction slower than the bound of the wait;
+- SSE with the event store MongoDB (the tests of MongoDB need Docker, which is not available where this was written);
+- the order of claims in a wallet.
+
+### Ported tests of the aggregates
+
+The unit tests of `agent_library` that the cut-over deleted, gone through one by one after it: `template/aggregate.rs`
+with its test module `aggregate_tests.rs` (92 test functions, 120 cases with those of `rstest`), the catalog
+aggregate's (11; "22" counted the attributes `#[rstest]` and `#[tokio::test]` of each, as the "261" given earlier for the
+template counted attributes and cases), the views' (6) and `conformance.rs` (9). The tests of the files that moved
+whole (origin, public content, JSON Schema validation, Open Badges, integration events) moved with them and are not
+counted. Each test is (a) covered by a scenario of the model or a test of `bc-library`, (b) ported, or (c) no longer
+applicable. The ported tests assert what the tests they were ported from asserted, the messages of refusals included,
+against the deciders, `apply` and the value types: `bc-library/src/template_tests.rs` (67), `values.rs` (1),
+`public_content.rs` (1). They are unit tests: every one is an input-validation edge case, not a command outcome the
+model lacks.
+
+| Group of tests | Tests | (a) covered | (b) ported | (c) not applicable | Covered by, or why not applicable |
+| --- | --- | --- | --- | --- | --- |
+| Template: creation, title, display, status, tags, description, types, expiration, deletion, unchanged fields | 22 | 19 | 2 | 1 | `create-template`, `create-template-with-defaults`, `create-template-with-blank-title`, `create-archived-template`, `create-open-badges-template-of-another-type`, `update-title-to-blank`, `update-display`, the `*-of-archived-template` and `*-unchanged` scenarios, `update-tags`, `update-description`, `update-type-of-open-badges-template-to-both-subtypes`, `update-credential-expiration`, the status scenarios, `delete-published-template`, `delete-archived-template`. (c): a status change of a template deleted with `delete-template` is refused as `TemplateNotFound`, not `DeletedTemplateTerminal` (L-B-2; `update-status-of-deleted-template`). |
+| Template: schemas and attributes | 23 | 12 | 11 | 0 | `create-template-with-invalid-schema`, `update-schema`, `update-schema-to-invalid-schema`, `create-template-with-attribute-of-no-property`, `create-template-with-attributes-but-no-schema`, `create-vcdm-1-1-template-with-attributes`, `update-attributes-of-no-property`, `update-attributes-of-vcdm-1-1-template`, `update-attributes-with-keys-equal-once-trimmed`, `update-schema-removing-non-removable-property`, `update-attributes-of-open-badges-template` |
+| Template: Open Badges 3.0 schemas | 20 | 5 | 15 | 0 | `create-open-badges-template`, `create-open-badges-template-with-email-without-format`, `create-open-badges-template-with-array`, `create-open-badges-template-with-disallowed-property`, `update-open-badges-schema-with-disallowed-property` |
+| Template: nested objects, lists and tables | 30 | 0 | 30 | 0 | |
+| Template: origins | 14 | 6 | 6 | 2 | `create-template-with-origin`, `create-template-with-invalid-origin`, `update-origin`, `remove-origin`, `update-origin-to-invalid-origin`, `update-origin-of-archived-template`. (c): a view without `origin` read back from a view repository, and the command enum of `cqrs-es` read as the right variant (`cqrs-es` plumbing; views in memory, L-B-14, and one type per command). |
+| Template: `replace-content` | 11 | 5 | 5 | 1 | `replace-content`, `replace-content-unchanged`, `replace-content-with-blank-title`, `replace-content-with-invalid-origin`, `replace-content-of-archived-template`, `replace-content-of-another-data-model`, `replace-content-of-another-holder-type`. (c): `replace-content` and `update-origin` told apart by the untagged command enum (`cqrs-es` plumbing). |
+| Catalog aggregate | 11 | 11 | 0 | 0 | `create-catalog`, `change-catalog-appearance`, `make-catalog-public`, `add-template-ids`, `add-listed-template-ids`, `add-unknown-template-ids`, `add-deleted-template-id`, `remove-template-ids`, `remove-unlisted-template-ids`, `delete-catalog`, `delete-deleted-catalog` |
+| Views of templates | 6 | 6 | 0 | 0 | `read-template-after-every-change`, `read-deleted-template`, `list-leaves-out-deleted-templates` |
+| `conformance.rs` | 9 | 8 | 0 | 1 | the tests of the same names in `bc-library/src/conformance.rs`; the two name checks are `names_are_those_of_the_model`. (c): `known_differences_are_those_documented` compared `agent_library` with the model; `bug_fixes_name_scenarios_of_the_model` keeps the bug fixes tied to scenarios. |
+| **All** | **146** | **72** | **69** | **5** | |
+
+Unrecorded differences found by the ported tests: none. Every ported test passed against `bc-library` as written,
+so no defect was fixed and no entry was added to `BEHAVIOUR-CHANGES.md`. The one test that `bc-library` answers
+otherwise is the refusal of a deleted template, which L-B-2 records.
+
+### Review of the cut-over
+
+Step 4 of `model/MIGRATION.md`: the findings of the review of the cut-over, worked off. Where a decision above changed,
+this table says so; `BEHAVIOUR-CHANGES.md` has L-B-25 to L-B-30.
+
+| Question | Decision | Alternative not taken | Why |
+| --- | --- | --- | --- |
+| How do the reaction of issuance and the bridge read the template events? | Each is a projection of ArchitectureKit on the tree of the templates, started with `Library::start_template_projection` on a token from `Library::child_token`: `TemplateReaction` (`agent_issuance`) and `TemplateBridge` (`agent_application/src/library.rs`). The kit reads from the first event, verifies, reconnects after a failure that may pass from the last event applied, and ends the run after one that will not. `Library::observe_template_events`, its forwarding projection, the checkpoint that saved nothing, the two retry loops and the progress channel are removed. This replaces the rows "How does issuance react to template events?", "How do other contexts get template events?" (section 8) and "How do the template integration events reach the event bus?" as to the mechanism. | Resumable projections with an in-memory checkpoint, as the review proposed | A plain projection keeps its position across reconnects within a run (the kit's `RebuildWriter`) and reads from the first event at every start, which both need: the reaction folds every template, the bridge counts the events of each. A resumable one with an in-memory checkpoint does the same with more code. |
+| What does the reaction get? | Every stored event of the tree (`eventsourcingdb::Event`), decoded with `TemplateEvent::from_data`; an unknown type or a subject without a template ID is skipped but moves the progress on and can trigger the resync at `start`. An event that does not decode ends the run (`UndecodableTemplateEvent`, permanent). | The enum `TemplateEvent` as the event type | With the enum, the kit applies only known types and reports the others to `seen`, which cannot run the resync, an async call; the resync at `start` would wait for the next event. |
+| How does a route wait for the reaction? | `Progress` (shared crate `eventsourcingdb`) implements `Revisioned`; the reaction moves it on, the route waits with `Revisioned::wait_for` until the deadline of the facade's `Written`, which the wait for the read model shares (5 seconds in all). The facade's template commands return `Written<T>`: the answer, the revision of the events written and the deadline. | A `watch` channel of the reaction; a second wait of its own | The kit's waiting reads one's own writes on a revision; one deadline keeps a request within 5 seconds. |
+| What is waited for before serving? | Both consumers to have caught up (`wait_caught_up`), for at most 30 seconds; then the application serves and logs at `warn`. | No wait; an unbounded wait | The issuer metadata is served converged in the usual case; a slow server config must not keep UniCore from starting. |
+| What does the resync remove? | The configuration of every template of the library context that is not published, deleted ones included, unless it is provisioned. A configuration whose ID is no template of the library context is kept. | Remove every non-provisioned configuration whose ID is no published template | The server config cannot tell a configuration derived from a template of the event store before the update from one created through `POST /v0/credential-configurations`, which releases up to `v1.0.0-beta.22` offered (removed in `368a438f`), with `provisioned: false` as well. Removing those would drop configurations that never came from a template. |
+| How is `add-templates-to-catalog` bounded? | The facade checks that the event of the IDs the catalog does not list fits before it reads any template, reading the catalog first only if the IDs given do not fit as they are (`template_ids_added_fit`). | A limit on the number of IDs | The event size is the limit that holds anyway, and the decider checks it again on the state it decides on. |
+
+Findings recorded in the review:
+
+| What | Where | Why | What would remove it |
+| --- | --- | --- | --- |
+| The facade folds stored events itself to answer a command and to read templates for `add-templates-to-catalog` (`Library::fold`), with `step_stored` and a `State` that keeps the last event: the item needs the time of each event, which a `State` of the kit does not get. | `bc-library/src/facade.rs` | `State::evolve` takes the event without its envelope. | A `State` that gets the envelope, or a load that returns the time of each event. |
+| The port through which issuance reads templates (`agent_issuance::application::templates::Templates`) answers with `agent_shared::handlers::QueryHandlerError`, an error of the `cqrs-es` era, and `LibraryState` wraps a `LibraryError` into a `PersistenceError` of `cqrs-es` for it. | `agent_issuance/src/application/templates.rs`, `agent_api_http/src/v0/library/state.rs` | Issuance is on `cqrs-es` and maps that error. | An error of the port's own when issuance is migrated (step 7). |
+| The credential configurations of templates from before the update stay advertised and do not work (L-B-18). | `agent_issuance` | See the decision on what the resync removes. | A list of the IDs of the templates in the event store, read once at start (their aggregate IDs of type `template`), or a decision of the team to remove every non-provisioned configuration. |
+| A template event committed but not yet published when a process stops is published by no instance (L-B-21). | `agent_application/src/library.rs` | The bridge keeps its position in memory. | A position of the bridge kept in EventSourcingDB. |
+
+Not verified: a reconnect of the reaction or the bridge after a database that went away and came back while UniCore
+runs (the kit's behaviour; its own tests cover it), and a run of the reaction that ends with a failure in a running
+application (the unit test checks that an undecodable event is a permanent failure, the supervision test that such a
+run is logged once and not ready).
+

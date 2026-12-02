@@ -2,19 +2,19 @@ use crate::error::IntoApiErrorExt;
 use crate::extractors::{JsonBody, RequestActor};
 use crate::handlers::{caller, command_handler, public_query_handler, query_handler};
 use crate::v0::issuance::error::PublicError;
+use crate::v0::library::state::LibraryState;
+use agent_issuance::application::templates::Templates as _;
 use agent_issuance::public_offer::aggregate::PublicOffer;
 use agent_issuance::public_offer::command::PublicOfferCommand;
 use agent_issuance::public_offer::error::PublicOfferError;
 use agent_issuance::state::IssuanceState;
-use agent_library::queries;
-use agent_library::state::LibraryState;
-use agent_library::template::aggregate::is_array_schema;
 use axum::Extension;
 use axum::{
     extract::State,
     response::{IntoResponse, Response},
     Json,
 };
+use bc_library::is_array_schema;
 use http_api_problem::ApiError;
 use hyper::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -215,7 +215,8 @@ pub(crate) async fn create_public_offer(
         return Err(ApiError::new(StatusCode::NOT_FOUND));
     }
 
-    let template = queries::get_template(&library_state, caller(actor.clone()), &template_id)
+    let template = library_state
+        .template(caller(actor.clone()), &template_id)
         .await
         .map_err(|_| PublicOfferError::TemplateNotFound.into_api_error())?
         .ok_or_else(|| PublicOfferError::TemplateNotFound.into_api_error())?;
@@ -372,7 +373,7 @@ pub(crate) async fn can_resolve_public_offer(state: &Arc<IssuanceState>, offer_i
 
 #[cfg(test)]
 mod tests {
-    use crate::handlers::public_command_handler;
+    use crate::tests::TestLibrary;
     use crate::tests::TEMPLATE_ID;
     use crate::v0::issuance::credentials::tests::{create_test_template_with_auth, credentials, setup_library_state};
     use crate::v0::issuance::router;
@@ -380,8 +381,6 @@ mod tests {
     use agent_issuance::issuance_state;
     use agent_issuance::services::IssuanceServices;
     use agent_issuance::state::initialize;
-    use agent_library::state::LibraryState;
-    use agent_library::template::command::TemplateCommand;
     use agent_secret_manager::service::Service;
     use agent_store::in_memory::InMemory;
     use axum::{
@@ -389,6 +388,8 @@ mod tests {
         http::{self, Request, StatusCode},
         Router,
     };
+    use bc_library::access::Access;
+    use bc_library::template::TemplateChanges;
     use serde_json::Value;
     use std::sync::Arc;
     use tower::Service as _;
@@ -416,7 +417,7 @@ mod tests {
             .unwrap()
     }
 
-    async fn setup_app() -> (Router, Arc<LibraryState>) {
+    async fn setup_app() -> (Router, TestLibrary) {
         let issuance_state =
             Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
         initialize(&issuance_state).await.unwrap();
@@ -424,20 +425,24 @@ mod tests {
         let library_state = setup_library_state(&issuance_state).await;
         create_test_template_with_auth(&library_state, true).await;
 
-        (router((issuance_state, library_state.clone())), library_state)
+        (router((issuance_state, library_state.state())), library_state)
     }
 
     /// Updates the schema of an existing template for public-offer schema validation tests.
     /// Uses `UpdateSchema` rather than `CreateNewTemplate` to preserve the template's Published
     /// status (required for credential creation) while setting the schema under test.
-    async fn update_template_schema(library_state: &Arc<LibraryState>, template_id: &str, schema: Option<Value>) {
+    async fn update_template_schema(library_state: &TestLibrary, template_id: &str, schema: Option<Value>) {
         let Some(schema) = schema else { return };
-        let command = TemplateCommand::UpdateSchema {
-            template_id: template_id.to_string(),
-            schema,
-        };
-
-        public_command_handler(template_id, &library_state.command.template, command)
+        library_state
+            .library
+            .update_template(
+                &Access::public(),
+                template_id,
+                TemplateChanges {
+                    schema: Some(schema),
+                    ..TemplateChanges::default()
+                },
+            )
             .await
             .unwrap();
     }

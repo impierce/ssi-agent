@@ -3,8 +3,7 @@ use crate::extractors::PathParams;
 use crate::extractors::RequestActor;
 use crate::handlers::caller;
 use crate::v0::library::catalog::CatalogDto;
-use agent_library::queries::get_catalog;
-use agent_library::state::LibraryState;
+use crate::v0::library::state::LibraryState;
 use axum::{
     extract::State,
     response::{IntoResponse, Response},
@@ -35,7 +34,9 @@ pub(crate) async fn get_catalog_by_id(
     RequestActor(actor): RequestActor,
     PathParams(catalog_id): PathParams<String>,
 ) -> Result<Response, ApiError> {
-    get_catalog(&state, caller(actor), &catalog_id)
+    state
+        .library
+        .catalog(&state.access(caller(actor)), &catalog_id)
         .await
         .map_err(IntoApiErrorExt::into_api_error)?
         .map(|catalog_view| (StatusCode::OK, Json(CatalogDto::from(catalog_view))).into_response())

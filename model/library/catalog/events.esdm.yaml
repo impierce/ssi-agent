@@ -21,9 +21,7 @@ data:
   required: [id, display, visibility]
 metadata:
   annotations:
-    unicore.rust-type: agent_library::catalog::event::CatalogEvent::CatalogCreated
-    unicore.event-type: CatalogCreated
-    unicore.event-version: "1"
+    unicore.rust-type: bc_library::catalog::CatalogCreated
     cloudevents.type: com.impierce.unicore.library.catalog.created
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -48,9 +46,7 @@ data:
   required: [id, display]
 metadata:
   annotations:
-    unicore.rust-type: agent_library::catalog::event::CatalogEvent::CatalogAppearanceChanged
-    unicore.event-type: CatalogAppearanceChanged
-    unicore.event-version: "1"
+    unicore.rust-type: bc_library::catalog::CatalogAppearanceChanged
     cloudevents.type: com.impierce.unicore.library.catalog.appearance-changed
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -69,9 +65,7 @@ data:
   required: [id, visibility]
 metadata:
   annotations:
-    unicore.rust-type: agent_library::catalog::event::CatalogEvent::CatalogMadePublic
-    unicore.event-type: CatalogMadePublic
-    unicore.event-version: "1"
+    unicore.rust-type: bc_library::catalog::CatalogMadePublic
     cloudevents.type: com.impierce.unicore.library.catalog.made-public
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -90,9 +84,7 @@ data:
   required: [id, visibility]
 metadata:
   annotations:
-    unicore.rust-type: agent_library::catalog::event::CatalogEvent::CatalogMadePrivate
-    unicore.event-type: CatalogMadePrivate
-    unicore.event-version: "1"
+    unicore.rust-type: bc_library::catalog::CatalogMadePrivate
     cloudevents.type: com.impierce.unicore.library.catalog.made-private
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -114,9 +106,7 @@ data:
   required: [id, template_ids]
 metadata:
   annotations:
-    unicore.rust-type: agent_library::catalog::event::CatalogEvent::TemplateIdsAdded
-    unicore.event-type: TemplateIdsAdded
-    unicore.event-version: "1"
+    unicore.rust-type: bc_library::catalog::TemplateIdsAdded
     cloudevents.type: com.impierce.unicore.library.catalog.template-ids-added
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -138,9 +128,7 @@ data:
   required: [id, template_ids]
 metadata:
   annotations:
-    unicore.rust-type: agent_library::catalog::event::CatalogEvent::TemplateIdsRemoved
-    unicore.event-type: TemplateIdsRemoved
-    unicore.event-version: "1"
+    unicore.rust-type: bc_library::catalog::TemplateIdsRemoved
     cloudevents.type: com.impierce.unicore.library.catalog.template-ids-removed
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -158,7 +146,5 @@ data:
   required: [id]
 metadata:
   annotations:
-    unicore.rust-type: agent_library::catalog::event::CatalogEvent::CatalogDeleted
-    unicore.event-type: CatalogDeleted
-    unicore.event-version: "1"
+    unicore.rust-type: bc_library::catalog::CatalogDeleted
     cloudevents.type: com.impierce.unicore.library.catalog.deleted

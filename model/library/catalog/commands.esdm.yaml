@@ -28,7 +28,7 @@ constraints:
     rule: The API takes `Private` when the request has no visibility.
 metadata:
   annotations:
-    unicore.rust-type: agent_library::catalog::command::CatalogCommand::CreateCatalog
+    unicore.rust-type: bc_library::catalog::CreateCatalog
     unicore.operation: library.catalogs.create
     unicore.openapi-operation-id: create_new_catalog
 ---
@@ -61,7 +61,7 @@ constraints:
     rule: The event is published even if the display does not change.
 metadata:
   annotations:
-    unicore.rust-type: agent_library::catalog::command::CatalogCommand::ChangeCatalogAppearance
+    unicore.rust-type: bc_library::catalog::ChangeCatalogAppearance
     unicore.operation: library.catalogs.appearance.update
     unicore.openapi-operation-id: change_catalog_appearance
 ---
@@ -87,7 +87,7 @@ constraints:
     rule: The event is published even if the catalog is public already.
 metadata:
   annotations:
-    unicore.rust-type: agent_library::catalog::command::CatalogCommand::MakeCatalogPublic
+    unicore.rust-type: bc_library::catalog::MakeCatalogPublic
     unicore.operation: library.catalogs.visibility.make_public
     unicore.openapi-operation-id: make_catalog_public
 ---
@@ -113,7 +113,7 @@ constraints:
     rule: The event is published even if the catalog is private already.
 metadata:
   annotations:
-    unicore.rust-type: agent_library::catalog::command::CatalogCommand::MakeCatalogPrivate
+    unicore.rust-type: bc_library::catalog::MakeCatalogPrivate
     unicore.operation: library.catalogs.visibility.make_private
     unicore.openapi-operation-id: make_catalog_private
 ---
@@ -150,7 +150,7 @@ constraints:
       conflict.
 metadata:
   annotations:
-    unicore.rust-type: agent_library::catalog::command::CatalogCommand::AddTemplateIds
+    unicore.rust-type: bc_library::catalog::AddTemplateIds
     unicore.operation: library.catalogs.templates.add
     unicore.openapi-operation-id: add_templates_to_catalog
 ---
@@ -181,7 +181,7 @@ constraints:
       published and the command succeeds. Whether a template exists is not checked.
 metadata:
   annotations:
-    unicore.rust-type: agent_library::catalog::command::CatalogCommand::RemoveTemplateIds
+    unicore.rust-type: bc_library::catalog::RemoveTemplateIds
     unicore.operation: library.catalogs.templates.remove
     unicore.openapi-operation-id: remove_templates_from_catalog
 ---
@@ -204,6 +204,6 @@ actors:
   - api-client
 metadata:
   annotations:
-    unicore.rust-type: agent_library::catalog::command::CatalogCommand::DeleteCatalog
+    unicore.rust-type: bc_library::catalog::DeleteCatalog
     unicore.operation: library.catalogs.delete
     unicore.openapi-operation-id: delete_catalog

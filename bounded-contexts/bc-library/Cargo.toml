@@ -9,7 +9,6 @@ authors.workspace = true
 publish = false
 
 [dependencies]
-agent_library = { path = "../../agent_library" }
 agent_shared = { path = "../../agent_shared" }
 eventsourcingdb = { path = "../../infrastructure/stores/eventsourcingdb" }
 shared-kernel.workspace = true
@@ -18,32 +17,34 @@ architecturekit = "1.0.2"
 chrono.workspace = true
 futures.workspace = true
 iso8601.workspace = true
+jsonschema.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+serde_json_canonicalizer.workspace = true
 serde_with.workspace = true
+sha2.workspace = true
+strum = { workspace = true, features = ["derive"] }
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+utoipa.workspace = true
 
 [dev-dependencies]
-agent_api_http = { path = "../../agent_api_http" }
-agent_library = { path = "../../agent_library", features = ["test_utils"] }
 agent_shared = { path = "../../agent_shared", features = ["test_utils"] }
-agent_store = { path = "../../agent_store" }
-eventsourcingdb = { path = "../../infrastructure/stores/eventsourcingdb", features = ["test_utils"] }
+bc-library = { path = ".", features = ["test_utils"] }
 model-conformance = { path = "../../model-conformance" }
 shared-kernel = { workspace = true, features = ["test-utils"] }
 
 architecturekit = { version = "1.0.2", features = ["testing"] }
-axum.workspace = true
-cqrs-es.workspace = true
-jsonschema.workspace = true
-tower.workspace = true
+rstest.workspace = true
 
 [features]
-# Enables the integration tests against a real EventSourcingDB: the binary that `EVENTSOURCINGDB_BINARY` names, or
-# else a Docker container.
-docker-tests = []
+# Runs the test that starts EventSourcingDB in a Docker container, whatever `EVENTSOURCINGDB_BINARY` says. The other
+# database tests run in every test run, on the binary that `EVENTSOURCINGDB_BINARY` names, or else in a container.
+docker-tests = ["test_utils"]
+# The test helpers: the structured template fixture and `test_database`, for the tests of this crate and of the
+# crates that run the library context.
+test_utils = ["eventsourcingdb/test_utils"]
 
 [lints]
 workspace = true

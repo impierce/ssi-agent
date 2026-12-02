@@ -7,11 +7,11 @@ pub mod handlers;
 pub mod metrics;
 pub mod utils;
 
+use crate::v0::library::state::LibraryState;
 use agent_authorization::state::AuthorizationState;
 use agent_identity::{document::key_source::KeySource, state::IdentityState};
 use agent_issuance::state::IssuanceState;
 use agent_kms::KmsState;
-use agent_library::state::LibraryState;
 use agent_shared::config::{config, log_sensitive_values};
 use agent_verification::state::VerificationState;
 use axum::{
@@ -488,9 +488,7 @@ where
 mod tests {
     use super::*;
     use crate::extractors::RequestActor;
-    use agent_library::library_state;
     use agent_shared::config::config;
-    use agent_store::in_memory::InMemory;
     use axum::{body::Body, routing::get};
     use http::header::AUTHORIZATION;
     use http::Request;
@@ -505,6 +503,70 @@ mod tests {
 
     pub const OFFER_ID: &str = "00000000-0000-0000-0000-000000000000";
     pub const TEMPLATE_ID: &str = "001";
+
+    /// The library context on an `EventSourcingDB` of a test's own, which stops when the test drops it. It derefs to
+    /// the state the routes serve, so that `&library` is a `&Arc<LibraryState>` and `library.clone()` one of its own.
+    pub struct TestLibrary {
+        state: Arc<crate::v0::library::state::LibraryState>,
+        token: architecturekit::CancellationToken,
+        _database: bc_library::test_database::Database,
+    }
+
+    impl TestLibrary {
+        /// The library context without other contexts.
+        pub async fn start() -> Self {
+            let database = bc_library::test_database::Database::start().await;
+            let library = Arc::new(
+                bc_library::facade::Library::start(database.client(), "https://unicore.test")
+                    .await
+                    .unwrap(),
+            );
+            Self {
+                state: Arc::new(crate::v0::library::state::LibraryState::new(library)),
+                token: architecturekit::CancellationToken::new(),
+                _database: database,
+            }
+        }
+
+        /// The library context with the reaction of issuance to its template events running against
+        /// `issuance_state`, as the application runs it: the credential configuration of a published template follows
+        /// it, and the template routes wait for the reaction.
+        pub async fn with_issuance(issuance_state: &Arc<agent_issuance::state::IssuanceState>) -> Self {
+            use architecturekit::Revisioned as _;
+
+            use agent_issuance::application::template_reaction::{TemplateReaction, PROJECTION_NAME};
+
+            let mut test_library = Self::start().await;
+            let library = Arc::clone(&test_library.state.library);
+            let Ok(start) = library.templates_view().revision().await;
+            let reaction = Arc::new(TemplateReaction::new(issuance_state.clone(), start));
+            reaction.begin().await;
+            let progress = reaction.progress();
+            let _run = library.start_template_projection(reaction, PROJECTION_NAME, test_library.token.clone());
+            let mut state = (*test_library.state).clone();
+            state.template_reactions.push(progress);
+            test_library.state = Arc::new(state);
+            test_library
+        }
+
+        pub fn state(&self) -> Arc<crate::v0::library::state::LibraryState> {
+            Arc::clone(&self.state)
+        }
+    }
+
+    impl std::ops::Deref for TestLibrary {
+        type Target = Arc<crate::v0::library::state::LibraryState>;
+
+        fn deref(&self) -> &Self::Target {
+            &self.state
+        }
+    }
+
+    impl Drop for TestLibrary {
+        fn drop(&mut self) {
+            self.token.cancel();
+        }
+    }
 
     /// A key proof for a Credential Request to UniCore, signed with the test holder's EdDSA key of `did_method`, so
     /// that `did:key` and `did:jwk` act as two different holders. It claims `iss` as its `iss`, if any.
@@ -944,10 +1006,10 @@ mod tests {
     #[tokio::test]
     #[tracing_test::traced_test]
     async fn requests_are_logged_once_without_headers_or_bodies() {
-        let library_state = library_state(&InMemory, &Default::default(), vec![]).await;
+        let library = TestLibrary::start().await;
         let app = app_with_base_path(
             ApiState {
-                library_state: Some(Arc::new(library_state)),
+                library_state: Some(library.state()),
                 ..Default::default()
             },
             Arc::new(NoActorExtractor),

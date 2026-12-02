@@ -1,5 +1,6 @@
 mod document_keys;
 pub mod event_verification;
+mod library;
 mod metadata;
 pub mod openapi;
 mod probes;
@@ -9,12 +10,7 @@ use agent_api_http::{app, metrics::track_metrics, ApiState, API_VERSION};
 use agent_authorization::services::{AuthorizationServices, OAuth2AuthorizationRequestDomainServices};
 use agent_identity::document::key_source::{KeySource, NoKeys};
 use agent_identity::services::{IdentityServices, LinkedVerifiablePresentationSource};
-use agent_issuance::{
-    application::credential_configuration_projection::{
-        resync_credential_configurations, CredentialConfigurationProjection,
-    },
-    services::IssuanceServices,
-};
+use agent_issuance::services::IssuanceServices;
 use agent_kms::{
     adapter::{InMemoryKeyStore, KeyProviderAdapter, KeyProviderAdapters},
     key::usage::KeyUsage,
@@ -56,22 +52,22 @@ use tracing::{error, info, warn};
 use verification_authorization::VerificationAuthorizationAdapter;
 
 // Re-export states
+pub use agent_api_http::v0::library::state::LibraryState;
 pub use agent_authorization::state::AuthorizationState;
 pub use agent_identity::state::IdentityState;
 pub use agent_issuance::state::{IssuanceState, SERVER_CONFIG_ID};
-pub use agent_library::state::LibraryState;
 pub use agent_verification::state::VerificationState;
 pub use bc_holder::state::HolderState;
 
 use agent_authorization::authorization_state;
 use agent_identity::identity_state;
 use agent_issuance::issuance_state;
-use agent_library::library_state;
 use agent_verification::verification_state;
 pub mod integration_projector;
 pub use integration_projector::{
     core_event_projectors, core_integration_event_docs, EventProjector, IntegrationEventGroupDoc,
 };
+pub use library::LibraryTasks;
 
 pub struct ApplicationState {
     pub api: ApiState,
@@ -80,6 +76,9 @@ pub struct ApplicationState {
     known_event_types: KnownEventTypes,
     pub event_verification: EventVerification,
     readiness: ReadinessState,
+    /// The tasks that consume the template events of the library context. The router keeps them running; they stop
+    /// when it is dropped, or with [`LibraryTasks::stop`].
+    pub library_tasks: Arc<LibraryTasks>,
 }
 
 /// Publishes the holder's own signed presentations as Linked Verifiable Presentations.
@@ -198,7 +197,6 @@ pub async fn state_with_holder_services(
     // TODO: Refactor this to reduce code duplication.
     let (
         identity_state,
-        library_state,
         authorization_state,
         issuance_state,
         holder_state,
@@ -209,22 +207,6 @@ pub async fn state_with_holder_services(
             let builder = Postgres::new().await;
 
             let issuance_state = Arc::new(issuance_state(&builder, issuance_services, &event_bus).await);
-
-            let (credential_configuration_projection, template_view_handle) =
-                CredentialConfigurationProjection::new(issuance_state.clone());
-
-            let library_state = Arc::new(
-                library_state(
-                    &builder,
-                    &event_bus,
-                    vec![Box::new(credential_configuration_projection)],
-                )
-                .await,
-            );
-            assert!(
-                template_view_handle.set(library_state.query.template.clone()).is_ok(),
-                "template view already initialized"
-            );
 
             let verification_state = Arc::new(verification_state(&builder, verification_services, &event_bus).await);
 
@@ -238,7 +220,6 @@ pub async fn state_with_holder_services(
 
             let states = (
                 Arc::new(identity_state(&builder, identity_services(&holder_state), &event_bus).await),
-                library_state,
                 Arc::new(
                     authorization_state(
                         &builder,
@@ -270,22 +251,6 @@ pub async fn state_with_holder_services(
 
             let issuance_state = Arc::new(issuance_state(&builder, issuance_services, &event_bus).await);
 
-            let (credential_configuration_projection, template_view_handle) =
-                CredentialConfigurationProjection::new(issuance_state.clone());
-
-            let library_state = Arc::new(
-                library_state(
-                    &builder,
-                    &event_bus,
-                    vec![Box::new(credential_configuration_projection)],
-                )
-                .await,
-            );
-            assert!(
-                template_view_handle.set(library_state.query.template.clone()).is_ok(),
-                "template view already initialized"
-            );
-
             let verification_state = Arc::new(verification_state(&builder, verification_services, &event_bus).await);
 
             let oauth2_authorization_request_domain_services = OAuth2AuthorizationRequestDomainServices::new(Box::new(
@@ -298,7 +263,6 @@ pub async fn state_with_holder_services(
 
             let states = (
                 Arc::new(identity_state(&builder, identity_services(&holder_state), &event_bus).await),
-                library_state,
                 Arc::new(
                     authorization_state(
                         &builder,
@@ -321,22 +285,6 @@ pub async fn state_with_holder_services(
         EventStoreType::InMemory => {
             let issuance_state = Arc::new(issuance_state(&InMemory, issuance_services, &event_bus).await);
 
-            let (credential_configuration_projection, template_view_handle) =
-                CredentialConfigurationProjection::new(issuance_state.clone());
-
-            let library_state = Arc::new(
-                library_state(
-                    &InMemory,
-                    &event_bus,
-                    vec![Box::new(credential_configuration_projection)],
-                )
-                .await,
-            );
-            assert!(
-                template_view_handle.set(library_state.query.template.clone()).is_ok(),
-                "template view already initialized"
-            );
-
             let verification_state = Arc::new(verification_state(&InMemory, verification_services, &event_bus).await);
 
             let oauth2_authorization_request_domain_services = OAuth2AuthorizationRequestDomainServices::new(Box::new(
@@ -349,7 +297,6 @@ pub async fn state_with_holder_services(
 
             let states = (
                 Arc::new(identity_state(&InMemory, identity_services(&holder_state), &event_bus).await),
-                library_state,
                 Arc::new(
                     authorization_state(
                         &InMemory,
@@ -389,9 +336,19 @@ pub async fn state_with_holder_services(
     agent_identity::service::lifecycle::spawn_maintenance(&identity_state);
     agent_identity::document::keys::spawn_key_retry(&identity_state, key_source);
     agent_issuance::state::initialize(&issuance_state).await.unwrap();
-    // Templates published under an earlier version are advertised as this version derives them.
-    resync_credential_configurations(issuance_state.clone(), &library_state).await;
-    let readiness = readiness.with_projections(holder_state.holder.supervision().clone());
+    // Issuance reacts to template events from here on; it first advertises the templates published under an earlier
+    // version as this version derives them.
+    // The library context starts after the holder context, both on EventSourcingDB.
+    let library = library::start_library().await?;
+    let (library_tasks, template_reaction) =
+        LibraryTasks::start(Arc::clone(&library), issuance_state.clone(), event_bus.clone()).await;
+    let readiness = readiness
+        .with_projections(holder_state.holder.supervision().clone())
+        .with_projections(library.supervision().clone())
+        .with_projections(library_tasks.supervision().clone());
+    let mut library_state = LibraryState::new(library);
+    library_state.template_reactions.push(template_reaction);
+    let library_state = Arc::new(library_state);
 
     Ok(ApplicationState {
         api: ApiState {
@@ -413,6 +370,7 @@ pub async fn state_with_holder_services(
         known_event_types,
         event_verification,
         readiness,
+        library_tasks: Arc::new(library_tasks),
     })
 }
 
@@ -538,6 +496,7 @@ where
         known_event_types: _,
         event_verification: _,
         readiness,
+        library_tasks,
     } = application_state;
     let actor_extractor = Arc::new(actor_extractor);
     let app = app(api, actor_extractor);
@@ -566,6 +525,8 @@ where
 
     // Record the OpenTelemetry HTTP request metrics (a no-op when OpenTelemetry is not enabled).
     app.route_layer(axum::middleware::from_fn(track_metrics))
+        // Keeps the tasks of the library context running as long as the router serves.
+        .layer(axum::Extension(library_tasks))
 }
 
 /// Builds the application configuration router without the API version prefix.

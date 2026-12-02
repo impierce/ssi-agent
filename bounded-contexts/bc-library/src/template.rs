@@ -3,13 +3,19 @@
 //!
 //! Every command declares "state as read": each decision depends on the template read, and creating requires a
 //! subject without events, which the decider checks (`template-created-once`). The rules of each field are those of
-//! `agent_library`; [`decide_field`] applies them, so that the command of one field, `update-template` and
+//! the `cqrs-es` implementation before the cut-over; [`decide_field`] applies them, so that the command of one field, `update-template` and
 //! `replace-content` decide a field alike.
 
 use crate::error::TemplateError::{
     self, DataModelImmutable, HolderTypeImmutable, InvalidStatusOnCreate, MissingTitle, NonRemovablePropertyViolation,
     SchemaPropertiesAttributesNotAllowed, TemplateAlreadyCreated, TemplateNotFound, TemplateTooLarge,
 };
+use crate::open_badges::{
+    ensure_schema_required_keys, open_badges_required_leaf_paths, validate_open_badges_required_properties,
+    validate_open_badges_schema_properties,
+};
+use crate::origin::TemplateOrigin;
+use crate::public_content::PublicTemplateContent;
 use crate::rules::{
     collect_leaf_paths, collect_property_paths, enforce_non_removable_flag, ensure_status_transition_allowed,
     ensure_template_can_be_deleted, ensure_template_editable, normalize_and_validate_type, normalize_description,
@@ -18,14 +24,9 @@ use crate::rules::{
 };
 use crate::schemas::event;
 use crate::subjects::TEMPLATES;
+use crate::values::{DataModel, Display, Expiration, HolderType, PropertyAttribute, Status, Visibility};
+use crate::views::Template;
 use crate::Id;
-use agent_library::template::aggregate::{
-    ensure_schema_required_keys, open_badges_required_leaf_paths, validate_open_badges_required_properties,
-    validate_open_badges_schema_properties, DataModel, Display, Expiration, HolderType, PropertyAttribute, Status,
-    Template, Visibility,
-};
-use agent_library::template::origin::TemplateOrigin;
-use agent_library::template::public_content::PublicTemplateContent;
 use agent_shared::config::Authorization;
 use architecturekit::{Command, Decider, Events, Precondition, State, Subject};
 use eventsourcingdb::EventSize;
@@ -135,7 +136,7 @@ pub enum TemplateEvent {
     Deleted(TemplateDeleted),
 }
 
-/// Takes `template`, as `agent_library` keeps a template, one event further. The time of the change is not part of
+/// Takes `template`, as the `cqrs-es` implementation before the cut-over keeps a template, one event further. The time of the change is not part of
 /// an event; a read model takes it from the envelope.
 pub(crate) fn apply(template: &mut Template, event: &TemplateEvent) {
     match event {
@@ -189,8 +190,8 @@ pub(crate) fn apply(template: &mut Template, event: &TemplateEvent) {
     }
 }
 
-/// What the decisions on a template need: whether it was created, and the template as `agent_library` keeps it.
-/// Deleting it with `delete-template` resets it, as `agent_library` does.
+/// What the decisions on a template need: whether it was created, and the template as the `cqrs-es` implementation before the cut-over keeps it.
+/// Deleting it with `delete-template` resets it, as the `cqrs-es` implementation before the cut-over does.
 #[derive(Clone, Debug, Default)]
 pub struct TemplateState {
     pub created: bool,
@@ -265,7 +266,7 @@ pub(crate) enum Field {
     Origin(Option<TemplateOrigin>),
 }
 
-/// The events that setting `field` of `template` publishes, or why it is refused, by the rules of `agent_library`.
+/// The events that setting `field` of `template` publishes, or why it is refused, by the rules of the `cqrs-es` implementation before the cut-over.
 /// The template must exist (see [`require_template`]).
 #[allow(clippy::too_many_lines, reason = "one arm per field, each the rules of its command")]
 pub(crate) fn decide_field(
@@ -495,11 +496,11 @@ fn decide_fields(
 }
 
 /// Implements the command traits of a command of a template, which holds its ID in `template_id` and declares "state
-/// as read", with the operation name `agent_library` gives it.
+/// as read", with the operation name the `cqrs-es` implementation before the cut-over gives it.
 macro_rules! template_command {
     ($command:ident, $operation:literal) => {
         impl $command {
-            /// The operation name of the command, for authorization and the log, as `agent_library` names it.
+            /// The operation name of the command, for authorization and the log, as the `cqrs-es` implementation before the cut-over names it.
             pub const OPERATION: &'static str = $operation;
         }
 
@@ -545,10 +546,10 @@ pub struct CreateNewTemplate {
 }
 template_command!(CreateNewTemplate, "library.templates.create");
 
-/// The event of a new template, by the rules of `agent_library`.
+/// The event of a new template, by the rules of the `cqrs-es` implementation before the cut-over.
 #[allow(
     clippy::too_many_lines,
-    reason = "the rules of creation in their order, as `agent_library` applies them"
+    reason = "the rules of creation in their order, as the `cqrs-es` implementation before the cut-over applies them"
 )]
 fn created(command: CreateNewTemplate) -> Result<TemplateCreated, TemplateError> {
     let CreateNewTemplate {
@@ -1062,7 +1063,7 @@ mod tests {
             template_id: Id::new("template-1").unwrap(),
             display: Display {
                 name: String::new(),
-                logo: Some(agent_library::template::aggregate::Logo {
+                logo: Some(crate::values::Logo {
                     uri: format!("data:image/png;base64,{}", "A".repeat(64 * 1024)),
                     alt_text: None,
                 }),
