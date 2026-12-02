@@ -144,3 +144,12 @@ behind them are in `FINDINGS.md`, section 8.
   has, a configuration equal to the one it has, or a configuration it does not have. The start sends its commands
   without reading a read model, and so can the reaction to template events (D7).
 - **Scenarios:** `remove-unknown-credential-configuration`, `update-issuer-url-unchanged`, `update-issuer-display-unchanged`, `update-cryptographic-binding-methods-unchanged`, `update-signing-algorithms-unchanged`, `update-credential-configuration-unchanged`
+
+## Entries to come
+
+- With the cut-over (part 3 of step 2, step 3): the events of `agent_issuance` are not carried over (D10 of
+  `FINDINGS.md`, section 8): offers, credentials, status lists, nonces, public offers and reissuances of before are
+  unknown afterwards, and the status list URLs of credentials already issued name lists the instance no longer has;
+  an entry of its own will say what the status list route answers for them and what a verifier sees.
+- With the aggregates `credential` and `offer` (part 2): the wait of the credential endpoint for the credentials of an
+  offer (D2) and what follows from D1 for offers and credentials.

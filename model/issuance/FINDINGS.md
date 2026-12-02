@@ -1,7 +1,9 @@
 # Findings from modelling the issuance context
 
-**State:** step 1 done. All seven aggregates (`nonce`, `status-list`, `public-offer`, `reissuance`, `server-config`,
-`credential`, `offer`), their read models, the integration events and the flows of the routes are modelled and tested.
+**State:** step 2 in progress: `bounded-contexts/bc-issuance` holds five of the seven aggregates (`nonce`,
+`status-list`, `public-offer`, `reissuance`, `server-config`); `credential` and `offer` follow (section 8). Step 1 is
+done: all seven aggregates, their read models, the integration events and the flows of the routes are modelled and
+tested.
 
 What came up while the `issuance` bounded context (`agent_issuance`) was written down as an ESDM model: where the model
 deliberately differs from the code, where the first draft of the model was wrong, and what the as-is behaviour turned
@@ -20,8 +22,11 @@ out to be. The layout follows `model/authorization/FINDINGS.md`.
   `agent_api_http` where a route answers, and as the services read the views otherwise, validates the scenario data
   against the model's schemas, and fails on an aggregate, read model, invariant, command, event or query that no test
   runs.
-- **Rule:** the model describes `agent_issuance` as it is. There is no second implementation yet, so there are no
-  known differences. A finding listed here is not fixed by changing the model.
+- **Rule:** the model described `agent_issuance` as it is until step 2 began. For the aggregates `nonce`,
+  `status-list`, `public-offer`, `reissuance` and `server-config` and their read models it now describes `bc-issuance`,
+  and `agent_issuance` passes it with the known differences of `BEHAVIOUR-CHANGES.md` (section 8); for `credential` and
+  `offer` it still describes `agent_issuance`. A finding of section 3 is fixed only by an entry of
+  `BEHAVIOUR-CHANGES.md`.
 - **Size:** 7 aggregates, 27 commands, 30 events, 28 invariants, 122 aggregate scenarios, 7 read models, 17 queries,
   50 read-model scenarios, 2 event handlers, 6 policies, 1 context mapping.
 
@@ -52,7 +57,7 @@ code, as in the other models.
 | Work of the routes and services around a command | the credential endpoint, the creation of credentials and offers, the reissuance service, the index allocation, the start | constraints on the commands and six policies, "as is, not a subscriber" |
 | The projection of template events | a projection of ArchitectureKit on the template events in EventSourcingDB (`TemplateReaction`), which the application runs, since the cut-over of the library; a query of `cqrs-es` on the library's aggregate before | the policy `derive-credential-configurations-from-templates`, conformist to the library |
 | Read models | a view by ID and a view of all per aggregate | one read model per aggregate; queries for what routes and services read |
-| Event types of EventSourcingDB | none yet | no `cloudevents.type` annotation; it is decided with the new implementation |
+| Event types of EventSourcingDB | `bc-issuance` writes `com.impierce.unicore.issuance.<aggregate>.<event>` | the `cloudevents.type` annotation on the events of the five aggregates in `bc-issuance` (section 8); none yet on those of `credential` and `offer` |
 
 | Annotation | On | Names | Checked by |
 | --- | --- | --- | --- |
@@ -312,26 +317,157 @@ What issuance uses of other contexts:
 | secret manager | Signs credentials and status list tokens, resolves the keys of proofs and tokens. | `IssuanceServices`, `SubjectSigner` | shared code |
 | configuration | Public URL, display, DID methods, signing algorithms, status list and credential offer URIs, offers by value, the polling timeout. | `agent_shared::config` | configuration |
 
-## 8. Decisions on read models and polling
+## 8. The new implementation: `bc-issuance`
 
-These become consistency questions on EventSourcingDB, where a read model lags the events:
+`bounded-contexts/bc-issuance` implements the issuance context a second time, on ArchitectureKit 1.0.2 and
+EventSourcingDB 1.3.0, next to `agent_issuance`, which the application still runs (step 2 of `model/MIGRATION.md`).
+The context is the largest, so step 2 is done in three parts: the aggregates `nonce`, `status-list`, `public-offer`,
+`reissuance` and `server-config` (this part), then `credential` and `offer` with the credential endpoint, then the
+routes and the cut-over. The model describes `bc-issuance` for the five aggregates and their read models; their
+behaviour is the as-is behaviour, findings of section 3 included, but for what `BEHAVIOUR-CHANGES.md` lists (S-B-1 to
+S-B-11). `agent_issuance` passes the same scenarios with the known differences listed there
+(`agent_issuance/src/conformance/known_differences.rs`). What it shares with the other contexts is in the crate
+`eventsourcingdb` (`infrastructure/stores/eventsourcingdb`).
 
-- The credential endpoint polls the `offers` read model until an offer has credentials, reads the holder from it,
-  decides per credential how to sign it from the `credentials` read model, and reads the signed credentials and the
-  response back from both.
-- The nonce is checked to be unredeemed on the `nonces` read model before `redeem-nonce`, which takes a redeemed
-  nonce too.
-- The index allocation chooses a status list with room from the view of all lists and an unused index from the
-  list's view, and retries on a conflict or `index-unused`.
-- `POST /v0/offers` and `POST /v0/credentials` create an offer only if the `offers` read model has none of the ID;
-  `create-public-offer` requires the offer there.
-- `PATCH /v0/credentials/<id>` sends the entry it reads from the `credentials` read model; the aggregate refuses an
-  entry it no longer has.
-- The start decides from the `server-configs` read model whether to initialize or update the server config; the
-  template reaction skips commands that the read model says change nothing, and keeps each template as its events
-  say. A template route waits, within one deadline of 5 seconds from the write, until the library's `templates` read
-  model and the reaction have handled the events its command wrote, and answers all the same after it.
-- The reissuance service and the creation of credentials read the credential, the server config and the template
-  from read models before their commands.
-- The notification endpoint finds the credential of a notification ID in the view of all credentials.
-- The authorization context reads the view of all offers and the public offers' view at its token endpoint.
+- **Size of the five aggregates:** 17 commands (the model's; the code has 13 command types, the changes of a public
+  offer being one with three operations and the server config one enum), 17 events, 17 invariants (8 added:
+  `generated-once`, `nonce-generated`, `redeemed-once`, `created-once` and `room-left` and `index-in-use` of
+  `status-list`, `initialized-once`; `public-offer-created` reworded), 68 aggregate scenarios (8 added:
+  `take-deleted-public-offer-online`, `add-index-up-to-the-limit`, `add-index-beyond-the-limit`, and five
+  `*-unchanged` of the server config; 11 changed to refusals or to no events), 5 read models, 12 queries, 32
+  read-model scenarios (one changed: `list-deleted-public-offer-taken-offline`).
+
+### Decisions
+
+D1 to D11 are those of the brief of the team for step 2; the others were taken while building.
+
+| Question | Decision | Alternative not taken | Why |
+| --- | --- | --- | --- |
+| Which subjects and event types? | One subject per aggregate instance, `/issuance/<aggregate>/<segment>`; `com.impierce.unicore.issuance.<aggregate>.<event>`, annotated as `cloudevents.type` on the events of the model. | One subject per offer with its credentials and public offer | Each decision of these five aggregates is on one instance only. |
+| How does an ID become a segment? | Nonces and the offer IDs of public offers through `eventsourcingdb::hashed_segment` under `unicore/issuance/subject-segment/v1` (`subjects::segment`); the UUIDs of status lists and reissuances, which the context generates, and `SERVER-CONFIG-001` as they are, checked to be segments (`SubjectId`). Golden values: `a_segment_is_fixed_per_aggregate_and_id` (`example-nonce` → `4360ac8a-2309-80c4-83d7-77cd78b3cde9`, the empty nonce → `3accd23b-7d93-8988-ac86-b5b7ad3d4c87`, the offer `offer-1` → `094ab880-02e8-807e-87d4-46f4ac674292`), computed independently of the crate. The events carry the real IDs. | The offer ID with the prefix `public_offer:` as the ID, escaped | Rule 4 of the brief; any string a wallet or API client sends has a subject of fixed length. |
+| How is a status list or reissuance ID that a caller presents handled? | `GET /ietf-oauth-token-status-list/<id>`, `PATCH /v0/credentials/<id>` (through the URL of the credential) and `GET /v0/get-credential-reissuance/<id>` name an instance by an ID the context generated; an ID that is no segment names none (`None`, `AggregateNotFound`). | Hashed segments for these too | They are UUIDs of the context; a hash would add nothing but a second form of the same ID. |
+| Where do time, IDs and random values come from? (rule 5) | `services::Services`: a clock, an ID source and `Randomness`, given to the facade and to the deciders; production takes the machine's (`Services::system`), the tests fixed ones (`test_utils`: `ManualClock`, `counted_ids`, `SeededRandomness`). Nothing depends on a feature: the status list ID `"0"`, the index 123 and the time `2010-01-01T00:00:00Z` of `agent_issuance`'s `test_utils` are gone. | The feature `test_utils` | Rule 5 of the brief. |
+| How do the concurrency tests make two deciders read the same state? | `Services::decision_point`, which a decider awaits after it got its state; under `cfg(test)` only, a `Hold` of the database tests holds the next deciders there until all have come. In every other build it does nothing. | Holding the clock, as the authorization context does | Not every decider reads the clock (a redemption of a nonce reads nothing). |
+| D1: how are nonces checked? | By the decider of `redeem-nonce` on the state of the nonce's subject, "state as read": never generated or of another value `NotGenerated`, redeemed `AlreadyRedeemed`; a conflict of two redemptions is answered as `AlreadyRedeemed`, since on a generated nonce only a redemption writes (S-B-1). `generate-nonce` is refused for a nonce generated already (S-B-2). | Deciding again after a conflict | It gives the same answer with a second read. |
+| D1: what becomes of the `nonces` read model? | No projection keeps it; nothing in production reads it. The model keeps the read model and its query, answered from the state of the nonce's subject (`queries::nonce`), so that `agent_issuance` passes its read-model scenarios unchanged. | Remove the read model and `get-nonce` from the model | `agent_issuance`'s conformance tests change only by the list of known differences until the cut-over; the query costs nothing without a projection. To remove at the cut-over. |
+| D1: how is "only if none exists" decided for public offers? | `created-once-unless-deleted` in the decider of the public offer's subject. That the offer exists is checked by the route on the offer's state, which comes with the aggregate `offer` (part 2). | The `offers` read model | D1. |
+| D1: the start | `Issuance::prepare_server_config` loads the server config with `Store::load`: initializes if it is not initialized, else sends the URL and the display; then the binding methods and the signing algorithms, each decider writing nothing for no change (S-B-10, S-B-11). The application still runs `agent_issuance`'s start until the cut-over. | Reading a read model first, as before | D1. |
+| D1: which queries keep a read model? | Those that list: `list-public-offers` (`public-offers`), `list-credential-reissuances` (`reissuances`), `list-status-lists` (`status-lists`, which the index allocation reads to find a list with room). Every query of one instance by the ID of its subject is answered from its state, loaded by the store: `get-nonce`, `get-status-list`, `get-status-list-token`, `get-public-offer`, `get-credential-reissuance`, and every query of the server config. | Read models for all | Rule 3 of the brief. |
+| Is the `server-configs` read model kept in memory for the public metadata routes? | No: `credential_issuer_metadata`, `authorization_server_metadata` and `type_metadata` load the server config on every call. | A read model in memory, which the routes read without a read of the database | Rule 3: they look up the subject. The cost grows with the events of the server config, one per change of a template; to weigh at the cut-over (section 9), where the routes are switched. |
+| D3: who chooses the index? | The facade (`allocate_index`): it takes the first list the `status-lists` read model shows with fewer than 5734 indices in use, or creates one under an ID of the ID source, loads the list's state with `Store::load` and draws an unused index from the randomness; the decider of `add-index` takes an unused index of a created list below 8192, refuses one in use (`IndexAlreadyUsed`) and refuses beyond 70% (`NoRoom`, S-B-8). On a conflict or `IndexAlreadyUsed` it draws again, on `NoRoom` (or a loaded list without room) it takes another list or a new one; five attempts in all, as before. | The decider draws the index (the command has no index) | D3 says the facade loads the state, which it needs only to draw the index; the command and the invariants of the model stay as they were, and the old crate passes them. |
+| D3: how is the state of a list read? | From its latest `index-added` on (`State::from_latest`): that event carries the whole list and every index in use, and a list takes up to 5734 of them. `created` precedes every `index-added`, so a list without one is read from its first event; an `index-updated` after the latest `index-added` is read too. | From the first event | A list of 5734 events of about 30 KB each would be read for every index added. |
+| D4: what do server config events carry? | What changed (S-B-9): see `BEHAVIOUR-CHANGES.md`. The state derives the credential issuer metadata, and advertises every configuration. The event payloads of `agent_issuance` for every scenario are in `agent_issuance/src/conformance/server_config_as_is.json`, generated from the model before the change: `agent_issuance` runs each scenario with the `given` events of before and is expected to write the events of before. | Carry the metadata moved by `issuer-url-updated` | The URL is what the command sets; the endpoints follow from it and the state. |
+| D4: what limit remains? | One configuration over 64 KiB, which a template with about 466 claim descriptions, or with a logo given as a `data:` URI of 64,343 characters, reaches (section "Event sizes"). | | |
+| D5: which plain duplication is dropped? | Of these aggregates: nothing beyond D4. `is_redeemed` of nonce events and the `index` and `status` of `index-added` and `index-updated` are kept: a few bytes each, which say what the event did without reading the list, and dropping them would change the payload of every scenario. The `offer_id` of every public offer event is kept: with hashed subjects it is the only place the offer ID is (rule 4). The whole list in every status list event is kept (D3). The offer's events (`form-url-encoded-credential-offer-created`, `tx-code-generated`, `credential-offer-sent`) are decided with the aggregate `offer`. | Drop `is_redeemed` | No client gains from it. |
+| D6: member order | Checked per event of the five aggregates: nonces, public offers and reissuances have no object whose order a client sees; the status list is the object `{bits, lst}`, read into a typed list (not observable); `used_indices` is an array (kept). In the server config, the metadata are read into typed structs and served in the order of their fields (not observable); `credential_configurations_supported` and `credential_configurations`, maps, were in the order of a `HashMap` and are in lexicographic order of the IDs now (`BTreeMap`): the order was not defined before and is not observable as a change; the display arrays and the claim descriptions are arrays (kept); the members of a stored issuer display entry (a JSON object) come back sorted, which only `get-server-config` shows, since `GET /.well-known/openid-credential-issuer` serves the display of the configuration. | An order field | The open decision of the team (`model/MIGRATION.md`). |
+| D7: the deciders of the reaction to template events | `update-credential-configuration` and `remove-credential-configuration` write nothing for a configuration the state has, or does not have (S-B-11, scenarios `update-credential-configuration-unchanged`, `remove-unknown-credential-configuration`), so the reaction, which moves into `bc-issuance` in part 3, can send the commands of every template event on every instance and needs no position of its own: what it converges to depends only on the templates. A reaction that has effects beyond the server config, such as sending a message or counting, would need a position kept in EventSourcingDB. | A stored position | D7. |
+| Which use cases wait for a read model? | Those of the routes whose answer a later query of a list reads: the creation and changes of public offers, the creation of a reissuance; once per use case with one deadline of 5 seconds, and not while the projection has stopped, as the verification context does. The nonces, the index allocation, the status updates and the server config wait for nothing: no read model of theirs is read by a route after them, or the read model only steers the allocation, whose decider checks the limit. | Every command | As the verification context. |
+| What do the read models hold, and what bounds them? | `public-offers`: one item per public offer ever created, deleted ones included (the list leaves them out), of its offer ID, template ID, two flags and a time; bounded by the public offers an API client creates. `reissuances`: one item per reissuance, with its reason, trigger and name of up to 64 KiB together; bounded by the reissuances created. `status-lists`: one item per list, with the list (2 KB) and the indices in use (5734 at most); one list per 5734 credentials signed. None is taken out. | Taking deleted public offers out | A public offer created again after its deletion keeps its place in the list. |
+| May a command be retried after a conflict? | Only the index allocation retries (D3), as before. A conflict of a public offer is a failure of the store (`StoreFailure::Conflict`), as in the other contexts. | | |
+| How do the use cases ask the checker? | `Access`, under the operation names and with the aggregate IDs `agent_issuance` used: the nonce, `public_offer:<offer ID>`, the ID of the list or reissuance, `SERVER-CONFIG-001`; the lists with the query operation names `issuance.public_offers.list` and `issuance.credential_reissuances.list`, a reissuance with `issuance.credential_reissuances.get`. | | The routes keep their authorization when they are switched. |
+| How is the Status List Token signed? | Through the port `signing::StatusListSigner`; `InstanceSigner` signs with the instance's key for the preferred DID method and signing algorithm, as `TokenStatusListService` did; `iat` is the time of the clock. The tests sign with `PlainSigner`, the conformance tests with the test subject. | The secret manager in the facade | The tests of the facade need no keys. |
+| How are the event schemas written? | `schemas.json`, the data schemas of the model's events; a test compares them. | The `Event` derive | The values belong to `oid4vci`, `identity-kit` and `agent_shared`. |
+| How are the read-model scenarios of `public-offers` run before the offers are here? | `list-public-offer-with-issuances` needs the offer's events and is held back (`SCENARIOS_NOT_YET_HERE` of `conformance.rs`); `amountIssued` is 0 until part 2. | | |
+
+### Per command
+
+| Command | Decision | Gathered before | Why |
+| --- | --- | --- | --- |
+| `generate-nonce` | pure | the nonce, 32 bytes of the randomness | |
+| `redeem-nonce` | pure | nothing | |
+| `create-status-list` | pure | the ID, of the ID source | |
+| `add-index` | pure, with the randomness of the entries not in use | the list (read model), its state (`Store::load`), the index (randomness) | D3 |
+| `update-index` | pure, with the randomness of the entries not in use | nothing | |
+| `create-public-offer` | pure, with the clock | nothing in this part; the offer and the template are checked by the route (part 3) | |
+| `take-public-offer-offline`, `-online`, `delete-public-offer` | pure | nothing | |
+| `create-reissuance` | pure, with the clock | the ID, of the ID source | |
+| the server config | pure | the public URL and the preferred signing algorithm of the configuration, which the command carries | The decision must not read the configuration. |
+
+### What a failing step leaves behind
+
+| Use case | Steps | Left behind when a step fails |
+| --- | --- | --- |
+| `allocate_index` | choose a list (read model) or create one; load it; draw; add | A created list whose index was not added stays, empty; the next allocation takes it. A refusal of the last attempt writes nothing more. |
+| `prepare_server_config` | load; initialize or move and display; binding methods; signing algorithms | What was written before the failing command stays; the next start sends the rest. |
+| the others | ask; decide; write; wait | Nothing on a refusal. |
+
+### Event sizes
+
+Every event is checked against 64 KiB before it is written, with `TooLarge` of its aggregate. Measured for the source
+`https://unicore.test` of the tests and the longest time of the clock (nine digits of fractions of a second); a longer
+public URL lowers each by its extra length (`size_tests.rs`; the database tests write at the threshold and are refused
+one character beyond it):
+
+| Event | Field | Fits |
+| --- | --- | --- |
+| `public-offer` `created` | the offer ID (with `template-1`) | up to 64,807 characters |
+| `reissuance` `created` | the reason (with UUIDs, `manual`, `example-operator`) | up to 64,511 characters |
+| `server-config` `credential-configuration-updated` | one configuration | 466 claim descriptions of the form of `size_tests.rs` (a path of two elements and a display, about 130 bytes each), or a logo of 64,343 characters of base64 without claims |
+| `status-list` `index-added` | the list of random statuses and the indices in use | 32,185 bytes at 70% (5734 indices), 43,365 bytes with every entry in use, which only a list of `agent_issuance` can have; below the limit, not 37 KB as estimated in section 5 |
+| `nonce` | the nonce | 64 characters; a nonce never generated is refused before its size counts |
+
+### Workarounds and wishes
+
+| What | Where | Why | What would remove it |
+| --- | --- | --- | --- |
+| Hand-written `Event` and `Schema` implementations, the event type prefix repeated. | `schemas.rs`, `schemas.json` | As in the other contexts. | An event type prefix on the `Events` enum and a schema for a foreign type at its use site. |
+| `State::from_latest` takes one event type; the status list is read from its latest `index-added`, and `created` is read from the first event, which works since `created` precedes every `index-added`. | `status_list.rs` | | `from_latest` with several types. |
+| The scenarios of `agent_issuance` for the server config run on a table of the payloads of before (`server_config_as_is.json`). | `agent_issuance/src/conformance` | D4 changes every payload. | The cut-over removes it. |
+| `Services::decision_point` is a call in every decider that does something only in the tests of this crate. | `services.rs` | Deterministic concurrency tests (rule 6). | A hook of the kit between reading the state and deciding. |
+| The status-list placeholder of indices in use (`<5734 indices in use>`) makes `used_indices` of `index-added` a string in the registered schema too, as `status_list` already is. | `status-list/events.esdm.yaml` | A scenario with 5734 indices written out is not readable. | Placeholders that the scenario data check knows. |
+
+### What is verified
+
+| Test | Verified |
+| --- | --- |
+| `bc-issuance` conformance (no database) | The 68 aggregate scenarios of the five aggregates against the deciders, the 31 read-model scenarios of their read models (one held back) against the projections and the states, event types and commands against the model, `schemas.json` and the registered schemas equal to the model's, the scenario data against both, each error variant but `TooLarge` named by one invariant (the descriptions of the aggregates name `TooLarge`), coverage of the five aggregates, the entries with scenarios of `BEHAVIOUR-CHANGES.md`. |
+| `agent_issuance` conformance | The same scenarios against `agent_issuance`, with the known differences of S-B-1 to S-B-11 and that list against the file; the server config's scenarios with the payloads of before. |
+| Unit tests of `bc-issuance` | Golden segments; every string a subject; the measured size thresholds. |
+| Database tests (EventSourcingDB 1.3.0 binary), `eventsourcingdb_tests.rs` | Per aggregate the happy path with subject, type and source of the events written, and no nonce or offer ID in a subject; every refusal that depends on the state, writing nothing; two redemptions of one nonce redeem it once (held at the decision point); a public offer created twice at once is created once; two index allocations on one list, both written after a retry; two allocations on a list with room for one take two lists, and the list stays at 70%; a full list leads to a new list; the index and the nonce from the randomness of the services; status updates of indices in use only, the token of the list; the start initializing once and writing nothing on a second start; configurations written only when they change; size refusals at the measured thresholds; a second start on the same database seeing the state and rebuilding the lists; no nonce or offer ID in a log line of the crate, of `eventsourcingdb` or of `architecturekit`, a refusal logged once; no wait while the projections have stopped. Behind `docker-tests`: the context on a database in a container. |
+
+Not verified: several instances on one database beyond the conflicts above; a database restart while the projections
+run; an unknown outcome of a write; the container path (no Docker where this was written); the token signed by
+`InstanceSigner` through the facade (the conformance test signs through it, the database tests with `PlainSigner`).
+
+### Not done in this part
+
+- The aggregates `credential` and `offer`, the credential endpoint (D2), the reissuance service and the creation of
+  credentials (they read the server config through `Issuance::server_config`), the offer and template checks of
+  `POST /v0/create-public-offer`, `amountIssued` of the list of public offers.
+- The routes, the reaction to template events (D7, part 3), the authorization context's port `Offers` (D9), the
+  bridge of integration events (D8), the start in the application, the retired aggregate types (D11) and the migration
+  guide for credentials in the field (D10).
+
+### Kept as it was
+
+The findings of section 3 that are design questions are kept: the status 3 (`update-index-to-status-three`), what
+the Status List Token carries and that it is signed on every request, the random values drawn again on every change,
+the formats derived from templates, what the metadata advertise and the type metadata, the configuration added before
+the initialization with the defaults of the library, the `vct` not moved with the issuer URL, the reissuances any
+number per credential, the public offer created again after deletion.
+
+### TODOs
+
+Copied with code that moves at the cut-over, unchanged: the TODO on versioning the `vct` (`server_config.rs`), the
+TODO to move the authorization server metadata to the authorization context (`facade.rs`), the two TODOs of the type
+metadata (`queries.rs`). They stand in `agent_issuance` and `agent_api_http` too until the cut-over removes those.
+
+### The questions of the former section 8, answered
+
+Section 8 of step 1 listed the reads of read models that become consistency questions on EventSourcingDB:
+
+| Question | Answer |
+| --- | --- |
+| The credential endpoint polls the `offers` read model, reads the holder from it, decides how to sign from the `credentials` read model, reads the response back. | Part 2 (D2: wait for the offer's events, decide from the states). |
+| The nonce is checked on the `nonces` read model before `redeem-nonce`. | The decider checks it (D1, S-B-1). |
+| The index allocation chooses a list from the view of all lists and an index from the list's view, and retries. | A list from the read model, the index from the list's state, the limit in the decider (D3, S-B-8). |
+| `POST /v0/offers` and `POST /v0/credentials` create an offer only if the `offers` read model has none; `create-public-offer` requires the offer there. | The public offer is decided on its subject; the offer's part follows with the aggregate `offer` (D1). |
+| `PATCH /v0/credentials/<id>` sends the entry it reads from the `credentials` read model. | Part 2, with the credential's state; `Issuance::update_index` takes the entry. |
+| The start decides from the `server-configs` read model; the template reaction skips commands that change nothing. | From the state (`prepare_server_config`); the deciders write nothing for no change (D1, D7, S-B-10, S-B-11). |
+| The reissuance service and the creation of credentials read the credential, the server config and the template from read models. | `Issuance::server_config` loads the state; the rest in part 2. |
+| The notification endpoint finds the credential of a notification ID in the view of all credentials. | A read model, by something that is not the subject (D1), part 2. |
+| The authorization context reads the views of all offers and of public offers. | The public offer from its state (`Issuance::public_offer`); the offer of a pre-authorized code from a read model (D9), part 3. |
+
+## 9. Cut-over
+
+Not started (part 3 of step 2, then step 3 of `model/MIGRATION.md`).

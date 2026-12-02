@@ -86,7 +86,7 @@ and `agent_verification` is removed (`model/verification/FINDINGS.md`, sections 
 | 4 | identity | `bc-identity` (was `agent_identity`) | 4 | 25 | cut over: `bc-identity` only, `agent_identity` removed (`model/identity/FINDINGS.md`, section 9); step 4: review of the cut-over worked off (`model/identity/BEHAVIOUR-CHANGES.md`, section "Review of the cut-over") |
 | 5 | authorization | `bc-authorization` (was `agent_authorization`) | 4 | 8 | cut over: `bc-authorization` only, `agent_authorization` removed (`model/authorization/FINDINGS.md`, section 9); both passed at `cb1b85b8`; step 4: review of the cut-over worked off (`model/authorization/BEHAVIOUR-CHANGES.md`, section "Review of the cut-over") |
 | 6 | verification | `bc-verification` (was `agent_verification`) | 1 | 3 | cut over: `bc-verification` only, `agent_verification` removed (`model/verification/FINDINGS.md`, section 9); both passed at `5386bdda`, the last commit with both is `883cd9fd`; step 4: review of the cut-over worked off (`model/verification/BEHAVIOUR-CHANGES.md`, section "Review of the cut-over") |
-| 7 | issuance | `agent_issuance` | 7 | 27 | step 1 done |
+| 7 | issuance | `agent_issuance`, `bc-issuance` | 7 | 27 | step 2 in progress: five of seven aggregates (`nonce`, `status-list`, `public-offer`, `reissuance`, `server-config`) in `bc-issuance`, `agent_issuance` passing with the known differences S-B-1 to S-B-11 (`model/issuance/FINDINGS.md`, section 8) |
 | 8 | event publishing | `bc-event-publishing` | 1 | 2 | step 1 done |
 | 9 | removal of what is left: `agent_store`, the `cqrs-es` parts of `shared-kernel`, the event bus, the `event_store` configuration, the dependencies | | | | not started |
 
@@ -169,7 +169,7 @@ event publishing shares.
   database written by an earlier commit of these branches refuses the start and is set up again. Once a release has
   written events, such a change needs a new event type.
 - A state a single event type resets completely is read from its latest event of that type on (`State::from_latest`):
-  so far the verification context's request (`created`). In the other contexts, the events that set a state
+  so far the verification context's request (`created`) and the issuance context's status list (`index-added`, which carries the whole list and every index in use; `model/issuance/FINDINGS.md`, section 8). In the other contexts, the events that set a state
   completely are the first or only events of their subjects (a client's registration, a token's issue), or, as every
   event of a key in key management, of subjects with a few events at most, so reading from the first event costs
   little more.
