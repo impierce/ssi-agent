@@ -3,6 +3,8 @@ pub mod authorization_server;
 
 pub mod error;
 pub mod openapi;
+#[cfg(test)]
+mod protocol_errors;
 
 use crate::v0::authorization::authorization_server::consent::{get_consent, post_consent};
 use crate::API_VERSION;
@@ -26,7 +28,7 @@ pub fn router((authorization_state, issuance_state): (Arc<AuthorizationState>, A
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use agent_authorization::authorization_state;
     use agent_authorization::services::AuthorizationServices;
@@ -41,6 +43,24 @@ mod tests {
     use rstest::rstest;
     use serde_json::{json, Value};
     use tower::Service as _;
+
+    /// The routes of the authorization context with `unime` registered, reading the offers of `issuance_state`, and
+    /// what has to live as long as they do.
+    pub(crate) async fn authorization_app(issuance_state: &Arc<IssuanceState>) -> (axum::Router, ()) {
+        let authorization_state = Arc::new(
+            authorization_state(
+                &InMemory,
+                AuthorizationServices::default().await,
+                &Default::default(),
+                Default::default(),
+            )
+            .await,
+        );
+        agent_authorization::state::initialize(&authorization_state)
+            .await
+            .unwrap();
+        (router((authorization_state, Arc::clone(issuance_state))), ())
+    }
 
     #[rstest]
     #[case::authorize_unknown_request(http::Method::GET, "/auth/authorize?client_id=&request_uri=", None)]
