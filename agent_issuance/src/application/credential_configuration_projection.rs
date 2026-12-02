@@ -76,10 +76,18 @@ impl CredentialConfigurationProjection {
         }
     }
 
-    /// Derives the credential configuration of every published template among `templates` again.
+    /// Converges the credential configurations of `templates`, every template of the library context as its events
+    /// say, deleted ones included: the configuration of every published template is derived again, and the
+    /// configuration of every other one is removed.
     ///
     /// A configuration is otherwise derived only when its template changes, so one that an earlier version derived
-    /// differently would be advertised as it was until then. A configuration that is already current is left alone.
+    /// differently would be advertised as it was until then; a removal whose event was committed but not reacted to
+    /// before a stop, or whose command failed, is made up for here. A configuration that is already current is left
+    /// alone, and so is one the server config does not list.
+    ///
+    /// A configuration whose ID is no template of `templates` is left alone: it may be provisioned, derived from a
+    /// template of the event store before the update, or created through `POST /v0/credential-configurations`, which
+    /// releases up to `v1.0.0-beta.22` offered, and the server config cannot tell these apart.
     pub async fn resync(&self, templates: &[Template]) {
         for template in templates {
             if template.status == Status::Published {
@@ -88,8 +96,32 @@ impl CredentialConfigurationProjection {
                     credential_configuration_from_template(template),
                 )
                 .await;
+            } else {
+                self.remove_derived_credential_configuration(&template.template_id)
+                    .await;
             }
         }
+    }
+
+    /// Removes the credential configuration of a template that is not published, if the server config view lists it
+    /// as derived, not provisioned. A view that does not advertise its configurations exactly is not trusted, and the
+    /// command is sent all the same.
+    async fn remove_derived_credential_configuration(&self, template_id: &str) {
+        if let Some(server_config) = self.server_config_view().await {
+            if server_config.advertises_credential_configurations() {
+                match server_config.credential_configurations.get(template_id) {
+                    None | Some((true, _, _)) => return,
+                    Some((false, _, _)) => {}
+                }
+            } else if server_config
+                .credential_configurations
+                .get(template_id)
+                .is_some_and(|(provisioned, _, _)| *provisioned)
+            {
+                return;
+            }
+        }
+        self.remove_credential_configuration(template_id).await;
     }
 
     /// Keeps the credential configuration of `template` synchronized for published templates only.

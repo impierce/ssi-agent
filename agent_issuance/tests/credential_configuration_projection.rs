@@ -586,6 +586,88 @@ async fn test_resync_derives_configurations_of_published_templates() {
     );
 }
 
+/// Puts a configuration under `credential_configuration_id` into the server config, as a template of an earlier start
+/// derived it (`provisioned: false`), or as the deployment provisioned it.
+async fn configure(issuance: &IssuanceState, credential_configuration_id: &str, provisioned: bool) {
+    let credential_configuration = serde_json::from_value(serde_json::json!({
+        "credential_configuration_id": credential_configuration_id,
+        "format": "jwt_vc_json",
+        "type": ["VerifiableCredential"],
+        "display": [{ "name": credential_configuration_id }]
+    }))
+    .unwrap();
+    command_handler(
+        SERVER_CONFIG_ID,
+        &issuance.command.server_config,
+        ServerConfigCommand::UpdateCredentialConfiguration {
+            credential_configuration,
+            provisioned,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+/// At start, the configurations converge to the published templates: the configuration of a template archived or
+/// deleted before the start, whose events were folded but whose removal was lost, is removed. A provisioned one is
+/// kept, also under the ID of a template, and so is one whose ID is no template, which the server config cannot tell
+/// from one created otherwise.
+#[tokio::test]
+async fn test_resync_removes_configurations_of_templates_that_are_not_published() {
+    let (mut templates, processed) = Templates::new(Some(Revision::from(4))).await;
+    for (credential_configuration_id, provisioned) in [
+        ("archived", false),
+        ("deleted", false),
+        ("draft", false),
+        ("provisioned-draft", true),
+        ("of-no-template", false),
+    ] {
+        configure(&templates.issuance, credential_configuration_id, provisioned).await;
+    }
+
+    templates
+        .feed("archived", created("archived", "Archived", None, Status::Published))
+        .await;
+    templates
+        .feed("archived", status_updated("archived", Status::Archived))
+        .await;
+    templates
+        .feed("deleted", created("deleted", "Deleted", None, Status::Published))
+        .await;
+    templates
+        .feed("draft", created("draft", "Draft", None, Status::Draft))
+        .await;
+    assert!(
+        templates.advertises("archived").await,
+        "events up to the start are folded only"
+    );
+    templates
+        .feed(
+            "deleted",
+            TemplateEvent::Deleted(TemplateDeleted {
+                template_id: "deleted".to_string(),
+            }),
+        )
+        .await;
+    assert_eq!(*processed.borrow(), Some(Revision::from(4)));
+
+    assert!(!templates.advertises("archived").await);
+    assert!(!templates.advertises("deleted").await);
+    assert!(!templates.advertises("draft").await);
+    assert!(templates.advertises("of-no-template").await);
+
+    // A provisioned configuration under the ID of a template that is not published stays.
+    let (mut again, _) = TemplateReaction::new(templates.issuance.clone(), Some(Revision::from(0)));
+    again
+        .handle(Envelope::new(
+            TEMPLATES.build(&["provisioned-draft"]),
+            0u32,
+            created("provisioned-draft", "Provisioned", None, Status::Draft),
+        ))
+        .await;
+    assert!(templates.advertises("provisioned-draft").await);
+}
+
 /// Events after the start are reacted to, each once, and the progress shows the last of them.
 #[tokio::test]
 async fn test_events_after_the_start_are_reacted_to() {
