@@ -202,9 +202,9 @@ impl KeyProviderAdapter for StackitKmsKeyProvider {
         }
     }
 
-    /// Two versions of one key name one key.
-    fn same_key(&self, a: &KeyId, b: &KeyId) -> bool {
-        KeyName::parse(a).key() == KeyName::parse(b).key()
+    /// The key id without a version: two versions of one key name one key.
+    fn key_identity(&self, key: &KeyId) -> String {
+        KeyName::parse(key).key().to_string()
     }
 }
 
@@ -374,10 +374,14 @@ mod tests {
         )
         .unwrap();
 
-        assert!(provider.same_key(
-            &KeyId::new("0b6a7f8e-3f4c-4d2a-9b1e-5c8d7e6f5a4b/1"),
-            &KeyId::new("0b6a7f8e-3f4c-4d2a-9b1e-5c8d7e6f5a4b/2")
-        ));
+        assert_eq!(
+            provider.key_identity(&KeyId::new("0b6a7f8e-3f4c-4d2a-9b1e-5c8d7e6f5a4b/1")),
+            provider.key_identity(&KeyId::new("0b6a7f8e-3f4c-4d2a-9b1e-5c8d7e6f5a4b/2"))
+        );
+        assert_ne!(
+            provider.key_identity(&KeyId::new("0b6a7f8e-3f4c-4d2a-9b1e-5c8d7e6f5a4b/1")),
+            provider.key_identity(&KeyId::new("1c7b8a9f-4a5d-4e3b-8c2f-6d9e8f7a6b5c/1"))
+        );
     }
 
     #[tokio::test]

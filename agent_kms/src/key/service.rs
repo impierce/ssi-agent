@@ -181,7 +181,7 @@ pub async fn adopt_key(
     if all_keys(state).await?.keys.values().any(|reference| {
         reference.provider_type == provider_type
             && reference.settings == settings
-            && adapter.same_key(&reference.provider_key_id, &key)
+            && adapter.key_identity(&reference.provider_key_id) == adapter.key_identity(&key)
     }) {
         return Err(RecordKeyError::AlreadyRecorded(label));
     }
@@ -452,12 +452,11 @@ mod tests {
             self.store.find_key(label).await
         }
 
-        fn same_key(&self, a: &KeyId, b: &KeyId) -> bool {
-            let key = |id: &KeyId| id.as_str().split('/').next().unwrap_or_default().to_string();
+        fn key_identity(&self, key: &KeyId) -> String {
             if self.versioned {
-                key(a) == key(b)
+                key.as_str().split('/').next().unwrap_or_default().to_string()
             } else {
-                a == b
+                key.as_str().to_string()
             }
         }
     }

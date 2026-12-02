@@ -98,10 +98,11 @@ pub trait KeyProviderAdapter: KeyStore {
     /// Only when the provider can't answer.
     async fn find_key(&self, label: &str) -> Result<Option<KeyId>, KeyStoreError>;
 
-    /// Whether `a` and `b` name one key, such as two versions of it. Only equal ids do, unless the provider names a
-    /// key in more than one way for good.
-    fn same_key(&self, a: &KeyId, b: &KeyId) -> bool {
-        a == b
+    /// The provider's name for the key `key` names, the same for every id that names it for good, such as each
+    /// version of it, and different for every other key of the provider. It is the id itself, unless the provider
+    /// names a key in more than one way for good.
+    fn key_identity(&self, key: &KeyId) -> String {
+        key.as_str().to_string()
     }
 }
 
