@@ -69,7 +69,7 @@ do.
 | 2 | library | `agent_library` | 2 | 22 | step 1 done |
 | 3 | key management | `agent_kms` | 2 | 5 | step 1 done |
 | 4 | identity | `agent_identity` | 4 | 25 | step 1 done |
-| 5 | authorization | `agent_authorization` | 4 | 8 | not started |
+| 5 | authorization | `agent_authorization` | 4 | 8 | step 1 done |
 | 6 | verification | `agent_verification` | 1 | 3 | not started |
 | 7 | issuance | `agent_issuance` | 7 | 27 | not started |
 | 8 | event publishing | `bc-event-publishing` | 1 | 2 | not started |
