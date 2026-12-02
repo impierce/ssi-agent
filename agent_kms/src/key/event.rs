@@ -1,10 +1,10 @@
 use crate::key::aggregate::KeyReference;
 use cqrs_es::DomainEvent;
 use serde::{Deserialize, Serialize};
-use strum::Display;
+use strum::{Display, VariantNames};
 
 /// What happened to a key. A key's events are one of `KeyCreated` and `KeyAdopted`, then at most one `KeyDeleted`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Display)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Display, VariantNames)]
 pub enum KeyEvent {
     /// This instance created the key in its provider.
     KeyCreated { reference: KeyReference },
