@@ -129,6 +129,7 @@ on_both_adapters!(
     accepting_an_offer_of_several_configurations,
     adding_a_credential_too_large_for_an_event,
     accepting_an_offer_of_an_unlisted_configuration,
+    accepting_an_unknown_offer_without_leave_to_accept,
 );
 
 /// An unsigned JWT: the holder only decodes a credential's claims when storing it.
@@ -575,6 +576,39 @@ async fn adding_a_credential_too_large_for_an_event(backend: Backend) {
             );
             assert_eq!(credentials, json!([]));
         }
+    }
+}
+
+/// Refuses the operations it names and allows the rest.
+struct Refusing(&'static [&'static str]);
+
+#[async_trait::async_trait]
+impl AuthorizationChecker for Refusing {
+    async fn is_authorized(&self, request: &AuthorizationRequest) -> Result<(), AuthorizationError> {
+        let operation_name = match &request.operation {
+            AuthorizationOperation::Command { operation_name, .. }
+            | AuthorizationOperation::Query { operation_name, .. } => *operation_name,
+        };
+        if self.0.contains(&operation_name) {
+            Err(AuthorizationError::Forbidden)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// B-5: a caller who may read offers but not accept them, accepting an offer that does not exist, is answered `404`
+/// on `cqrs-es`, which looks the offer up first, and `403` on `EventSourcingDB`, which leaves that to the decider and
+/// authorizes the command before.
+async fn accepting_an_unknown_offer_without_leave_to_accept(backend: Backend) {
+    let app = setup_with(backend, Some(Arc::new(Refusing(&["holder.offers.accept"])))).await;
+
+    let (status, body) = post(&app, "/v0/holder/offers/unknown/accept", json!({})).await;
+
+    match backend {
+        Backend::CqrsEs => assert_eq!(status, StatusCode::NOT_FOUND, "{body}"),
+        #[cfg(feature = "docker-tests")]
+        Backend::EventSourcingDb => assert_eq!(status, StatusCode::FORBIDDEN, "{body}"),
     }
 }
 
