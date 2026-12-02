@@ -478,7 +478,7 @@ async fn rebuilds_the_read_models_on_a_new_start() {
     assert_eq!(rebuilt_presentations, presentations);
 }
 
-/// With its read models stopped, every command through the port is carried out and answers as carried out, from
+/// With its read models stopped, every use case is carried out and answers as carried out, from
 /// what it wrote: a read model that lags behind is no failure of the command.
 #[tokio::test]
 async fn commands_answer_without_waiting_for_a_read_model_that_lags() {
@@ -791,11 +791,11 @@ impl architecturekit::State for Nothing {
     }
 }
 
-/// The failures of the store a command can meet are mapped to the errors of the port the HTTP API answers with: a
+/// The failures of the store a command can meet are mapped to the errors of the use cases the HTTP API answers with: a
 /// database that cannot be reached to `Unavailable`, data the database refuses to `Unexpected`. A conflict is checked
 /// in `a_decision_on_a_state_that_has_moved_on_fails_with_a_conflict`.
 #[tokio::test]
-async fn failures_of_the_store_map_to_errors_of_the_port() {
+async fn failures_of_the_store_map_to_holder_errors() {
     let database = Database::start().await;
     let services = HolderServices::default().await;
     let holder = start(&database, &services).await;

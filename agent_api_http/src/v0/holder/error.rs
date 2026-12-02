@@ -370,7 +370,7 @@ mod tests {
         );
     }
 
-    /// The refusals only `bc-holder` makes keep the problem details they had while it ran behind the port.
+    /// The refusals only `bc-holder` makes keep the problem details they had before the cut-over.
     #[tokio::test]
     async fn refusals_of_bc_holder_keep_their_problem_details() {
         assert_problem_details!(

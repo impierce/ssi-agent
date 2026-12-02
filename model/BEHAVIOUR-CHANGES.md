@@ -21,7 +21,7 @@ it. The decisions behind them are in `model/FINDINGS.md`, section 7.
   body against both adapters, with `bc-holder` on a real EventSourcingDB (feature `docker-tests`); now they run once,
   on `bc-holder`, in every test run. The tests that expect different
   outcomes are those of B-20, B-21, B-27 and B-28. Every route asks the authorization checker the same questions in
-  the same order on both (`every_call_is_authorized_as_before_the_port`); a refusal can come at another point only
+  the same order on both (`every_call_is_authorized_as_the_handlers_of_agent_holder_did`); a refusal can come at another point only
   where the outcome of a step differs, as in B-5.
 - **Type of an entry:** "bug fix" where `bc-holder` fixes a bug of `agent_holder`; "foundation (ArchitectureKit)" or
   "foundation (EventSourcingDB)" where the change follows from them; "choice" where it was decided in the spike.

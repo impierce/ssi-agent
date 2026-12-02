@@ -38,7 +38,7 @@ use oid4vci::credential_offer::CredentialOffer;
 use std::convert::Infallible;
 use tracing::warn;
 
-/// Maps a failure of a command to the error of the port. The facade has logged it, with its causes.
+/// Maps a failure of a command to the error of the use cases. The facade has logged it, with its causes.
 pub(crate) fn store_error<D>(error: ExecuteError<D>, decider: impl FnOnce(D) -> HolderError) -> HolderError
 where
     D: std::error::Error + 'static,

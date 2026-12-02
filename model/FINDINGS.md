@@ -338,7 +338,7 @@ database of its own.
 | `keeps_integers_beyond_two_to_the_fifty_third` | 9007199254740993, 9223372036854775807 and 18446744073709551615 in event data are read back exactly, in a type with a registered schema and in one without. |
 | `the_size_check_keeps_what_the_database_takes` | Of ever larger credentials, each is kept or refused by the check, never by the database, and the largest kept comes within 64 bytes of the estimated limit; an event over 64 KiB is refused by the database with `event-too-large`. |
 | `a_receipt_racing_another_under_the_same_id_fails_with_a_conflict` | B-22: a receipt by reference, held while its offer is fetched, fails with `Transient::Conflict` once another receipt under the same ID has written; the offer that was written stays. |
-| `failures_of_the_store_map_to_errors_of_the_port` | Data the registered schema refuses is `Permanent::Other`, mapped to `StoreError::Unexpected`; a command on a stopped database is `Transient::Other`, mapped to `StoreError::Unavailable`. The race test maps its conflict to `StoreError::Conflict`. |
+| `failures_of_the_store_map_to_holder_errors` (named `failures_of_the_store_map_to_errors_of_the_port` in the spike) | Data the registered schema refuses is `Permanent::Other`, mapped to `StoreError::Unexpected`; a command on a stopped database is `Transient::Other`, mapped to `StoreError::Unavailable`. The race test maps its conflict to `StoreError::Conflict`. |
 | `commands_answer_without_waiting_for_a_read_model_that_lags` | With the projections stopped, every command through the port is carried out and answers from what it wrote; the read model still shows the state before. |
 | `rebuilds_the_read_models_on_a_new_start` | A new start rebuilds all three read models to equal items. |
 

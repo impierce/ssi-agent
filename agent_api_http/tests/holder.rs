@@ -606,11 +606,11 @@ fn query(caller: &Caller, resource_id: Option<&str>, operation_name: &'static st
 }
 
 /// Every route asks the authorization checker the same questions, in the same order, with the same operation names, as
-/// the handlers did before the port: the steps of the accept flow and the reads after a command as internal
+/// the handlers of `agent_holder` did: the steps of the accept flow and the reads after a command as internal
 /// operations, and the public credential offer endpoint nothing.
 #[tokio::test]
 #[serial_test::serial]
-async fn every_call_is_authorized_as_before_the_port() {
+async fn every_call_is_authorized_as_the_handlers_of_agent_holder_did() {
     let authorization = Arc::new(RecordingAuthorization::default());
     let app = setup_as(Some(authorization.clone()), Some(actor())).await;
     let mock_server = mock_issuer().await;
