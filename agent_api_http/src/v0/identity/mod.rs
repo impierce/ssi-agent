@@ -115,7 +115,8 @@ pub(crate) mod test_identity {
 
     impl TestIdentity {
         /// The context on a new database, with `services`, without copying the profile into the global configuration
-        /// or keeping a signing cache.
+        /// or keeping a signing cache: every key can sign. The tests of the services keep the signing cache of their
+        /// subject; the cache behind the key routes is tested in `bc-identity` and in the application.
         pub(crate) async fn start(services: Arc<IdentityServices>) -> Self {
             let database = Database::start().await;
             let identity = Self::start_on(&database, services).await;

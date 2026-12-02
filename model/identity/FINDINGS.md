@@ -427,7 +427,7 @@ applicable.
 | **`agent_identity`, all** | **152** | **63** | **85** | **4** | |
 | `agent_api_http` `v0/identity/error.rs` | 10 | 0 | 10 | 0 | into 9 tests of the problem details of the errors of `bc-identity`, the new variants included; `AddKeyError`, `DidWebDocumentError`, `SelectSigningKeyError` and `ServiceManagementError` are variants of `IdentityError` now |
 | `agent_api_http` `v0/identity/connections` | 15 | 1 | 14 | 0 | the URL tests unchanged; the routes on a database of their own. (a): `removed_connection_stays_hidden_after_repository_round_trip`, which wrote a view directly, by `a_removed_connection_is_no_longer_listed` |
-| `agent_api_http` `v0/identity/documents`, `services` | 29 | 0 | 29 | 0 | the same requests on the facade with a database per test; the hourly task of `automatic_renewal_only_runs_near_expiry_and_stops_after_removal` is tested in the application (`maintains_every_hour_and_logs_a_failure`), the renewals with `maintain_services` |
+| `agent_api_http` `v0/identity/documents`, `services` | 29 | 0 | 29 | 0 | the same requests on the facade with a database per test; the routes of documents (and of connections and the profile) run with the isolated settings, without a signing cache, so every key can sign there, while those of services run with the signing cache of their subject; the cache behind the key routes is tested in `keys_tests.rs` and in the application (`signs_through_the_cache_after_the_start_and_after_key_changes`, `a_key_that_cannot_sign_cannot_be_selected`); the hourly task of `automatic_renewal_only_runs_near_expiry_and_stops_after_removal` is tested in the application (`maintains_every_hour_and_logs_a_failure`), the renewals with `maintain_services` (`maintenance_renews_only_near_expiry_and_stops_after_removal`) |
 | `agent_api_http` `tests/profile.rs` | 4 | 0 | 4 | 0 | on a database each; one test added for `404` before the profile exists |
 | `agent_application` (`integration_projector.rs`, `tests/common/mod.rs`) | 2 | 0 | 2 | 0 | the connection projector documents and projects nothing; the restart flow adds and selects the key through the facade (Docker only) |
 
@@ -436,7 +436,9 @@ Unrecorded differences found by the ported tests: none.
 New tests at application level: a key that cannot sign cannot be selected (`a_key_that_cannot_sign_cannot_be_selected`);
 the issuance signer follows the start, a selection and a deselection
 (`signs_through_the_cache_after_the_start_and_after_key_changes`); the bridge publishes only events after the start,
-numbered per connection (`the_application_bridges_the_connection_events_after_its_start`); identity events are retired
+numbered per connection (`the_application_bridges_the_connection_events_after_its_start`); `/readyz` answers `503` once the
+projections of the context stopped (`the_application_is_not_ready_while_the_projections_of_the_identity_context_do_not_run`,
+added by the review of the cut-over); identity events are retired
 (`retired_identity_events_are_accepted_unread`).
 
 Verified: `cargo test --workspace` with the binary of EventSourcingDB 1.3.0; clippy of the workspace; the OpenAPI

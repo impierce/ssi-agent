@@ -182,6 +182,14 @@ async fn a_default_display_keeps_a_profile_changed_at_runtime() {
 
     let after = profile(&identity).await;
     assert_eq!(after.display_name.as_deref(), Some("Provisioned Organisation"));
+    assert_eq!(
+        after
+            .logo
+            .and_then(|logo| logo.uri)
+            .map(|uri| uri.to_string())
+            .as_deref(),
+        Some("https://example.com/provisioned-logo.png")
+    );
     assert_eq!(after.source, Source::Runtime);
     // The configured display now reflects the persisted profile.
     assert_eq!(config().display[0].name, "Provisioned Organisation");
