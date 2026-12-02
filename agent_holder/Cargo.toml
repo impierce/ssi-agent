@@ -17,6 +17,7 @@ identity-kit.workspace = true
 
 async-trait.workspace = true
 base64.workspace = true
+chrono.workspace = true
 cqrs-es.workspace = true
 indexmap.workspace = true
 jsonwebtoken.workspace = true
@@ -35,7 +36,6 @@ uuid.workspace = true
 model-conformance = { path = "../model-conformance", optional = true }
 
 axum = { workspace = true, optional = true }
-chrono = { workspace = true, optional = true }
 # The HTTP client of `oid4vci`, without TLS, for issuers that tests run on 127.0.0.1 over plain `http`.
 reqwest_0_13 = { package = "reqwest", version = "0.13", default-features = false, optional = true }
 rstest = { workspace = true, optional = true }
@@ -74,7 +74,6 @@ tracing-test.workspace = true
 test_utils = [
     "agent_secret_manager/test_utils",
     "dep:axum",
-    "dep:chrono",
     "dep:model-conformance",
     "dep:reqwest_0_13",
     "dep:rstest",

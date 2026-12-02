@@ -210,9 +210,14 @@ impl Holder {
             deciders: Deciders {
                 receive_credential_offer: receive_credential_offer(Arc::clone(&services)),
                 accept_credential_offer: accept_credential_offer(Arc::clone(&services)),
-                send_credential_request: send_credential_request(Arc::clone(&services), Id::generate, size.clone()),
+                send_credential_request: send_credential_request(
+                    Arc::clone(&services),
+                    Id::generate,
+                    chrono::Utc::now,
+                    size.clone(),
+                ),
                 reject_credential_offer: reject_credential_offer(),
-                add_credential: add_credential(Arc::clone(&services), size.clone()),
+                add_credential: add_credential(Arc::clone(&services), chrono::Utc::now, size.clone()),
                 create_presentation: create_presentation(services, chrono::Utc::now, size),
             },
             received_offers,

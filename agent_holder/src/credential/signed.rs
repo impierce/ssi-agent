@@ -2,7 +2,7 @@ use identity_kit::{
     jose::DefaultVerifier,
     sd_jwt_vc::{SdJwt, SdJwtCredentialV2, SdJwtCredentialValidator, SdJwtValidationOptions},
     vc::{
-        validation::{KeyResolver, StatusPolicy},
+        validation::{KeyResolver, StatusPolicy, TimeOptions},
         Jwt,
     },
 };
@@ -67,9 +67,20 @@ pub async fn verify_sd_jwt_credential(
     sd_jwt: &SdJwt,
     resolver: &(impl KeyResolver + ?Sized),
 ) -> Result<SdJwtCredentialV2, SdJwtCredentialError> {
+    verify_sd_jwt_credential_at(sd_jwt, resolver, chrono::Utc::now()).await
+}
+
+/// [`verify_sd_jwt_credential`], with the validity period checked at `now` instead of the current time.
+pub async fn verify_sd_jwt_credential_at(
+    sd_jwt: &SdJwt,
+    resolver: &(impl KeyResolver + ?Sized),
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<SdJwtCredentialV2, SdJwtCredentialError> {
     let credential = SdJwtCredentialV2::from_sd_jwt(sd_jwt.clone())
         .map_err(|error| SdJwtCredentialError::UnsupportedFormat(error.to_string()))?;
-    let options = SdJwtValidationOptions::new().with_status(StatusPolicy::SkipAll);
+    let options = SdJwtValidationOptions::new()
+        .with_status(StatusPolicy::SkipAll)
+        .with_time(TimeOptions::at(now));
     SdJwtCredentialValidator::new(resolver, DefaultVerifier)
         .validate_credential_v2(credential, &options)
         .await

@@ -105,9 +105,13 @@ where
 /// The holder credential ID that `send-credential-request` generates in the scenarios.
 pub(crate) const GENERATED_HOLDER_CREDENTIAL_ID: &str = "holder-credential-1";
 
-/// Presentations are valid from this time on in the scenarios.
+/// The time of every decision in the scenarios, one instant per test run, in whole seconds: presentations are valid
+/// from it, credentials are verified at it. The fixtures issue credentials relative to the time they are made.
 fn now() -> chrono::DateTime<chrono::Utc> {
-    chrono::DateTime::from_timestamp(1_767_225_600, 0).unwrap()
+    static NOW: std::sync::LazyLock<chrono::DateTime<chrono::Utc>> = std::sync::LazyLock::new(|| {
+        chrono::DateTime::from_timestamp(chrono::Utc::now().timestamp(), 0).unwrap_or_default()
+    });
+    *NOW
 }
 
 /// The size limit of the events of a store with the source of the database tests.
@@ -139,7 +143,7 @@ impl ScenarioAdapter for Adapter {
                     "send-credential-request" => {
                         let generate_id = || crate::Id::new(GENERATED_HOLDER_CREDENTIAL_ID).unwrap();
                         decide(
-                            &send_credential_request(Arc::clone(services), generate_id, size()),
+                            &send_credential_request(Arc::clone(services), generate_id, now, size()),
                             history,
                             data,
                         )
@@ -151,7 +155,7 @@ impl ScenarioAdapter for Adapter {
             }
             (HOLDER_CREDENTIAL, "add-credential") => {
                 let history = typed_events::<HolderCredentialEvent>(aggregate, history)?;
-                decide(&add_credential(Arc::clone(services), size()), history, data).await
+                decide(&add_credential(Arc::clone(services), now, size()), history, data).await
             }
             (PRESENTATION, "create-presentation") => {
                 let history = typed_events::<PresentationEvent>(aggregate, history)?;
@@ -350,7 +354,7 @@ async fn holder_credential_behaves_as_modelled() {
 #[serial_test::serial]
 async fn presentation_behaves_as_modelled() {
     let services = HolderServices::default().await;
-    let fixtures = presentation_fixtures(&services.holder).await;
+    let fixtures = presentation_fixtures(&services.holder, now().timestamp()).await;
     run(PRESENTATION, services, &fixtures).await;
 }
 

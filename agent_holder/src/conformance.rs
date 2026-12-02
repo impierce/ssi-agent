@@ -421,7 +421,8 @@ async fn holder_credential_behaves_as_modelled() {
 async fn presentation_behaves_as_modelled() {
     let model = model();
     let services = HolderServices::default().await;
-    let fixtures = presentation_fixtures(&services.holder).await;
+    // With `test_utils`, `agent_holder` signs every presentation as valid from 0.
+    let fixtures = presentation_fixtures(&services.holder, 0).await;
     let adapter = CqrsAdapter::<Presentation>::new(&model, "presentation", services, presentation_command);
 
     run_features(

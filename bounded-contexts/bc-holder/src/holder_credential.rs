@@ -8,10 +8,11 @@ use crate::error::CredentialError::{
 use crate::size::EventSize;
 use crate::subjects::HOLDER_CREDENTIALS;
 use crate::Id;
-use agent_holder::credential::signed::{verify_sd_jwt_credential, SdJwtCredentialError, SignedCredential};
+use agent_holder::credential::signed::{verify_sd_jwt_credential_at, SdJwtCredentialError, SignedCredential};
 use agent_holder::services::HolderServices;
 use agent_shared::credential_status_checker::CredentialStatusChecker;
 use architecturekit::{Command, Decider, Event, Events, Precondition, State, Subject};
+use chrono::{DateTime, Utc};
 use oid4vc_core::utils::jwt::get_unverified_jwt_claims;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -67,16 +68,19 @@ impl Command for AddCredential {
 }
 
 /// Verifies a `vc+sd-jwt` credential with the keys of `services`, and checks the status of a credential with a
-/// status claim at the host of its status list, which the status claim names. A credential whose event would not fit
-/// into the database (`size`) is refused before its status is checked.
+/// status claim at the host of its status list, which the status claim names, both at `now`, which is read once per
+/// decision, before the decision. A credential whose event would not fit into the database (`size`) is refused
+/// before its status is checked.
 #[must_use]
 pub fn add_credential(
     services: Arc<HolderServices>,
+    now: impl Fn() -> DateTime<Utc> + Send + Sync + 'static,
     size: EventSize,
 ) -> Decider<AddCredential, HolderCredential, CredentialError> {
     Decider::new(move |command: AddCredential, _credential: HolderCredential| {
         let services = Arc::clone(&services);
         let size = size.clone();
+        let now = now();
         async move {
             let (raw, status_claim) = match &command.credential {
                 SignedCredential::Jwt(jwt) => {
@@ -88,7 +92,7 @@ pub fn add_credential(
                     )
                 }
                 SignedCredential::SdJwt(sd_jwt) => {
-                    let verified = verify_sd_jwt_credential(sd_jwt, &*services.holder)
+                    let verified = verify_sd_jwt_credential_at(sd_jwt, &*services.holder, now)
                         .await
                         .map_err(|error| match error {
                             SdJwtCredentialError::UnsupportedFormat(_) => CredentialDecodingError,
@@ -119,7 +123,7 @@ pub fn add_credential(
                 CredentialStatusChecker {
                     key_resolver: services.holder.clone(),
                 }
-                .check_credential_status(status_claim)
+                .check_credential_status_at(status_claim, now)
                 .await
                 .map_err(|_| InvalidCredentialStatus)?;
             }
@@ -127,4 +131,37 @@ pub fn add_credential(
             Ok(vec![HolderCredentialEvent::CredentialAdded(added)])
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agent_holder::credential::signed::issue_vc_sd_jwt;
+    use agent_secret_manager::service::Service as _;
+    use architecturekit::testing::given;
+    use architecturekit::ExecuteError;
+
+    /// The validity period of a `vc+sd-jwt` credential is checked at the injected time, not at the system clock.
+    #[tokio::test]
+    async fn verifies_at_the_injected_time() {
+        let services = HolderServices::default().await;
+        let valid_until = Utc::now() + chrono::Days::new(1);
+        let credential = SignedCredential::SdJwt(issue_vc_sd_jwt(&services.holder, valid_until).await);
+        let command = AddCredential {
+            holder_credential_id: Id::new("credential-1").unwrap(),
+            received_offer_id: None,
+            credential,
+        };
+        let size = EventSize::new("https://unicore.test");
+
+        let later = move || valid_until + chrono::Days::new(1);
+        given(&add_credential(Arc::clone(&services), later, size.clone()), [])
+            .when(command.clone())
+            .await
+            .then_failed_matching(|error| matches!(error, ExecuteError::Decider(InvalidCredential(_))));
+        given(&add_credential(services, Utc::now, size), [])
+            .when(command)
+            .await
+            .then_some_event(|HolderCredentialEvent::CredentialAdded(_)| true);
+    }
 }

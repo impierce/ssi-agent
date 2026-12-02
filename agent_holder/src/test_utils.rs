@@ -331,8 +331,8 @@ pub fn read_model_fixtures(read_model: &str) -> Fixtures {
 }
 
 /// The fixtures of the `presentation` scenarios. The presentations are checked by their structure, not by their
-/// signature.
-pub async fn presentation_fixtures(holder: &Subject) -> Fixtures {
+/// signature, and must be valid from `not_before`, in seconds.
+pub async fn presentation_fixtures(holder: &Subject, not_before: i64) -> Fixtures {
     let holder_did = holder.identifier("did:key", ALGORITHM).await.unwrap();
     let kid = holder.key_id("did:key", ALGORITHM).await.unwrap();
     let credential = credential_jwt(holder, None).await;
@@ -351,14 +351,15 @@ pub async fn presentation_fixtures(holder: &Subject) -> Fixtures {
                 &claims["vp"]["verifiableCredential"],
                 &json!([credential]),
             )?;
-            claims["nbf"].as_i64().map(|_| ()).ok_or_else(|| "no `nbf`".to_string())
+            expect_value("`nbf`", &claims["nbf"], &json!(not_before))
         }
     };
     let vcdm_2_0 = {
         let (holder_did, kid, sd_jwt) = (holder_did.clone(), kid.clone(), sd_jwt.clone());
         move |value: &Value| {
-            let (header, _) = decode_jwt(value)?;
+            let (header, claims) = decode_jwt(value)?;
             expect_value("`kid`", &header["kid"], &json!(kid))?;
+            expect_value("`nbf`", &claims["nbf"], &json!(not_before))?;
             let jwt: Jwt = serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
             let decoded = decode_presentation_v2(&jwt).map_err(|error| error.to_string())?;
             expect_value("`typ`", &json!(decoded.header.typ), &json!(PresentationV2::JWT_TYP))?;

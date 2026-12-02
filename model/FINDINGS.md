@@ -103,8 +103,9 @@ Found by running the scenarios against the code. The model now states what the c
   is not pinned to one.
 - **Scenario comparison is exact:** `null` matches only `null`, an absent member only an absent one, and arrays in
   order.
-- **Presentations in scenarios:** the test checks their structure (`typ`, `kid`, holder, the credential they
-  carry), not their signature.
+- **Presentations in scenarios:** the test checks their structure (`typ`, `kid`, holder, `nbf`, the credential they
+  carry), not their signature. `nbf` is the injected time for `bc-holder`, and 0 for `agent_holder`, which signs
+  every presentation as valid from 0 when built with `test_utils`.
 - **`std::any::type_name`:** the name inventory compares its output with `unicore.rust-type`; its format is not
   guaranteed to be stable.
 - **Base branch:** `next` is a release branch of semantic-release, so this work is based on `foundation`.
@@ -222,7 +223,7 @@ the holder API tests run against both. None of these decisions is final. Where `
 | Which source? | One per store, passed to `Holder::start`, meant to be the public URL of the instance. | A tag URI, which the EventSourcingDB documentation recommends | Not wired into the application yet; the URL already names the instance. |
 | Where do calls to the credential issuer happen? | Inside the decider. See "Workarounds and sacrifices". | Before the decider, in the facade | As is: the aggregate makes these calls today. |
 | How do deciders get what they call? | The function that creates a decider takes it as parameters: the services, an ID generator, a clock. | One `Dependencies` struct for all deciders | The documented idiom; the signature shows what each decider depends on. |
-| When are the ID generator and the clock read? | Once per decision, before the decision, outside its future. | Inside the decision | The documented idiom for a clock. |
+| When are the ID generator and the clock read? | Once per decision, before the decision, outside its future. The clock dates a presentation and is the time at which a credential's validity and status are checked (`verify_sd_jwt_credential_at`, `check_credential_status_at`). | Inside the decision | The documented idiom for a clock. |
 | May a command be retried after a conflict? | No. `Holder::start` builds its store without conflict retries. | Retries; a store passed in by the caller | A retry would repeat the token request, which redeems the pre-authorized code. Retries are set per store. |
 | Which precondition per command? | "State as read" for receive, accept, credential request and reject; none for add credential and create presentation. | "Subject must exist" for commands on a received offer | The latter two read no state. Receiving reads it since B-22. The existence check stays in the decider so the error is the one the model names. |
 | Which error types? | `bc-holder` owns `OfferError`, `CredentialError` and `PresentationError`, with the variant names and messages of `agent_holder`, new variants for the refusals only it makes (B-20, B-22, B-27), and implements `Categorized` on them. | A wrapper around the enums of `agent_holder` | The documented idiom; no wrapper type in every match. A test compares every message. |
@@ -276,7 +277,6 @@ the holder API tests run against both. None of these decisions is final. Where `
 | The event type prefix is repeated in every event. | every `#[event(type = ...)]` | The `Event` derive takes the type as a string literal only. | A prefix on the `Events` enum, or a constant as the type. |
 | A caller waits on each view only for the events written to its subjects; accepting splits its events by view. | `facade.rs` (`Accepted`) | `wait_for_written` waits for the highest event ID, which may lie in a subject the view does not read. | A wait that takes only the events of the view's subjects. |
 | An own database helper for tests. | `test_database.rs` | ArchitectureKit's container support conflicts with the workspace's container tooling and cannot run a binary. | A `testing::Database` that runs a binary, or a compatible container dependency. |
-| SD-JWT validity and status checks read the system clock. | `agent_holder::credential::signed`, `agent_shared::credential_status_checker` | The validators of `identity_kit` take no time. | Validators that take the time; the deciders would take a clock. |
 | A `vc+sd-jwt` credential whose issuer key cannot be resolved is refused as invalid, category `Domain`, also when resolving failed on the network, such as a `did:web` document that could not be fetched. | `error.rs` (`InvalidCredential`, `InvalidCredentialError`) | `verify_sd_jwt_credential` of `agent_holder` turns every validator error into a message; the validator of `identity_kit` reports a failed resolution as `ValidationError::KeyResolution` with an opaque cause (`KeyResolutionError::Failed`), which does not say whether the network failed. | A resolver error that tells a failed fetch apart, and a variant of the error for it with category `Transient`. |
 | The error enums repeat those of `agent_holder`. | `error.rs` | The model names the variants; the HTTP API answers with the messages. | Retiring `agent_holder`. |
 | Errors of `bc-holder` are mapped to those of `agent_holder` variant by variant, and two to variants of their own in `HolderError`. | `port.rs` | The HTTP layer maps the errors of `agent_holder`. | Mapping the errors of `bc-holder` in the HTTP layer once `agent_holder` is retired. |

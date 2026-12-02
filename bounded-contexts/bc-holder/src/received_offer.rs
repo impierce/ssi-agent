@@ -16,9 +16,10 @@ use crate::holder_credential::CredentialAdded;
 use crate::size::EventSize;
 use crate::subjects::{HOLDER_CREDENTIALS, RECEIVED_OFFERS};
 use crate::Id;
-use agent_holder::credential::signed::{verify_sd_jwt_credential, SdJwtCredentialError, SignedCredential};
+use agent_holder::credential::signed::{verify_sd_jwt_credential_at, SdJwtCredentialError, SignedCredential};
 use agent_holder::services::HolderServices;
 use architecturekit::{Command, Decider, Event, Events, Precondition, State, Subject};
+use chrono::{DateTime, Utc};
 use oid4vc_core::utils::jwt::get_unverified_jwt_claims;
 use oid4vci::credential_offer::{CredentialOfferParameters, Grants};
 use oid4vci::credential_response::CredentialResponseType;
@@ -300,8 +301,8 @@ impl Command for SendCredentialRequest {
 }
 
 /// Requests the credential through the wallet of `services` and verifies a `vc+sd-jwt` credential with the keys of
-/// `services`. The holder credential ID of a received credential comes from `generate_id`, which is called once per
-/// decision, before the decision, as a clock would be read. The credential request uses the access token, so the
+/// `services` at `now`. The holder credential ID of a received credential comes from `generate_id`; both are read once
+/// per decision, before the decision. The credential request uses the access token, so the
 /// decision must not be repeated either.
 ///
 /// A received credential that could not be kept, since its `credential-response-received` or the `credential-added`
@@ -311,12 +312,14 @@ impl Command for SendCredentialRequest {
 pub fn send_credential_request(
     services: Arc<HolderServices>,
     generate_id: impl Fn() -> Id + Send + Sync + 'static,
+    now: impl Fn() -> DateTime<Utc> + Send + Sync + 'static,
     size: EventSize,
 ) -> ReceivedOfferDecider<SendCredentialRequest> {
     Decider::new(move |command: SendCredentialRequest, offer: ReceivedOffer| {
         let services = Arc::clone(&services);
         let size = size.clone();
         let holder_credential_id = generate_id();
+        let now = now();
         async move {
             if offer.status != OfferStatus::Accepted {
                 return Err(CredentialOfferStatusNotAcceptedError);
@@ -362,7 +365,7 @@ pub fn send_credential_request(
                 )
                 .await
                 .map_err(|_| CredentialResponseError)?;
-            let (credential, raw) = received_credential(credential_response.credential, &services).await?;
+            let (credential, raw) = received_credential(credential_response.credential, &services, now).await?;
             // The accept flow keeps the credential as `credential-added`. A credential it cannot decode is refused
             // there, as before.
             if let Some(raw) = raw {
@@ -395,11 +398,12 @@ pub fn send_credential_request(
     })
 }
 
-/// The first credential of an immediate credential response, verified if it is a `vc+sd-jwt` credential, with its
-/// decoded content as `credential-added` keeps it, if it can be decoded.
+/// The first credential of an immediate credential response, verified at `now` if it is a `vc+sd-jwt` credential,
+/// with its decoded content as `credential-added` keeps it, if it can be decoded.
 async fn received_credential(
     response: CredentialResponseType,
     services: &HolderServices,
+    now: DateTime<Utc>,
 ) -> Result<(crate::data::Credential, Option<serde_json::Value>), OfferError> {
     let CredentialResponseType::Immediate { credentials, .. } = response else {
         return Err(UnsupportedDeferredCredentialResponseError);
@@ -412,7 +416,7 @@ async fn received_credential(
         .map_err(|_| UnsupportedCredentialFormatError)?;
     let raw = match &credential {
         SignedCredential::SdJwt(sd_jwt) => {
-            let verified = verify_sd_jwt_credential(sd_jwt, &*services.holder)
+            let verified = verify_sd_jwt_credential_at(sd_jwt, &*services.holder, now)
                 .await
                 .map_err(|error| match error {
                     SdJwtCredentialError::UnsupportedFormat(_) => UnsupportedCredentialFormatError,
