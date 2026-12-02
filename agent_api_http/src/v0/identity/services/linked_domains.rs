@@ -3,7 +3,6 @@ use crate::handlers::caller;
 use crate::v0::identity::{error::documents_not_synchronized, IdentityState};
 use crate::{error::IntoApiErrorExt, extractors::RequestActor};
 use axum::{extract::State, Json};
-use bc_identity::error::DocumentError;
 use bc_identity::facade::ServiceChange;
 use bc_identity::verification::LinkedDomainsVerification;
 use bc_identity::web::normalize_origin;
@@ -28,7 +27,7 @@ impl LinkedDomainsRequest {
     fn origins(&self) -> Result<Vec<Url>, ApiError> {
         self.origins
             .iter()
-            .map(|origin| normalize_origin(origin).map_err(|error| DocumentError::from(error).into_api_error()))
+            .map(|origin| normalize_origin(origin).map_err(IntoApiErrorExt::into_api_error))
             .collect()
     }
 }

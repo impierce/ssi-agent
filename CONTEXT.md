@@ -21,7 +21,7 @@ Find where domain concepts live in code:
 | `bc-holder`           | Holder, Wallet, Credential Storage  | `ReceivedOffer`, `HolderCredential`, `Presentation` | `src/received_offer.rs`, `src/facade.rs` (on ArchitectureKit and EventSourcingDB) |
 | `agent_verification`  | Verification, Presentation          | `Presentation`, `VerificationRequest` | `src/presentation/aggregate.rs`                         |
 | `agent_authorization` | OAuth2, SIOP v2                     | `OAuth2AuthorizationRequest`          | `src/domain/oauth2_authorization_request/`              |
-| `agent_identity`      | DID, Profile, Service               | `IdentityProfile`, `DIDDocument`      | `src/document/aggregate.rs`, `src/profile/aggregate.rs` |
+| `bc-identity`         | DID, Profile, Service, Connection   | `Profile`, `Document`, `Service`, `Connection` | `src/document.rs`, `src/profile.rs`, `src/facade.rs` (on ArchitectureKit and EventSourcingDB) |
 | `agent_api_http`      | HTTP API, Handlers, Routing         | N/A (presentation layer)              | `src/handlers.rs`, `src/v0/`                            |
 | `shared-kernel`       | CQRS Patterns, Dependency Injection | N/A (infrastructure)                  | `src/application_service.rs`, `src/command_handler.rs`  |
 

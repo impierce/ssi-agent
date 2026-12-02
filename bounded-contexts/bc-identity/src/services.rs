@@ -1,10 +1,7 @@
-use crate::connection::{
-    aggregate::{LinkedCredentialValidation, LinkedVpValidation, ValidationResult},
-    error::ConnectionError,
-};
 use crate::dns::CnameResolver;
-use crate::document::aggregate::{Document, Status};
-use crate::service::error::ServiceError;
+use crate::error::{ConnectionError, ServiceError};
+use crate::values::connection::{LinkedCredentialValidation, LinkedVpValidation, ValidationResult};
+use crate::values::document::{Document, Status};
 use agent_secret_manager::subject::Subject;
 use chrono::{DateTime, Utc};
 #[allow(deprecated, reason = "VCDM 1.1 JWT profile")]
@@ -86,6 +83,7 @@ impl LinkedDid {
     }
 }
 
+#[must_use]
 pub fn document_can_link(document: &Document) -> bool {
     document.document.is_some()
         && document.status != Status::Disabled
@@ -95,6 +93,11 @@ pub fn document_can_link(document: &Document) -> bool {
 /// Checks that a presentation can be published as a Linked Verifiable Presentation and returns its
 /// holder DID. The holder must own one of the `linkable_documents`, have signed the presentation,
 /// and be the subject of every credential in it; a presentation without credentials is rejected.
+///
+/// # Errors
+///
+/// [`ServiceError::PresentationNotFound`] without a presentation, [`ServiceError::PresentationInvalid`] for one that
+/// cannot be published.
 #[allow(deprecated, reason = "VCDM 1.1 JWT profile")]
 pub async fn validate_linked_verifiable_presentation(
     presentation_id: &str,
@@ -171,6 +174,12 @@ pub struct IdentityServices {
 }
 
 impl IdentityServices {
+    /// The services of `subject` at `public_url`, with the system clock and DNS, an HTTP client that follows no
+    /// redirect, and no presentations to publish.
+    ///
+    /// # Panics
+    ///
+    /// If the HTTP client cannot be built.
     pub fn new(subject: Arc<Subject>, public_url: Url) -> Self {
         Self {
             subject,
@@ -187,6 +196,12 @@ impl IdentityServices {
         }
     }
 
+    /// The services of the tests: a subject of its own that resolves DIDs on the local network, outbound requests
+    /// to the local network allowed, and the linkage clock at the Unix epoch.
+    ///
+    /// # Panics
+    ///
+    /// If the URL of the tests does not parse, which it does.
     #[cfg(feature = "test_utils")]
     #[allow(clippy::should_implement_trait)]
     pub fn default() -> Arc<Self>
@@ -199,11 +214,18 @@ impl IdentityServices {
         // production policy rejects.
         Arc::new(Self {
             allow_local_network_outbound: true,
-            linkage_clock: Arc::new(crate::service::aggregate::test_utils::issuance_date),
+            linkage_clock: Arc::new(crate::values::service::test_utils::issuance_date),
             ..Self::new(Arc::new(subject), "https://my-domain.example.org/".parse().unwrap())
         })
     }
 
+    #[must_use]
+    /// The time of the validations of linked presentations: fixed to 2026-03-04T12:00:00Z under the feature
+    /// `test_utils`, the system clock otherwise.
+    ///
+    /// # Panics
+    ///
+    /// Under the feature `test_utils`, if the fixed time does not parse, which it does.
     pub fn now(&self) -> DateTime<Utc> {
         #[cfg(feature = "test_utils")]
         return "2026-03-04T12:00:00Z".parse::<DateTime<Utc>>().unwrap();
@@ -212,6 +234,11 @@ impl IdentityServices {
         Utc::now()
     }
 
+    /// The credential issuer metadata of the issuer at `issuer_url`, from its `.well-known` URL.
+    ///
+    /// # Errors
+    ///
+    /// [`ConnectionError::CredentialIssuerMetadataFetchFailed`] if it cannot be fetched or read.
     pub async fn fetch_credential_issuer_metadata(
         &self,
         issuer_url: &Url,
@@ -246,6 +273,10 @@ impl IdentityServices {
     /// Returns an error when the DID configuration cannot be fetched or parsed, e.g. because its
     /// owner has not linked the domain, so callers can tell that apart from a configuration whose
     /// linked DIDs fail validation.
+    ///
+    /// # Errors
+    ///
+    /// See above.
     pub async fn fetch_linked_dids(&self, url: &Url) -> Result<Vec<LinkedDid>, DidConfigurationError> {
         let config = self.fetch_domain_linkage_configuration(url).await?;
         let linked_dids = extract_linked_dids(&config);
@@ -301,10 +332,8 @@ impl IdentityServices {
             };
 
             for url in linked_verifiable_presentation_urls(&document) {
-                validations.push(
-                    self.validate_linked_verifiable_presentation(linked_did, &document, url)
-                        .await,
-                );
+                validations
+                    .push(Box::pin(self.validate_linked_verifiable_presentation(linked_did, &document, url)).await);
             }
         }
 
@@ -320,7 +349,7 @@ impl IdentityServices {
         let last_validated_at = self.now();
         let did = linked_did.did.to_string();
 
-        let (valid, error, credentials) = match self.validated_credentials(holder_document, &url).await {
+        let (valid, error, credentials) = match Box::pin(self.validated_credentials(holder_document, &url)).await {
             Ok((credentials, presentation_error)) => {
                 let invalid = credentials.iter().filter(|c| !c.result.valid).count();
                 let error = presentation_error
@@ -685,7 +714,7 @@ fn credential_error(credential_jwt: &Jwt, error: &impl std::fmt::Display) -> Str
 
 /// Extracts the subject DID of every linked-DID JWT in a domain linkage configuration, without
 /// verifying their signatures. Used both to discover DIDs to validate and, for self-verification,
-/// to compare a fetched configuration against the DIDs UniCore expects to have published.
+/// to compare a fetched configuration against the DIDs `UniCore` expects to have published.
 ///
 /// Deduplicated: a configuration linking one DID to several origins carries one credential per
 /// origin, and every caller here is interested in the distinct DIDs rather than in the credentials.
@@ -701,8 +730,9 @@ pub(crate) fn extract_linked_dids(config: &DomainLinkageConfiguration) -> Vec<Di
 
 /// Groups the DIDs a domain linkage configuration links by the origin each credential claims.
 ///
-/// Each Domain Linkage Credential claims exactly one origin, so this is what says which DIDs UniCore
+/// Each Domain Linkage Credential claims exactly one origin, so this is what says which DIDs `UniCore`
 /// published *for a given origin* — the unit a verifier of that origin actually checks.
+#[must_use]
 pub fn linked_dids_by_origin(config: &DomainLinkageConfiguration) -> HashMap<Url, BTreeSet<Did>> {
     let mut by_origin: HashMap<Url, BTreeSet<Did>> = HashMap::new();
     for (_, linkage) in config.entries() {

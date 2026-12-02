@@ -80,9 +80,9 @@ the established pattern (`create_new_catalog`, `get_all_connections`, `send_offe
 `well_known_did_json`, ...). Those files are generated, not hand-edited — after changing an
 `operation_id`, regenerate them with `cargo test generate_openapi_spec`.
 
-Don't confuse this with `ServiceCommand::operation()` in `agent_identity/src/service/command.rs`,
-which returns dotted strings (e.g. `identity.services.linked_domains.add`) for internal CQRS
-command/authorization tracking. That is a separate, legitimate namespace unrelated to HTTP
+Don't confuse this with the operation names of commands, such as `AddLinkedDomains::OPERATION` in
+`bounded-contexts/bc-identity/src/service.rs`, which are dotted strings (e.g. `identity.services.linked_domains.add`)
+for internal command/authorization tracking. That is a separate, legitimate namespace unrelated to HTTP
 `operation_id`s.
 
 ## Files agents should leave alone

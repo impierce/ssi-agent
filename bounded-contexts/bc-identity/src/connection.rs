@@ -12,13 +12,13 @@ use crate::error::ConnectionError::{
     PendingChangesWithoutDids, TooLarge,
 };
 use crate::schemas::event;
+use crate::services::{DidConfigurationError, IdentityServices, LinkedDid};
 use crate::subjects::CONNECTIONS;
-use crate::Id;
-use agent_identity::connection::aggregate::{
+use crate::values::connection::{
     ConnectionDisplayProperties, DomainLinkageValidation, LinkedVpValidation, LogoProperties, PendingChanges,
     Validation, ValidationResult,
 };
-use agent_identity::services::{DidConfigurationError, IdentityServices, LinkedDid};
+use crate::Id;
 use architecturekit::{Command, Decider, Events, Precondition, State, Subject};
 use chrono::{DateTime, Utc};
 use eventsourcingdb::EventSize;
@@ -146,7 +146,7 @@ pub fn subject(connection_id: &Id) -> Subject {
     CONNECTIONS.build(&[connection_id])
 }
 
-/// Implements the traits of a command of a connection: its operation name, as `agent_identity` authorized and logged
+/// Implements the traits of a command of a connection: its operation name, as the context before authorized and logged
 /// it, its subject, and "state as read".
 macro_rules! connection_command {
     ($command:ident, $operation:literal) => {
@@ -228,7 +228,7 @@ impl Fetched {
     }
 
     /// Fetches from the issuer at `url`, at `now`: the metadata first, and only if it could be had, the DID
-    /// configuration and the linked presentations, as `agent_identity` fetches them.
+    /// configuration and the linked presentations, as the context before fetches them.
     pub async fn from(services: &IdentityServices, url: &Url, now: DateTime<Utc>) -> Self {
         let metadata = match services.fetch_credential_issuer_metadata(url).await {
             Ok(metadata) => metadata,
@@ -275,7 +275,7 @@ fn display_of(metadata: CredentialIssuerMetadata) -> Option<ConnectionDisplayPro
 }
 
 /// One [`DomainLinkageValidation`] per linked DID, or one of the domain as a whole when no DID could be had, and the
-/// linked DIDs, as `agent_identity` records them.
+/// linked DIDs, as the context before records them.
 fn domain_linkage_validations(
     domain: &Url,
     linked_dids: &Result<Vec<LinkedDid>, DidConfigurationError>,

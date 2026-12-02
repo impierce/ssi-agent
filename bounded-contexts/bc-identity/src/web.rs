@@ -1,4 +1,4 @@
-use super::error::DocumentError;
+use crate::error::DocumentError;
 use identity_kit::did::Did;
 use url::{Host, Origin, Url};
 
@@ -15,6 +15,10 @@ fn validate_public_origin(url: &Url) -> Result<(), DocumentError> {
 }
 
 /// A deployment DID identifies the public origin, independently of the application's base path.
+///
+/// # Errors
+///
+/// If the origin is opaque or an IP address, or makes no DID.
 pub fn did_web(public_url: &Url) -> Result<Did, DocumentError> {
     validate_public_origin(public_url)?;
     let Origin::Tuple(_, host, _) = public_url.origin() else {
@@ -33,6 +37,10 @@ pub fn did_web(public_url: &Url) -> Result<Did, DocumentError> {
 /// a validated [`Url`]. A bare host such as `example.org` is treated as `https://example.org`; a
 /// full origin such as `http://example.org:8080` is parsed as given. Validated the same way
 /// [`did_web`] validates `public_url`: IP hosts and opaque origins are rejected.
+///
+/// # Errors
+///
+/// If the input is no origin, or one that is opaque or an IP address.
 pub fn normalize_origin(input: &str) -> Result<Url, DocumentError> {
     let candidate = if input.contains("://") {
         input.to_string()

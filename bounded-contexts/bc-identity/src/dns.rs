@@ -30,6 +30,11 @@ pub struct SystemCnameResolver {
 }
 
 impl SystemCnameResolver {
+    /// A resolver of the system's DNS configuration that caches nothing.
+    ///
+    /// # Errors
+    ///
+    /// If the system's DNS configuration cannot be read.
     pub fn new() -> Result<Self, String> {
         let mut builder = Resolver::builder_tokio().map_err(|error| error.to_string())?;
         // Verification must observe DNS edits the tenant made moments ago, so nothing is cached.
@@ -88,6 +93,7 @@ pub fn system_resolver() -> Arc<dyn CnameResolver> {
 
 /// Whether `chain` leads to `target`, comparing host names as DNS does: case-insensitively and
 /// ignoring the root's trailing dot.
+#[must_use]
 pub fn chain_points_to(chain: &[String], target: &str) -> bool {
     let normalize = |host: &str| host.trim_end_matches('.').to_ascii_lowercase();
     let target = normalize(target);
@@ -95,7 +101,8 @@ pub fn chain_points_to(chain: &[String], target: &str) -> bool {
 }
 
 /// The host a URL addresses, as a string suitable for DNS lookup. IP hosts have no `CNAME` and are
-/// rejected before reaching here (see [`crate::document::web::normalize_origin`]).
+/// rejected before reaching here (see [`crate::web::normalize_origin`]).
+#[must_use]
 pub fn lookup_host(url: &Url) -> Option<String> {
     match url.host()? {
         Host::Domain(domain) => Some(domain.to_owned()),
@@ -144,6 +151,7 @@ impl CnameCheck {
     }
 
     /// The reason this check failed, phrased for whoever configured the domain.
+    #[must_use]
     pub fn failure(&self, deployment: &Url) -> Option<String> {
         if self.points_here {
             return None;

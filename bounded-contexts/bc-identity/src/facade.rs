@@ -33,6 +33,7 @@ use crate::document::{
 };
 use crate::error::ServiceError;
 use crate::error::{ConnectionError, DocumentError, ProfileError};
+use crate::key_source::{KeySource, KeySourceError};
 use crate::keys::{load_key, signing_key, signing_keys_of};
 use crate::profile::{
     create_profile, update_country, update_description, update_display_name, update_logo, update_source, CreateProfile,
@@ -49,15 +50,14 @@ use crate::service::{
     AddLinkedVerifiablePresentations, RemoveLinkedDomains, RemoveLinkedVerifiablePresentations,
     RenewLinkedDomainsCredentials, ServiceDecider, ServiceEvent,
 };
+use crate::services::document_can_link;
+use crate::services::IdentityServices;
 use crate::subjects::{CONNECTIONS, DOCUMENTS, PROFILE, SERVICES};
+use crate::values::document::{Document, Status};
+use crate::values::service::linked_verifiable_presentation_service;
 use crate::verification::LinkedDomainsVerification;
 use crate::{Id, PROFILE_ID};
 use crate::{LINKED_DOMAINS_SERVICE_ID, LINKED_VERIFIABLE_PRESENTATION_SERVICE_ID};
-use agent_identity::document::aggregate::{Document, Status};
-use agent_identity::document::key_source::{KeySource, KeySourceError};
-use agent_identity::service::aggregate::linked_verifiable_presentation_service;
-use agent_identity::services::document_can_link;
-use agent_identity::services::IdentityServices;
 use agent_shared::config::{ApplicationConfiguration, SupportedDidMethod, ToggleOptions};
 use agent_shared::config::{Display, Logo};
 use architecturekit::eventsourcingdb::Event as StoredEvent;
@@ -276,7 +276,7 @@ pub(crate) struct Inner {
     documents: Arc<projections::Documents>,
     service_items: Arc<projections::Services>,
     /// Held while a use case on services runs, from filling in its command to synchronizing the documents, as
-    /// `agent_identity` holds its service lifecycle lock.
+    /// the context before holds its service lifecycle lock.
     service_lifecycle: tokio::sync::Mutex<()>,
     /// Held while the signing cache changes with the documents' keys, so that no load or retry of keys undoes a change
     /// of another use case, as `document_keys_lock` of the context before.
@@ -957,7 +957,7 @@ pub struct EnsuredDocuments {
 
 /// The configured DID methods with their options, each with the fixed algorithm of its documents: every enabled
 /// signing algorithm for a method that does not support updates (`did:key`, `did:jwk`), none for one that does
-/// (`did:web`), as `agent_identity` pairs them.
+/// (`did:web`), as the context before pairs them.
 fn did_methods_with_algorithms(
     configuration: &ApplicationConfiguration,
 ) -> Vec<((SupportedDidMethod, ToggleOptions), Option<Algorithm>)> {
@@ -995,8 +995,7 @@ async fn overwrite_drifted_did_web(
         .filter_map(|document| Some((document.document_id.clone(), document.document.as_ref()?.id.clone())))
         .collect();
     if !persisted.is_empty() {
-        let expected = agent_identity::document::web::did_web(&configuration.public_url)
-            .map_err(|error| IdentityError::Document(error.into()))?;
+        let expected = crate::web::did_web(&configuration.public_url).map_err(IdentityError::Document)?;
         let drifted: Vec<_> = persisted.into_iter().filter(|(_, did)| *did != expected).collect();
         if !drifted.is_empty() {
             let persisted_dids = drifted
@@ -1213,7 +1212,7 @@ impl Identity {
         let public_key = signer.public_jwk().clone().with_alg(signer.alg().as_str());
         let method = document
             .added_verification_method(public_key.clone())
-            .map_err(|error| IdentityError::Document(error.into()))?
+            .map_err(IdentityError::Document)?
             .id;
         inner
             .execute_on_document(
@@ -1740,7 +1739,7 @@ impl Inner {
     }
 
     /// Brings the service entries of every document that can be updated in line with the services, as
-    /// `agent_identity::service::lifecycle::synchronize_services` does, also after an interrupted removal.
+    /// `synchronize_services` of the context before does, also after an interrupted removal.
     async fn synchronize_services(&self) -> Result<(), IdentityError> {
         let Ok(services) = queries::all_services(&self.service_items.view).await;
         let documents = self.all_documents().await;
@@ -1771,7 +1770,7 @@ impl Inner {
                                 did_document.id.as_str(),
                                 &presentations,
                             )
-                            .map_err(|error| IdentityError::Service(error.into()))?,
+                            .map_err(IdentityError::Service)?,
                         )
                     } else {
                         None

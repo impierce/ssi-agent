@@ -1,6 +1,6 @@
 //! Runs the scenarios of the model of the `identity` bounded context under `model/identity` against the deciders of
 //! this crate, with the given-when-then support of `ArchitectureKit`, and those of its read models against the
-//! projections and queries of this crate, answered in the shape of the HTTP API of `agent_identity`.
+//! projections and queries of this crate, answered in the shape of the HTTP API.
 //!
 //! The model describes this crate, so no scenario is listed as a known difference here.
 
@@ -25,10 +25,10 @@ use crate::service::{
     add_linked_domains, add_linked_verifiable_presentations, remove_linked_domains,
     remove_linked_verifiable_presentations, renew_linked_domains_credentials, ServiceEvent,
 };
+use crate::services::IdentityServices;
 use crate::subjects::{CONNECTIONS, DOCUMENTS, PROFILE, SERVICES};
+use crate::test_fakes::fake_issuers;
 use crate::Id;
-use agent_identity::services::IdentityServices;
-use agent_identity::test_fakes::fake_issuers;
 use architecturekit::testing::{given, project, stored_events_at};
 use architecturekit::{Command, Decider, Events, ExecuteError, State};
 use eventsourcingdb::EventSize;
@@ -205,7 +205,7 @@ impl ScenarioAdapter for ProfileAdapter {
     }
 }
 
-/// Runs the scenarios of a connection, against the fake issuers of `agent_identity::test_fakes`, with `services`. The
+/// Runs the scenarios of a connection, against the fake issuers of `crate::test_fakes`, with `services`. The
 /// adapter fetches as the facade does, then decides.
 struct ConnectionAdapter {
     services: Arc<IdentityServices>,
@@ -265,7 +265,7 @@ impl ScenarioAdapter for DocumentAdapter {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Status {
-            status: agent_identity::document::aggregate::Status,
+            status: crate::values::document::Status,
         }
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
@@ -527,14 +527,14 @@ impl ReadModelAdapter for ProjectionsAdapter {
                 to_json(configuration)
             }
             "get-linked-verifiable-presentation" => {
-                use agent_identity::services::LinkedVerifiablePresentationSource as _;
+                use crate::services::LinkedVerifiablePresentationSource as _;
 
                 let id = field(&query.data, "presentation_id", &query.name)?;
                 let Ok(published) = queries::is_published(&services.view, &id).await;
                 if !published {
                     return Ok(Value::Null);
                 }
-                let presentation = agent_identity::test_fakes::HolderPresentations
+                let presentation = crate::test_fakes::HolderPresentations
                     .signed_presentation(&id)
                     .await
                     .map_err(|error| error.to_string())?;
@@ -561,7 +561,7 @@ impl ReadModelAdapter for ProjectionsAdapter {
             }
             "get-signing-keys" => {
                 use crate::configuration::{SigningCache as _, SubjectSigningCache};
-                use agent_identity::document::key_source::NoKeys;
+                use crate::key_source::NoKeys;
 
                 let services = IdentityServices::default();
                 let cache = SubjectSigningCache(Arc::clone(&services.subject));
@@ -569,20 +569,17 @@ impl ReadModelAdapter for ProjectionsAdapter {
                 let mut loaded = Vec::new();
                 if let Some(document) = all.values().find(|document| {
                     document.did_method == Some(agent_shared::config::SupportedDidMethod::Web)
-                        && document.status != agent_identity::document::aggregate::Status::Disabled
+                        && document.status != crate::values::document::Status::Disabled
                         && document.document.is_some()
                 }) {
                     for (method, key_id) in &document.added_keys {
-                        loaded.push((
-                            method.clone(),
-                            agent_identity::document::keys::load_key(&NoKeys, key_id).await,
-                        ));
+                        loaded.push((method.clone(), crate::keys::load_key(&NoKeys, key_id).await));
                     }
                 }
                 cache.keys_loaded(loaded).await;
                 cache.documents_changed(&all).await;
                 to_json(
-                    agent_identity::document::keys::signing_keys_of(&all, &services.subject)
+                    crate::keys::signing_keys_of(&all, &services.subject)
                         .await
                         .into_iter()
                         .map(crate::responses::SigningKeyDto::from)
@@ -760,7 +757,7 @@ async fn profile_behaves_as_modelled() {
     .assert_conforms();
 }
 
-/// Against the fake issuers of `agent_identity::test_fakes`, with the test services, which may fetch from the local
+/// Against the fake issuers of `crate::test_fakes`, with the test services, which may fetch from the local
 /// network.
 #[tokio::test]
 async fn connection_behaves_as_modelled() {
@@ -831,7 +828,7 @@ async fn documents_answer_as_modelled() {
 #[tokio::test]
 #[serial_test::serial]
 async fn service_behaves_as_modelled() {
-    use agent_identity::test_fakes::{service_fixtures, UNAVAILABLE_METHOD};
+    use crate::test_fakes::{service_fixtures, UNAVAILABLE_METHOD};
     use agent_secret_manager::subject::MethodKey;
 
     let services = IdentityServices::default();
@@ -857,7 +854,7 @@ async fn service_behaves_as_modelled() {
 
 #[tokio::test]
 async fn services_answer_as_modelled() {
-    use agent_identity::test_fakes::{unsigned_credential, HOLDER_PRESENTATION, ORIGINS};
+    use crate::test_fakes::{unsigned_credential, HOLDER_PRESENTATION, ORIGINS};
 
     let epoch = chrono::DateTime::UNIX_EPOCH;
     let year = chrono::TimeDelta::days(365);

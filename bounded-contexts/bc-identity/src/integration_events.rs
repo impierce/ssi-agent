@@ -3,13 +3,37 @@
 //! of the connection events (`Identity::start_connection_projection`).
 
 use crate::connection::ConnectionEvent;
-pub use agent_identity::integration_events::ConnectionIntegrationEvent;
 use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use shared_kernel::event_bus::CloudEvent;
-use shared_kernel::IntegrationEvent as _;
+use shared_kernel::IntegrationEvent;
+
+/// Integration events emitted by the Connection / Identity bounded context (`/services/connection`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, IntegrationEvent)]
+#[serde(tag = "type", content = "data")]
+#[integration_event(source = "/services/connection")]
+pub enum ConnectionIntegrationEvent {
+    /// Invitation created for peer connection.
+    #[serde(rename = "com.impierce.unicore.connection.invitation.created")]
+    InvitationCreated {
+        /// Unique identifier of the connection record.
+        #[integration_event(subject)]
+        connection_id: String,
+        /// Optional endpoint URL of the peer connection.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
+    },
+    /// Peer connection synced or accepted.
+    #[serde(rename = "com.impierce.unicore.connection.established")]
+    ConnectionEstablished {
+        /// Unique identifier of the established connection record.
+        #[integration_event(subject)]
+        connection_id: String,
+    },
+}
 
 /// The aggregate type in the ID of a connection's integration event, `connection:<connection ID>:<sequence>`, as
-/// `agent_identity` names its events.
+/// the context before names its events.
 pub const AGGREGATE_TYPE: &str = "connection";
 
 /// The integration event of `event`, if it has one: `added` is `connection.invitation.created`, `synced` and
@@ -32,7 +56,7 @@ pub fn integration_event(event: &ConnectionEvent) -> Option<ConnectionIntegratio
 }
 
 /// The integration event of `event`, the `sequence`-th event of the connection `aggregate_id`, counted from 1, stored
-/// at `time`, as a [`CloudEvent`] with the ID `connection:<aggregate ID>:<sequence>` that `agent_identity` gives it. It
+/// at `time`, as a [`CloudEvent`] with the ID `connection:<aggregate ID>:<sequence>` that the context before gives it. It
 /// carries no caller: the events of this crate record none.
 #[must_use]
 pub fn cloud_event(
@@ -50,66 +74,68 @@ pub fn cloud_event(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::connection::{ConnectionAdded, ConnectionSynced};
-    use agent_identity::connection::{aggregate::Connection, event::ConnectionEvent as AgentConnectionEvent};
-    use cqrs_es::EventEnvelope;
-    use shared_kernel::ProjectIntegrationEvent as _;
-    use std::collections::HashMap;
+    use crate::connection::{ConnectionAdded, ConnectionRemoved, ConnectionSynced};
+    use serde_json::json;
 
-    /// The same event, in `agent_identity` and here, projects to the same integration event with the same ID.
+    fn added() -> ConnectionEvent {
+        ConnectionEvent::Added(ConnectionAdded {
+            connection_id: "conn-1".to_string(),
+            display: None,
+            url: "https://example.com/invite".parse().unwrap(),
+            dids: vec![],
+            first_interacted_at: None,
+            last_interacted_at: None,
+            validations: vec![],
+        })
+    }
+
+    /// An added connection is `connection.invitation.created`, with the URL, under the ID the event store of
+    /// `cqrs-es` gave it, at the time of the event, without a caller.
     #[test]
-    fn projects_as_agent_identity() {
-        let url: url::Url = "https://example.com/invite".parse().unwrap();
+    fn an_added_connection_is_an_invitation() {
+        assert_eq!(
+            integration_event(&added()),
+            Some(ConnectionIntegrationEvent::InvitationCreated {
+                connection_id: "conn-1".to_string(),
+                url: Some("https://example.com/invite".to_string()),
+            })
+        );
+
         let time = DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z").unwrap().to_utc();
-        let ours = [
-            ConnectionEvent::Added(ConnectionAdded {
-                connection_id: "conn-1".to_string(),
-                display: None,
-                url: url.clone(),
-                dids: vec![],
-                first_interacted_at: None,
-                last_interacted_at: None,
-                validations: vec![],
-            }),
-            ConnectionEvent::Synced(ConnectionSynced {
-                connection_id: "conn-1".to_string(),
-                validations: vec![],
-                pending_changes: None,
-                last_interacted_at: None,
-            }),
-        ];
-        let theirs = [
-            AgentConnectionEvent::ConnectionAdded {
-                connection_id: "conn-1".to_string(),
-                display: None,
-                url,
-                dids: vec![],
-                first_interacted_at: None,
-                last_interacted_at: None,
-                validations: vec![],
-            },
-            AgentConnectionEvent::ConnectionSynced {
-                connection_id: "conn-1".to_string(),
-                validations: vec![],
-                pending_changes: None,
-                last_interacted_at: None,
-            },
-        ];
-        for (index, (ours, theirs)) in ours.iter().zip(theirs).enumerate() {
-            let envelope = EventEnvelope::<Connection> {
-                aggregate_id: "conn-1".to_string(),
-                sequence: index + 1,
-                payload: theirs,
-                metadata: HashMap::from([("timestamp".to_string(), time.to_rfc3339())]),
-            };
-            let expected = Connection::project_integration_event(&envelope).unwrap();
-            let projected = cloud_event(ours, "conn-1", index + 1, time).unwrap();
-            assert_eq!(projected.id, expected.id);
-            assert_eq!(projected.event_type, expected.event_type);
-            assert_eq!(projected.source, expected.source);
-            assert_eq!(projected.subject, expected.subject);
-            assert_eq!(projected.data, expected.data);
-            assert_eq!(projected.time, expected.time);
-        }
+        let projected = cloud_event(&added(), "conn-1", 1, time).unwrap();
+        assert_eq!(projected.id, "connection:conn-1:1");
+        assert_eq!(
+            projected.event_type,
+            "com.impierce.unicore.connection.invitation.created"
+        );
+        assert_eq!(projected.source, "/services/connection");
+        assert_eq!(projected.subject.as_deref(), Some("conn-1"));
+        assert_eq!(
+            projected.data,
+            Some(json!({ "connection_id": "conn-1", "url": "https://example.com/invite" }))
+        );
+        assert_eq!(projected.time, Some(time));
+        assert_eq!(projected.extension.callerid, None);
+    }
+
+    /// A sync is `connection.established`, as an acceptance is; a removal has no integration event.
+    #[test]
+    fn a_synced_connection_is_established_and_a_removed_one_is_not_published() {
+        let synced = ConnectionEvent::Synced(ConnectionSynced {
+            connection_id: "conn-2".to_string(),
+            validations: vec![],
+            pending_changes: None,
+            last_interacted_at: None,
+        });
+        assert_eq!(
+            integration_event(&synced),
+            Some(ConnectionIntegrationEvent::ConnectionEstablished {
+                connection_id: "conn-2".to_string(),
+            })
+        );
+        let removed = ConnectionEvent::Removed(ConnectionRemoved {
+            connection_id: "conn-2".to_string(),
+        });
+        assert_eq!(integration_event(&removed), None);
     }
 }

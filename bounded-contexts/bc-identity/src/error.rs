@@ -1,6 +1,6 @@
-//! The errors the deciders refuse a command with. The variants and messages that `agent_identity` has are kept, since
+//! The errors the deciders refuse a command with. The variants and messages that the context before has are kept, since
 //! the invariants of the model name them and the HTTP API answers with the messages; the variants added by this crate
-//! (`AlreadyCreated`, `NotFound`, `TooLarge`, ...) are refusals `agent_identity` did not make, documented in
+//! (`AlreadyCreated`, `NotFound`, `TooLarge`, ...) are refusals the context before did not make, documented in
 //! `model/identity/BEHAVIOUR-CHANGES.md`. Each enum implements [`Categorized`]: every refusal is `Domain`.
 
 use architecturekit::{Categorized, Category};
@@ -54,7 +54,7 @@ impl Categorized for ConnectionError {
     }
 }
 
-/// Why a document refused a command. The variants are those of `agent_identity`, the source of
+/// Why a document refused a command. The variants are those of the context before, the source of
 /// `ProduceDocumentError` written as its message, and those this crate adds.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum DocumentError {
@@ -112,35 +112,7 @@ impl Categorized for DocumentError {
     }
 }
 
-impl From<agent_identity::document::error::DocumentError> for DocumentError {
-    fn from(error: agent_identity::document::error::DocumentError) -> Self {
-        use agent_identity::document::error::DocumentError as Before;
-        match error {
-            Before::GenericError(text) => Self::GenericError(text),
-            Before::ProduceDocumentError(error) => Self::ProduceDocumentError(error.to_string()),
-            Before::MissingDocumentError => Self::MissingDocumentError,
-            Before::MissingDidMethodError => Self::MissingDidMethodError,
-            Before::AddServiceError(text) => Self::AddServiceError(text),
-            Before::InvalidDidError(text) => Self::InvalidDidError(text),
-            Before::VerificationMethodBuilderError(text) => Self::VerificationMethodBuilderError(text),
-            Before::UnsupportedSigningAlgorithmError(algorithm) => Self::UnsupportedSigningAlgorithmError(algorithm),
-            Before::MissingFixedAlgorithmError(method) => Self::MissingFixedAlgorithmError(method),
-            Before::MissingKeyError(text) => Self::MissingKeyError(text),
-            Before::VerificationMethodInsertionError(text) => Self::VerificationMethodInsertionError(text),
-            Before::GenerateDidError(key_id) => Self::GenerateDidError(key_id.to_string()),
-            Before::OpaqueOriginError => Self::OpaqueOriginError,
-            Before::HostError => Self::HostError,
-            Before::InvalidOriginError(text) => Self::InvalidOriginError(text),
-            Before::DidWebOnlyError => Self::DidWebOnlyError,
-            Before::NoKeyAlgorithmError(method) => Self::NoKeyAlgorithmError(method.to_string()),
-            Before::UnknownVerificationMethodError(method) => Self::UnknownVerificationMethodError(method.to_string()),
-            Before::NotAnAddedKeyError(method) => Self::NotAnAddedKeyError(method.to_string()),
-            Before::SelectedSigningKeyError(method) => Self::SelectedSigningKeyError(method.to_string()),
-        }
-    }
-}
-
-/// Why a service refused a command. The variants and messages are those of `agent_identity`, and `TooLarge`.
+/// Why a service refused a command. The variants and messages are those of the context before, and `TooLarge`.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum ServiceError {
     #[error("Service already exists")]
@@ -189,32 +161,5 @@ pub enum ServiceError {
 impl Categorized for ServiceError {
     fn category(&self) -> Option<Category> {
         Some(Category::Domain)
-    }
-}
-
-impl From<agent_identity::service::error::ServiceError> for ServiceError {
-    fn from(error: agent_identity::service::error::ServiceError) -> Self {
-        use agent_identity::service::error::ServiceError as Before;
-        match error {
-            Before::AlreadyExists => Self::AlreadyExists,
-            Before::NotFound => Self::NotFound,
-            Before::MissingVerificationMethodFragment(text) => Self::MissingVerificationMethodFragment(text),
-            Before::MissingVerificationMethodAlgorithm(text) => Self::MissingVerificationMethodAlgorithm(text),
-            Before::UnsupportedVerificationMethodAlgorithm(text) => Self::UnsupportedVerificationMethodAlgorithm(text),
-            Before::EmptyLinkedDidsError => Self::EmptyLinkedDidsError,
-            Before::EmptyOriginsError => Self::EmptyOriginsError,
-            Before::EmptyPresentationIds => Self::EmptyPresentationIds,
-            Before::PresentationNotFound(text) => Self::PresentationNotFound(text),
-            Before::PresentationInvalid(id, reason) => Self::PresentationInvalid(id, reason),
-            Before::InvalidUrlError(text) => Self::InvalidUrlError(text),
-            Before::InvalidDidError(text) => Self::InvalidDidError(text),
-            Before::DomainLinkageCredentialBuilderError(text) => Self::DomainLinkageCredentialBuilderError(text),
-            Before::SerializationError(text) => Self::SerializationError(text),
-            Before::SigningError(text) => Self::SigningError(text),
-            Before::InvalidTimestampError => Self::InvalidTimestampError,
-            Before::InvalidServiceEndpointError(text) => Self::InvalidServiceEndpointError(text),
-            Before::ProduceDocumentError(text) => Self::ProduceDocumentError(text),
-            Before::ServiceBuilderError(text) => Self::ServiceBuilderError(text),
-        }
     }
 }

@@ -2,10 +2,10 @@
 //! view of the items, the one in memory as well as one in a database, and return its error.
 
 use crate::projections::{ConnectionItem, DocumentItem, ProfileItem, ServiceItem};
+use crate::values::document::{Document, Status};
+use crate::values::service::{Service, ServiceResource};
 use crate::PROFILE_ID;
-use agent_identity::document::aggregate::{Document, Status};
-use agent_identity::service::aggregate::{Service, ServiceResource};
-use agent_identity::state::{LINKED_DOMAINS_SERVICE_ID, LINKED_VERIFIABLE_PRESENTATION_SERVICE_ID};
+use crate::{LINKED_DOMAINS_SERVICE_ID, LINKED_VERIFIABLE_PRESENTATION_SERVICE_ID};
 use agent_shared::config::SupportedDidMethod;
 use architecturekit::query::QueryExt as _;
 use architecturekit::{KeyedView, View};
@@ -61,7 +61,7 @@ pub async fn connection<V: KeyedView<str, ConnectionItem>>(
     Ok(view.get(connection_id).await?.filter(|item| !item.deleted))
 }
 
-/// Every document, by ID, in the order of their first events, as `agent_identity` keeps its view of all documents.
+/// Every document, by ID, in the order of their first events, as the context before keeps its view of all documents.
 ///
 /// # Errors
 ///

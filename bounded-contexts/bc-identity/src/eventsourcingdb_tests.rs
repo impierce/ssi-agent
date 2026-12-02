@@ -8,13 +8,13 @@ use crate::connection::{add_connection, AddConnection, ConnectionEvent, Fetched}
 use crate::document::{add_public_key, AddPublicKey};
 use crate::error::{ConnectionError, DocumentError, ProfileError, ServiceError};
 use crate::facade::{Identity, IdentityError, ProfileChanges, Settings};
+use crate::key_source::{KeySource, KeySourceError};
 use crate::profile::{Profile, Source};
+use crate::services::IdentityServices;
+use crate::services::LinkedVerifiablePresentationSource;
 use crate::test_database::Database;
+use crate::test_fakes::FakeIssuer;
 use crate::Id;
-use agent_identity::document::key_source::{KeySource, KeySourceError};
-use agent_identity::services::IdentityServices;
-use agent_identity::services::LinkedVerifiablePresentationSource;
-use agent_identity::test_fakes::FakeIssuer;
 use agent_secret_manager::subject::StorageKey;
 use agent_shared::config::{ApplicationConfiguration, SupportedDidMethod, ToggleOptions};
 use agent_shared::config::{Display, Logo};
@@ -51,7 +51,7 @@ async fn start_with(database: &Database, settings: Settings) -> Identity {
     Identity::start(database.client(), SOURCE, settings).await.unwrap()
 }
 
-/// The settings of the tests: the test services of `agent_identity`, which may fetch from the local network.
+/// The settings of the tests: the test services, which may fetch from the local network.
 fn settings() -> Settings {
     Settings::isolated(IdentityServices::default())
 }
@@ -606,7 +606,7 @@ async fn two_additions_of_one_connection_add_it_once() {
 
 /// The linked presentations of the linked issuer of the fakes, `copies` times, as fetched.
 async fn linked_presentations(services: &IdentityServices, copies: usize) -> (Fetched, url::Url, Vec<FakeIssuer>) {
-    let (issuers, _) = agent_identity::test_fakes::fake_issuers().await;
+    let (issuers, _) = crate::test_fakes::fake_issuers().await;
     let url: url::Url = issuers[0].url().parse().unwrap();
     let mut fetched = Box::pin(Fetched::from(services, &url, chrono::Utc::now())).await;
     let valid = fetched
@@ -969,7 +969,7 @@ async fn with_documents(database: &Database, holder: Arc<RecordingHolder>) -> (I
 
 /// The presentation of the organisation of the fakes, signed with its configured ES256 issuer key.
 async fn presentation_of_the_organisation(services: &IdentityServices) -> Jwt {
-    let presentations = agent_identity::test_fakes::presentations(services).await;
+    let presentations = crate::test_fakes::presentations(services).await;
     let (_, presentation) = presentations
         .into_iter()
         .find(|(placeholder, _)| *placeholder == "<presentation of the organisation>")

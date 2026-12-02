@@ -6,8 +6,8 @@ use crate::document::{DocumentEvent, DocumentState};
 use crate::profile::{Profile, ProfileEvent};
 use crate::service::{ServiceEvent, ServiceState};
 use crate::subjects::{CONNECTIONS, DOCUMENTS, PROFILE, SERVICES};
+use crate::values::connection::{ConnectionDisplayProperties, PendingChanges, Validation};
 use crate::PROFILE_ID;
-use agent_identity::connection::aggregate::{ConnectionDisplayProperties, PendingChanges, Validation};
 use architecturekit::{Envelope, InMemoryView, Projection, Revision, ViewError};
 use chrono::{DateTime, Utc};
 use identity_kit::did::Did;
@@ -54,7 +54,7 @@ impl Projection for Profiles {
     }
 }
 
-/// An item of `connections`: a connection with every field of its events, as the view by ID of `agent_identity` keeps
+/// An item of `connections`: a connection with every field of its events, as the view by ID of the context before keeps
 /// it, and as its view of all lists it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ConnectionItem {
@@ -143,7 +143,7 @@ impl Projection for Connections {
     }
 }
 
-/// An item of `documents`: a document as `agent_identity` keeps it, with the event that created its item, by which
+/// An item of `documents`: a document as the context before keeps it, with the event that created its item, by which
 /// they are ordered.
 #[derive(Clone, Debug, Default)]
 pub struct DocumentItem {
@@ -189,7 +189,7 @@ impl Projection for Documents {
     }
 }
 
-/// An item of `services`: a service as `agent_identity` keeps it, deleted ones included, since a later event revives
+/// An item of `services`: a service as the context before keeps it, deleted ones included, since a later event revives
 /// them, with the event that created its item, by which they are ordered.
 #[derive(Clone, Debug, Default)]
 pub struct ServiceItem {

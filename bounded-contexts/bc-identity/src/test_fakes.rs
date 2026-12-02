@@ -1,5 +1,12 @@
-//! Fakes of the outside world for the conformance tests of the identity context, shared by `agent_identity` and
-//! `bc-identity` (feature `test_utils`): credential issuers on `127.0.0.1`, and the fixtures that name them.
+//! Fakes of the outside world for the conformance tests of the identity context, shared by this crate and the crates
+//! that run it (feature `test_utils`): credential issuers on `127.0.0.1`, and the fixtures that name them.
+
+#![allow(
+    clippy::missing_errors_doc,
+    clippy::missing_panics_doc,
+    clippy::too_many_lines,
+    reason = "fakes for tests, which panic on what does not hold"
+)]
 
 use model_conformance::Fixtures;
 use serde_json::Value;
@@ -26,6 +33,7 @@ impl FakeIssuer {
     }
 
     /// The URL of the issuer, as a connection records it.
+    #[must_use]
     pub fn url(&self) -> String {
         format!("{}/", self.server.uri())
     }
@@ -71,6 +79,7 @@ impl FakeIssuer {
     }
 
     /// Why the DID configuration of the issuer could not be had, after it answered `status`, as the code records it.
+    #[must_use]
     pub fn did_configuration_error(&self, status: &str) -> String {
         format!(
             "Failed to resolve the domain's DID configuration: HTTP status {status} for url ({}/.well-known/did-configuration.json)",
@@ -294,6 +303,7 @@ pub const ORIGINS: [&str; 2] = ["https://a.example", "https://b.example"];
 
 /// A Domain Linkage Credential claiming `origin` for the test `did:web`, valid from `from` to `until`, with a
 /// signature that verifies nothing.
+#[must_use]
 pub fn unsigned_credential(
     origin: &str,
     from: chrono::DateTime<chrono::Utc>,

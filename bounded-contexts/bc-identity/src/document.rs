@@ -2,7 +2,7 @@
 //! "state as read". A document is created once; its status is updated only once it has a DID document.
 //!
 //! Creating a document and updating its keys read the configured issuer keys from the secret manager, which the
-//! deciders of those two commands do themselves, as `agent_identity` does: which keys are read depends on the state
+//! deciders of those two commands do themselves, as the context before does: which keys are read depends on the state
 //! (the fixed algorithm, the enabled algorithms) and the refusals interleave with the reads. They no longer write the
 //! signing cache of the secret manager; the facade synchronizes it after the events are written. The other commands
 //! decide on the state and the command alone.
@@ -13,17 +13,14 @@ use crate::error::DocumentError::{
     TooLarge, UnknownVerificationMethodError, UnsupportedSigningAlgorithmError, VerificationMethodInsertionError,
 };
 use crate::schemas::event;
+use crate::services::IdentityServices;
 use crate::subjects::DOCUMENTS;
+use crate::values::document::{get_context, key_algorithm, verification_method, Document, Status};
 use crate::Id;
-use agent_identity::document::aggregate::{get_context, key_algorithm, Document, Status};
-use agent_identity::services::IdentityServices;
 use agent_shared::config::{config, get_all_enabled_signing_algorithms_supported, SupportedDidMethod};
 use architecturekit::{Command, Decider, Events, Precondition, State, Subject};
 use eventsourcingdb::EventSize;
-use identity_kit::did::{
-    Did, DidDocument, DidUrl, MethodType, Service as DocumentService, VerificationMaterial, VerificationMethod,
-    VerificationRelationship,
-};
+use identity_kit::did::{Did, DidDocument, DidUrl, MethodType, Service as DocumentService, VerificationRelationship};
 use identity_kit::jose::Jwk;
 use identity_kit::keys::KeyId;
 use identity_kit::methods::{jwk::DidJwk, key::DidKey};
@@ -143,7 +140,7 @@ pub enum DocumentEvent {
     SigningKeyDeselected(SigningKeyDeselected),
 }
 
-/// A document as its events say, in the form `agent_identity` keeps it, which its read models and the signing
+/// A document as its events say, in the form the context before keeps it, which its read models and the signing
 /// cache of the secret manager read.
 #[derive(Clone, Debug, Default)]
 pub struct DocumentState {
@@ -249,7 +246,7 @@ pub fn subject(document_id: &Id) -> Subject {
     DOCUMENTS.build(&[document_id])
 }
 
-/// Implements the traits of a command of a document: its operation name, as `agent_identity` authorized and logged
+/// Implements the traits of a command of a document: its operation name, as the context before authorized and logged
 /// it, its subject, and "state as read".
 macro_rules! document_command {
     ($command:ident, $operation:literal) => {
@@ -369,31 +366,6 @@ fn issuer_key_id(algorithm: Algorithm) -> Result<KeyId, DocumentError> {
     }
 }
 
-/// A `JsonWebKey2020` verification method for `public_key_jwk`, as `agent_identity` builds it: its fragment is the
-/// method-specific identifier for `did:key`, the fragment `did_method` mandates, if any, or else the key's `kid`.
-fn verification_method(
-    did: &Did,
-    did_method: SupportedDidMethod,
-    public_key_jwk: &Jwk,
-) -> Result<VerificationMethod, DocumentError> {
-    let fragment = (did_method == SupportedDidMethod::Key)
-        .then_some(did.method_specific_id())
-        .or(did_method.fragment())
-        .or(public_key_jwk.kid())
-        .ok_or_else(|| {
-            DocumentError::VerificationMethodBuilderError("an explicit fragment or JWK kid is required".into())
-        })?;
-    let id = did
-        .join(&format!("#{fragment}"))
-        .map_err(|err| DocumentError::VerificationMethodBuilderError(err.to_string()))?;
-    Ok(VerificationMethod::new(
-        id,
-        MethodType::JSON_WEB_KEY_2020,
-        did.clone(),
-        VerificationMaterial::jwk(public_key_jwk),
-    ))
-}
-
 /// Creates a document once: a `did:web` document of the public URL of `services`, or a `did:key` or `did:jwk`
 /// document of the configured issuer key of its fixed algorithm, read from the secret manager.
 #[must_use]
@@ -412,7 +384,7 @@ pub fn create_document(size: EventSize, services: Arc<IdentityServices>) -> Docu
             } = command;
             let document = match did_method {
                 SupportedDidMethod::Web => {
-                    let controller = agent_identity::document::web::did_web(&services.public_url)?;
+                    let controller = crate::web::did_web(&services.public_url)?;
                     DidDocument::builder(controller)
                         .context(get_context(&MethodType::JSON_WEB_KEY_2020))
                         .build()
@@ -495,7 +467,7 @@ pub async fn public_keys_updated(
 }
 
 /// Updates the keys of a document to the configured issuer keys (see [`public_keys_updated`]). The keys of the
-/// command are not read, as in `agent_identity`.
+/// command are not read, as in the context before.
 #[must_use]
 pub fn update_public_keys(size: EventSize, services: Arc<IdentityServices>) -> DocumentDecider<UpdatePublicKeys> {
     Decider::new(move |command: UpdatePublicKeys, state: DocumentState| {
@@ -529,7 +501,7 @@ pub fn overwrite_previous_did_web(size: EventSize) -> DocumentDecider<OverwriteP
                     command.previous_did
                 )));
             }
-            let replacement = agent_identity::document::web::did_web(&command.public_url)?;
+            let replacement = crate::web::did_web(&command.public_url)?;
             document.map_dids(|did| if did == previous { replacement.clone() } else { did });
             let overwritten = DidWebOverwritten {
                 document_id: state.document_id.clone(),

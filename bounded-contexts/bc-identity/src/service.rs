@@ -4,23 +4,23 @@
 //! begins it, and a deleted service is revived by its next event (ADR 0007).
 //!
 //! Linking domains and renewing their credentials sign a Domain Linkage Credential for every linked origin and
-//! verification method through the secret manager, inside the decision, as `agent_identity` does: which origins are
+//! verification method through the secret manager, inside the decision, as the context before does: which origins are
 //! signed for depends on the state. Publishing presentations validates them against the documents the command carries,
 //! which reaches nothing outside. The facade fills in what the commands carry (the verification methods, the signed
-//! presentations of the holder and the documents that can publish), as `agent_identity::service::lifecycle` does.
+//! presentations of the holder and the documents that can publish), as the service lifecycle of the context before does.
 
 use crate::error::ServiceError::{
     self, EmptyLinkedDidsError, EmptyOriginsError, EmptyPresentationIds, NotFound, TooLarge,
 };
 use crate::schemas::event;
+use crate::services::{validate_linked_verifiable_presentation, IdentityServices};
 use crate::subjects::SERVICES;
-use crate::Id;
-use agent_identity::service::aggregate::{
+use crate::values::service::{
     issue_linked_domains, linked_domains_service, linked_verifiable_presentation_url, normalized,
     LinkedVerifiablePresentation, Service, ServiceResource,
 };
-use agent_identity::services::{validate_linked_verifiable_presentation, IdentityServices};
-use agent_identity::state::LINKED_VERIFIABLE_PRESENTATION_SERVICE_ID;
+use crate::Id;
+use crate::LINKED_VERIFIABLE_PRESENTATION_SERVICE_ID;
 use architecturekit::{Command, Decider, Events, Precondition, State, Subject};
 use eventsourcingdb::EventSize;
 use identity_kit::did::{DidDocument, Service as DocumentService, VerificationMethod};
@@ -99,7 +99,7 @@ pub enum ServiceEvent {
     LinkedVerifiablePresentationsRemoved(LinkedVerifiablePresentationsRemoved),
 }
 
-/// A service as its events say, in the form `agent_identity` keeps it, which its read models show.
+/// A service as its events say, in the form the context before keeps it, which its read models show.
 #[derive(Clone, Debug, Default)]
 pub struct ServiceState(pub Service);
 
@@ -163,7 +163,7 @@ pub fn subject(service_id: &str) -> Subject {
     SERVICES.build(&[service_id])
 }
 
-/// Implements the traits of a command of a service: its operation name, as `agent_identity` authorized and logged it,
+/// Implements the traits of a command of a service: its operation name, as the context before authorized and logged it,
 /// its subject, and "state as read".
 macro_rules! service_command {
     ($command:ident, $operation:literal) => {
@@ -268,7 +268,7 @@ pub fn add_linked_domains(size: EventSize, services: Arc<IdentityServices>) -> S
             if command.origins.is_empty() {
                 return Err(EmptyOriginsError);
             }
-            let origins = normalized([state.origins.clone(), command.origins].concat())?;
+            let origins = normalized(&[state.origins.clone(), command.origins].concat())?;
             if state.is_active() && origins == state.origins {
                 return Ok(vec![]);
             }
@@ -352,7 +352,7 @@ pub fn remove_linked_domains(size: EventSize) -> ServiceDecider<RemoveLinkedDoma
             if !state.is_active() {
                 return Ok(vec![]);
             }
-            let removed = normalized(command.origins)?;
+            let removed = normalized(&command.origins)?;
             let remaining: Vec<Url> = state
                 .origins
                 .iter()

@@ -1,10 +1,10 @@
-//! The answers of the queries in the shapes the HTTP API of `agent_identity` answers them, which the read-model
+//! The answers of the queries in the shapes the HTTP API answers them, which the read-model
 //! scenarios of the model pin down.
 
 use crate::connection::ConnectionAdded;
 use crate::profile::Source;
 use crate::projections::{ConnectionItem, ProfileItem};
-use agent_identity::connection::aggregate::{ConnectionDisplayProperties, PendingChanges, Validation};
+use crate::values::connection::{ConnectionDisplayProperties, PendingChanges, Validation};
 use agent_shared::config::Logo;
 use chrono::{DateTime, Utc};
 use identity_kit::did::Did;
@@ -39,7 +39,7 @@ impl From<ProfileItem> for ProfileDto {
 }
 
 /// A connection as `GET /v0/connections/{id}` and `GET /v0/connections` answer it, the fields in the order of
-/// `ConnectionView` of `agent_identity`.
+/// `ConnectionView` of the context before.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ConnectionDto {
     pub id: String,
@@ -92,8 +92,8 @@ pub struct SigningKeyDto {
     pub problem: Option<String>,
 }
 
-impl From<agent_identity::document::keys::SigningKey> for SigningKeyDto {
-    fn from(signing_key: agent_identity::document::keys::SigningKey) -> Self {
+impl From<crate::keys::SigningKey> for SigningKeyDto {
+    fn from(signing_key: crate::keys::SigningKey) -> Self {
         Self {
             algorithm: signing_key.algorithm,
             verification_method_id: signing_key.verification_method_id,
@@ -109,13 +109,13 @@ pub struct ServiceDto {
     #[serde(rename = "id")]
     pub service_id: String,
     pub service: Option<identity_kit::did::Service>,
-    pub presentations: Vec<agent_identity::service::aggregate::LinkedVerifiablePresentation>,
-    pub resource: Option<agent_identity::service::aggregate::ServiceResource>,
+    pub presentations: Vec<crate::values::service::LinkedVerifiablePresentation>,
+    pub resource: Option<crate::values::service::ServiceResource>,
     pub origins: Vec<url::Url>,
 }
 
-impl From<agent_identity::service::aggregate::Service> for ServiceDto {
-    fn from(service: agent_identity::service::aggregate::Service) -> Self {
+impl From<crate::values::service::Service> for ServiceDto {
+    fn from(service: crate::values::service::Service) -> Self {
         Self {
             service_id: service.service_id,
             service: service.service,

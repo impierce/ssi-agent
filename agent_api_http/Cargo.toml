@@ -10,7 +10,6 @@ publish.workspace = true
 
 [dependencies]
 agent_authorization = { path = "../agent_authorization" }
-agent_identity = { path = "../agent_identity" }
 agent_issuance = { path = "../agent_issuance" }
 agent_secret_manager = { path = "../agent_secret_manager" }
 agent_shared = { path = "../agent_shared" }
@@ -64,7 +63,6 @@ agent_api_http = { path = ".", features = ["test_utils"] }
 agent_authorization = { path = "../agent_authorization", features = [
     "test_utils",
 ] }
-agent_identity = { path = "../agent_identity", features = ["test_utils"] }
 agent_issuance = { path = "../agent_issuance", features = ["test_utils"] }
 agent_secret_manager = { path = "../agent_secret_manager", features = [
     "test_utils",
@@ -103,6 +101,6 @@ wiremock.workspace = true
 [features]
 test_utils = []
 allow-localhost = [
-    "agent_identity/allow-localhost",
+    "bc-identity/allow-localhost",
     "bc-event-publishing/allow-localhost",
 ]

@@ -1,11 +1,11 @@
-//! Who calls the identity context, and the checker that decides what they may do. The operation names are those
-//! `agent_identity` published: those of the commands, and those of the queries ([`queries`]).
+//! Who calls the identity context, and the checker that decides what they may do. The operation names are those the
+//! context before, on `cqrs-es`, published: those of the commands, and those of the queries ([`queries`]).
 
 use crate::facade::IdentityError;
 use shared_kernel::authorization::{AllowAllAuthorizationChecker, AuthorizationChecker, Caller, QueryOperation};
 use std::sync::Arc;
 
-/// The names under which the queries are authorized, as `agent_identity` authorizes its views.
+/// The names under which the queries are authorized, as the context before authorizes its views.
 pub mod queries {
     use shared_kernel::authorization::QueryOperation;
 
@@ -30,7 +30,7 @@ pub mod queries {
         const OPERATION_NAME: &'static str = "identity.documents.get";
     }
 
-    /// `get-all-documents`, and `get-signing-keys`, which `agent_identity` authorizes so too.
+    /// `get-all-documents`, and `get-signing-keys`, which the context before authorizes so too.
     pub struct DocumentsQuery;
 
     impl QueryOperation for DocumentsQuery {
@@ -114,7 +114,7 @@ impl Access {
     }
 
     /// Checks whether the caller may execute the operation `operation_name` on the resource `aggregate_id`, as the
-    /// service lifecycle of `agent_identity` asked, for the whole operation with the documents it changes.
+    /// service lifecycle of the context before asked, for the whole operation with the documents it changes.
     ///
     /// # Errors
     ///
@@ -140,7 +140,7 @@ impl Access {
     }
 
     /// Checks whether the instance itself may ask the query `Q` of `resource_id`, as the continuation of a use case
-    /// of the caller, such as reading the answer of a command, as `agent_identity`'s handlers asked it.
+    /// of the caller, such as reading the answer of a command, as the handlers of the context before asked it.
     ///
     /// # Errors
     ///

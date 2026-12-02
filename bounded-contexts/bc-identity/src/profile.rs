@@ -142,7 +142,7 @@ impl State for Profile {
 /// The type of the deciders of the profile.
 pub type ProfileDecider<C> = Decider<C, Profile, ProfileError>;
 
-/// Implements the traits of a command of the profile: its operation name, as `agent_identity` authorized and logged
+/// Implements the traits of a command of the profile: its operation name, as the context before authorized and logged
 /// it, its subject, and "state as read".
 macro_rules! profile_command {
     ($command:ident, $operation:literal) => {
@@ -235,7 +235,7 @@ fn runtime_change_of_provisioned(profile: &Profile, source: Source) -> bool {
 }
 
 /// Creates the profile once. A runtime creation over a provisioned profile is refused as a conflict with the
-/// configuration first, as `agent_identity` refuses it.
+/// configuration first, as the context before refuses it.
 #[must_use]
 pub fn create_profile(size: EventSize) -> ProfileDecider<CreateProfile> {
     Decider::new(move |command: CreateProfile, profile: Profile| {
