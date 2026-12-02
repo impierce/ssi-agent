@@ -1,10 +1,9 @@
 # Findings from modelling the issuance context
 
-**State:** step 2 done: `bounded-contexts/bc-issuance` holds all seven aggregates, their read models and every use
-case of the routes, the start and the other contexts as a method of its facade, next to `agent_issuance`, which the
-application still runs (section 8). Both pass the model; the cut-over (part 3 of step 2, then step 3) follows. Step 1
-is done: all seven aggregates, their read models, the integration events and the flows of the routes are modelled and
-tested.
+**State:** cut over (step 3 of `model/MIGRATION.md`): `bounded-contexts/bc-issuance` holds all seven aggregates, their
+read models and every use case of the routes, the start and the other contexts; the routes, the application and the
+authorization context run on it, and `agent_issuance` is deleted (section 9). Step 1 (the model as is) and step 2 (the
+new implementation, section 8) are done.
 
 What came up while the `issuance` bounded context (`agent_issuance`) was written down as an ESDM model: where the model
 deliberately differs from the code, where the first draft of the model was wrong, and what the as-is behaviour turned
@@ -17,14 +16,15 @@ out to be. The layout follows `model/authorization/FINDINGS.md`.
   reaction to the library's template events and the flows of the routes (policies in
   `model/integration/issuance-policies.esdm.yaml`), and the relation to the library
   (`model/integration/issuance-context-mappings.esdm.yaml`).
-- **How the model is checked:** `agent_issuance/src/conformance/`, one module per aggregate, compares names with the
+- **How the model is checked:** until the cut-over, `agent_issuance/src/conformance/`, one module per aggregate, compares names with the
   code, checks that each error variant a command returns is named by exactly one invariant, runs every scenario of
   the aggregates with the `cqrs-es` test framework, answers every read-model scenario through the routes of
   `agent_api_http` where a route answers, and as the services read the views otherwise, validates the scenario data
   against the model's schemas, and fails on an aggregate, read model, invariant, command, event or query that no test
   runs.
-- **Rule:** the model described `agent_issuance` as it is until step 2 began. It now describes `bc-issuance`, and
-  `agent_issuance` passes it with the known differences of `BEHAVIOUR-CHANGES.md` (section 8). A finding of section 3
+- **Rule:** the model described `agent_issuance` as it is until step 2 began. It now describes `bc-issuance`, which
+  `bc-issuance/src/conformance*.rs` check; until the cut-over, `agent_issuance` passed it with the known differences of
+  `BEHAVIOUR-CHANGES.md` (section 8). A finding of section 3
   is fixed only by an entry of `BEHAVIOUR-CHANGES.md`.
 - **Size:** 7 aggregates, 27 commands, 30 events, 36 invariants, 130 aggregate scenarios, 7 read models, 17 queries,
   49 read-model scenarios, 2 event handlers, 6 policies, 1 context mapping.
@@ -501,6 +501,8 @@ above are by reading for those); the container path (no Docker where this was wr
 
 ### Not done in step 2
 
+Done in part 3, the cut-over (section 9):
+
 - Part 3: the routes and the start of the application on the facade, the reaction to template events (D7), the
   authorization context's port `Offers` over `Issuance::public_offer` and `Issuance::offer_of_pre_authorized_code`
   (D9), the bridge of integration events (D8), the retired aggregate types (D11), the migration guide for credentials
@@ -551,4 +553,116 @@ Section 8 of step 1 listed the reads of read models that become consistency ques
 
 ## 9. Cut-over
 
-Not started (part 3 of step 2, then step 3 of `model/MIGRATION.md`).
+Step 3 of `model/MIGRATION.md`: the routes of `agent_api_http::v0::issuance` call `bc_issuance::facade::Issuance`
+through `IssuanceState` (`agent_api_http/src/v0/issuance/state.rs`); the application starts the context on
+EventSourcingDB, prepares its server config, starts the reaction to template events (`bc_issuance::template_reaction`,
+through `LibraryTasks`) and the bridge of its integration events (`agent_application/src/issuance.rs`), and adds their
+projections to `/readyz`; the authorization context reads the offers through its port `Offers`, implemented by
+`issuance-authorization` over the facade; `agent_issuance` (aggregates, commands, events, views, services, state,
+integration events and its conformance tests) is deleted. The last commit with both implementations is `cc231e69`; the
+`beta` branch is the reference for the behaviour before. What a wallet, client, operator or subscriber observes
+differently is in `BEHAVIOUR-CHANGES.md`, section "Cut-over" (S-B-25 to S-B-31).
+
+### Decisions
+
+D1 to D11 are those of the brief of the team; how part 3 settled the ones it was left is in the table, with the others
+taken while cutting over.
+
+| Question | Decision | Alternative not taken | Why |
+| --- | --- | --- | --- |
+| Were the answers of the routes kept? | Yes: before any route changed, `agent_api_http/src/v0/issuance/protocol_responses.rs` pinned against `agent_issuance` the status, the headers a client reads (`Content-Type`, `Cache-Control`, `WWW-Authenticate`, `Content-Encoding`) and the bodies of the credential offer route, the nonce endpoint, the credential endpoint (missing, invalid token, wrong media type, malformed and invalid request, unknown nonce, unknown configuration, invalid proof, success, redeemed nonce, another holder, an offer without credentials), the notification endpoint, the metadata routes, `/vct` and the status list token, and the problem types of the `/v0` refusals a client can bring about; only the part that sets up the contexts changed at the cut-over, and every assertion passes unchanged. | Pin only the protocol routes | The `/v0` problem types are part of what API clients read. |
+| How do the errors of the facade map to HTTP? | `agent_api_http/src/v0/issuance/error.rs` maps `IssueError`, its `InvalidRequest`, `TemplateIssuanceError` and the refusals of each aggregate to the status, problem type, title and detail `agent_issuance`'s routes answered, the detail from `message_with_detail`; the routes that answered a missing resource differently (`POST /v0/reissue-credential`: `issuance#original-credential-not-found`, `issuance#no-credential-configuration-found` titled "Credential Configuration Not Found") map `NotFound` and `NoCredentialConfiguration` themselves. New refusals: `TooLarge` is `413` with a problem type per aggregate (S-B-28); a lost race at a protocol route `503` (S-B-27); a notification too large `invalid_notification_request` (S-B-29). | One mapping for all routes | The pins: the answers are those of before. |
+| Where do the types of the routes go? | `IssuanceState` and the request and response types of the routes stay in `agent_api_http`; the types the routes answer as they are (`Credential`, `Offer`, `ReissuanceItem` as `Reissuance`, `Data`, `Status`, `CredentialStatus`, `CredentialExpiry`, `DeliveryOptions`, `SchemaViolation`) derive `utoipa::ToSchema` in `bc-issuance` with the attributes of `agent_issuance` (`openapi.rs` holds its hand-written schemas); the three TODOs "provide full type" moved with the fields of `Offer`. Their doc comments became plain comments, since `utoipa` would put them into the schemas as descriptions. | Response types of their own in `agent_api_http` | The OpenAPI documents stay unchanged (they are, after regeneration), without a second copy of each type. |
+| How is the template reaction moved (D7)? | `bc_issuance::template_reaction::TemplateReaction`, the reaction of `agent_issuance` over the facade, and `credential_configurations.rs`, the derivation of configurations from templates, moved unchanged with its unit tests; the reaction sends `update-credential-configuration` and `remove-credential-configuration` for every template event and at every start, and reads no read model: the deciders write nothing for what the server config has (S-B-11). It needs no stored position: what it converges to depends only on the templates, so reacting to an event again, on another instance or after a restart, writes nothing. A reaction with an effect beyond the server config, such as sending a message, would need one. Template routes wait for its progress as before. | A position kept in EventSourcingDB, once per event | D7. |
+| Do the template routes answer once the metadata show the change? | Yes: every change of the server config waits, up to 5 seconds and not while the projection has stopped, for the `server-configs` read model to show it, so the reaction reports its progress only once the metadata routes of this instance show the change, as with `cqrs-es` (S-B-23). | The tests wait for the read model | The routes of `agent_issuance` showed the change at once; a client that publishes a template and reads the metadata next would otherwise see the metadata of before. |
+| Does a new status list wait for its read model? | Yes: the index allocation waits for the `status-lists` read model to show a list it created, so that the next allocation takes it rather than creating another. | No wait | Without it, allocations in a row created a list each (found by the database test `the_first_allocation_creates_a_list_and_later_ones_take_it`, which raced). |
+| How do the integration events reach the event bus (D8)? | `IssuanceTasks` in the application, marked as a bridge to go away with the event bus: three projections of ArchitectureKit (`Issuance::start_projection_of`), one per tree of offers, credentials and reissuances, number the events of each subject from the first (`bc_issuance::integration_events::IntegrationEvents`) and publish those after the revision the read model of the tree had when the context started. The types, payloads, subjects and IDs were pinned before the change (`the_application_publishes_the_issuance_integration_events`) and are unchanged but for the caller (S-B-26). The event projectors only document them (`EventProjector::documented`). | One projection over the whole tree of the context | Typed events per tree; the revision of each read model is the start of its bridge. |
+| What becomes of the start? | `issuance::start_issuance` starts the context with the timeout of `eventsourcingdb.start_timeout_ms`, prepares the server config (`prepare_server_config`) and fails with an error naming the cause; the issuance context starts before the authorization context, which reads its offers, and reads the templates through a `LibraryState` of the library context, which now starts before it. | Keep the start of `agent_issuance` | D1. |
+| Are the events of `agent_issuance` carried over (D10)? | No; the verification of persisted events accepts `server_config`, `credential`, `reissuance`, `offer`, `public_offer`, `nonce` and `status_list` unread (`retired_issuance_events_are_accepted_unread`, D11). What that means for credentials in the field is S-B-25 and the migration guide: their status lists answer `404`. | An import | Decision of the team. |
+| How do the tests of the routes run the context? | `agent_api_http/src/v0/issuance/test_utils.rs`: `TestIssuance` starts the context on a database of the test's own; the templates it reads are those of the library context the test starts after it (`LateTemplates`), with or without the reaction (`TestLibrary::with_issuance`, `TestLibrary::serving`); the databases live as long as the context, so a router of the test keeps them. A test that reads a read model after a use case that waits for none waits with `Issuance::wait_for_read_models` (test builds only) or reads the state. | Keep the database handles in every test | Many tests return only a router. |
+| What is kept of the `nonces` read model? | The read model and `get-nonce` stay in the model, answered from the state of the nonce's subject; no projection keeps it. | Remove them from the model, as section 8 planned | `esdm lint` warns about an event without consumer (`esdm/modeling/event-without-consumer`) for the nonce events without it. |
+
+### Workarounds and findings
+
+| What | Where | Why | What would remove it |
+| --- | --- | --- | --- |
+| The bridge reads every event of offers, credentials and reissuances from the first at every start. | `agent_application/src/issuance.rs` | The IDs of the integration events need the sequence of each subject. | A position of the bridge kept in EventSourcingDB, or the event bus served from EventSourcingDB (step 8). |
+| An event written but not yet bridged when a process stops is published by no instance; with several instances each publishes every event (S-B-26). | `agent_application/src/issuance.rs` | As for the other bridges. | As above. |
+| `Issuance::record_public_offer_unchecked`, behind the feature `test_utils`, makes an offer a public offer without the checks of `create_public_offer`. | `facade.rs` | Tests of the token and credential endpoints made public offers of templates with claims that are no constants by sending the command directly. | Tests on a template of constants. |
+| A backend of a test that answers an integration event with a request to the routes runs on the test's runtime. | `agent_api_http/src/v0/issuance/credential_issuer/credential.rs` | The test of `agent_issuance` sent the request inside the matcher of the mock server with `block_on`, which, with database clients, never finished. | None needed. |
+| A database written by an earlier commit of this branch refuses to start, since registered schemas changed (section 8). No release wrote one. | | | Nothing to build. |
+| `CONTEXT.md` named `agent_issuance` and its aggregates `Offer` and `Credential` (finding of section 3). | `CONTEXT.md` | The crate moved. | Done: it names `bc-issuance` and its seven aggregates. |
+
+### Ported tests
+
+The tests of `agent_issuance` that the cut-over deleted (counted by their test attributes, cases of `rstest` once), and
+those of other crates that used it. Each is (a) covered by a scenario of the model or a test of `bc-issuance`, (b)
+ported, or (c) no longer applicable.
+
+| Group of tests | Tests | (a) | (b) | (c) | Covered by, ported to, or why not applicable |
+| --- | --- | --- | --- | --- | --- |
+| `application/credential_configuration_projection.rs` | 28 | 0 | 28 | 0 | moved with the code to `credential_configurations.rs`, unchanged |
+| `tests/credential_configuration_projection.rs` | 22 | 0 | 20 | 2 | `template_reaction_tests.rs`, on a database; the archiving right after a publish without a view; a later start checked to write nothing instead of to send no command; (c) the two that repaired a view of the server config (`..._repairs_a_server_config_view_that_lacks_it`, `..._repairs_metadata_replaced_by_a_late_initialization`): the reaction reads no read model, and a second initialization is refused (S-B-10) |
+| `application/nonce_validation_service.rs` | 8 | 8 | 0 | 0 | `nonces_of` and the decider of `redeem-nonce`: scenarios `redeem-nonce`, `redeem-nonce-again`, `redeem-unknown-nonce`, `redeem-other-nonce`; `the_credential_endpoint_refuses_an_unknown_nonce_and_a_foreign_token_before_writing`; the pins of `invalid_nonce` |
+| `application/template_issuance.rs` | 3 | 0 | 3 | 0 | `templates.rs` (`schema_referring_to_another_document_validates_nothing`, run 2) |
+| `conformance/*` | 29 | 0 | 0 | 29 | compared `agent_issuance` with the model; `bc-issuance/src/conformance*.rs` run the same scenarios against `bc-issuance` |
+| `credential/aggregate.rs` | 20 | 17 | 2 | 1 | (a) the scenarios of `credential` (creation, signing as `jwt_vc_json`, `vc+sd-jwt` and `dc+sd-jwt` with the matchers of signed credentials, signing again on the entry it has, status updates of the entry it has, the feature without issuer key); (b) `the_status_list_id_is_the_last_segment_of_the_status_list_url`, `a_credential_that_never_expires_is_never`; (c) `test_sign_credential_rejects_invalid_or_missing_jti_sources`: the `jti` is the URN of the credential's UUID (S-B-19) |
+| `offer/aggregate.rs` | 14 | 13 | 1 | 0 | (a) the scenarios of `offer` and `the_credential_endpoint_waits_for_the_credentials_of_the_offer` (the just-in-time flow); (b) `the_did_of_a_did_url_drops_path_query_and_fragment` |
+| `nonce/aggregate.rs` | 4 | 4 | 0 | 0 | the scenarios of `nonce` |
+| `public_offer/aggregate.rs` | 24 | 24 | 0 | 0 | the scenarios of `public-offer` and the database tests of `public_offers` |
+| `public_offer/views/mod.rs` | 6 | 6 | 0 | 0 | the read-model scenarios of `public-offers` |
+| `server_config/aggregate.rs` | 20 | 20 | 0 | 0 | the scenarios of `server-config` |
+| `tests/server_config_initialization.rs` | 4 | 4 | 0 | 0 | `the_start_initializes_once_and_a_second_start_writes_nothing`, the scenarios `update-issuer-url`, `update-issuer-display`, `update-signing-algorithms` and their `-unchanged` |
+| `status_list/aggregate.rs` | 3 | 3 | 0 | 0 | the scenarios `add-index`, `add-index-beyond-the-list`, `add-index-up-to-the-limit` |
+| `status_list/application/index_allocation.rs` | 2 | 2 | 0 | 0 | `the_first_allocation_creates_a_list_and_later_ones_take_it`, `an_index_in_use_is_updated_and_served_in_the_token` |
+| `reissuance/aggregate.rs` | 1 | 1 | 0 | 0 | scenario `create-reissuance` |
+| `reissuance/policy.rs` | 1 | 0 | 1 | 0 | `the_noop_reissuance_policy_allows_requests` (run 2) |
+| `reissuance/service.rs` | 11 | 3 | 8 | 0 | (a) `a_reissuance_records_the_relation_then_the_credential_and_its_offer` (relation, credential, offer, signed at creation, a configuration of another format refused; `dc+sd-jwt` only, `vc+sd-jwt` takes the same path, by reading) and the route tests of `reissuance.rs`; (b) `a_reissuance_is_refused_before_writing_for_an_unknown_or_pending_original_or_a_payload_no_object`, `a_reissuance_checks_the_template_and_the_format_and_takes_the_expiry_of_the_template`, `a_refused_reissuance_record_leaves_no_credential_and_no_offer` |
+| `integration_events.rs` | 5 | 0 | 5 | 0 | `bc_issuance::integration_events` tests, on the events of `bc-issuance`; caller metadata is gone (S-B-26) |
+| `utils/generate_tx_code.rs` | 2 | 0 | 2 | 0 | `a_transaction_code_has_the_length_and_alphabet_of_its_constraints` |
+| **`agent_issuance`, all** | **207** | **105** | **70** | **32** | |
+| `agent_api_http` issuance routes (`credentials.rs`, `offers`, `public_offers.rs`, `reissuance.rs`, `credential_issuer/*`, `nonce`, `ietf_oauth_sd_jwt_vc.rs`, `error.rs`) | 95 | 0 | 94 | 1 | the same requests and assertions on the facade, a database per test; fixed values of the test build replaced by the values of the credential (S-B-19); the error mappings on the errors of `bc-issuance`; the two pure tests of the type metadata moved to `bc-issuance/src/queries.rs`; (c) `test_create_batch_reports_what_a_failing_row_had_created`, which failed a command through a wrapped command handler: the facade has no fake store, and the flow is covered by `a_batch_creates_a_credential_and_an_offer_per_valid_row` |
+| `agent_api_http` authorization tests that set up issuance (`authorize.rs`, `par.rs`, `token.rs`, `protocol_errors.rs`, `mod.rs`) | 32 | 0 | 32 | 0 | on the facade, the public offers of the token tests through `record_public_offer_unchecked` |
+| `issuance-authorization` | 4 | 0 | 4 | 0 | on the facade, offers created through `create_offer` and public offers through `create_public_offer` |
+| `agent_application` `integration_projector.rs` | 2 | 0 | 1 | 1 | `issuance_events_are_documented_and_not_projected_from_the_event_store`; (c) the projection of an envelope with caller metadata |
+| `agent_application` `event_verification.rs` | 1 | 0 | 1 | 0 | `retired_issuance_events_are_accepted_unread` |
+| `agent_application` restart tests (`tests/common`) | 1 | 0 | 1 | 0 | the reissuance written through the facade, kept in EventSourcingDB |
+
+Unrecorded differences found by the ported tests: none; the pins found one, the caller of the integration events
+(S-B-26), and a test of `bc-issuance` raced (see "Does a new status list wait for its read model?").
+
+New tests at the cut-over: the pins of `protocol_responses.rs` (four tests),
+`the_application_publishes_the_issuance_integration_events`,
+`the_bridge_publishes_the_events_after_its_start_numbered_per_offer`, `retired_issuance_events_are_accepted_unread`,
+`issuance_events_are_documented_and_not_projected_from_the_event_store`, `endpoint_errors_successfully_convert_to_public_errors`,
+`issue_errors_successfully_convert_to_problem_details`, and the ported tests above.
+
+### TODOs
+
+Moved with code, unchanged: the two TODOs of the credential endpoint ("replace this polling solution with a call to the
+`TxChannelRegistry` ...", "this contains quite some domain logic and should actually be moved there"), with the comment
+before the second, to the steps of `issue_credentials` in `bc-issuance/src/flows.rs` that now wait for the credentials
+and allocate the index; the TODO on the display of the credential issuer metadata to `Issuance::credential_issuer_metadata`
+(`facade.rs`); the three TODOs "provide full type" to the fields of `Offer` (`offer.rs`); the TODO of the problem types
+of `error.rs` and the TODO "stronger types" of the reissuance request stay in `agent_api_http`. The TODOs of
+`agent_issuance` that `bc-issuance` had copied in run 2 (section 8) are the only ones left of them. Made outdated by
+this work, not removed: the TODO on polling (D2 waits on the subject, no polling is left), the TODO "Clearly indicate
+which errors can occur in the API endpoints (ApiError) and which in the Public endpoints (PublicError)" stands where it
+stood. None names a deleted file.
+
+### What is verified
+
+`cargo test --workspace` with the binary of EventSourcingDB 1.3.0; `cargo clippy` of the workspace, with and without
+all targets and features; the OpenAPI documents regenerated, unchanged; `docs/integration-events.md` unchanged
+(`integration_events_docs_are_up_to_date`); `esdm lint` prints nothing; the suite of `bc-issuance` and the issuance tests
+of `agent_api_http` five times each, each new or changed database or route test ten times alone.
+
+Not verified:
+
+- the container path of the database tests, and the restart flow of the application with the event stores Postgres and
+  MongoDB (Docker only, not available where this was written; CI runs them);
+- several instances on one EventSourcingDB beyond the conflicts of section 8, and a reconnect of the bridge after
+  EventSourcingDB went away;
+- what a wallet in a flow at the moment of an update meets (S-B-25), and the credential endpoint for an access token of
+  before, by reading;
+- a reissuance of a `vc+sd-jwt` credential through the facade (the same path as `dc+sd-jwt`, by reading).
