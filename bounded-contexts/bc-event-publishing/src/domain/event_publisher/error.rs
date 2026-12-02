@@ -12,4 +12,8 @@ pub enum EventPublisherError {
     CreateEventPublisherError(#[from] CreateEventPublisherError),
     #[error(transparent)]
     UpdateEventPublisherError(#[from] UpdateEventPublisherError),
+    /// An event of the command would not fit into an event of `EventSourcingDB`. Only the implementation on
+    /// `ArchitectureKit` refuses with it.
+    #[error("The event publisher does not fit into an event of 64 KiB")]
+    TooLarge,
 }

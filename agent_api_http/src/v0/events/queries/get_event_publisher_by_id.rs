@@ -63,6 +63,24 @@ impl TryFrom<EventPublisherView> for EventPublisherDto {
     }
 }
 
+impl TryFrom<bc_event_publishing::read_model::PublisherItem> for EventPublisherDto {
+    type Error = ApiError;
+
+    fn try_from(item: bc_event_publishing::read_model::PublisherItem) -> Result<Self, Self::Error> {
+        Self::try_from(EventPublisherView {
+            id: item.id,
+            name: item.name,
+            description: item.description,
+            enabled: item.enabled,
+            filter: item.filter,
+            config: item.config,
+            view_status: bc_event_publishing::application::views::event_publisher::Status::Configured,
+            created_at: item.created_at,
+            last_modified_at: item.last_modified_at,
+        })
+    }
+}
+
 impl TryFrom<EventPublishingView> for EventPublisherDto {
     type Error = ApiError;
 

@@ -15,6 +15,11 @@ impl IntoApiErrorExt for EventPublisherError {
     fn into_api_error(self) -> ApiError {
         let message = self.to_string();
         match self {
+            EventPublisherError::TooLarge => ApiError::builder(StatusCode::PAYLOAD_TOO_LARGE)
+                .title("Event Publisher Too Large")
+                .type_url(type_url("events#event-publisher-too-large"))
+                .message(message)
+                .finish(),
             EventPublisherError::EventPublisherNotFound => ApiError::builder(StatusCode::NOT_FOUND)
                 .title("Event Publisher Not Found")
                 .type_url(type_url("events#event-publisher-not-found"))
@@ -85,6 +90,11 @@ mod tests {
     #[test]
     fn event_publisher_errors_map_to_expected_problem_details() {
         assert_problems([
+            (
+                EventPublisherError::TooLarge,
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Some("events#event-publisher-too-large"),
+            ),
             (
                 EventPublisherError::EventPublisherNotFound,
                 StatusCode::NOT_FOUND,

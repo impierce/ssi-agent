@@ -1122,10 +1122,12 @@ version = "0.1.0"
 dependencies = [
  "agent_api_http",
  "agent_shared",
+ "architecturekit",
  "async-nats",
  "axum",
  "bc-event-publishing",
  "chrono",
+ "eventsourcingdb 0.1.0",
  "futures",
  "model-conformance",
  "reqwest 0.12.28",
@@ -1142,6 +1144,7 @@ dependencies = [
  "tracing-test",
  "url",
  "utoipa",
+ "uuid",
  "wiremock",
 ]
 

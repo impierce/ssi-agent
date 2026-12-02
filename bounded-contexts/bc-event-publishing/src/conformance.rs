@@ -3,7 +3,9 @@
 //! (layer 2), run with the `cqrs-es` test framework, and those of the read model's features (layer 3), answered by the
 //! HTTP API of `agent_api_http`.
 //!
-//! The model describes this crate as it is, so there are no known differences.
+//! The model describes this crate as it is, so there are no known differences. The scenarios run against both
+//! implementations: the aggregate on `cqrs-es` and its views, and the deciders and read model on `ArchitectureKit`
+//! ([`on_architecturekit`]).
 //!
 //! The aggregate scenarios run against this crate, with the services built in the test: the registered event types
 //! are a fixed list, and whether local network targets are allowed is set per feature, not taken from the feature
@@ -160,7 +162,14 @@ fn one_invariant_per_error() {
     .concat()
     .into_iter()
     .filter(|variant| !WRAPPING_ERRORS.contains(&variant.as_str()))
+    // Named by the description of the aggregate: only the implementation on `ArchitectureKit` refuses with it.
+    .filter(|variant| variant != "EventPublisherError::TooLarge")
     .collect();
+    let source = std::fs::read_to_string(
+        model_conformance::Model::default_directory().join("event-publishing/event-publisher/aggregate.esdm.yaml"),
+    )
+    .unwrap();
+    assert!(source.contains("`EventPublisherError::TooLarge`"));
     let mut problems = Vec::new();
     for variant in &leaves {
         let invariants: Vec<&str> = aggregate
@@ -193,7 +202,7 @@ fn one_invariant_per_error() {
 /// The variant of the error that is not a wrapper of another, written `Enum::Variant`.
 fn leaf_error(error: &EventPublisherError) -> String {
     match error {
-        EventPublisherError::EventPublisherNotFound => error_variant(error),
+        EventPublisherError::EventPublisherNotFound | EventPublisherError::TooLarge => error_variant(error),
         EventPublisherError::CreateEventPublisherError(error) => match error {
             CreateEventPublisherError::InvalidEvents(error) => error_variant(error),
             CreateEventPublisherError::InvalidConfiguration(error) => error_variant(error),
@@ -465,6 +474,342 @@ mod read_model {
             &Fixtures::new(),
             &[],
             &HttpAdapter,
+        )
+        .await
+        .assert_conforms();
+    }
+}
+
+mod on_architecturekit {
+    //! The scenarios of the model against the deciders and the read model on `ArchitectureKit`, with the given-when-then
+    //! support of the kit. The read-model scenarios run on `::bc_event_publishing`, whose types the routes of
+    //! `agent_api_http` turn into their answers.
+
+    use super::*;
+    use crate::publisher::{
+        activate_event_publisher, create_event_publisher, deactivate_event_publisher, delete_event_publisher,
+        event_types, update_event_publisher, ActivateEventPublisher, CreateEventPublisher, DeactivateEventPublisher,
+        DeleteEventPublisher, PublisherDecider, PublisherEvent, PublisherId, Rules, UpdateEventPublisher,
+    };
+    use architecturekit::testing::{given, project, stored_events_at};
+    use architecturekit::{Command, Events, ExecuteError};
+    use eventsourcingdb::EventSize;
+    use model_conformance::scenario_data::{scenario_data, validate, DataOf};
+    use model_conformance::{check_scenario_data, Outcome, ScenarioAdapter};
+    use std::collections::BTreeSet;
+
+    /// The annotation of an event of the model with its `CloudEvents` type in `EventSourcingDB`.
+    const CLOUDEVENTS_TYPE: &str = "cloudevents.type";
+
+    /// The ID of the publisher of the scenarios whose commands name none.
+    const PUBLISHER_ID: &str = "example-publisher-1";
+
+    /// The typed events for the `given` events of a scenario, named as the model names them.
+    fn typed_events(messages: Vec<Message>) -> Result<Vec<PublisherEvent>, String> {
+        messages
+            .into_iter()
+            .map(|message| {
+                let event_type = event_types::of(EVENT_PUBLISHER, &message.name);
+                PublisherEvent::from_data(&event_type, message.data)
+                    .ok_or_else(|| format!("no event type `{event_type}`"))?
+                    .map_err(|error| format!("event `{}` does not deserialize: {error}", message.name))
+            })
+            .collect()
+    }
+
+    /// An event as the model names it, with the data the store writes, after checking that data against the schema
+    /// `EventSourcingDB` would check it against.
+    fn message(event: &PublisherEvent) -> Result<Message, String> {
+        let event_type = event.event_type();
+        let (_, name) =
+            event_types::name_of(event_type).ok_or_else(|| format!("`{event_type}` is no event publishing type"))?;
+        let data = event.to_data().map_err(|error| error.to_string())?;
+        let schema = PublisherEvent::schemas()
+            .into_iter()
+            .find(|schema| schema.event_type() == event_type)
+            .ok_or_else(|| format!("no schema for `{event_type}`"))?;
+        validate(schema.schema(), &data, &format!("the data of `{event_type}`"))?;
+        Ok(Message {
+            name: name.to_string(),
+            data,
+        })
+    }
+
+    async fn decide<C: Command>(
+        decider: &PublisherDecider<C>,
+        history: Vec<PublisherEvent>,
+        command: C,
+    ) -> Result<Outcome, String> {
+        let decision = given(decider, history).when(command).await;
+        match decision.result() {
+            Ok(events) => events
+                .iter()
+                .map(message)
+                .collect::<Result<_, _>>()
+                .map(Outcome::Events),
+            Err(ExecuteError::Decider(error)) => Ok(Outcome::Rejected {
+                error: leaf_error(error),
+            }),
+            Err(failure) => Err(format!("the kit refused the command: {failure:?}")),
+        }
+    }
+
+    fn id(id: &str) -> Result<PublisherId, String> {
+        PublisherId::new(id).ok_or_else(|| format!("`{id}` cannot name a subject"))
+    }
+
+    /// Runs the scenarios of the aggregate with `rules`, by the names of the model; the commands are read from the
+    /// scenario data as the aggregate on `cqrs-es` reads them.
+    struct Adapter {
+        rules: Rules,
+    }
+
+    impl ScenarioAdapter for Adapter {
+        async fn run(&self, history: Vec<Message>, when: Message) -> Result<Outcome, String> {
+            let history = typed_events(history)?;
+            let variant = pascal_variant(&when.name);
+            let rules = self.rules.clone();
+            match event_publisher_command(&variant, when.data)? {
+                EventPublisherCommand::CreateEventPublisher {
+                    id: publisher,
+                    name,
+                    description,
+                    enabled,
+                    filter,
+                    config,
+                } => {
+                    let command = CreateEventPublisher {
+                        id: id(&publisher)?,
+                        name,
+                        description,
+                        enabled,
+                        filter,
+                        config,
+                    };
+                    decide(&create_event_publisher(rules), history, command).await
+                }
+                EventPublisherCommand::UpdateEventPublisher {
+                    name,
+                    description,
+                    filter,
+                    config,
+                } => {
+                    let command = UpdateEventPublisher {
+                        id: id(PUBLISHER_ID)?,
+                        name,
+                        description,
+                        filter,
+                        config,
+                    };
+                    decide(&update_event_publisher(rules), history, command).await
+                }
+                EventPublisherCommand::ActivateEventPublisher => {
+                    let command = ActivateEventPublisher { id: id(PUBLISHER_ID)? };
+                    decide(&activate_event_publisher(rules), history, command).await
+                }
+                EventPublisherCommand::DeactivateEventPublisher => {
+                    let command = DeactivateEventPublisher { id: id(PUBLISHER_ID)? };
+                    decide(&deactivate_event_publisher(rules), history, command).await
+                }
+                EventPublisherCommand::DeleteEventPublisher => {
+                    let command = DeleteEventPublisher { id: id(PUBLISHER_ID)? };
+                    decide(&delete_event_publisher(rules), history, command).await
+                }
+            }
+        }
+    }
+
+    fn rules(event_types: &[&str], allow_local_network: bool) -> Rules {
+        Rules {
+            known_event_types: KnownEventTypes::with_event_types(event_types.iter().copied()),
+            allow_local_network_targets: allow_local_network,
+            clock: Arc::new(Utc::now),
+            size: EventSize::new("https://unicore.test"),
+        }
+    }
+
+    async fn deciders_behave_as_modelled(feature: &str, event_types: &[&str], allow_local_network: bool) {
+        let model = with_only_feature(feature);
+        let adapter = Adapter {
+            rules: rules(event_types, allow_local_network),
+        };
+        let fixtures = Fixtures::new().matcher("<time of the command>", time_of_the_command(Utc::now()));
+        run_features(&model, EVENT_PUBLISHING, EVENT_PUBLISHER, &fixtures, &[], &adapter)
+            .await
+            .assert_conforms();
+    }
+
+    #[tokio::test]
+    async fn the_deciders_behave_as_modelled_with_local_network_refused() {
+        deciders_behave_as_modelled("event-publisher", &KNOWN_EVENT_TYPES, false).await;
+    }
+
+    #[tokio::test]
+    async fn the_deciders_behave_as_modelled_with_local_network_allowed() {
+        deciders_behave_as_modelled(
+            "event-publisher-allowing-local-network",
+            &["com.impierce.unicore.issuance.credential.issued"],
+            true,
+        )
+        .await;
+    }
+
+    /// The event types of the `Events` enum are those of the events of the aggregate in the model, each the
+    /// `cloudevents.type` annotation of its event.
+    #[test]
+    fn event_types_are_those_of_the_model() {
+        let model = model();
+        let modelled: BTreeSet<String> = model
+            .events_of(EVENT_PUBLISHING, EVENT_PUBLISHER)
+            .map(|event| {
+                let annotated = event
+                    .metadata
+                    .annotations
+                    .get(CLOUDEVENTS_TYPE)
+                    .unwrap_or_else(|| panic!("event `{}` without `{CLOUDEVENTS_TYPE}`", event.name));
+                assert_eq!(
+                    *annotated,
+                    event_types::of(EVENT_PUBLISHER, &event.name),
+                    "{}",
+                    event.name
+                );
+                annotated.clone()
+            })
+            .collect();
+        let coded: BTreeSet<String> = PublisherEvent::EVENT_TYPES.iter().map(ToString::to_string).collect();
+        assert_eq!(coded, modelled);
+    }
+
+    /// The schemas the store registers are the data schemas of the events of the model.
+    #[test]
+    fn registered_schemas_are_those_of_the_model() {
+        let model = model();
+        let modelled: HashMap<String, Value> = model
+            .events_of(EVENT_PUBLISHING, EVENT_PUBLISHER)
+            .map(|event| {
+                (
+                    event_types::of(EVENT_PUBLISHER, &event.name),
+                    event.data.clone().unwrap_or(Value::Null),
+                )
+            })
+            .collect();
+        let registered: HashMap<String, Value> = crate::facade::schemas()
+            .into_iter()
+            .map(|schema| (schema.event_type().to_string(), schema.schema().clone()))
+            .collect();
+        assert_eq!(
+            registered,
+            modelled,
+            "`src/schemas.json` differs from the model; it should be:\n{}",
+            serde_json::to_string_pretty(&modelled).unwrap()
+        );
+        assert_eq!(crate::schemas::all().len(), registered.len());
+    }
+
+    /// The data of every event in the scenarios matches the schema this crate registers for its type.
+    #[test]
+    fn scenario_data_match_the_registered_schemas() {
+        let model = model();
+        let registered: HashMap<String, Value> = crate::facade::schemas()
+            .into_iter()
+            .map(|schema| (schema.event_type().to_string(), schema.schema().clone()))
+            .collect();
+        let mut mismatches = check_scenario_data(&model, EVENT_PUBLISHING);
+        for datum in scenario_data(&model, EVENT_PUBLISHING) {
+            let DataOf::Event {
+                bounded_context: EVENT_PUBLISHING,
+                aggregate,
+                event,
+            } = datum.of
+            else {
+                continue;
+            };
+            let what = datum.describe();
+            match registered.get(&event_types::of(aggregate, event)) {
+                Some(schema) => mismatches.extend(validate(schema, datum.data, &format!("{what}, registered")).err()),
+                None => mismatches.push(format!("{what}: no registered schema")),
+            }
+        }
+        assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+    }
+
+    /// The read model after `given`, and the answer to a query in the shape of the routes. The events after a
+    /// `created` belong to the publisher named by its `id`, and are stored on its subject, each with its index in
+    /// `given` as its ID.
+    struct ProjectionAdapter;
+
+    impl ReadModelAdapter for ProjectionAdapter {
+        async fn query(&self, given: Vec<ScopedMessage>, query: Message) -> Result<Value, String> {
+            use ::bc_event_publishing::publisher::{subjects, PublisherEvent};
+            use ::bc_event_publishing::read_model::{self, EventPublishers};
+            use agent_api_http::v0::events::queries::get_event_publisher_by_id::EventPublisherDto;
+
+            let publishers = EventPublishers::default();
+            let mut current: Option<String> = None;
+            for (index, ScopedMessage { aggregate, event, .. }) in given.into_iter().enumerate() {
+                if aggregate.as_deref() != Some(EVENT_PUBLISHER) {
+                    return Err(format!(
+                        "event `{}` of `{aggregate:?}` is no event of this context",
+                        event.name
+                    ));
+                }
+                if event.name == "created" {
+                    let id = event.data["id"]
+                        .as_str()
+                        .ok_or_else(|| "event `created` without `id`".to_string())?;
+                    current = Some(id.to_string());
+                }
+                let id = current
+                    .clone()
+                    .ok_or_else(|| format!("event `{}` before any `created`", event.name))?;
+                let event_type = event_types::of(EVENT_PUBLISHER, &event.name);
+                let typed = PublisherEvent::from_data(&event_type, event.data)
+                    .ok_or_else(|| format!("no event type `{event_type}`"))?
+                    .map_err(|error| error.to_string())?;
+                let subject = subjects::of(&id).ok_or_else(|| format!("`{id}` cannot name a subject"))?;
+                let event_id = u32::try_from(index).map_err(|error| error.to_string())?;
+                project(
+                    &publishers,
+                    stored_events_at(&subject, event_id, chrono::DateTime::UNIX_EPOCH, vec![typed]),
+                )
+                .await
+                .map_err(|error| format!("{error:?}"))?;
+            }
+            let dto = |item| {
+                EventPublisherDto::try_from(item)
+                    .map_err(|error| format!("{error:?}"))
+                    .and_then(|dto| serde_json::to_value(dto).map_err(|error| error.to_string()))
+            };
+            match query.name.as_str() {
+                "get-event-publisher-by-id" => {
+                    let id = query.data["id"]
+                        .as_str()
+                        .ok_or_else(|| "query without the parameter `id`".to_string())?;
+                    let Ok(item) = read_model::event_publisher(publishers.view(), id).await;
+                    item.map_or(Ok(Value::Null), dto)
+                }
+                "get-event-publisher-list" => {
+                    let Ok(items) = read_model::event_publishers(publishers.view()).await;
+                    items
+                        .into_iter()
+                        .map(dto)
+                        .collect::<Result<Vec<_>, _>>()
+                        .map(Value::Array)
+                }
+                other => Err(format!("no query `{other}`")),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_read_model_answers_as_modelled() {
+        run_read_model_features(
+            &model(),
+            EVENT_PUBLISHING,
+            "event-publishers",
+            &Fixtures::new(),
+            &[],
+            &ProjectionAdapter,
         )
         .await
         .assert_conforms();

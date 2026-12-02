@@ -42,6 +42,7 @@ metadata:
   annotations:
     unicore.rust-type: bc_event_publishing::domain::event_publisher::event::EventPublisherEvent::EventPublisherCreated
     unicore.event-type: event-publisher-created
+    cloudevents.type: com.impierce.unicore.event-publishing.event-publisher.created
     unicore.event-version: "1"
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -87,6 +88,7 @@ metadata:
   annotations:
     unicore.rust-type: bc_event_publishing::domain::event_publisher::event::EventPublisherEvent::EventPublisherUpdated
     unicore.event-type: event-publisher-updated
+    cloudevents.type: com.impierce.unicore.event-publishing.event-publisher.updated
     unicore.event-version: "1"
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -129,6 +131,7 @@ metadata:
   annotations:
     unicore.rust-type: bc_event_publishing::domain::event_publisher::event::EventPublisherEvent::EventPublisherActivated
     unicore.event-type: event-publisher-activated
+    cloudevents.type: com.impierce.unicore.event-publishing.event-publisher.activated
     unicore.event-version: "1"
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -149,6 +152,7 @@ metadata:
   annotations:
     unicore.rust-type: bc_event_publishing::domain::event_publisher::event::EventPublisherEvent::EventPublisherDeactivated
     unicore.event-type: event-publisher-deactivated
+    cloudevents.type: com.impierce.unicore.event-publishing.event-publisher.deactivated
     unicore.event-version: "1"
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -169,4 +173,5 @@ metadata:
   annotations:
     unicore.rust-type: bc_event_publishing::domain::event_publisher::event::EventPublisherEvent::EventPublisherDeleted
     unicore.event-type: event-publisher-deleted
+    cloudevents.type: com.impierce.unicore.event-publishing.event-publisher.deleted
     unicore.event-version: "1"
