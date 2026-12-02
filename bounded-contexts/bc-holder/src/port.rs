@@ -36,7 +36,7 @@ use agent_holder::presentation::views::{
     all_presentations::AllPresentationsView, PresentationView as PresentationQuery,
 };
 use architecturekit::eventsourcingdb::Event as StoredEvent;
-use architecturekit::{decode, ExecuteError, Permanent, Revisioned, Transient};
+use architecturekit::{decode, Envelope, ExecuteError, Permanent, Revisioned, Transient};
 use identity_kit::vc::Jwt;
 use oid4vci::credential_offer::CredentialOffer;
 use std::convert::Infallible;
@@ -119,12 +119,12 @@ async fn read_your_writes<V: Revisioned<Error = Infallible>>(view: &V, written: 
     }
 }
 
-/// The data of the event of type `E` among `written`, which a command wrote.
-fn written_event<E: architecturekit::Event>(written: &[StoredEvent]) -> Result<Option<E>, Permanent> {
+/// The event of type `E` among `written`, which a command wrote.
+fn written_event<E: architecturekit::Event>(written: &[StoredEvent]) -> Result<Option<Envelope<E>>, Permanent> {
     written
         .iter()
         .find(|event| event.ty() == E::EVENT_TYPE)
-        .map(|event| decode::<E>(event).map(|envelope| envelope.data))
+        .map(decode::<E>)
         .transpose()
 }
 
@@ -291,7 +291,8 @@ impl HolderPort for Holder {
             .ok_or(HolderError::MissingResult)?;
         Ok(CredentialView::from(HolderCredentialItem::added(
             holder_credential_id.as_str(),
-            &added,
+            &added.data,
+            Some(added.id),
         )))
     }
 
@@ -339,7 +340,8 @@ impl HolderPort for Holder {
             .ok_or(HolderError::MissingResult)?;
         Ok(PresentationView::from(PresentationItem::created(
             presentation_id.as_str(),
-            &created,
+            &created.data,
+            Some(created.id),
         )))
     }
 

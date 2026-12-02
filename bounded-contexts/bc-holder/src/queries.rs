@@ -3,16 +3,9 @@
 
 use crate::data::PresentationJwt;
 use crate::projections::{HolderCredentialItem, PresentationItem, ReceivedOfferItem};
+use architecturekit::query::QueryExt as _;
 use architecturekit::{KeyedView, View};
 use futures::TryStreamExt as _;
-
-/// Every item of `view`, newest first, as the list queries of the model ask. The view hands out its items in the
-/// order in which they were added, and a vector is reversed with its own method.
-async fn newest_first<T, V: View<T>>(view: &V) -> Result<Vec<T>, V::Error> {
-    let mut items: Vec<T> = view.all().try_collect().await?;
-    items.reverse();
-    Ok(items)
-}
 
 /// `get-all-holder-credential-offers`.
 ///
@@ -20,7 +13,10 @@ async fn newest_first<T, V: View<T>>(view: &V) -> Result<Vec<T>, V::Error> {
 ///
 /// If the view fails.
 pub async fn received_offers<V: View<ReceivedOfferItem>>(view: &V) -> Result<Vec<ReceivedOfferItem>, V::Error> {
-    newest_first(view).await
+    view.all()
+        .order_by_descending(|offer| offer.received_at)
+        .try_collect()
+        .await
 }
 
 /// `get-holder-offer-by-id`.
@@ -43,7 +39,10 @@ pub async fn received_offer<V: KeyedView<str, ReceivedOfferItem>>(
 pub async fn holder_credentials<V: View<HolderCredentialItem>>(
     view: &V,
 ) -> Result<Vec<HolderCredentialItem>, V::Error> {
-    newest_first(view).await
+    view.all()
+        .order_by_descending(|credential| credential.added_at)
+        .try_collect()
+        .await
 }
 
 /// `get-holder-credential-by-id`.
@@ -64,7 +63,10 @@ pub async fn holder_credential<V: KeyedView<str, HolderCredentialItem>>(
 ///
 /// If the view fails.
 pub async fn presentations<V: View<PresentationItem>>(view: &V) -> Result<Vec<PresentationItem>, V::Error> {
-    newest_first(view).await
+    view.all()
+        .order_by_descending(|presentation| presentation.created_at)
+        .try_collect()
+        .await
 }
 
 /// `get-holder-presentation-by-id`.

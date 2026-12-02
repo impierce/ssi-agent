@@ -77,6 +77,7 @@ mod tests {
     fn answers_keep_the_shape_of_the_responses() {
         let offer = OfferView::from(ReceivedOfferItem {
             received_offer_id: "offer-1".to_string(),
+            received_at: None,
             credential_offer: Some(credential_offer()),
             status: OfferStatus::CredentialsReceived,
             credential_configurations: Some(configurations()),
@@ -105,6 +106,7 @@ mod tests {
 
         let holder_credential = CredentialView::from(HolderCredentialItem {
             holder_credential_id: "credential-1".to_string(),
+            added_at: None,
             received_offer_id: None,
             credential: Some(credential()),
             data: Some(CredentialData { raw: json!({}) }),
@@ -116,6 +118,7 @@ mod tests {
 
         let presentation = PresentationView::from(PresentationItem {
             presentation_id: "presentation-1".to_string(),
+            created_at: None,
             signed: None,
         });
         assert_eq!(

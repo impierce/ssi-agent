@@ -20,6 +20,8 @@ use std::collections::HashMap;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ReceivedOfferItem {
     pub received_offer_id: String,
+    /// The ID of the event that received the offer, which orders the list newest first.
+    pub received_at: Option<Revision>,
     pub credential_offer: Option<CredentialOffer>,
     pub status: OfferStatus,
     pub credential_configurations: Option<HashMap<String, CredentialConfiguration>>,
@@ -87,6 +89,7 @@ impl Projection for ReceivedOffers {
             // `agent_holder`.
             ReceivedOfferEvent::CredentialOfferReceived(_) => self.view.upsert(id, &event, |offer| {
                 id.clone_into(&mut offer.received_offer_id);
+                offer.received_at.get_or_insert(event.id);
                 offer.apply(&event.data);
             }),
             _ => self.view.update(id, &event, |offer| offer.apply(&event.data)),
@@ -103,18 +106,21 @@ impl Projection for ReceivedOffers {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HolderCredentialItem {
     pub holder_credential_id: String,
+    /// The ID of the event that first added the credential, which orders the list newest first.
+    pub added_at: Option<Revision>,
     pub received_offer_id: Option<String>,
     pub credential: Option<Credential>,
     pub data: Option<CredentialData>,
 }
 
 impl HolderCredentialItem {
-    /// The holder credential `holder_credential_id` that `added` added. A credential added again under the same ID
-    /// replaces the earlier one: the model's `add-credential` keeps the latest.
+    /// The holder credential `holder_credential_id` that `added`, the event `added_at`, added. A credential added
+    /// again under the same ID replaces the earlier one, in the place of the earlier one in the list.
     #[must_use]
-    pub fn added(holder_credential_id: &str, added: &CredentialAdded) -> Self {
+    pub fn added(holder_credential_id: &str, added: &CredentialAdded, added_at: Option<Revision>) -> Self {
         Self {
             holder_credential_id: holder_credential_id.to_owned(),
+            added_at,
             received_offer_id: added.received_offer_id.clone(),
             credential: Some(added.credential.clone()),
             data: Some(added.data.clone()),
@@ -145,8 +151,9 @@ impl Projection for HolderCredentials {
             return Ok(());
         };
         let HolderCredentialEvent::CredentialAdded(added) = &event.data;
-        self.view
-            .upsert(id, &event, |item| *item = HolderCredentialItem::added(id, added))?;
+        self.view.upsert(id, &event, |item| {
+            *item = HolderCredentialItem::added(id, added, item.added_at.or(Some(event.id)));
+        })?;
         Ok(())
     }
 
@@ -159,16 +166,19 @@ impl Projection for HolderCredentials {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PresentationItem {
     pub presentation_id: String,
+    /// The ID of the event that first created the presentation, which orders the list newest first.
+    pub created_at: Option<Revision>,
     pub signed: Option<PresentationJwt>,
 }
 
 impl PresentationItem {
-    /// The presentation `presentation_id` that `created` created. A presentation created again under the same ID
-    /// replaces the earlier one.
+    /// The presentation `presentation_id` that `created`, the event `created_at`, created. A presentation created
+    /// again under the same ID replaces the earlier one, in the place of the earlier one in the list.
     #[must_use]
-    pub fn created(presentation_id: &str, created: &PresentationCreated) -> Self {
+    pub fn created(presentation_id: &str, created: &PresentationCreated, created_at: Option<Revision>) -> Self {
         Self {
             presentation_id: presentation_id.to_owned(),
+            created_at,
             signed: Some(created.signed_presentation.clone()),
         }
     }
@@ -197,8 +207,9 @@ impl Projection for Presentations {
             return Ok(());
         };
         let PresentationEvent::Created(created) = &event.data;
-        self.view
-            .upsert(id, &event, |item| *item = PresentationItem::created(id, created))?;
+        self.view.upsert(id, &event, |item| {
+            *item = PresentationItem::created(id, created, item.created_at.or(Some(event.id)));
+        })?;
         Ok(())
     }
 
@@ -313,6 +324,7 @@ pub(crate) mod tests {
 
         let offer_2 = ReceivedOfferItem {
             received_offer_id: "offer-2".to_string(),
+            received_at: Some(Revision::from(4)),
             credential_offer: Some(credential_offer()),
             status: OfferStatus::Rejected,
             credential_configurations: Some(configurations()),
@@ -323,6 +335,7 @@ pub(crate) mod tests {
             [
                 ReceivedOfferItem {
                     received_offer_id: "offer-1".to_string(),
+                    received_at: Some(Revision::from(0)),
                     status: OfferStatus::CredentialsReceived,
                     token_response: Some(token_response()),
                     credentials: vec![ReceivedCredential {
@@ -375,8 +388,9 @@ pub(crate) mod tests {
             [added(None)],
         ));
         project(&credentials, history).await.unwrap();
-        let item = |id: &str, received_offer_id: Option<&str>| HolderCredentialItem {
+        let item = |id: &str, added_at: u32, received_offer_id: Option<&str>| HolderCredentialItem {
             holder_credential_id: id.to_string(),
+            added_at: Some(Revision::from(added_at)),
             received_offer_id: received_offer_id.map(ToString::to_string),
             credential: Some(credential()),
             data: Some(CredentialData {
@@ -385,7 +399,7 @@ pub(crate) mod tests {
         };
         expect_items(
             &credentials.view,
-            [item("credential-1", Some("offer-1")), item("credential-2", None)],
+            [item("credential-1", 0, Some("offer-1")), item("credential-2", 1, None)],
         )
         .await;
 
@@ -409,6 +423,7 @@ pub(crate) mod tests {
             &presentations.view,
             [PresentationItem {
                 presentation_id: "presentation-1".to_string(),
+                created_at: Some(Revision::from(0)),
                 signed: Some(PresentationJwt::new(jwt)),
             }],
         )
