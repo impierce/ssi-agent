@@ -97,6 +97,7 @@ pub struct Connection {
     pub known: bool,
     pub connection_id: String,
     pub url: Option<Url>,
+    // TODO: How do we want to make distinction between issuer, holder, and verifier capabilities of the `Connection`?
     pub dids: Vec<Did>,
     pub display: Option<ConnectionDisplayProperties>,
     pub pending_changes: Option<PendingChanges>,

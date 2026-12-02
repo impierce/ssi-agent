@@ -100,6 +100,7 @@ pub(crate) async fn ensure(identity: &Identity, keys: &dyn KeySource) -> io::Res
             error_chain(&error)
         ))
     };
+    // TODO: allow for multiple displays in the future with different locales.
     identity
         .ensure_profile(configuration.display.first(), configuration.is_display_provisioned())
         .await
