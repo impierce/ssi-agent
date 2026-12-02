@@ -896,7 +896,8 @@ async fn runs_on_a_database_in_a_container() {
 }
 
 /// `add-templates-to-catalog` with more IDs than its event can hold is refused before a single template is read, so
-/// that a large request costs no read per ID.
+/// that a large request costs no read per ID. Every ID names no template: had the templates been read and the command
+/// decided, the refusal would be `TemplateNotFound`, which the decider checks before the size.
 #[tokio::test]
 async fn adding_more_template_ids_than_an_event_holds_is_refused_before_reading_them() {
     let database = Database::start().await;
@@ -908,7 +909,6 @@ async fn adding_more_template_ids_than_an_event_holds_is_refused_before_reading_
         .unwrap();
     let template_ids: Vec<String> = (0..20_000).map(|index| format!("unknown-template-{index}")).collect();
 
-    let started = std::time::Instant::now();
     let refused = library
         .add_templates_to_catalog(&access, &catalog.catalog_id, template_ids)
         .await;
@@ -916,5 +916,4 @@ async fn adding_more_template_ids_than_an_event_holds_is_refused_before_reading_
         matches!(refused, Err(LibraryError::Catalog(CatalogError::CatalogTooLarge))),
         "{refused:?}"
     );
-    assert!(started.elapsed() < Duration::from_secs(2), "took {:?}", started.elapsed());
 }

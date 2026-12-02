@@ -815,7 +815,11 @@ mod tests {
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
         let bound = bc_library::facade::READ_YOUR_WRITES;
         assert!(waited >= bound, "waited {waited:?}");
-        assert!(waited < bound + std::time::Duration::from_secs(2), "waited {waited:?}");
+        // Two waits of their own would take twice the bound; the headroom below that is for slow runners.
+        assert!(
+            waited < bound * 2 - std::time::Duration::from_millis(500),
+            "waited {waited:?}"
+        );
     }
 
     #[tokio::test]
