@@ -102,6 +102,31 @@ are in `FINDINGS.md`, sections 8 and 9.
   `the_protocol_routes_answer_redirects_expiries_and_successes_as_before`).
 - **Scenarios:** `read-expired-request`, `refuse-consent-page-of-expired-request`
 
+### A-B-31: An interactive authorization has an OpenID4VP request of its own
+
+- **Type:** choice
+- **Before:** the OpenID4VP request of an interactive request was created in the verification context under the
+  issuer state of the request as its `state`, or the empty string without one, so that interactive requests with the
+  same issuer state, and all without one, shared one request of the verification context and its nonce. The follow-up
+  took any response the verification context verified for the request its `state` named, of either kind, also for a
+  pushed request.
+- **After:** the facade generates a `state` for each interactive request, a UUID, creates the OpenID4VP request under
+  it and records it in `created` as `presentation_request_state`; the `state` of the `openid4vp_request` a wallet
+  receives is that UUID, no longer the issuer state or the empty string, and the integration events of the verification
+  context for it carry it as request ID and `state`. A response is taken only for the request of its `auth_session`:
+  the follow-up is refused with `400` `invalid_request` before the verification context is asked when the response's
+  `state` is another or the request has none, such as a pushed request
+  (`OAuth2AuthorizationRequestError::ResponseToAnotherRequest`), and the adapter refuses a SIOPv2 response with `400`
+  `invalid_request`. An OpenID4VP request the verification context refuses as too large is a request too large to be
+  kept (`400` `invalid_request`), a conflict of its write `503` `persistence#aggregate-conflict`; neither writes the
+  request (tests `interactive_requests_have_openid4vp_requests_of_their_own`,
+  `a_too_large_or_conflicting_openid4vp_request_is_answered_as_such`, and the tests of the `interactive` module of
+  `agent_api_http/src/v0/authorization/authorization_server/par.rs`, which present a credential of the test wallet to
+  the verification context). The schema of `created` gained the member, so a database that registered the earlier
+  schema refuses the start of this release (`the schema ... differs from the registered one`); no release wrote it.
+- **Scenarios:** `create-interactive-request`, `submit-response-to-another-request`,
+  `submit-verified-response-to-pushed-request`
+
 ## Commands and events
 
 | ID | Before (`agent_authorization`) | After (`bc-authorization`) | Where | Type |
