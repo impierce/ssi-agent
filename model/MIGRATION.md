@@ -66,7 +66,7 @@ do.
 | # | Context | Crate today | Aggregates | Commands | State |
 | --- | --- | --- | --- | --- | --- |
 | 1 | holder | `agent_holder` | 3 | 6 | steps 1, 2 and 4 done; both implementations behind a port; cut-over open |
-| 2 | library | `agent_library` | 2 | 22 | step 1 started |
+| 2 | library | `agent_library` | 2 | 22 | step 1 done |
 | 3 | key management | `agent_kms` | 2 | 5 | not started |
 | 4 | identity | `agent_identity` | 4 | 25 | not started |
 | 5 | authorization | `agent_authorization` | 4 | 8 | not started |

@@ -1,0 +1,161 @@
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: templates
+scope:
+  domain: unicore
+  boundedContext: library
+description: >-
+  Every template that is not deleted, by ID, with the fields of the aggregate. The view by ID keeps a deleted
+  template, which its query treats as missing; the view of all drops it.
+paradigm: document
+schema:
+  type: object
+  additionalProperties:
+    type: object
+    properties:
+      id: { type: string }
+      source_template_id: { type: [string, "null"] }
+      title: { type: string }
+      display: { type: [object, "null"] }
+      data_model: { type: string }
+      holder_type: { type: string }
+      modified_at: { type: [string, "null"] }
+      tags: { type: [array, "null"], items: { type: string } }
+      status: { enum: [draft, published, archived, deleted] }
+      visibility: { enum: [private, public] }
+      credential_expiration: { type: object }
+      description: { type: [string, "null"] }
+      type: { type: array, items: { type: string } }
+      schema: { description: The JSON Schema of the claims, or `null`. }
+      schema_properties_attributes: { type: [object, "null"] }
+      holder_authorization: { type: object }
+      origin: { type: [object, "null"] }
+    required: [id, title, data_model, holder_type, status, visibility, credential_expiration, type, holder_authorization]
+projections:
+  - boundedContext: library
+    aggregate: template
+    event: created
+    rule: >-
+      Add the template under the ID of the event, or replace every field of an existing one, with
+      `modified_at`; no origin removes it.
+  - boundedContext: library
+    aggregate: template
+    event: title-updated
+    rule: Set `title` and `modified_at`.
+  - boundedContext: library
+    aggregate: template
+    event: display-updated
+    rule: Set `display` and `modified_at`.
+  - boundedContext: library
+    aggregate: template
+    event: tags-updated
+    rule: Set `tags`, `null` if the list is empty, and `modified_at`.
+  - boundedContext: library
+    aggregate: template
+    event: status-updated
+    rule: >-
+      Set `status` and `modified_at`. The status `deleted` takes the template out, as `deleted` does.
+  - boundedContext: library
+    aggregate: template
+    event: visibility-updated
+    rule: Set `visibility` and `modified_at`.
+  - boundedContext: library
+    aggregate: template
+    event: description-updated
+    rule: Set `description`, `null` if it is empty, and `modified_at`.
+  - boundedContext: library
+    aggregate: template
+    event: type-updated
+    rule: Set `type` and `modified_at`.
+  - boundedContext: library
+    aggregate: template
+    event: schema-updated
+    rule: Set `schema` and `modified_at`.
+  - boundedContext: library
+    aggregate: template
+    event: schema-properties-attributes-updated
+    rule: Set `schema_properties_attributes`, `null` if the map is empty, and `modified_at`.
+  - boundedContext: library
+    aggregate: template
+    event: credential-expiration-updated
+    rule: Set `credential_expiration` and `modified_at`.
+  - boundedContext: library
+    aggregate: template
+    event: holder-authorization-updated
+    rule: Set `holder_authorization` and `modified_at`.
+  - boundedContext: library
+    aggregate: template
+    event: origin-updated
+    rule: Set `origin` and `modified_at`.
+  - boundedContext: library
+    aggregate: template
+    event: deleted
+    rule: >-
+      Set `status` to `deleted`, which takes the template out. Its other fields and `modified_at` stay in the view by
+      ID.
+metadata:
+  annotations:
+    unicore.rust-views: agent_library::template::views::TemplateView, agent_library::template::views::all_templates::AllTemplatesView
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: catalogs
+scope:
+  domain: unicore
+  boundedContext: library
+description: >-
+  Every catalog that is not deleted, by ID. The view by ID keeps a deleted catalog, which its query treats as
+  missing; the view of all drops it.
+paradigm: document
+schema:
+  type: object
+  additionalProperties:
+    type: object
+    properties:
+      id: { type: string }
+      display:
+        type: object
+        properties:
+          name: { type: string }
+          description: { type: string }
+          icon: { type: [string, "null"] }
+      template_ids: { type: array, items: { type: string } }
+      visibility: { enum: [Public, Private] }
+      modified_at: { type: string, description: When the read model last applied an event of the catalog. }
+      deleted: { type: boolean }
+    required: [id, display, template_ids, visibility, modified_at, deleted]
+projections:
+  - boundedContext: library
+    aggregate: catalog
+    event: created
+    rule: >-
+      Add the catalog under its ID with `display`, `visibility` and no templates, or set `display` and `visibility`
+      of an existing one. Every projection of a catalog event sets `modified_at` to the time it runs, not to a time
+      of the event, which has none.
+  - boundedContext: library
+    aggregate: catalog
+    event: appearance-changed
+    rule: Set `display`.
+  - boundedContext: library
+    aggregate: catalog
+    event: made-public
+    rule: Set `visibility`.
+  - boundedContext: library
+    aggregate: catalog
+    event: made-private
+    rule: Set `visibility`.
+  - boundedContext: library
+    aggregate: catalog
+    event: template-ids-added
+    rule: Append the IDs to `template_ids`, duplicates included.
+  - boundedContext: library
+    aggregate: catalog
+    event: template-ids-removed
+    rule: Remove every occurrence of the IDs from `template_ids`.
+  - boundedContext: library
+    aggregate: catalog
+    event: deleted
+    rule: Set `deleted`, which takes the catalog out.
+metadata:
+  annotations:
+    unicore.rust-views: agent_library::catalog::views::CatalogView, agent_library::catalog::views::view_all_catalogs::AllCatalogsView

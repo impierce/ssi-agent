@@ -1,0 +1,128 @@
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-template-by-id
+scope:
+  domain: unicore
+  boundedContext: library
+description: Reads one template, as the management API shows it.
+readModel: templates
+parameters:
+  type: object
+  properties:
+    id: { type: string }
+  required: [id]
+result:
+  type: object
+  description: >-
+    The template in camelCase, without `source_template_id`. Its `display` is always present, and its name is the
+    title where the template has no display or an empty display name. `null` if there is no template with this ID or
+    it is deleted (`404` in the HTTP API).
+actors:
+  - api-client
+metadata:
+  annotations:
+    unicore.operation: library.templates.get
+    unicore.openapi-operation-id: get_template_by_id
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-all-templates
+scope:
+  domain: unicore
+  boundedContext: library
+description: Lists every template that is not deleted, as the management API shows it.
+readModel: templates
+result:
+  type: array
+  description: The templates in the shape of `get-template-by-id`.
+  items:
+    type: object
+constraints:
+  - name: newest-change-first
+    rule: >-
+      Templates are listed by `modifiedAt`, the newest first, ties by ID in ascending order; a template without one
+      comes last.
+actors:
+  - api-client
+metadata:
+  annotations:
+    unicore.operation: library.templates.list
+    unicore.openapi-operation-id: get_all_templates
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-public-templates
+scope:
+  domain: unicore
+  boundedContext: library
+description: Lists every template that is published and public, without authentication.
+readModel: templates
+result:
+  type: array
+  description: >-
+    The public content of each template, with `id` and `modifiedAt`: no status, visibility, holder authorization,
+    origin or source template.
+  items:
+    type: object
+constraints:
+  - name: newest-change-first
+    rule: >-
+      Templates are listed by `modifiedAt`, the newest first, ties by ID in ascending order; a template without one
+      comes last.
+  - name: no-authorization
+    rule: The query is answered without asking the authorization checker.
+actors:
+  - public-reader
+metadata:
+  annotations:
+    unicore.openapi-operation-id: get_public_templates
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-catalog-by-id
+scope:
+  domain: unicore
+  boundedContext: library
+description: Reads one catalog.
+readModel: catalogs
+parameters:
+  type: object
+  properties:
+    catalog_id: { type: string }
+  required: [catalog_id]
+result:
+  type: object
+  description: >-
+    The catalog with `id`, `display`, `template_ids`, `visibility` and `modified_at`, or `null` if there is none
+    with this ID or it is deleted (`404` in the HTTP API).
+actors:
+  - api-client
+metadata:
+  annotations:
+    unicore.operation: library.catalogs.get
+    unicore.openapi-operation-id: get_catalog_by_id
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-all-catalogs
+scope:
+  domain: unicore
+  boundedContext: library
+description: Lists every catalog that is not deleted.
+readModel: catalogs
+result:
+  type: array
+  description: The catalogs in the shape of `get-catalog-by-id`.
+  items:
+    type: object
+constraints:
+  - name: newest-first
+    rule: >-
+      Catalogs are listed by when the read model first saw them, the newest first; a later change does not move a
+      catalog.
+actors:
+  - api-client
+metadata:
+  annotations:
+    unicore.operation: library.catalogs.list
+    unicore.openapi-operation-id: get_all_catalogs

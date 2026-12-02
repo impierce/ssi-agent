@@ -1,0 +1,1855 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: template
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: template
+description: >-
+  Behaviour of a template. `<time of the change>` stands for the RFC 3339 time at which the command was decided.
+scenarios:
+  # create-new-template
+
+  - name: create-template
+    description: Title, description, tags, types and attribute keys are normalized.
+    given: []
+    when:
+      command: create-new-template
+      actor: api-client
+      data:
+        template_id: template-1
+        source_template_id: null
+        title: "  Diploma "
+        display: { name: University diploma }
+        data_model: w3c_vc_data_model_v2-0
+        holder_type: individual
+        tags: [" degree ", "", degree]
+        status: draft
+        visibility: private
+        credential_expiration: { type: never }
+        description: "  Awarded on graduation "
+        type: [Diploma, "", VerifiableCredential, Diploma]
+        schema: { type: object, properties: { name: { type: string } } }
+        schema_properties_attributes: { " /name ": { selectivelyDisclosable: true } }
+        holder_authorization: { pre_authorized: true }
+    then:
+      events:
+        - event: created
+          data:
+            template_id: template-1
+            source_template_id: null
+            title: Diploma
+            display: { name: University diploma }
+            data_model: w3c_vc_data_model_v2-0
+            holder_type: individual
+            modified_at: <time of the change>
+            tags: [degree]
+            status: draft
+            visibility: private
+            credential_expiration: { type: never }
+            description: Awarded on graduation
+            type: [VerifiableCredential, Diploma]
+            schema: { type: object, properties: { name: { type: string } } }
+            schema_properties_attributes: { /name: { selectivelyDisclosable: true, nonRemovable: false } }
+            holder_authorization: { pre_authorized: true }
+
+  - name: create-template-with-defaults
+    description: >-
+      No credential expiration is `P90D`; no types are `[VerifiableCredential]`; blank tags, a blank description and
+      no attributes are absent. A W3C VCDM 1.1 template needs no schema.
+    given: []
+    when:
+      command: create-new-template
+      actor: api-client
+      data:
+        template_id: template-1
+        title: Membership
+        display: null
+        data_model: w3c_vc_data_model_v1-1
+        holder_type: organization
+        tags: [" "]
+        status: published
+        visibility: public
+        description: " "
+        type: []
+        schema: null
+        schema_properties_attributes: {}
+        holder_authorization: { pre_authorized: false, tx_code_constraints: { input_mode: numeric, length: 4 } }
+    then:
+      events:
+        - event: created
+          data:
+            template_id: template-1
+            source_template_id: null
+            title: Membership
+            display: null
+            data_model: w3c_vc_data_model_v1-1
+            holder_type: organization
+            modified_at: <time of the change>
+            tags: null
+            status: published
+            visibility: public
+            credential_expiration: { type: duration, value: P90D }
+            description: null
+            type: [VerifiableCredential]
+            schema: null
+            schema_properties_attributes: null
+            holder_authorization: { pre_authorized: false, tx_code_constraints: { input_mode: numeric, length: 4 } }
+
+  - name: create-open-badges-template
+    description: >-
+      The schema gets the `required` lists of the properties the standard requires, and the attributes an entry for
+      every leaf, non-removable for the required ones. The types default to an `OpenBadgeCredential`.
+    given: []
+    when:
+      command: create-new-template
+      actor: api-client
+      data:
+        template_id: template-1
+        source_template_id: template-0
+        title: Badge
+        display: null
+        data_model: open_badges_3-0
+        holder_type: individual
+        status: draft
+        visibility: private
+        type: []
+        schema:
+          type: object
+          properties:
+            achievement:
+              type: object
+              properties:
+                name: { type: string }
+                description: { type: string }
+                criteria: { type: object, properties: { narrative: { type: string } } }
+        holder_authorization: { pre_authorized: true }
+    then:
+      events:
+        - event: created
+          data: &open-badges-draft
+            template_id: template-1
+            source_template_id: template-0
+            title: Badge
+            display: null
+            data_model: open_badges_3-0
+            holder_type: individual
+            modified_at: <time of the change>
+            tags: null
+            status: draft
+            visibility: private
+            credential_expiration: { type: duration, value: P90D }
+            description: null
+            type: [VerifiableCredential, OpenBadgeCredential]
+            schema:
+              type: object
+              required: [achievement]
+              properties:
+                achievement:
+                  type: object
+                  required: [criteria, description, name]
+                  properties:
+                    name: { type: string }
+                    description: { type: string }
+                    criteria: { type: object, required: [narrative], properties: { narrative: { type: string } } }
+            schema_properties_attributes:
+              /achievement/name: { selectivelyDisclosable: false, nonRemovable: true }
+              /achievement/description: { selectivelyDisclosable: false, nonRemovable: true }
+              /achievement/criteria/narrative: { selectivelyDisclosable: false, nonRemovable: true }
+            holder_authorization: { pre_authorized: true }
+
+  - name: create-template-with-origin
+    description: An origin without `checkForUpdates` checks for updates.
+    given: []
+    when:
+      command: create-new-template
+      actor: api-client
+      data:
+        template_id: template-1
+        title: Diploma
+        display: null
+        data_model: w3c_vc_data_model_v2-0
+        holder_type: individual
+        status: draft
+        visibility: private
+        credential_expiration: { type: never }
+        type: [VerifiableCredential]
+        schema: null
+        holder_authorization: { pre_authorized: true }
+        origin:
+          publisherUri: did:web:university.example
+          sourceTemplateId: "diploma/2024"
+          digest: sha256-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    then:
+      events:
+        - event: created
+          data:
+            template_id: template-1
+            source_template_id: null
+            title: Diploma
+            display: null
+            data_model: w3c_vc_data_model_v2-0
+            holder_type: individual
+            modified_at: <time of the change>
+            tags: null
+            status: draft
+            visibility: private
+            credential_expiration: { type: never }
+            description: null
+            type: [VerifiableCredential]
+            schema: null
+            schema_properties_attributes: null
+            holder_authorization: { pre_authorized: true }
+            origin:
+              publisherUri: did:web:university.example
+              sourceTemplateId: "diploma/2024"
+              digest: sha256-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+              checkForUpdates: true
+
+  - name: create-public-draft-template
+    description: A template is created as a public draft, which `update-visibility` would refuse.
+    given: []
+    when:
+      command: create-new-template
+      actor: api-client
+      data: &minimal-command
+        template_id: template-1
+        title: Diploma
+        display: null
+        data_model: w3c_vc_data_model_v2-0
+        holder_type: individual
+        status: draft
+        visibility: public
+        credential_expiration: { type: never }
+        type: [VerifiableCredential]
+        schema: null
+        holder_authorization: { pre_authorized: true }
+    then:
+      events:
+        - event: created
+          data: &minimal-created
+            template_id: template-1
+            source_template_id: null
+            title: Diploma
+            display: null
+            data_model: w3c_vc_data_model_v2-0
+            holder_type: individual
+            modified_at: <time of the change>
+            tags: null
+            status: draft
+            visibility: public
+            credential_expiration: { type: never }
+            description: null
+            type: [VerifiableCredential]
+            schema: null
+            schema_properties_attributes: null
+            holder_authorization: { pre_authorized: true }
+
+  - name: create-template-with-schema-of-a-string
+    description: A schema that describes no object is taken; only an array is refused.
+    given: []
+    when:
+      command: create-new-template
+      actor: api-client
+      data:
+        <<: *minimal-command
+        schema: { type: string }
+    then:
+      events:
+        - event: created
+          data:
+            <<: *minimal-created
+            schema: { type: string }
+
+  - name: create-template-with-non-removable-attribute
+    description: >-
+      The aggregate keeps a `nonRemovable` the caller sets on a template of another data model than Open Badges
+      3.0; the API sets it to `false` before.
+    given: []
+    when:
+      command: create-new-template
+      actor: api-client
+      data:
+        <<: *minimal-command
+        schema: { type: object, properties: { name: { type: string } } }
+        schema_properties_attributes: { /name: { selectivelyDisclosable: false, nonRemovable: true } }
+    then:
+      events:
+        - event: created
+          data:
+            <<: *minimal-created
+            schema: { type: object, properties: { name: { type: string } } }
+            schema_properties_attributes: { /name: { selectivelyDisclosable: false, nonRemovable: true } }
+
+  - name: create-template-again
+    description: A second creation under the same ID is not refused and replaces the template.
+    given:
+      - event: created
+        data: &draft
+          template_id: template-1
+          source_template_id: null
+          title: Diploma
+          display: { name: University diploma }
+          data_model: w3c_vc_data_model_v2-0
+          holder_type: individual
+          modified_at: "2024-01-01T00:00:00Z"
+          tags: [degree]
+          status: draft
+          visibility: private
+          credential_expiration: { type: never }
+          description: Awarded on graduation
+          type: [VerifiableCredential]
+          schema: { type: object, properties: { name: { type: string } } }
+          schema_properties_attributes: { /name: { selectivelyDisclosable: true, nonRemovable: false } }
+          holder_authorization: { pre_authorized: true }
+    when:
+      command: create-new-template
+      actor: api-client
+      data: *minimal-command
+    then:
+      events:
+        - event: created
+          data: *minimal-created
+
+  - name: create-template-again-after-deletion
+    given:
+      - event: created
+        data: *draft
+      - event: deleted
+        data: &deleted { template_id: template-1 }
+    when:
+      command: create-new-template
+      actor: api-client
+      data: *minimal-command
+    then:
+      events:
+        - event: created
+          data: *minimal-created
+
+  - name: create-archived-template
+    given: []
+    when:
+      command: create-new-template
+      actor: api-client
+      data:
+        <<: *minimal-command
+        status: archived
+    then:
+      rejection:
+        invariant: created-as-draft-or-published
+
+  - name: create-template-with-blank-title
+    given: []
+    when:
+      command: create-new-template
+      actor: api-client
+      data:
+        <<: *minimal-command
+        title: "   "
+    then:
+      rejection:
+        invariant: title-present
+
+  - name: create-open-badges-template-of-both-subtypes
+    given: []
+    when:
+      command: create-new-template
+      actor: api-client
+      data:
+        <<: *minimal-command
+        data_model: open_badges_3-0
+        type: [VerifiableCredential, OpenBadgeCredential, AchievementCredential]
+    then:
+      rejection:
+        invariant: credential-types-valid
+
+  - name: create-open-badges-template-of-another-type
+    given: []
+    when:
+      command: create-new-template
+      actor: api-client
+      data:
+        <<: *minimal-command
+        data_model: open_badges_3-0
+        type: [OpenBadgeCredential, Diploma]
+    then:
+      rejection:
+        invariant: credential-types-valid
+
+  - name: create-template-with-invalid-expiration
+    given: []
+    when:
+      command: create-new-template
+      actor: api-client
+      data:
+        <<: *minimal-command
+        credential_expiration: { type: duration, value: 90 days }
+    then:
+      rejection:
+        invariant: expiration-valid
+
+  - name: create-template-with-invalid-origin
+    given: []
+    when:
+      command: create-new-template
+      actor: api-client
+      data:
+        <<: *minimal-command
+        origin: { publisherUri: university.example, sourceTemplateId: diploma, digest: sha256-0123 }
+    then:
+      rejection:
+        invariant: origin-valid
+
+  - name: create-vcdm-1-1-template-with-attributes
+    given: []
+    when:
+      command: create-new-template
+      actor: api-client
+      data:
+        <<: *minimal-command
+        data_model: w3c_vc_data_model_v1-1
+        schema: { type: object, properties: { name: { type: string } } }
+        schema_properties_attributes: { /name: { selectivelyDisclosable: true } }
+    then:
+      rejection:
+        invariant: no-attributes-for-vcdm-1-1
+
+  - name: create-template-with-attribute-keys-equal-once-trimmed
+    given: []
+    when:
+      command: create-new-template
+      actor: api-client
+      data:
+        <<: *minimal-command
+        schema: { type: object, properties: { name: { type: string } } }
+        schema_properties_attributes: { /name: { selectivelyDisclosable: true }, "/name ": { selectivelyDisclosable: false } }
+    then:
+      rejection:
+        invariant: attribute-keys-distinct
+
+  - name: create-template-with-attribute-of-no-property
+    given: []
+    when:
+      command: create-new-template
+      actor: api-client
+      data:
+        <<: *minimal-command
+        schema: { type: object, properties: { name: { type: string } } }
+        schema_properties_attributes: { /age: { selectivelyDisclosable: true } }
+    then:
+      rejection:
+        invariant: attributes-address-properties
+
+  - name: create-template-with-attributes-but-no-schema
+    given: []
+    when:
+      command: create-new-template
+      actor: api-client
+      data:
+        <<: *minimal-command
+        schema_properties_attributes: { /name: { selectivelyDisclosable: true } }
+    then:
+      rejection:
+        invariant: attributes-address-properties
+
+  - name: create-template-with-invalid-schema
+    given: []
+    when:
+      command: create-new-template
+      actor: api-client
+      data:
+        <<: *minimal-command
+        schema: { type: object, properties: { name: { type: text } } }
+    then:
+      rejection:
+        invariant: schema-valid
+
+  - name: create-template-with-schema-of-an-array
+    given: []
+    when:
+      command: create-new-template
+      actor: api-client
+      data:
+        <<: *minimal-command
+        schema: { type: array, items: { type: string } }
+    then:
+      rejection:
+        invariant: schema-valid
+
+  - name: create-template-with-schema-referring-to-another-document
+    given: []
+    when:
+      command: create-new-template
+      actor: api-client
+      data:
+        <<: *minimal-command
+        schema: { $ref: "https://schemas.example/diploma.json" }
+    then:
+      rejection:
+        invariant: schema-valid
+
+  - name: create-open-badges-template-with-array
+    given: []
+    when:
+      command: create-new-template
+      actor: api-client
+      data:
+        <<: *minimal-command
+        data_model: open_badges_3-0
+        schema: &open-badges-schema-with-array
+          type: object
+          properties:
+            achievement:
+              type: object
+              properties:
+                name: { type: string }
+                description: { type: string }
+                criteria: { type: object, properties: { narrative: { type: string } } }
+            result: { type: array, items: { type: string } }
+    then:
+      rejection:
+        invariant: schema-valid
+
+  - name: create-open-badges-template-without-criteria
+    given: []
+    when:
+      command: create-new-template
+      actor: api-client
+      data:
+        <<: *minimal-command
+        data_model: open_badges_3-0
+        schema: &open-badges-schema-without-criteria
+          type: object
+          properties:
+            achievement:
+              type: object
+              properties:
+                name: { type: string }
+                description: { type: string }
+    then:
+      rejection:
+        invariant: open-badges-required-properties-present
+
+  - name: create-open-badges-template-with-numeric-name
+    given: []
+    when:
+      command: create-new-template
+      actor: api-client
+      data:
+        <<: *minimal-command
+        data_model: open_badges_3-0
+        schema: &open-badges-schema-with-numeric-name
+          type: object
+          properties:
+            achievement:
+              type: object
+              properties:
+                name: { type: integer }
+                description: { type: string }
+                criteria: { type: object, properties: { narrative: { type: string } } }
+    then:
+      rejection:
+        invariant: open-badges-required-properties-typed
+
+  - name: create-open-badges-template-with-disallowed-property
+    given: []
+    when:
+      command: create-new-template
+      actor: api-client
+      data:
+        <<: *minimal-command
+        data_model: open_badges_3-0
+        schema: &open-badges-schema-with-nickname
+          type: object
+          properties:
+            achievement:
+              type: object
+              properties:
+                name: { type: string }
+                description: { type: string }
+                criteria: { type: object, properties: { narrative: { type: string } } }
+            nickname: { type: string }
+    then:
+      rejection:
+        invariant: open-badges-properties-allowed
+
+  - name: create-open-badges-template-with-email-without-format
+    given: []
+    when:
+      command: create-new-template
+      actor: api-client
+      data:
+        <<: *minimal-command
+        data_model: open_badges_3-0
+        schema: &open-badges-schema-with-plain-email
+          type: object
+          properties:
+            achievement:
+              type: object
+              properties:
+                name: { type: string }
+                description: { type: string }
+                criteria: { type: object, properties: { narrative: { type: string } } }
+            profile: { type: object, properties: { email: { type: string } } }
+    then:
+      rejection:
+        invariant: open-badges-property-types-valid
+
+  # update-title
+
+  - name: update-title
+    given:
+      - event: created
+        data: *draft
+    when:
+      command: update-title
+      actor: api-client
+      data: { template_id: template-1, title: " Master diploma " }
+    then:
+      events:
+        - event: title-updated
+          data: { template_id: template-1, title: Master diploma, modified_at: <time of the change> }
+
+  - name: update-title-unchanged
+    given:
+      - event: created
+        data: *draft
+    when:
+      command: update-title
+      actor: api-client
+      data: { template_id: template-1, title: "Diploma " }
+    then:
+      events: []
+
+  - name: update-title-of-unknown-template
+    description: The aggregate takes a template that was never created; the API handler reads the template first.
+    given: []
+    when:
+      command: update-title
+      actor: api-client
+      data: { template_id: template-1, title: Diploma }
+    then:
+      events:
+        - event: title-updated
+          data: { template_id: template-1, title: Diploma, modified_at: <time of the change> }
+
+  - name: update-title-to-blank
+    given:
+      - event: created
+        data: *draft
+    when:
+      command: update-title
+      actor: api-client
+      data: { template_id: template-1, title: "" }
+    then:
+      rejection:
+        invariant: title-present
+
+  - name: update-title-of-archived-template
+    given: &archived
+      - event: created
+        data: &published
+          <<: *draft
+          status: published
+      - event: status-updated
+        data: { template_id: template-1, status: archived, modified_at: "2024-01-02T00:00:00Z" }
+    when:
+      command: update-title
+      actor: api-client
+      data: { template_id: template-1, title: Master diploma }
+    then:
+      rejection:
+        invariant: archived-template-unchanged
+
+  - name: update-title-of-deleted-template
+    given: &deleted-template
+      - event: created
+        data: *draft
+      - event: deleted
+        data: *deleted
+    when:
+      command: update-title
+      actor: api-client
+      data: { template_id: template-1, title: Master diploma }
+    then:
+      rejection:
+        invariant: deleted-template-final
+
+  # update-display
+
+  - name: update-display
+    description: An empty display name is kept; readers show the title. A logo may be a `data:` URI.
+    given:
+      - event: created
+        data: *draft
+    when:
+      command: update-display
+      actor: api-client
+      data:
+        template_id: template-1
+        display: { name: "", logo: { uri: "data:image/png;base64,iVBORw0KGgo=", alt_text: Seal } }
+    then:
+      events:
+        - event: display-updated
+          data:
+            template_id: template-1
+            display: { name: "", logo: { uri: "data:image/png;base64,iVBORw0KGgo=", alt_text: Seal } }
+            modified_at: <time of the change>
+
+  - name: update-display-unchanged
+    given:
+      - event: created
+        data: *draft
+    when:
+      command: update-display
+      actor: api-client
+      data: { template_id: template-1, display: { name: University diploma } }
+    then:
+      events: []
+
+  - name: update-display-of-archived-template
+    given: *archived
+    when:
+      command: update-display
+      actor: api-client
+      data: { template_id: template-1, display: { name: Diploma } }
+    then:
+      rejection:
+        invariant: archived-template-unchanged
+
+  - name: update-display-of-deleted-template
+    given: *deleted-template
+    when:
+      command: update-display
+      actor: api-client
+      data: { template_id: template-1, display: { name: Diploma } }
+    then:
+      rejection:
+        invariant: deleted-template-final
+
+  # update-tags
+
+  - name: update-tags
+    given:
+      - event: created
+        data: *draft
+    when:
+      command: update-tags
+      actor: api-client
+      data: { template_id: template-1, tags: [" master ", master, "", degree] }
+    then:
+      events:
+        - event: tags-updated
+          data: { template_id: template-1, tags: [master, degree], modified_at: <time of the change> }
+
+  - name: update-tags-to-none
+    given:
+      - event: created
+        data: *draft
+    when:
+      command: update-tags
+      actor: api-client
+      data: { template_id: template-1, tags: [" "] }
+    then:
+      events:
+        - event: tags-updated
+          data: { template_id: template-1, tags: [], modified_at: <time of the change> }
+
+  - name: update-tags-unchanged
+    given:
+      - event: created
+        data: *draft
+    when:
+      command: update-tags
+      actor: api-client
+      data: { template_id: template-1, tags: [degree, " degree"] }
+    then:
+      events: []
+
+  - name: update-tags-of-archived-template
+    given: *archived
+    when:
+      command: update-tags
+      actor: api-client
+      data: { template_id: template-1, tags: [master] }
+    then:
+      rejection:
+        invariant: archived-template-unchanged
+
+  - name: update-tags-of-deleted-template
+    given: *deleted-template
+    when:
+      command: update-tags
+      actor: api-client
+      data: { template_id: template-1, tags: [master] }
+    then:
+      rejection:
+        invariant: deleted-template-final
+
+  # update-status
+
+  - name: publish-draft-template
+    given:
+      - event: created
+        data: *draft
+    when:
+      command: update-status
+      actor: api-client
+      data: { template_id: template-1, status: published }
+    then:
+      events:
+        - event: status-updated
+          data: { template_id: template-1, status: published, modified_at: <time of the change> }
+
+  - name: archive-published-template
+    given:
+      - event: created
+        data: *published
+    when:
+      command: update-status
+      actor: api-client
+      data: { template_id: template-1, status: archived }
+    then:
+      events:
+        - event: status-updated
+          data: { template_id: template-1, status: archived, modified_at: <time of the change> }
+
+  - name: archive-draft-template
+    given:
+      - event: created
+        data: *draft
+    when:
+      command: update-status
+      actor: api-client
+      data: { template_id: template-1, status: archived }
+    then:
+      events:
+        - event: status-updated
+          data: { template_id: template-1, status: archived, modified_at: <time of the change> }
+
+  - name: publish-archived-template
+    given: *archived
+    when:
+      command: update-status
+      actor: api-client
+      data: { template_id: template-1, status: published }
+    then:
+      events:
+        - event: status-updated
+          data: { template_id: template-1, status: published, modified_at: <time of the change> }
+
+  - name: delete-draft-template-by-status
+    description: Publishes `status-updated`, not `deleted`.
+    given:
+      - event: created
+        data: *draft
+    when:
+      command: update-status
+      actor: api-client
+      data: { template_id: template-1, status: deleted }
+    then:
+      events:
+        - event: status-updated
+          data: &deleted-by-status { template_id: template-1, status: deleted, modified_at: <time of the change> }
+
+  - name: delete-archived-template-by-status
+    given: *archived
+    when:
+      command: update-status
+      actor: api-client
+      data: { template_id: template-1, status: deleted }
+    then:
+      events:
+        - event: status-updated
+          data: *deleted-by-status
+
+  - name: update-status-unchanged
+    given:
+      - event: created
+        data: *published
+    when:
+      command: update-status
+      actor: api-client
+      data: { template_id: template-1, status: published }
+    then:
+      events: []
+
+  - name: delete-published-template-by-status
+    given:
+      - event: created
+        data: *published
+    when:
+      command: update-status
+      actor: api-client
+      data: { template_id: template-1, status: deleted }
+    then:
+      rejection:
+        invariant: archived-before-deletion
+
+  - name: return-published-template-to-draft
+    given:
+      - event: created
+        data: *published
+    when:
+      command: update-status
+      actor: api-client
+      data: { template_id: template-1, status: draft }
+    then:
+      rejection:
+        invariant: status-transition-allowed
+
+  - name: return-archived-template-to-draft
+    given: *archived
+    when:
+      command: update-status
+      actor: api-client
+      data: { template_id: template-1, status: draft }
+    then:
+      rejection:
+        invariant: status-transition-allowed
+
+  - name: update-status-of-deleted-template
+    given: *deleted-template
+    when:
+      command: update-status
+      actor: api-client
+      data: { template_id: template-1, status: draft }
+    then:
+      rejection:
+        invariant: deleted-template-final
+
+  # update-visibility
+
+  - name: make-published-template-public
+    given:
+      - event: created
+        data: *published
+    when:
+      command: update-visibility
+      actor: api-client
+      data: { template_id: template-1, visibility: public }
+    then:
+      events:
+        - event: visibility-updated
+          data: { template_id: template-1, visibility: public, modified_at: <time of the change> }
+
+  - name: update-visibility-unchanged
+    given:
+      - event: created
+        data: *published
+    when:
+      command: update-visibility
+      actor: api-client
+      data: { template_id: template-1, visibility: private }
+    then:
+      events: []
+
+  - name: make-draft-template-public
+    given:
+      - event: created
+        data: *draft
+    when:
+      command: update-visibility
+      actor: api-client
+      data: { template_id: template-1, visibility: public }
+    then:
+      rejection:
+        invariant: draft-not-made-public
+
+  - name: update-visibility-of-archived-template
+    given: *archived
+    when:
+      command: update-visibility
+      actor: api-client
+      data: { template_id: template-1, visibility: public }
+    then:
+      rejection:
+        invariant: archived-template-unchanged
+
+  - name: update-visibility-of-deleted-template
+    given: *deleted-template
+    when:
+      command: update-visibility
+      actor: api-client
+      data: { template_id: template-1, visibility: private }
+    then:
+      rejection:
+        invariant: deleted-template-final
+
+  # update-description
+
+  - name: update-description
+    given:
+      - event: created
+        data: *draft
+    when:
+      command: update-description
+      actor: api-client
+      data: { template_id: template-1, description: "  Awarded with honours " }
+    then:
+      events:
+        - event: description-updated
+          data: { template_id: template-1, description: Awarded with honours, modified_at: <time of the change> }
+
+  - name: clear-description
+    given:
+      - event: created
+        data: *draft
+    when:
+      command: update-description
+      actor: api-client
+      data: { template_id: template-1, description: "  " }
+    then:
+      events:
+        - event: description-updated
+          data: { template_id: template-1, description: "", modified_at: <time of the change> }
+
+  - name: update-description-unchanged
+    given:
+      - event: created
+        data: *draft
+    when:
+      command: update-description
+      actor: api-client
+      data: { template_id: template-1, description: "Awarded on graduation  " }
+    then:
+      events: []
+
+  - name: update-description-of-archived-template
+    given: *archived
+    when:
+      command: update-description
+      actor: api-client
+      data: { template_id: template-1, description: Awarded with honours }
+    then:
+      rejection:
+        invariant: archived-template-unchanged
+
+  - name: update-description-of-deleted-template
+    given: *deleted-template
+    when:
+      command: update-description
+      actor: api-client
+      data: { template_id: template-1, description: Awarded with honours }
+    then:
+      rejection:
+        invariant: deleted-template-final
+
+  # update-type
+
+  - name: update-type
+    given:
+      - event: created
+        data: *draft
+    when:
+      command: update-type
+      actor: api-client
+      data: { template_id: template-1, type: [Diploma] }
+    then:
+      events:
+        - event: type-updated
+          data: { template_id: template-1, type: [VerifiableCredential, Diploma], modified_at: <time of the change> }
+
+  - name: update-type-with-spaces
+    description: Entries are not trimmed; only blank ones are dropped.
+    given:
+      - event: created
+        data: *draft
+    when:
+      command: update-type
+      actor: api-client
+      data: { template_id: template-1, type: [" Diploma ", " "] }
+    then:
+      events:
+        - event: type-updated
+          data: { template_id: template-1, type: [VerifiableCredential, " Diploma "], modified_at: <time of the change> }
+
+  - name: update-type-unchanged
+    given:
+      - event: created
+        data: *draft
+    when:
+      command: update-type
+      actor: api-client
+      data: { template_id: template-1, type: [] }
+    then:
+      events: []
+
+  - name: update-type-of-open-badges-template-to-both-subtypes
+    given:
+      - event: created
+        data: &open-badges-template
+          <<: *open-badges-draft
+          modified_at: "2024-01-01T00:00:00Z"
+    when:
+      command: update-type
+      actor: api-client
+      data: { template_id: template-1, type: [OpenBadgeCredential, AchievementCredential] }
+    then:
+      rejection:
+        invariant: credential-types-valid
+
+  - name: update-type-of-archived-template
+    given: *archived
+    when:
+      command: update-type
+      actor: api-client
+      data: { template_id: template-1, type: [Diploma] }
+    then:
+      rejection:
+        invariant: archived-template-unchanged
+
+  - name: update-type-of-deleted-template
+    given: *deleted-template
+    when:
+      command: update-type
+      actor: api-client
+      data: { template_id: template-1, type: [Diploma] }
+    then:
+      rejection:
+        invariant: deleted-template-final
+
+  # update-schema
+
+  - name: update-schema
+    given:
+      - event: created
+        data: *draft
+    when:
+      command: update-schema
+      actor: api-client
+      data:
+        template_id: template-1
+        schema: { type: object, properties: { name: { type: string }, age: { type: integer } } }
+    then:
+      events:
+        - event: schema-updated
+          data:
+            template_id: template-1
+            schema: { type: object, properties: { name: { type: string }, age: { type: integer } } }
+            modified_at: <time of the change>
+
+  - name: update-open-badges-schema
+    description: >-
+      The schema gets the `required` lists. A new leaf property gets no attribute, unlike on creation.
+    given:
+      - event: created
+        data: *open-badges-template
+    when:
+      command: update-schema
+      actor: api-client
+      data:
+        template_id: template-1
+        schema:
+          type: object
+          properties:
+            achievement:
+              type: object
+              properties:
+                name: { type: string }
+                description: { type: string }
+                achievementType: { type: string }
+                criteria: { type: object, properties: { narrative: { type: string } } }
+    then:
+      events:
+        - event: schema-updated
+          data:
+            template_id: template-1
+            schema:
+              type: object
+              required: [achievement]
+              properties:
+                achievement:
+                  type: object
+                  required: [criteria, description, name]
+                  properties:
+                    name: { type: string }
+                    description: { type: string }
+                    achievementType: { type: string }
+                    criteria: { type: object, required: [narrative], properties: { narrative: { type: string } } }
+            modified_at: <time of the change>
+
+  - name: update-schema-pruning-attributes
+    description: The attribute of the removed property `name` is removed; no attributes are left.
+    given:
+      - event: created
+        data: *draft
+    when:
+      command: update-schema
+      actor: api-client
+      data:
+        template_id: template-1
+        schema: { type: object, properties: { age: { type: integer } } }
+    then:
+      events:
+        - event: schema-updated
+          data:
+            template_id: template-1
+            schema: { type: object, properties: { age: { type: integer } } }
+            modified_at: <time of the change>
+        - event: schema-properties-attributes-updated
+          data: { template_id: template-1, schema_properties_attributes: {}, modified_at: <time of the change> }
+
+  - name: update-schema-unchanged
+    given:
+      - event: created
+        data: *draft
+    when:
+      command: update-schema
+      actor: api-client
+      data: { template_id: template-1, schema: { type: object, properties: { name: { type: string } } } }
+    then:
+      events: []
+
+  - name: update-schema-to-invalid-schema
+    given:
+      - event: created
+        data: *draft
+    when:
+      command: update-schema
+      actor: api-client
+      data: { template_id: template-1, schema: { type: object, required: name } }
+    then:
+      rejection:
+        invariant: schema-valid
+
+  - name: update-schema-removing-non-removable-property
+    description: >-
+      The template was created with a non-removable attribute of `name` by a caller other than the API. For an Open
+      Badges 3.0 template, the removal of a required property is refused first (`open-badges-required-properties-present`).
+    given:
+      - event: created
+        data:
+          <<: *draft
+          schema_properties_attributes: { /name: { selectivelyDisclosable: true, nonRemovable: true } }
+    when:
+      command: update-schema
+      actor: api-client
+      data: { template_id: template-1, schema: { type: object, properties: { age: { type: integer } } } }
+    then:
+      rejection:
+        invariant: non-removable-properties-kept
+
+  - name: update-open-badges-schema-with-array
+    given:
+      - event: created
+        data: *open-badges-template
+    when:
+      command: update-schema
+      actor: api-client
+      data: { template_id: template-1, schema: *open-badges-schema-with-array }
+    then:
+      rejection:
+        invariant: schema-valid
+
+  - name: update-open-badges-schema-without-criteria
+    given:
+      - event: created
+        data: *open-badges-template
+    when:
+      command: update-schema
+      actor: api-client
+      data: { template_id: template-1, schema: *open-badges-schema-without-criteria }
+    then:
+      rejection:
+        invariant: open-badges-required-properties-present
+
+  - name: update-open-badges-schema-with-numeric-name
+    given:
+      - event: created
+        data: *open-badges-template
+    when:
+      command: update-schema
+      actor: api-client
+      data: { template_id: template-1, schema: *open-badges-schema-with-numeric-name }
+    then:
+      rejection:
+        invariant: open-badges-required-properties-typed
+
+  - name: update-open-badges-schema-with-disallowed-property
+    given:
+      - event: created
+        data: *open-badges-template
+    when:
+      command: update-schema
+      actor: api-client
+      data: { template_id: template-1, schema: *open-badges-schema-with-nickname }
+    then:
+      rejection:
+        invariant: open-badges-properties-allowed
+
+  - name: update-open-badges-schema-with-email-without-format
+    given:
+      - event: created
+        data: *open-badges-template
+    when:
+      command: update-schema
+      actor: api-client
+      data: { template_id: template-1, schema: *open-badges-schema-with-plain-email }
+    then:
+      rejection:
+        invariant: open-badges-property-types-valid
+
+  - name: update-schema-of-archived-template
+    given: *archived
+    when:
+      command: update-schema
+      actor: api-client
+      data: { template_id: template-1, schema: { type: object, properties: { age: { type: integer } } } }
+    then:
+      rejection:
+        invariant: archived-template-unchanged
+
+  - name: update-schema-of-deleted-template
+    given: *deleted-template
+    when:
+      command: update-schema
+      actor: api-client
+      data: { template_id: template-1, schema: { type: object, properties: { age: { type: integer } } } }
+    then:
+      rejection:
+        invariant: deleted-template-final
+
+  # update-schema-properties-attributes
+
+  - name: update-attributes
+    given:
+      - event: created
+        data: *draft
+    when:
+      command: update-schema-properties-attributes
+      actor: api-client
+      data:
+        template_id: template-1
+        schema_properties_attributes: { " /name": { selectivelyDisclosable: false, nonRemovable: true, type: skill } }
+    then:
+      events:
+        - event: schema-properties-attributes-updated
+          data:
+            template_id: template-1
+            schema_properties_attributes: { /name: { selectivelyDisclosable: false, nonRemovable: false, type: skill } }
+            modified_at: <time of the change>
+
+  - name: update-attributes-of-open-badges-template
+    description: >-
+      The attribute of a required property stays non-removable. The attributes of the other required properties are
+      removed with the map they are not in.
+    given:
+      - event: created
+        data: *open-badges-template
+    when:
+      command: update-schema-properties-attributes
+      actor: api-client
+      data:
+        template_id: template-1
+        schema_properties_attributes: { /achievement/name: { selectivelyDisclosable: true, nonRemovable: false } }
+    then:
+      events:
+        - event: schema-properties-attributes-updated
+          data:
+            template_id: template-1
+            schema_properties_attributes: { /achievement/name: { selectivelyDisclosable: true, nonRemovable: true } }
+            modified_at: <time of the change>
+
+  - name: clear-attributes
+    given:
+      - event: created
+        data: *draft
+    when:
+      command: update-schema-properties-attributes
+      actor: api-client
+      data: { template_id: template-1, schema_properties_attributes: {} }
+    then:
+      events:
+        - event: schema-properties-attributes-updated
+          data: { template_id: template-1, schema_properties_attributes: {}, modified_at: <time of the change> }
+
+  - name: update-attributes-unchanged
+    given:
+      - event: created
+        data: *draft
+    when:
+      command: update-schema-properties-attributes
+      actor: api-client
+      data: { template_id: template-1, schema_properties_attributes: { /name: { selectivelyDisclosable: true } } }
+    then:
+      events: []
+
+  - name: update-attributes-of-vcdm-1-1-template
+    given:
+      - event: created
+        data:
+          <<: *draft
+          data_model: w3c_vc_data_model_v1-1
+          schema_properties_attributes: null
+    when:
+      command: update-schema-properties-attributes
+      actor: api-client
+      data: { template_id: template-1, schema_properties_attributes: {} }
+    then:
+      rejection:
+        invariant: no-attributes-for-vcdm-1-1
+
+  - name: update-attributes-with-keys-equal-once-trimmed
+    given:
+      - event: created
+        data: *draft
+    when:
+      command: update-schema-properties-attributes
+      actor: api-client
+      data:
+        template_id: template-1
+        schema_properties_attributes: { /name: { selectivelyDisclosable: true }, " /name": { selectivelyDisclosable: false } }
+    then:
+      rejection:
+        invariant: attribute-keys-distinct
+
+  - name: update-attributes-of-no-property
+    given:
+      - event: created
+        data: *draft
+    when:
+      command: update-schema-properties-attributes
+      actor: api-client
+      data: { template_id: template-1, schema_properties_attributes: { /name/first: { selectivelyDisclosable: true } } }
+    then:
+      rejection:
+        invariant: attributes-address-properties
+
+  - name: update-attributes-of-archived-template
+    given: *archived
+    when:
+      command: update-schema-properties-attributes
+      actor: api-client
+      data: { template_id: template-1, schema_properties_attributes: {} }
+    then:
+      rejection:
+        invariant: archived-template-unchanged
+
+  - name: update-attributes-of-deleted-template
+    given: *deleted-template
+    when:
+      command: update-schema-properties-attributes
+      actor: api-client
+      data: { template_id: template-1, schema_properties_attributes: {} }
+    then:
+      rejection:
+        invariant: deleted-template-final
+
+  # update-credential-expiration
+
+  - name: update-credential-expiration
+    given:
+      - event: created
+        data: *draft
+    when:
+      command: update-credential-expiration
+      actor: api-client
+      data: { template_id: template-1, credential_expiration: { type: duration, value: P1Y } }
+    then:
+      events:
+        - event: credential-expiration-updated
+          data:
+            template_id: template-1
+            credential_expiration: { type: duration, value: P1Y }
+            modified_at: <time of the change>
+
+  - name: update-credential-expiration-to-past-date
+    description: A date and time in the past is taken.
+    given:
+      - event: created
+        data: *draft
+    when:
+      command: update-credential-expiration
+      actor: api-client
+      data: { template_id: template-1, credential_expiration: { type: date-time, value: "2000-01-01T00:00:00Z" } }
+    then:
+      events:
+        - event: credential-expiration-updated
+          data:
+            template_id: template-1
+            credential_expiration: { type: date-time, value: "2000-01-01T00:00:00Z" }
+            modified_at: <time of the change>
+
+  - name: update-credential-expiration-unchanged
+    given:
+      - event: created
+        data: *draft
+    when:
+      command: update-credential-expiration
+      actor: api-client
+      data: { template_id: template-1, credential_expiration: { type: never } }
+    then:
+      events: []
+
+  - name: update-credential-expiration-to-invalid-date
+    given:
+      - event: created
+        data: *draft
+    when:
+      command: update-credential-expiration
+      actor: api-client
+      data: { template_id: template-1, credential_expiration: { type: date-time, value: 31.12.2030 } }
+    then:
+      rejection:
+        invariant: expiration-valid
+
+  - name: update-credential-expiration-of-archived-template
+    given: *archived
+    when:
+      command: update-credential-expiration
+      actor: api-client
+      data: { template_id: template-1, credential_expiration: { type: duration, value: P1Y } }
+    then:
+      rejection:
+        invariant: archived-template-unchanged
+
+  - name: update-credential-expiration-of-deleted-template
+    given: *deleted-template
+    when:
+      command: update-credential-expiration
+      actor: api-client
+      data: { template_id: template-1, credential_expiration: { type: duration, value: P1Y } }
+    then:
+      rejection:
+        invariant: deleted-template-final
+
+  # update-holder-authorization
+
+  - name: update-holder-authorization
+    given:
+      - event: created
+        data: *draft
+    when:
+      command: update-holder-authorization
+      actor: api-client
+      data: { template_id: template-1, holder_authorization: { pre_authorized: false } }
+    then:
+      events:
+        - event: holder-authorization-updated
+          data: { template_id: template-1, holder_authorization: { pre_authorized: false }, modified_at: <time of the change> }
+
+  - name: update-holder-authorization-unchanged
+    given:
+      - event: created
+        data: *draft
+    when:
+      command: update-holder-authorization
+      actor: api-client
+      data: { template_id: template-1, holder_authorization: { pre_authorized: true } }
+    then:
+      events: []
+
+  - name: update-holder-authorization-of-archived-template
+    given: *archived
+    when:
+      command: update-holder-authorization
+      actor: api-client
+      data: { template_id: template-1, holder_authorization: { pre_authorized: false } }
+    then:
+      rejection:
+        invariant: archived-template-unchanged
+
+  - name: update-holder-authorization-of-deleted-template
+    given: *deleted-template
+    when:
+      command: update-holder-authorization
+      actor: api-client
+      data: { template_id: template-1, holder_authorization: { pre_authorized: false } }
+    then:
+      rejection:
+        invariant: deleted-template-final
+
+  # replace-content
+
+  - name: replace-content
+    description: Only the title and the tags change; the origin is published last.
+    given:
+      - event: created
+        data: *published
+    when:
+      command: replace-content
+      data:
+        template_id: template-1
+        content: &content
+          title: Master diploma
+          description: Awarded on graduation
+          display: { name: University diploma }
+          dataModel: w3c_vc_data_model_v2-0
+          holderType: individual
+          type: [VerifiableCredential]
+          tags: [degree, master]
+          credentialExpiration: { type: never }
+          schema: { type: object, properties: { name: { type: string } } }
+          schemaPropertiesAttributes: { /name: { selectivelyDisclosable: true, nonRemovable: false } }
+        origin: &new-origin
+          publisherUri: did:web:university.example
+          sourceTemplateId: diploma
+          digest: sha256-1111111111111111111111111111111111111111111111111111111111111111
+          checkForUpdates: false
+    then:
+      events:
+        - event: title-updated
+          data: { template_id: template-1, title: Master diploma, modified_at: <time of the change> }
+        - event: tags-updated
+          data: { template_id: template-1, tags: [degree, master], modified_at: <time of the change> }
+        - event: origin-updated
+          data: { template_id: template-1, origin: *new-origin, modified_at: <time of the change> }
+
+  - name: replace-content-unchanged
+    description: No schema keeps the kept one. The origin is published although it does not change.
+    given:
+      - event: created
+        data: &published-with-origin
+          <<: *draft
+          status: published
+          origin: &origin
+            publisherUri: did:web:university.example
+            sourceTemplateId: diploma
+            digest: sha256-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+            checkForUpdates: true
+    when:
+      command: replace-content
+      data:
+        template_id: template-1
+        content:
+          title: Diploma
+          description: Awarded on graduation
+          display: { name: University diploma }
+          dataModel: w3c_vc_data_model_v2-0
+          holderType: individual
+          type: [VerifiableCredential]
+          tags: [degree]
+          credentialExpiration: { type: never }
+          schemaPropertiesAttributes: { /name: { selectivelyDisclosable: true } }
+        origin: *origin
+    then:
+      events:
+        - event: origin-updated
+          data: { template_id: template-1, origin: *origin, modified_at: <time of the change> }
+
+  - name: replace-content-with-blank-title
+    given:
+      - event: created
+        data: *published
+    when:
+      command: replace-content
+      data:
+        template_id: template-1
+        content:
+          <<: *content
+          title: " "
+        origin: *new-origin
+    then:
+      rejection:
+        invariant: title-present
+
+  - name: replace-content-with-invalid-origin
+    description: The fields are decided first; the origin is checked after them.
+    given:
+      - event: created
+        data: *published
+    when:
+      command: replace-content
+      data:
+        template_id: template-1
+        content: *content
+        origin: { publisherUri: did:web:university.example, sourceTemplateId: " ", digest: sha256-0123 }
+    then:
+      rejection:
+        invariant: origin-valid
+
+  - name: replace-content-of-another-data-model
+    given:
+      - event: created
+        data: *published
+    when:
+      command: replace-content
+      data:
+        template_id: template-1
+        content:
+          <<: *content
+          dataModel: european_learning_model_v3-3
+        origin: *new-origin
+    then:
+      rejection:
+        invariant: data-model-unchanged
+
+  - name: replace-content-of-another-holder-type
+    given:
+      - event: created
+        data: *published
+    when:
+      command: replace-content
+      data:
+        template_id: template-1
+        content:
+          <<: *content
+          holderType: organization
+        origin: *new-origin
+    then:
+      rejection:
+        invariant: holder-type-unchanged
+
+  - name: replace-content-of-archived-template
+    given: *archived
+    when:
+      command: replace-content
+      data: { template_id: template-1, content: *content, origin: *new-origin }
+    then:
+      rejection:
+        invariant: archived-template-unchanged
+
+  - name: replace-content-of-deleted-template
+    given: *deleted-template
+    when:
+      command: replace-content
+      data: { template_id: template-1, content: *content, origin: *new-origin }
+    then:
+      rejection:
+        invariant: deleted-template-final
+
+  # update-origin
+
+  - name: update-origin
+    given:
+      - event: created
+        data: *published-with-origin
+    when:
+      command: update-origin
+      actor: api-client
+      data: { template_id: template-1, origin: *new-origin }
+    then:
+      events:
+        - event: origin-updated
+          data: { template_id: template-1, origin: *new-origin, modified_at: <time of the change> }
+
+  - name: remove-origin
+    given:
+      - event: created
+        data: *published-with-origin
+    when:
+      command: update-origin
+      actor: api-client
+      data: { template_id: template-1, origin: null }
+    then:
+      events:
+        - event: origin-updated
+          data: { template_id: template-1, origin: null, modified_at: <time of the change> }
+
+  - name: update-origin-unchanged
+    given:
+      - event: created
+        data: *published-with-origin
+    when:
+      command: update-origin
+      actor: api-client
+      data: { template_id: template-1, origin: *origin }
+    then:
+      events: []
+
+  - name: update-origin-to-invalid-origin
+    given:
+      - event: created
+        data: *published
+    when:
+      command: update-origin
+      actor: api-client
+      data: { template_id: template-1, origin: { publisherUri: "https://university.example/%zz", sourceTemplateId: diploma, digest: sha256-0123 } }
+    then:
+      rejection:
+        invariant: origin-valid
+
+  - name: update-origin-of-archived-template
+    given: *archived
+    when:
+      command: update-origin
+      actor: api-client
+      data: { template_id: template-1, origin: null }
+    then:
+      rejection:
+        invariant: archived-template-unchanged
+
+  - name: update-origin-of-deleted-template
+    given: *deleted-template
+    when:
+      command: update-origin
+      actor: api-client
+      data: { template_id: template-1, origin: null }
+    then:
+      rejection:
+        invariant: deleted-template-final
+
+  # delete-template
+
+  - name: delete-draft-template
+    given:
+      - event: created
+        data: *draft
+    when:
+      command: delete-template
+      actor: api-client
+      data: { template_id: template-1 }
+    then:
+      events:
+        - event: deleted
+          data: *deleted
+
+  - name: delete-archived-template
+    given: *archived
+    when:
+      command: delete-template
+      actor: api-client
+      data: { template_id: template-1 }
+    then:
+      events:
+        - event: deleted
+          data: *deleted
+
+  - name: delete-unknown-template
+    description: The aggregate deletes a template that was never created; the API handler reads the template first.
+    given: []
+    when:
+      command: delete-template
+      actor: api-client
+      data: { template_id: template-1 }
+    then:
+      events:
+        - event: deleted
+          data: *deleted
+
+  - name: delete-published-template
+    given:
+      - event: created
+        data: *published
+    when:
+      command: delete-template
+      actor: api-client
+      data: { template_id: template-1 }
+    then:
+      rejection:
+        invariant: archived-before-deletion
+
+  - name: delete-deleted-template
+    given: *deleted-template
+    when:
+      command: delete-template
+      actor: api-client
+      data: { template_id: template-1 }
+    then:
+      rejection:
+        invariant: deleted-template-final
+
+  - name: delete-template-deleted-by-status
+    given:
+      - event: created
+        data: *draft
+      - event: status-updated
+        data: { template_id: template-1, status: deleted, modified_at: "2024-01-02T00:00:00Z" }
+    when:
+      command: delete-template
+      actor: api-client
+      data: { template_id: template-1 }
+    then:
+      rejection:
+        invariant: deleted-template-final

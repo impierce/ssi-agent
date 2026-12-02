@@ -1,0 +1,50 @@
+apiVersion: schema.esdm.io/core/v1
+kind: bounded-context
+name: library
+scope:
+  domain: unicore
+description: >-
+  Keeps the organisation's credential templates, which describe the credentials it issues, and catalogs that group
+  them, and serves the published and public templates to anyone who asks.
+language: en
+ubiquitousLanguage:
+  - term: Credential Template
+    definition: >-
+      A blueprint of a verifiable credential the organisation issues: its title and display, data model, holder type,
+      credential types, expiration, the JSON Schema of its claims and the attributes of those claims.
+    avoid:
+      - term: Credential Configuration
+        reason: Names what the issuance context derives from a published template and advertises to wallets.
+  - term: Status
+    definition: >-
+      Where a template stands in its life: `draft` while it is set up, `published` while credentials are issued from
+      it, `archived` once retired, `deleted` once it is no longer needed.
+  - term: Visibility
+    definition: Whether a template, or a catalog, is `public` or `private`.
+  - term: Public Template
+    definition: A template that is published and public. Anyone can read it without authentication.
+  - term: Public Content
+    definition: >-
+      The fields of a template as public templates show them, without its ID and its time of change. The digest of a
+      template origin is taken over them.
+  - term: Template Origin
+    definition: >-
+      Where a template was imported from: who published it, the template's identifier at that publisher, and a digest
+      of its public content at the time of import.
+  - term: Data Model
+    definition: >-
+      The credential standard a template follows: W3C VCDM 1.1 or 2.0, Open Badges 3.0, or the European Learning Model
+      3.3.
+  - term: Schema Properties Attributes
+    definition: >-
+      Metadata of the properties of a template's schema, by JSON Pointer: whether a property is selectively
+      disclosable, whether it is non-removable, and an optional rendering hint.
+  - term: Non-removable Property
+    definition: >-
+      A property of a template's schema that must stay in it. Set by the system for the properties an Open Badges 3.0
+      credential requires; a caller cannot set or clear it.
+  - term: Catalog
+    definition: A named list of templates, private or public.
+metadata:
+  annotations:
+    unicore.crate: agent_library

@@ -1,0 +1,413 @@
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: created
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: template
+description: A template was created, or created again under its ID.
+data:
+  type: object
+  properties:
+    template_id: {type: string}
+    source_template_id: {type: [string, 'null']}
+    title: {type: string}
+    display:
+      oneOf:
+      - {type: 'null'}
+      - type: object
+        properties:
+          name: {type: string, description: 'Empty means: the title.'}
+          logo:
+            type: object
+            properties:
+              uri: {type: string, description: 'Stored as given; any string, a `data:` URI included.'}
+              alt_text: {type: string}
+            required: [uri]
+        required: [name]
+    data_model: {enum: [w3c_vc_data_model_v1-1, w3c_vc_data_model_v2-0, open_badges_3-0, european_learning_model_v3-3]}
+    holder_type: {enum: [individual, organization]}
+    modified_at: {type: string}
+    tags:
+      type: [array, 'null']
+      items: {type: string}
+      minItems: 1
+    status: {enum: [draft, published]}
+    visibility: {enum: [private, public]}
+    credential_expiration:
+      oneOf:
+      - type: object
+        properties:
+          type: {const: never}
+        required: [type]
+      - type: object
+        properties:
+          type: {const: duration}
+          value: {type: string, description: An ISO 8601 duration.}
+        required: [type, value]
+      - type: object
+        properties:
+          type: {const: date-time}
+          value: {type: string, description: An RFC 3339 date and time.}
+        required: [type, value]
+    description: {type: [string, 'null']}
+    type:
+      type: array
+      items: {type: string}
+    schema: {description: 'A JSON Schema of the claims, stored as given but for the normalization of Open Badges 3.0.'}
+    schema_properties_attributes:
+      oneOf:
+      - {type: 'null'}
+      - type: object
+        description: By JSON Pointer of a property of the schema.
+        additionalProperties:
+          type: object
+          properties:
+            selectivelyDisclosable: {type: boolean}
+            nonRemovable: {type: boolean}
+            type: {enum: [country, skill], description: 'A rendering hint, stored as given.'}
+          required: [selectivelyDisclosable, nonRemovable]
+    holder_authorization:
+      type: object
+      properties:
+        pre_authorized: {type: boolean}
+        tx_code_constraints: {type: object}
+      required: [pre_authorized]
+    origin:
+      type: object
+      properties:
+        publisherUri: {type: string}
+        sourceTemplateId: {type: string}
+        digest: {type: string}
+        checkForUpdates: {type: boolean, description: Absent means `true`.}
+      required: [publisherUri, sourceTemplateId, digest, checkForUpdates]
+  required: [template_id, source_template_id, title, display, data_model, holder_type, modified_at, tags, status, visibility,
+    credential_expiration, description, type, schema, schema_properties_attributes, holder_authorization]
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::template::event::TemplateEvent::TemplateCreated
+    unicore.event-type: TemplateCreated
+    unicore.event-version: '1'
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: title-updated
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: template
+description: The title of a template was replaced.
+data:
+  type: object
+  properties:
+    template_id: {type: string}
+    title: {type: string}
+    modified_at: {type: string}
+  required: [template_id, title, modified_at]
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::template::event::TemplateEvent::TitleUpdated
+    unicore.event-type: TitleUpdated
+    unicore.event-version: '1'
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: display-updated
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: template
+description: The display of a template was replaced.
+data:
+  type: object
+  properties:
+    template_id: {type: string}
+    display:
+      type: object
+      properties:
+        name: {type: string, description: 'Empty means: the title.'}
+        logo:
+          type: object
+          properties:
+            uri: {type: string, description: 'Stored as given; any string, a `data:` URI included.'}
+            alt_text: {type: string}
+          required: [uri]
+      required: [name]
+    modified_at: {type: string}
+  required: [template_id, display, modified_at]
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::template::event::TemplateEvent::DisplayUpdated
+    unicore.event-type: DisplayUpdated
+    unicore.event-version: '1'
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: tags-updated
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: template
+description: The tags of a template were replaced; none clear them.
+data:
+  type: object
+  properties:
+    template_id: {type: string}
+    tags:
+      type: array
+      items: {type: string}
+    modified_at: {type: string}
+  required: [template_id, tags, modified_at]
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::template::event::TemplateEvent::TagsUpdated
+    unicore.event-type: TagsUpdated
+    unicore.event-version: '1'
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: status-updated
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: template
+description: The status of a template changed.
+data:
+  type: object
+  properties:
+    template_id: {type: string}
+    status: {enum: [draft, published, archived, deleted]}
+    modified_at: {type: string}
+  required: [template_id, status, modified_at]
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::template::event::TemplateEvent::StatusUpdated
+    unicore.event-type: StatusUpdated
+    unicore.event-version: '1'
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: visibility-updated
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: template
+description: A template was made public or private.
+data:
+  type: object
+  properties:
+    template_id: {type: string}
+    visibility: {enum: [private, public]}
+    modified_at: {type: string}
+  required: [template_id, visibility, modified_at]
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::template::event::TemplateEvent::VisibilityUpdated
+    unicore.event-type: VisibilityUpdated
+    unicore.event-version: '1'
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: description-updated
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: template
+description: The description of a template was replaced; an empty one clears it.
+data:
+  type: object
+  properties:
+    template_id: {type: string}
+    description: {type: string}
+    modified_at: {type: string}
+  required: [template_id, description, modified_at]
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::template::event::TemplateEvent::DescriptionUpdated
+    unicore.event-type: DescriptionUpdated
+    unicore.event-version: '1'
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: type-updated
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: template
+description: The credential types of a template were replaced.
+data:
+  type: object
+  properties:
+    template_id: {type: string}
+    type:
+      type: array
+      items: {type: string}
+    modified_at: {type: string}
+  required: [template_id, type, modified_at]
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::template::event::TemplateEvent::TypeUpdated
+    unicore.event-type: TypeUpdated
+    unicore.event-version: '1'
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: schema-updated
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: template
+description: The schema of a template was replaced.
+data:
+  type: object
+  properties:
+    template_id: {type: string}
+    schema: {description: 'A JSON Schema of the claims, stored as given but for the normalization of Open Badges 3.0.'}
+    modified_at: {type: string}
+  required: [template_id, schema, modified_at]
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::template::event::TemplateEvent::SchemaUpdated
+    unicore.event-type: SchemaUpdated
+    unicore.event-version: '1'
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: schema-properties-attributes-updated
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: template
+description: The schema properties attributes of a template were replaced; none clear them.
+data:
+  type: object
+  properties:
+    template_id: {type: string}
+    schema_properties_attributes:
+      type: object
+      description: By JSON Pointer of a property of the schema.
+      additionalProperties:
+        type: object
+        properties:
+          selectivelyDisclosable: {type: boolean}
+          nonRemovable: {type: boolean}
+          type: {enum: [country, skill], description: 'A rendering hint, stored as given.'}
+        required: [selectivelyDisclosable, nonRemovable]
+    modified_at: {type: string}
+  required: [template_id, schema_properties_attributes, modified_at]
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::template::event::TemplateEvent::SchemaPropertiesAttributesUpdated
+    unicore.event-type: SchemaPropertiesAttributesUpdated
+    unicore.event-version: '1'
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: credential-expiration-updated
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: template
+description: The credential expiration of a template was replaced.
+data:
+  type: object
+  properties:
+    template_id: {type: string}
+    credential_expiration:
+      oneOf:
+      - type: object
+        properties:
+          type: {const: never}
+        required: [type]
+      - type: object
+        properties:
+          type: {const: duration}
+          value: {type: string, description: An ISO 8601 duration.}
+        required: [type, value]
+      - type: object
+        properties:
+          type: {const: date-time}
+          value: {type: string, description: An RFC 3339 date and time.}
+        required: [type, value]
+    modified_at: {type: string}
+  required: [template_id, credential_expiration, modified_at]
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::template::event::TemplateEvent::CredentialExpirationUpdated
+    unicore.event-type: CredentialExpirationUpdated
+    unicore.event-version: '1'
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: holder-authorization-updated
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: template
+description: How holders are authorized for a template was replaced.
+data:
+  type: object
+  properties:
+    template_id: {type: string}
+    holder_authorization:
+      type: object
+      properties:
+        pre_authorized: {type: boolean}
+        tx_code_constraints: {type: object}
+      required: [pre_authorized]
+    modified_at: {type: string}
+  required: [template_id, holder_authorization, modified_at]
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::template::event::TemplateEvent::HolderAuthorizationUpdated
+    unicore.event-type: HolderAuthorizationUpdated
+    unicore.event-version: '1'
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: origin-updated
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: template
+description: The origin of a template was replaced or removed.
+data:
+  type: object
+  properties:
+    template_id: {type: string}
+    origin:
+      oneOf:
+      - {type: 'null'}
+      - type: object
+        properties:
+          publisherUri: {type: string}
+          sourceTemplateId: {type: string}
+          digest: {type: string}
+          checkForUpdates: {type: boolean, description: Absent means `true`.}
+        required: [publisherUri, sourceTemplateId, digest, checkForUpdates]
+    modified_at: {type: string}
+  required: [template_id, origin, modified_at]
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::template::event::TemplateEvent::OriginUpdated
+    unicore.event-type: OriginUpdated
+    unicore.event-version: '1'
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: deleted
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: template
+description: A template was deleted.
+data:
+  type: object
+  properties:
+    template_id: {type: string}
+  required: [template_id]
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::template::event::TemplateEvent::TemplateDeleted
+    unicore.event-type: TemplateDeleted
+    unicore.event-version: '1'

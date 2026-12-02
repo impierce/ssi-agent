@@ -1,0 +1,42 @@
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: catalog
+scope:
+  domain: unicore
+  boundedContext: library
+description: A named list of templates, private or public, from its creation to its deletion.
+identifiedBy:
+  source: generated
+  generator: uuid
+state:
+  type: object
+  description: >-
+    What the decisions on a catalog need. A catalog that was never created has no templates and is not deleted.
+    Creating a catalog does not clear `deleted`.
+  properties:
+    template_ids:
+      type: array
+      items: { type: string }
+      default: []
+    deleted:
+      type: boolean
+      default: false
+  required: [template_ids, deleted]
+invariants:
+  - name: catalog-name-present
+    rule: >-
+      A catalog is created, and its appearance changed, only with a display name that holds more than white space
+      (`CatalogError::MissingCatalogName`).
+  - name: deleted-catalog-unchanged
+    rule: >-
+      A deleted catalog is not changed and not deleted again (`CatalogError::CatalogNotFound`). Creating it again is
+      not refused, but it stays deleted.
+  - name: listed-templates-exist
+    rule: >-
+      Template IDs are added only if the `templates` read model holds a template for each, so one that is not deleted
+      (`CatalogError::TemplateNotFound`). The error names every missing ID. Draft and archived templates count. IDs
+      the catalog lists already are checked too.
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::catalog::aggregate::Catalog
+    unicore.aggregate-type: catalog

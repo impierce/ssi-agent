@@ -1,0 +1,195 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: catalogs
+scope:
+  domain: unicore
+  boundedContext: library
+  readModel: catalogs
+description: >-
+  What the queries of catalogs answer, as the HTTP API answers them. A query for an ID without a catalog answers
+  `null`, which the HTTP API answers with `404`. `<time of projection>` stands for the RFC 3339 time at which the read
+  model applied the catalog's last event.
+scenarios:
+  - name: list-catalogs-newest-first
+    description: A catalog is listed by when it was created; a later change of an older one does not move it.
+    given:
+      - boundedContext: library
+        aggregate: catalog
+        event: created
+        data: &created-1
+          id: catalog-1
+          display: &diplomas { name: Diplomas, description: Diplomas of the faculty, icon: null }
+          visibility: Private
+      - boundedContext: library
+        aggregate: catalog
+        event: created
+        data:
+          id: catalog-2
+          display: &badges { name: Badges, description: Badges of the faculty, icon: null }
+          visibility: Public
+      - boundedContext: library
+        aggregate: catalog
+        event: appearance-changed
+        data:
+          id: catalog-1
+          display: &renamed { name: Degrees, description: Degrees of the faculty, icon: "https://faculty.example/icon.png" }
+    when:
+      query: get-all-catalogs
+      parameters: {}
+    then:
+      result:
+        - id: catalog-2
+          display: *badges
+          template_ids: []
+          visibility: Public
+          modified_at: <time of projection>
+        - id: catalog-1
+          display: *renamed
+          template_ids: []
+          visibility: Private
+          modified_at: <time of projection>
+
+  - name: list-without-catalogs
+    given: []
+    when:
+      query: get-all-catalogs
+      parameters: {}
+    then:
+      result: []
+
+  - name: list-leaves-out-deleted-catalogs
+    given:
+      - boundedContext: library
+        aggregate: catalog
+        event: created
+        data: *created-1
+      - boundedContext: library
+        aggregate: catalog
+        event: created
+        data: &created-2
+          id: catalog-2
+          display: *badges
+          visibility: Public
+      - boundedContext: library
+        aggregate: catalog
+        event: deleted
+        data: { id: catalog-1 }
+    when:
+      query: get-all-catalogs
+      parameters: {}
+    then:
+      result:
+        - id: catalog-2
+          display: *badges
+          template_ids: []
+          visibility: Public
+          modified_at: <time of projection>
+
+  - name: read-catalog-with-added-and-removed-templates
+    given:
+      - boundedContext: library
+        aggregate: catalog
+        event: created
+        data: *created-1
+      - boundedContext: library
+        aggregate: catalog
+        event: template-ids-added
+        data: { id: catalog-1, template_ids: [template-1, template-2, template-3] }
+      - boundedContext: library
+        aggregate: catalog
+        event: template-ids-removed
+        data: { id: catalog-1, template_ids: [template-2] }
+      - boundedContext: library
+        aggregate: catalog
+        event: made-public
+        data: { id: catalog-1, visibility: Public }
+    when:
+      query: get-catalog-by-id
+      parameters:
+        catalog_id: catalog-1
+    then:
+      result:
+        id: catalog-1
+        display: *diplomas
+        template_ids: [template-1, template-3]
+        visibility: Public
+        modified_at: <time of projection>
+
+  - name: read-catalog-with-a-template-added-twice
+    description: A template added twice is listed twice; removing it removes both.
+    given:
+      - boundedContext: library
+        aggregate: catalog
+        event: created
+        data: *created-1
+      - boundedContext: library
+        aggregate: catalog
+        event: template-ids-added
+        data: { id: catalog-1, template_ids: [template-1, template-1] }
+      - boundedContext: library
+        aggregate: catalog
+        event: template-ids-added
+        data: { id: catalog-1, template_ids: [template-2] }
+    when:
+      query: get-catalog-by-id
+      parameters:
+        catalog_id: catalog-1
+    then:
+      result:
+        id: catalog-1
+        display: *diplomas
+        template_ids: [template-1, template-1, template-2]
+        visibility: Private
+        modified_at: <time of projection>
+
+  - name: read-private-catalog
+    given:
+      - boundedContext: library
+        aggregate: catalog
+        event: created
+        data: *created-2
+      - boundedContext: library
+        aggregate: catalog
+        event: made-private
+        data: { id: catalog-2, visibility: Private }
+    when:
+      query: get-catalog-by-id
+      parameters:
+        catalog_id: catalog-2
+    then:
+      result:
+        id: catalog-2
+        display: *badges
+        template_ids: []
+        visibility: Private
+        modified_at: <time of projection>
+
+  - name: read-deleted-catalog
+    given:
+      - boundedContext: library
+        aggregate: catalog
+        event: created
+        data: *created-1
+      - boundedContext: library
+        aggregate: catalog
+        event: deleted
+        data: { id: catalog-1 }
+    when:
+      query: get-catalog-by-id
+      parameters:
+        catalog_id: catalog-1
+    then:
+      result: null
+
+  - name: read-unknown-catalog
+    given:
+      - boundedContext: library
+        aggregate: catalog
+        event: created
+        data: *created-1
+    when:
+      query: get-catalog-by-id
+      parameters:
+        catalog_id: catalog-2
+    then:
+      result: null
