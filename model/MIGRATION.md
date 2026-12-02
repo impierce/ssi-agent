@@ -71,7 +71,7 @@ do.
 | 4 | identity | `agent_identity` | 4 | 25 | step 1 done |
 | 5 | authorization | `agent_authorization` | 4 | 8 | step 1 done |
 | 6 | verification | `agent_verification` | 1 | 3 | step 1 done |
-| 7 | issuance | `agent_issuance` | 7 | 27 | not started |
+| 7 | issuance | `agent_issuance` | 7 | 27 | step 1 done |
 | 8 | event publishing | `bc-event-publishing` | 1 | 2 | step 1 done |
 | 9 | removal of what is left: `agent_store`, the `cqrs-es` parts of `shared-kernel`, the event bus, the `event_store` configuration, the dependencies | | | | not started |
 
