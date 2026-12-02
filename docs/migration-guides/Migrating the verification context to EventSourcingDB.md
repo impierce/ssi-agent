@@ -48,15 +48,30 @@ entries in `model/verification/BEHAVIOUR-CHANGES.md`:
 - Of two responses to one request verified at the same time, one is taken and the other answered `503`
   `persistence#aggregate-conflict` (V-B-6, V-B-14).
 - The integration events carry no `callerid` or `callertype` (V-B-7).
+- An interactive authorization at `/auth/par` has an OpenID4VP request of its own: its `state` is a UUID, no longer the
+  issuer state or the empty string, and the integration events of that request carry the UUID as request ID and
+  `state`. A follow-up is taken only with an OpenID4VP response of that `state`; a SIOPv2 response, or one of another
+  `state`, is answered `400` `invalid_request` (V-B-18; `model/authorization/BEHAVIOUR-CHANGES.md`, A-B-31).
+- A follow-up retried after the authorization context failed to record its decision completes with the presentation
+  verified before (V-B-19); `/redirect` still refuses a second response.
 
 ## 4. What changes for operators
 
 - `/readyz` answers `503` while the read model of the context (`verification-authorization-requests`) or the bridge of
   its integration events (`event-bus-verification-bridge`) has not caught up or has stopped.
 - The context logs `Verification context runs on EventSourcingDB` at `info` at start. The log lines of its commands name
-  a request by the segment of its subject, not by its `state`; a refused response is logged without its detail.
-- Each instance keeps the read model in memory and rebuilds it from all events at start, so the start takes longer the
-  more requests were recorded.
+  a request by the segment of its subject, not by its `state`; a refused response is logged once, on `Command
+  rejected`, without its detail but with `dev.log_sensitive_values`.
+- Each instance keeps the read model in memory, until it stops: every request recorded and, for each verified
+  OpenID4VP response, the decoded VP token with every claim of the presented credentials, which is personal data. Only
+  the events in the database bound it, up to 64 KiB per request and per verified response. It is rebuilt from all
+  events at start, so the start takes longer the more requests were recorded; the bridge of the integration events
+  reads them all a second time, and the application waits up to 30 seconds for it before it serves (V-B-12).
+- With several instances on one database, the read routes of another instance than the one that created or verified a
+  request can answer `404` or the earlier state until its read model has read the events; with Postgres and MongoDB
+  the instances shared the views (V-B-12).
+- `POST /v0/authorization_requests` and `/redirect` wait up to 5 seconds for the read model after their commands, and
+  not while its projection has stopped (`/readyz` `503`); the authorization context does not wait for it (V-B-20).
 - The integration events (`presentation.requested`, `presentation.verified`) reach the event bus through a bridge of
   each instance, which publishes the events written after its start: an event written but not yet bridged when a process
   stops is published by no instance, and with several instances on one database each publishes every event to its own

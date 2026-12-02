@@ -669,6 +669,37 @@ pub mod tests {
             assert_completed_with_a_code(status, body);
         }
 
+        /// A presentation whose verified event would exceed 64 KiB is refused, and the authorization does not complete;
+        /// one with a claim of 60,000 characters fits and completes.
+        #[tokio::test]
+        async fn a_presentation_too_large_to_be_kept_is_refused() {
+            let (app, _database) = app_asking_for_the_example_credential().await;
+            let wallet = Wallet::new().await;
+            for (length, fits) in [(70_000, false), (60_000, true)] {
+                let (_, started) = post_par(&app, &interactive_request(authorization_request())).await;
+                let request = &started["openid4vp_request"];
+                let claim = "x".repeat(length);
+                let response = json!({
+                    "vp_token": wallet
+                        .vp_token_of(
+                            request["nonce"].as_str().unwrap(),
+                            request["client_id"].as_str().unwrap(),
+                            &[("example-credential", claim.as_str())],
+                        )
+                        .await,
+                    "state": request["state"],
+                });
+
+                let (status, body) = post_par(&app, &follow_up(&started, response)).await;
+
+                if fits {
+                    assert_completed_with_a_code(status, body);
+                } else {
+                    assert_refused(status, &body, "presentation too large");
+                }
+            }
+        }
+
         /// A `SIOPv2` response is no answer to an interactive authorization, also with the `state` of its request.
         #[tokio::test]
         async fn a_siopv2_follow_up_is_refused() {

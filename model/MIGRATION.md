@@ -85,7 +85,7 @@ and `agent_verification` is removed (`model/verification/FINDINGS.md`, sections 
 | 3 | key management | `bc-key-management` (was `agent_kms`) | 2 | 5 | cut over: `bc-key-management` only, `agent_kms` removed; step 4 open |
 | 4 | identity | `bc-identity` (was `agent_identity`) | 4 | 25 | cut over: `bc-identity` only, `agent_identity` removed (`model/identity/FINDINGS.md`, section 9); step 4: review of the cut-over worked off (`model/identity/BEHAVIOUR-CHANGES.md`, section "Review of the cut-over") |
 | 5 | authorization | `bc-authorization` (was `agent_authorization`) | 4 | 8 | cut over: `bc-authorization` only, `agent_authorization` removed (`model/authorization/FINDINGS.md`, section 9); both passed at `cb1b85b8`; step 4: review of the cut-over worked off (`model/authorization/BEHAVIOUR-CHANGES.md`, section "Review of the cut-over") |
-| 6 | verification | `bc-verification` (was `agent_verification`) | 1 | 3 | cut over: `bc-verification` only, `agent_verification` removed (`model/verification/FINDINGS.md`, section 9); both passed at `5386bdda`; step 4 open |
+| 6 | verification | `bc-verification` (was `agent_verification`) | 1 | 3 | cut over: `bc-verification` only, `agent_verification` removed (`model/verification/FINDINGS.md`, section 9); both passed at `5386bdda`, the last commit with both is `883cd9fd`; step 4: review of the cut-over worked off (`model/verification/BEHAVIOUR-CHANGES.md`, section "Review of the cut-over") |
 | 7 | issuance | `agent_issuance` | 7 | 27 | step 1 done |
 | 8 | event publishing | `bc-event-publishing` | 1 | 2 | step 1 done |
 | 9 | removal of what is left: `agent_store`, the `cqrs-es` parts of `shared-kernel`, the event bus, the `event_store` configuration, the dependencies | | | | not started |
@@ -106,7 +106,8 @@ event publishing shares.
   moved there shares.
 - The pieces every context on EventSourcingDB needs are in the crate `eventsourcingdb`
   (`infrastructure/stores/eventsourcingdb`): connecting from the configuration, subject IDs, the size check, executing
-  a command with the log lines of `cqrs-es`, telling store failures apart, reading one's own writes, and the test
+  a command with the log lines of `cqrs-es` (with the detail of a refusal as a sensitive value,
+  `execute_with_detail`), telling store failures apart, reading one's own writes, and the test
   database. The authorization helper of the holder context (`bc_holder::access::Access`) answers with `HolderError`;
   each context has its own as long as their errors differ.
 - Server-sent events and integration events are served from the event bus, which reads the existing event stores. The
@@ -161,6 +162,17 @@ event publishing shares.
   those of the identity and library contexts, with the same gap: an event not yet bridged when a process stops is
   published by no instance (V-B-17). Issuance is the last context whose integration events come from an event store of
   `cqrs-es`.
+- A schema registered with EventSourcingDB cannot change, and the start refuses a schema that differs from the one
+  registered (ArchitectureKit asks for a new event type and an upcaster instead). The review of the verification
+  context's cut-over added the member `presentation_request_state` to the authorization context's `created`
+  (`model/authorization/BEHAVIOUR-CHANGES.md`, A-B-31) without a new type, since no release wrote the earlier one: a
+  database written by an earlier commit of these branches refuses the start and is set up again. Once a release has
+  written events, such a change needs a new event type.
+- A state a single event type resets completely is read from its latest event of that type on (`State::from_latest`):
+  so far the verification context's request (`created`). In the other contexts, the events that set a state
+  completely are the first or only events of their subjects (a client's registration, a token's issue), or, as every
+  event of a key in key management, of subjects with a few events at most, so reading from the first event costs
+  little more.
 - Checks that span two subjects stay races: deleting a key asks the identity context's `documents` read model whether
   a verification method uses it, and no precondition spans the key and the document
   (`model/key-management/FINDINGS.md`, section 8).
