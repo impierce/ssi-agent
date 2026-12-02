@@ -42,7 +42,7 @@ use architecturekit::{
     Subject, Subjects,
 };
 use chrono::{DateTime, Utc};
-use eventsourcingdb::{classify, error_chain, EventSize, StoreFailure};
+use eventsourcingdb::{classify, error_chain, EventSize, StoreFailure, Supervision};
 use futures::{Stream, StreamExt as _};
 use serde_json::Value;
 use shared_kernel::authorization::{AuthorizationError, CommandOperation};
@@ -53,7 +53,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use tokio::sync::mpsc;
-use tracing::{error, warn};
+use tracing::warn;
 
 /// The client of the database the library context runs on.
 pub use architecturekit::eventsourcingdb::Client;
@@ -190,13 +190,13 @@ pub struct Library {
     pub(crate) templates: Arc<Templates>,
     pub(crate) catalogs: Arc<Catalogs>,
     token: CancellationToken,
-    runs: Vec<ProjectionRun>,
+    supervision: Supervision,
 }
 
 impl fmt::Debug for Library {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Library")
-            .field("runs", &self.runs)
+            .field("runs", &self.supervision.runs())
             .finish_non_exhaustive()
     }
 }
@@ -223,7 +223,7 @@ impl Library {
         let token = CancellationToken::new();
         let templates = Arc::new(Templates::default());
         let catalogs = Arc::new(Catalogs::default());
-        let runs = vec![
+        let runs: Vec<ProjectionRun> = vec![
             store.start_projection(
                 Subjects::tree(TEMPLATES.root()),
                 Arc::clone(&templates),
@@ -254,9 +254,9 @@ impl Library {
             templates,
             catalogs,
             token,
-            runs,
+            supervision: Supervision::start("library", runs),
         };
-        wait_caught_up(&library.runs.iter().collect::<Vec<_>>())
+        wait_caught_up(&library.supervision.runs().iter().collect::<Vec<_>>())
             .await
             .map_err(StartError::CaughtUp)?;
         Ok(library)
@@ -277,22 +277,22 @@ impl Library {
     /// The runs of the projections, for health checks.
     #[must_use]
     pub fn runs(&self) -> &[ProjectionRun] {
-        &self.runs
+        self.supervision.runs()
     }
 
-    /// Stops the projections and waits until they have stopped. A projection that had stopped before with a failure
-    /// is logged at `error`, with its cause.
+    /// The projections of the read models, watched since the start: a run that ends with a failure has been logged at
+    /// `error`, and [`Supervision::is_ready`] tells the readiness probe whether the read models can be relied on.
+    #[must_use]
+    pub fn supervision(&self) -> &Supervision {
+        &self.supervision
+    }
+
+    /// Stops the projections and waits until they have stopped. A projection that stopped with a failure was logged
+    /// when it stopped (see [`Library::supervision`]).
     pub async fn stop(&self) {
         self.token.cancel();
-        for run in &self.runs {
+        for run in self.supervision.runs() {
             run.done().await;
-            if let Some(failure) = run.error() {
-                error!(
-                    projection = run.name().unwrap_or_default(),
-                    error = error_chain(&*failure),
-                    "Library projection had stopped with a failure"
-                );
-            }
         }
     }
 

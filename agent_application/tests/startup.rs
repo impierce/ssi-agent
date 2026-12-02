@@ -116,3 +116,19 @@ async fn the_application_is_not_ready_while_the_projections_of_the_holder_do_not
     let (status, _) = get(&app, "/healthz").await;
     assert_eq!(status, StatusCode::OK);
 }
+
+#[tokio::test]
+#[serial]
+async fn the_application_is_not_ready_while_the_projections_of_the_library_do_not_run() {
+    let (state, _database) = application_state().await;
+    state.verify_persisted_events().await;
+    let library = state.api.library_state.clone().unwrap().library.clone();
+    let app = router(state);
+    let (status, _) = get(&app, "/readyz").await;
+    assert_eq!(status, StatusCode::OK);
+
+    library.stop().await;
+
+    let (status, _) = get(&app, "/readyz").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+}

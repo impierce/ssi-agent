@@ -342,10 +342,12 @@ pub async fn state_with_holder_services(
     let library = library::start_library().await?;
     let (library_tasks, template_reaction) =
         LibraryTasks::start(Arc::clone(&library), issuance_state.clone(), event_bus.clone()).await;
+    let readiness = readiness
+        .with_projections(holder_state.holder.supervision().clone())
+        .with_projections(library.supervision().clone());
     let mut library_state = LibraryState::new(library);
     library_state.template_reactions.push(template_reaction);
     let library_state = Arc::new(library_state);
-    let readiness = readiness.with_projections(holder_state.holder.supervision().clone());
 
     Ok(ApplicationState {
         api: ApiState {
