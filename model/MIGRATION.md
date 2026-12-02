@@ -81,7 +81,7 @@ hash of each ID, and `agent_authorization` is removed (`model/authorization/FIND
 | 3 | key management | `bc-key-management` (was `agent_kms`) | 2 | 5 | cut over: `bc-key-management` only, `agent_kms` removed; step 4 open |
 | 4 | identity | `bc-identity` (was `agent_identity`) | 4 | 25 | cut over: `bc-identity` only, `agent_identity` removed (`model/identity/FINDINGS.md`, section 9); step 4: review of the cut-over worked off (`model/identity/BEHAVIOUR-CHANGES.md`, section "Review of the cut-over") |
 | 5 | authorization | `bc-authorization` (was `agent_authorization`) | 4 | 8 | cut over: `bc-authorization` only, `agent_authorization` removed (`model/authorization/FINDINGS.md`, section 9); both passed at `cb1b85b8`; step 4 open |
-| 6 | verification | `agent_verification` | 1 | 3 | step 1 done |
+| 6 | verification | `agent_verification`, `bc-verification` next to it | 1 | 3 | step 2 done: `bc-verification` passes the model, `agent_verification` with the known differences V-B-1 to V-B-3; both pass at `5386bdda` (`model/verification/FINDINGS.md`, section 8) |
 | 7 | issuance | `agent_issuance` | 7 | 27 | step 1 done |
 | 8 | event publishing | `bc-event-publishing` | 1 | 2 | step 1 done |
 | 9 | removal of what is left: `agent_store`, the `cqrs-es` parts of `shared-kernel`, the event bus, the `event_store` configuration, the dependencies | | | | not started |
@@ -141,9 +141,9 @@ event publishing shares.
   is migrated. Issuance checks the access tokens with a claims type of its own, of the same form as the authorization
   context's.
 - A context whose aggregate IDs are chosen by callers or are values a caller presents names its subjects by a segment
-  derived from the ID (`bc_authorization::subjects::segment`, a name-based UUID of SHA-256, as key management's key
-  ID). The verification context, whose aggregate ID is a `state` a caller chooses, the empty string included, can
-  reuse the construction under a namespace of its own.
+  derived from the ID (`eventsourcingdb::hashed_segment`, a name-based UUID of SHA-256, as key management's key ID),
+  under a namespace of its own: the authorization context and the verification context, whose aggregate ID is a
+  `state` a caller chooses, the empty string included.
 - The identity context's events of before its cut-over are not carried over, by decision of the team: a deployment
   loses what was changed at runtime (the profile, the keys added to the `did:web` document and the selected ones, the
   services, linked domains, published presentations and connections) and sets it up again

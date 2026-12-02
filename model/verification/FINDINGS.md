@@ -199,7 +199,7 @@ What verification uses of other contexts:
 EventSourcingDB 1.3.0, next to `agent_verification`, which the application keeps running until the cut-over (step 2 of
 `model/MIGRATION.md`). The model describes it. Its behaviour is the as-is behaviour, findings of section 3 included,
 but for what `BEHAVIOUR-CHANGES.md` lists; `agent_verification` passes the model with the known differences listed
-there (`known_differences` in `agent_verification/src/conformance.rs`). What it shares with the other contexts is in the
+there (`known_differences` in `agent_verification/src/conformance.rs`). Both pass at commit `5386bdda`. What it shares with the other contexts is in the
 crate `eventsourcingdb` (`infrastructure/stores/eventsourcingdb`). Until the cut-over it takes the protocol types
 (`generic_oid4vc`) and the services of the instance (`VerificationServices`) from `agent_verification`.
 

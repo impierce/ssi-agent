@@ -4,8 +4,8 @@ Where the verification context on `bounded-contexts/bc-verification` behaves dif
 `agent_verification` and `cqrs-es`, as a wallet, a client or an operator would observe it. The decisions behind them
 are in `FINDINGS.md`, section 8.
 
-- **Both pass:** `agent_verification` passes the model with the known differences of the entries V-B-1 to V-B-3; the
-  commit at which both implementations pass is named in `FINDINGS.md`, section 8.
+- **Both pass:** `agent_verification` passes the model with the known differences of the entries V-B-1 to V-B-3; both
+  implementations pass at commit `5386bdda` (branch `claude/foundation-verification`).
 - **Scope:** the commands, events, read model and queries of the context, the facade
   (`bc-verification/src/facade.rs`) with what it asks of the relying party of the instance, and the integration events
   of the context.
