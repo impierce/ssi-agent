@@ -366,17 +366,34 @@ pub fn read_model_fixtures(read_model: &str) -> Fixtures {
     }
 }
 
-/// The fixtures of the `presentation` scenarios. The presentations are checked by their structure, not by their
-/// signature, and must be valid from `not_before`, in seconds.
+/// Checks that `value` is a JWT signed with `key`, whatever its claims.
+fn verify_signature(value: &Value, key: &jsonwebtoken::DecodingKey) -> Result<(), String> {
+    let jwt = value.as_str().ok_or("not a string")?;
+    let mut validation = jsonwebtoken::Validation::new(ALGORITHM);
+    validation.set_required_spec_claims::<&str>(&[]);
+    validation.validate_exp = false;
+    validation.validate_nbf = false;
+    validation.validate_aud = false;
+    jsonwebtoken::decode::<Value>(jwt, key, &validation)
+        .map(|_| ())
+        .map_err(|error| format!("the signature does not verify: {error}"))
+}
+
+/// The fixtures of the `presentation` scenarios. The presentations are checked by their structure and their
+/// signature with the holder's key, and must be valid from `not_before`, in seconds.
 pub async fn presentation_fixtures(holder: &Subject, not_before: i64) -> Fixtures {
     let holder_did = holder.identifier("did:key", ALGORITHM).await.unwrap();
     let kid = holder.key_id("did:key", ALGORITHM).await.unwrap();
+    let jwk = holder.resolve_public_key(&kid).await.unwrap();
+    let key = jsonwebtoken::DecodingKey::from_jwk(&serde_json::from_value(serde_json::to_value(jwk).unwrap()).unwrap())
+        .unwrap();
     let credential = credential_jwt(holder, None).await;
     let sd_jwt = issue_vc_sd_jwt(holder, chrono::Utc::now() + chrono::Days::new(1)).await;
 
     let vcdm_1_1 = {
-        let (holder_did, kid, credential) = (holder_did.clone(), kid.clone(), credential.clone());
+        let (holder_did, kid, credential, key) = (holder_did.clone(), kid.clone(), credential.clone(), key.clone());
         move |value: &Value| {
+            verify_signature(value, &key)?;
             let (header, claims) = decode_jwt(value)?;
             expect_value("`typ`", &header["typ"], &json!("JWT"))?;
             expect_value("`kid`", &header["kid"], &json!(kid))?;
@@ -393,6 +410,7 @@ pub async fn presentation_fixtures(holder: &Subject, not_before: i64) -> Fixture
     let vcdm_2_0 = {
         let (holder_did, kid, sd_jwt) = (holder_did.clone(), kid.clone(), sd_jwt.clone());
         move |value: &Value| {
+            verify_signature(value, &key)?;
             let (header, claims) = decode_jwt(value)?;
             expect_value("`kid`", &header["kid"], &json!(kid))?;
             expect_value("`nbf`", &claims["nbf"], &json!(not_before))?;

@@ -125,8 +125,8 @@ Found by running the scenarios against the code. The model now states what the c
   actors and the descriptions of states and read models are prose that no test reads.
 - **Scenario comparison is exact:** `null` matches only `null`, an absent member only an absent one, and arrays in
   order.
-- **Presentations in scenarios:** the test checks their structure (`typ`, `kid`, holder, `nbf`, the credential they
-  carry), not their signature. `nbf` is the injected time for `bc-holder`, and 0 for `agent_holder`, which signs
+- **Presentations in scenarios:** the test checks their signature with the holder's key and their structure (`typ`,
+  `kid`, holder, `nbf`, the credential they carry). `nbf` is the injected time for `bc-holder`, and 0 for `agent_holder`, which signs
   every presentation as valid from 0 when built with `test_utils`.
 - **`std::any::type_name`:** the name inventory compares its output with `unicore.rust-type`; its format is not
   guaranteed to be stable.
