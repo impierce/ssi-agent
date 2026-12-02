@@ -1149,7 +1149,7 @@ pub mod tests {
     pub async fn create_test_template_with_auth(library_state: &Arc<LibraryState>, pre_authorized: bool) -> String {
         let template_id = TEMPLATE_ID.to_string();
 
-        library_state
+        let written = library_state
             .library
             .create_template_with_id(
                 &Access::new(
@@ -1190,7 +1190,7 @@ pub mod tests {
             )
             .await
             .unwrap();
-        library_state.wait_for_template_reactions().await;
+        library_state.wait_for_template_reactions(&written).await;
 
         template_id
     }

@@ -71,7 +71,8 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
+            .unwrap()
+            .into_answer();
         let id = created.template_id;
         if visibility == Visibility::Public {
             update(library, &id, |changes| changes.visibility = Some(Visibility::Public)).await;

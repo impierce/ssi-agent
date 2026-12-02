@@ -155,6 +155,55 @@ async fn read_your_writes<V: Revisioned<Error = Infallible>>(view: &V, written: 
     }
 }
 
+/// [`read_your_writes`], until `deadline` at the latest.
+async fn read_your_writes_until<V: Revisioned<Error = Infallible>>(
+    view: &V,
+    revision: Option<Revision>,
+    deadline: tokio::time::Instant,
+    read_model: &str,
+) {
+    if let Err(error) = eventsourcingdb::read_your_writes::wait_until(view, revision, deadline).await {
+        warn!(read_model, error = %error, "Library read model behind a command");
+    }
+}
+
+/// What a command on a template answered with, with the revision of the events it wrote and the deadline of the
+/// request: the read model of templates has been waited for until the deadline, and a caller that waits for more, such
+/// as the reactions of other contexts, waits until the same deadline, so that every wait of one request together
+/// takes at most [`READ_YOUR_WRITES`]. It dereferences to the answer.
+#[derive(Debug)]
+pub struct Written<T> {
+    pub answer: T,
+    /// The ID of the last event the command wrote, `None` if it wrote none.
+    pub revision: Option<Revision>,
+    /// [`READ_YOUR_WRITES`] after the command was written.
+    pub deadline: tokio::time::Instant,
+}
+
+impl<T> std::ops::Deref for Written<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.answer
+    }
+}
+
+impl<T> Written<T> {
+    /// The answer, without the revision and the deadline.
+    pub fn into_answer(self) -> T {
+        self.answer
+    }
+}
+
+/// Waits for the read model of templates to show `written`, until [`READ_YOUR_WRITES`] from now, and returns the
+/// revision and the deadline for [`Written`].
+async fn templates_show(templates: &Templates, written: &[StoredEvent]) -> (Option<Revision>, tokio::time::Instant) {
+    let deadline = tokio::time::Instant::now() + READ_YOUR_WRITES;
+    let revision = architecturekit::revision_of(written);
+    read_your_writes_until(&templates.view, revision, deadline, "templates").await;
+    (revision, deadline)
+}
+
 /// The ID of `value`, or `not_found` if it is no subject segment and so cannot name anything stored.
 fn id_or<E>(value: &str, not_found: impl FnOnce() -> E) -> Result<Id, E> {
     Id::new(value).map_err(|_| not_found())
@@ -380,7 +429,11 @@ impl Library {
     /// # Errors
     ///
     /// If the caller may not, the command is refused, or the store fails.
-    pub async fn create_template(&self, access: &Access, template: NewTemplate) -> Result<Template, LibraryError> {
+    pub async fn create_template(
+        &self,
+        access: &Access,
+        template: NewTemplate,
+    ) -> Result<Written<Template>, LibraryError> {
         let NewTemplate {
             title,
             display,
@@ -438,7 +491,7 @@ impl Library {
         access: &Access,
         template_id: &str,
         template: NewTemplate,
-    ) -> Result<Template, LibraryError> {
+    ) -> Result<Written<Template>, LibraryError> {
         let id = id_or(template_id, || {
             LibraryError::Template(TemplateError::TemplateNotFound(template_id.to_string()))
         })?;
@@ -493,7 +546,7 @@ impl Library {
         &self,
         access: &Access,
         source_template_id: &str,
-    ) -> Result<Template, LibraryError> {
+    ) -> Result<Written<Template>, LibraryError> {
         let not_found =
             || LibraryError::Template(TemplateError::SourceTemplateNotFound(source_template_id.to_string()));
         access.authorize_query::<Template>(Some(source_template_id)).await?;
@@ -525,7 +578,7 @@ impl Library {
 
     /// Authorizes the command and the read of its answer before anything is written, so that a committed creation
     /// is never answered with a refusal.
-    async fn create(&self, access: &Access, command: CreateNewTemplate) -> Result<Template, LibraryError> {
+    async fn create(&self, access: &Access, command: CreateNewTemplate) -> Result<Written<Template>, LibraryError> {
         let template_id = command.template_id.clone();
         access
             .authorize_command(template_id.as_str(), CreateNewTemplate::OPERATION)
@@ -538,12 +591,18 @@ impl Library {
             .execute(&self.deciders.create_new_template, command)
             .await
             .map_err(|error| LibraryError::store(error, LibraryError::Template))?;
-        read_your_writes(&self.templates.view, &written, "templates").await;
+        let (revision, deadline) = templates_show(&self.templates, &written).await;
         // The answer is the template as its events say, which does not lag behind as the read model may.
-        self.load_template(&template_id)
+        let answer = self
+            .load_template(&template_id)
             .await?
             .map(|(template, _)| template)
-            .ok_or_else(|| LibraryError::Template(TemplateError::TemplateNotFound(template_id.to_string())))
+            .ok_or_else(|| LibraryError::Template(TemplateError::TemplateNotFound(template_id.to_string())))?;
+        Ok(Written {
+            answer,
+            revision,
+            deadline,
+        })
     }
 
     /// `POST /v0/update-template`: `update-template` with the given fields, after authorizing the command of each
@@ -558,7 +617,7 @@ impl Library {
         access: &Access,
         template_id: &str,
         mut changes: TemplateChanges,
-    ) -> Result<(), LibraryError> {
+    ) -> Result<Written<()>, LibraryError> {
         if template_id.is_empty() {
             return Err(LibraryError::Template(TemplateError::TemplateIdMissing));
         }
@@ -589,8 +648,12 @@ impl Library {
             )
             .await
             .map_err(|error| LibraryError::store(error, LibraryError::Template))?;
-        read_your_writes(&self.templates.view, &written, "templates").await;
-        Ok(())
+        let (revision, deadline) = templates_show(&self.templates, &written).await;
+        Ok(Written {
+            answer: (),
+            revision,
+            deadline,
+        })
     }
 
     /// `POST /v0/delete-template`: `delete-template`.
@@ -599,7 +662,7 @@ impl Library {
     ///
     /// [`TemplateError::TemplateIdMissing`] for an empty ID; if the caller may not, the command is refused, or the
     /// store fails.
-    pub async fn delete_template(&self, access: &Access, template_id: &str) -> Result<(), LibraryError> {
+    pub async fn delete_template(&self, access: &Access, template_id: &str) -> Result<Written<()>, LibraryError> {
         if template_id.is_empty() {
             return Err(LibraryError::Template(TemplateError::TemplateIdMissing));
         }
@@ -612,8 +675,12 @@ impl Library {
             .execute(&self.deciders.delete_template, DeleteTemplate { template_id: id })
             .await
             .map_err(|error| LibraryError::store(error, LibraryError::Template))?;
-        read_your_writes(&self.templates.view, &written, "templates").await;
-        Ok(())
+        let (revision, deadline) = templates_show(&self.templates, &written).await;
+        Ok(Written {
+            answer: (),
+            revision,
+            deadline,
+        })
     }
 
     /// `get-template-by-id`, for `GET /v0/get-template-by-id/{id}` and for issuing and reissuing credentials:
