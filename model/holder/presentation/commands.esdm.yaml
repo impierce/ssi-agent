@@ -25,7 +25,7 @@ constraints:
       (`PresentationError::PresentationTooLargeError`). The presentation carries its credentials.
   - name: credentials-resolved-by-api
     rule: >-
-      `create_presentation` of the holder port, which the handler of `POST /holder/presentations` calls, takes
+      `Holder::create_presentation` of `bc-holder`, which the handler of `POST /holder/presentations` calls, takes
       holder credential IDs and reads their signed credentials from the `holder-credentials` read model before it
       sends the command; an unknown ID ends the call.
   - name: presentation-format-by-credential-format

@@ -7,7 +7,7 @@ use agent_shared::config::{config_mut, EventSourcingDbConfig, EventStoreConfig, 
 use axum::{body::Body, extract::Request, http::StatusCode, Router};
 use bc_holder::facade::Holder;
 use bc_holder::services::HolderServices;
-use bc_holder::test_database::{Database, API_TOKEN};
+use bc_holder::test_database::Database;
 use bc_holder::test_utils::{credential_jwt, serve_fake_issuer};
 use serde_json::{json, Value};
 use serial_test::serial;
@@ -51,7 +51,7 @@ async fn the_application_runs_the_holder_context_on_eventsourcingdb() {
     };
     config_mut().eventsourcingdb = Some(EventSourcingDbConfig {
         url: database.url().clone(),
-        api_token: API_TOKEN.to_string(),
+        api_token: database.api_token().to_string(),
         source: Some(SOURCE.to_string()),
         start_timeout_ms: None,
     });
@@ -160,7 +160,7 @@ async fn the_application_does_not_start_without_its_eventsourcingdb() {
     let unreachable = bc_holder::test_utils::unreachable_url().await;
     config_mut().eventsourcingdb = Some(EventSourcingDbConfig {
         url: unreachable,
-        api_token: API_TOKEN.to_string(),
+        api_token: "test-token-of-an-unreachable-eventsourcingdb".to_string(),
         source: Some(SOURCE.to_string()),
         start_timeout_ms: Some(10_000),
     });
@@ -219,7 +219,7 @@ async fn the_application_runs_the_library_context_on_eventsourcingdb() {
     };
     config_mut().eventsourcingdb = Some(EventSourcingDbConfig {
         url: database.url().clone(),
-        api_token: API_TOKEN.to_string(),
+        api_token: database.api_token().to_string(),
         source: Some(SOURCE.to_string()),
         start_timeout_ms: None,
     });
@@ -288,4 +288,28 @@ async fn the_application_runs_the_library_context_on_eventsourcingdb() {
         .unwrap();
     assert_eq!(updated.event_type, "com.impierce.unicore.template.title_updated");
     assert_eq!(updated.id, format!("template:{template_id}:2"));
+}
+
+/// With an `eventsourcingdb` section without an API token, the application does not start, and names the setting.
+#[tokio::test]
+#[serial]
+async fn the_application_does_not_start_without_an_api_token() {
+    config_mut().event_store = EventStoreConfig {
+        type_: EventStoreType::InMemory,
+        connection_string: None,
+    };
+    config_mut().eventsourcingdb = Some(EventSourcingDbConfig {
+        url: "http://localhost:3000".parse().unwrap(),
+        api_token: String::new(),
+        source: None,
+        start_timeout_ms: None,
+    });
+
+    let services = HolderServices::default().await;
+    let Err(error) = state_with_holder_services(Arc::new(Subject::test_subject().await), services).await else {
+        panic!("the application starts without an API token");
+    };
+    let message = error.to_string();
+    assert!(message.contains("has no API token"), "{message}");
+    assert!(message.contains("UNICORE__EVENTSOURCINGDB__API_TOKEN"), "{message}");
 }

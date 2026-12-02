@@ -134,6 +134,21 @@ mod tests {
         assert!(report.is_compatible(), "{:?}", report.incompatible);
     }
 
+    /// The first verifier of an aggregate type is the one used, so a verifier typed like another, a retired one
+    /// included, would be shadowed without notice.
+    #[test]
+    fn no_aggregate_type_has_two_verifiers() {
+        let mut seen = std::collections::BTreeSet::new();
+        for verifier in core_event_verifiers() {
+            assert!(
+                seen.insert(verifier.aggregate_type()),
+                "`{}` has two verifiers",
+                verifier.aggregate_type()
+            );
+        }
+        assert!(seen.is_superset(&["holder_credential", "presentation", "received_offer"].into()));
+    }
+
     /// The holder's events of its `cqrs-es` implementation, left in an event store, are accepted unread, whatever
     /// their payload.
     #[test]

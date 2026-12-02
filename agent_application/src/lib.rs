@@ -345,6 +345,7 @@ pub async fn state_with_holder_services(
     let mut library_state = LibraryState::new(library);
     library_state.template_reactions.push(template_reaction);
     let library_state = Arc::new(library_state);
+    let readiness = readiness.with_projections(holder_state.holder.supervision().clone());
 
     Ok(ApplicationState {
         api: ApiState {
@@ -379,6 +380,12 @@ async fn holder_state(services: Arc<HolderServices>) -> io::Result<HolderState> 
              (`UNICORE__EVENTSOURCINGDB__URL`, `UNICORE__EVENTSOURCINGDB__API_TOKEN`)",
         ));
     };
+    if eventsourcingdb.api_token.is_empty() {
+        return Err(io::Error::other(
+            "Failed to start the holder context: the `eventsourcingdb` section has no API token. UniCore requires \
+             EventSourcingDB; set `eventsourcingdb.api_token` (`UNICORE__EVENTSOURCINGDB__API_TOKEN`)",
+        ));
+    }
     info!(
         host = eventsourcingdb.url.host_str(),
         "Holder context runs on EventSourcingDB"

@@ -138,10 +138,10 @@ impl ScenarioAdapter for Adapter {
                 let history = typed_events::<ReceivedOfferEvent>(aggregate, history)?;
                 match command {
                     "receive-credential-offer" => {
-                        decide(&receive_credential_offer(Arc::clone(services)), history, data).await
+                        decide(&receive_credential_offer(Arc::clone(services), size()), history, data).await
                     }
                     "accept-credential-offer" => {
-                        decide(&accept_credential_offer(Arc::clone(services)), history, data).await
+                        decide(&accept_credential_offer(Arc::clone(services), size()), history, data).await
                     }
                     "send-credential-request" => {
                         let generate_id = || crate::Id::new(GENERATED_HOLDER_CREDENTIAL_ID).unwrap();

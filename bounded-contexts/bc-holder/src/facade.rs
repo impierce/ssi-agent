@@ -29,12 +29,13 @@ use architecturekit::{
     EventSchema, Events, ExecuteError, InMemoryView, LoadError, NotCaughtUp, ProjectionOptions, ProjectionRun,
     Reconnect, RegisterSchemasError, Revisioned, State, Store, Subjects,
 };
+use eventsourcingdb::Supervision;
 use shared_kernel::authorization::CommandOperation;
 use std::convert::Infallible;
 use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
-use tracing::{error, warn};
+use tracing::warn;
 
 /// The client of the database the holder context runs on.
 pub use architecturekit::eventsourcingdb::Client;
@@ -182,13 +183,13 @@ pub struct Holder {
     pub(crate) credentials: Arc<HolderCredentials>,
     pub(crate) presentations: Arc<Presentations>,
     token: CancellationToken,
-    runs: Vec<ProjectionRun>,
+    supervision: Supervision,
 }
 
 impl fmt::Debug for Holder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Holder")
-            .field("runs", &self.runs)
+            .field("runs", &self.supervision.runs())
             .finish_non_exhaustive()
     }
 }
@@ -223,7 +224,7 @@ impl Holder {
         let received_offers = Arc::new(ReceivedOffers::default());
         let holder_credentials = Arc::new(HolderCredentials::default());
         let presentations = Arc::new(Presentations::default());
-        let runs = vec![
+        let runs: Vec<ProjectionRun> = vec![
             store.start_projection(
                 Subjects::tree(RECEIVED_OFFERS.root()),
                 Arc::clone(&received_offers),
@@ -246,8 +247,8 @@ impl Holder {
         let holder = Self {
             store,
             deciders: Deciders {
-                receive_credential_offer: receive_credential_offer(Arc::clone(&services)),
-                accept_credential_offer: accept_credential_offer(Arc::clone(&services)),
+                receive_credential_offer: receive_credential_offer(Arc::clone(&services), size.clone()),
+                accept_credential_offer: accept_credential_offer(Arc::clone(&services), size.clone()),
                 send_credential_request: send_credential_request(
                     Arc::clone(&services),
                     Id::generate,
@@ -268,9 +269,9 @@ impl Holder {
             credentials: holder_credentials,
             presentations,
             token,
-            runs,
+            supervision: Supervision::start("holder", runs),
         };
-        wait_caught_up(&holder.runs.iter().collect::<Vec<_>>())
+        wait_caught_up(&holder.supervision.runs().iter().collect::<Vec<_>>())
             .await
             .map_err(StartError::CaughtUp)?;
         Ok(holder)
@@ -309,22 +310,22 @@ impl Holder {
     /// The runs of the projections, for health checks.
     #[must_use]
     pub fn runs(&self) -> &[ProjectionRun] {
-        &self.runs
+        self.supervision.runs()
     }
 
-    /// Stops the projections and waits until they have stopped. A projection that had stopped before with a failure
-    /// is logged at `error`, with its cause.
+    /// The projections, watched since the start: a run that ends with a failure has been logged at `error`, and
+    /// [`Supervision::is_ready`] tells the readiness probe whether the read models can be relied on.
+    #[must_use]
+    pub fn supervision(&self) -> &Supervision {
+        &self.supervision
+    }
+
+    /// Stops the projections and waits until they have stopped. A projection that stopped with a failure was logged
+    /// when it stopped (see [`Holder::supervision`]).
     pub async fn stop(&self) {
         self.token.cancel();
-        for run in &self.runs {
+        for run in self.supervision.runs() {
             run.done().await;
-            if let Some(failure) = run.error() {
-                error!(
-                    projection = run.name().unwrap_or_default(),
-                    error = error_chain(&*failure),
-                    "Holder projection had stopped with a failure"
-                );
-            }
         }
     }
 
@@ -365,9 +366,7 @@ impl Holder {
         &self,
         command: ReceiveCredentialOffer,
     ) -> Result<Vec<StoredEvent>, ExecuteError<OfferError>> {
-        self.store
-            .execute(&self.deciders.receive_credential_offer, command)
-            .await
+        self.execute(&self.deciders.receive_credential_offer, command).await
     }
 
     /// `POST /holder/offers/{offer_id}/accept`, as is: accepts the offer, then, within the same call, requests its
@@ -475,12 +474,11 @@ impl Holder {
         &self,
         received_offer_id: Id,
     ) -> Result<Vec<StoredEvent>, ExecuteError<OfferError>> {
-        self.store
-            .execute(
-                &self.deciders.reject_credential_offer,
-                RejectCredentialOffer { received_offer_id },
-            )
-            .await
+        self.execute(
+            &self.deciders.reject_credential_offer,
+            RejectCredentialOffer { received_offer_id },
+        )
+        .await
     }
 
     /// `add-credential`.

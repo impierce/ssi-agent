@@ -90,6 +90,18 @@ The credential, or the credential the issuer sent, is too large to be kept: an e
 holder endpoint, `502` for one an issuer sent in a credential response. A credential the issuer sent is lost: it was
 issued, but nothing of it is kept.
 
+## Credential Offer Too Large
+
+The credential offer, together with the credential configurations of the issuer's metadata that the holder keeps with
+it, is too large to be kept: an event of EventSourcingDB may take at most 64 KiB. Answered with `502`, since the issuer
+decides what the offer and its metadata hold. Nothing is kept.
+
+## Token Response Too Large
+
+The token response of the issuer's authorization server is too large to be kept: an event of EventSourcingDB may take
+at most 64 KiB. Answered with `502`. The token request has redeemed the pre-authorized code, and the offer stays as it
+was.
+
 ## Unsupported Credential Format
 
 The issuer sent a credential in a format other than a credential JWT or a VCDM 2.0 credential secured with SD-JWT (`vc+sd-jwt`). UniCore does not store other formats, such as SD-JWT VCs (`dc+sd-jwt`), in this holder flow.

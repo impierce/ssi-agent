@@ -21,10 +21,7 @@ async fn run_serves_the_http_api_on_the_configured_port() {
     // The holder context runs on an EventSourcingDB of the test's own, kept until the test ends.
     let database = bc_holder::test_database::Database::start().await;
     std::env::set_var("UNICORE__EVENTSOURCINGDB__URL", database.url().as_str());
-    std::env::set_var(
-        "UNICORE__EVENTSOURCINGDB__API_TOKEN",
-        bc_holder::test_database::API_TOKEN,
-    );
+    std::env::set_var("UNICORE__EVENTSOURCINGDB__API_TOKEN", database.api_token());
 
     // `run()` is not `Send`, so, like `main`, it gets a runtime of its own. The thread ends with the test process.
     let server = std::thread::spawn(|| {
