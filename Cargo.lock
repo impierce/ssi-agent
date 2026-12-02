@@ -58,7 +58,6 @@ dependencies = [
  "agent_secret_manager",
  "agent_shared",
  "agent_store",
- "agent_verification",
  "anyhow",
  "architecturekit",
  "askama",
@@ -73,6 +72,7 @@ dependencies = [
  "bc-identity",
  "bc-key-management",
  "bc-library",
+ "bc-verification",
  "chrono",
  "cqrs-es",
  "eventsourcingdb 0.1.0",
@@ -127,7 +127,6 @@ dependencies = [
  "agent_secret_manager",
  "agent_shared",
  "agent_store",
- "agent_verification",
  "anyhow",
  "architecturekit",
  "async-trait",
@@ -138,6 +137,7 @@ dependencies = [
  "bc-identity",
  "bc-key-management",
  "bc-library",
+ "bc-verification",
  "chrono",
  "eventsourcingdb 0.1.0",
  "futures",
@@ -319,46 +319,6 @@ dependencies = [
  "tokio-stream",
  "tracing",
  "uuid",
-]
-
-[[package]]
-name = "agent_verification"
-version = "0.1.0"
-dependencies = [
- "agent_api_http",
- "agent_secret_manager",
- "agent_shared",
- "agent_store",
- "agent_verification",
- "anyhow",
- "async-trait",
- "axum",
- "chrono",
- "cqrs-es",
- "futures",
- "identity-kit",
- "indexmap 2.14.2",
- "jsonwebtoken",
- "lazy_static",
- "model-conformance",
- "oid4vc-core",
- "oid4vc-manager",
- "oid4vci",
- "oid4vp",
- "reqwest 0.12.28",
- "rstest",
- "serde",
- "serde_json",
- "serial_test",
- "shared-kernel",
- "siopv2",
- "strum 0.26.3",
- "strum_macros 0.26.4",
- "thiserror 1.0.69",
- "tokio",
- "tower 0.4.13",
- "tracing",
- "url",
 ]
 
 [[package]]
@@ -1192,7 +1152,6 @@ dependencies = [
  "oid4vci",
  "serde",
  "serde_json",
- "sha2 0.11.1",
  "shared-kernel",
  "strum 0.26.3",
  "thiserror 1.0.69",
@@ -1355,6 +1314,36 @@ dependencies = [
  "tokio",
  "tracing",
  "utoipa",
+]
+
+[[package]]
+name = "bc-verification"
+version = "0.1.0"
+dependencies = [
+ "agent_secret_manager",
+ "agent_shared",
+ "architecturekit",
+ "async-trait",
+ "bc-verification",
+ "chrono",
+ "eventsourcingdb 0.1.0",
+ "futures",
+ "identity-kit",
+ "jsonwebtoken",
+ "model-conformance",
+ "oid4vc-core",
+ "oid4vc-manager",
+ "oid4vp",
+ "serde",
+ "serde_json",
+ "shared-kernel",
+ "siopv2",
+ "strum 0.26.3",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "url",
 ]
 
 [[package]]
@@ -2590,6 +2579,7 @@ dependencies = [
  "eventsourcingdb 0.1.0",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "shared-kernel",
  "testcontainers-modules",
  "thiserror 1.0.69",
@@ -7923,14 +7913,13 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 name = "verification-authorization"
 version = "0.1.0"
 dependencies = [
- "agent_shared",
- "agent_verification",
  "anyhow",
  "async-trait",
  "bc-authorization",
+ "bc-verification",
+ "eventsourcingdb 0.1.0",
  "oid4vp",
  "serde_json",
- "shared-kernel",
 ]
 
 [[package]]

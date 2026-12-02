@@ -1,0 +1,63 @@
+[package]
+name = "bc-verification"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+agent_secret_manager = { path = "../../agent_secret_manager" }
+agent_shared = { path = "../../agent_shared" }
+eventsourcingdb = { path = "../../infrastructure/stores/eventsourcingdb" }
+shared-kernel.workspace = true
+
+identity-kit = { workspace = true, optional = true }
+oid4vc-core.workspace = true
+oid4vc-manager.workspace = true
+oid4vp.workspace = true
+siopv2.workspace = true
+
+architecturekit = "1.0.2"
+async-trait.workspace = true
+chrono.workspace = true
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+strum = { workspace = true, features = ["derive"] }
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+# `test_utils` dependencies
+jsonwebtoken = { workspace = true, optional = true }
+
+[dev-dependencies]
+agent_secret_manager = { path = "../../agent_secret_manager", features = ["test_utils"] }
+agent_shared = { path = "../../agent_shared", features = ["test_utils"] }
+bc-verification = { path = ".", features = ["test_utils"] }
+model-conformance = { path = "../../model-conformance" }
+
+architecturekit = { version = "1.0.2", features = ["testing"] }
+tracing-subscriber.workspace = true
+url.workspace = true
+
+[features]
+# Runs the test that starts EventSourcingDB in a Docker container, whatever `EVENTSOURCINGDB_BINARY` says. The other
+# database tests run in every test run, on the binary that `EVENTSOURCINGDB_BINARY` names, or else in a container.
+docker-tests = ["test_utils"]
+# The test helpers: `test_database`, a relying party that records and holds its calls, and a wallet and a credential
+# issuer on keys of an in-memory key store, for the tests of this crate and of the crates that run the verification
+# context.
+test_utils = [
+    "agent_secret_manager/test_utils",
+    "dep:identity-kit",
+    "dep:jsonwebtoken",
+    "eventsourcingdb/test_utils",
+    "identity-kit/in-memory",
+]
+
+[lints]
+workspace = true

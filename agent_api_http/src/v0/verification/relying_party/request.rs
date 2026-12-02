@@ -1,4 +1,4 @@
-use agent_verification::state::VerificationState;
+use crate::v0::verification::VerificationState;
 use axum::{
     extract::{Path, State},
     http::StatusCode,
@@ -8,7 +8,6 @@ use http_api_problem::ApiError;
 use hyper::header;
 use std::sync::Arc;
 
-use crate::handlers::public_query_handler;
 use crate::v0::openapi::PROTOCOL_TAG;
 
 /// Get a request object
@@ -39,9 +38,10 @@ pub(crate) async fn request(
     State(verification_state): State<Arc<VerificationState>>,
     Path(request_id): Path<String>,
 ) -> Result<Response, ApiError> {
-    public_query_handler(&request_id, &verification_state.query.authorization_request)
-        .await?
-        .and_then(|authorization_request_view| authorization_request_view.signed_authorization_request_object)
+    verification_state
+        .verification
+        .request_object(&request_id)
+        .await
         .map(|signed_authorization_request_object| {
             (
                 StatusCode::OK,
@@ -56,11 +56,7 @@ pub(crate) async fn request(
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use crate::v0::verification::authorization_requests::tests::authorization_requests;
-    use crate::v0::verification::router;
-    use agent_secret_manager::service::Service;
-    use agent_store::in_memory::InMemory;
-    use agent_verification::{services::VerificationServices, verification_state};
+    use crate::v0::verification::authorization_requests::tests::{authorization_requests, verification_app};
     use axum::{
         body::Body,
         http::{self, Request},
@@ -97,10 +93,8 @@ pub mod tests {
     #[tokio::test]
     #[tracing_test::traced_test]
     async fn test_request_endpoint() {
-        let verification_state =
-            Arc::new(verification_state(&InMemory, VerificationServices::default().await, &Default::default()).await);
-
-        let mut app = router(verification_state);
+        let database = bc_verification::test_database::Database::start().await;
+        let mut app = verification_app(&database).await;
 
         let form_url_encoded_authorization_request = authorization_requests(&mut app).await;
 

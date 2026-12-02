@@ -15,7 +15,7 @@ use crate::failures::{
 use crate::subjects::{self, Aggregate};
 use crate::test_database::Database;
 use crate::test_utils::{
-    FakeOffers, FakeSigner, FakeVerifier, Gate, ManualClock, STATE_WITHOUT_VERIFIER, VERIFIED_PRESENTATION,
+    CreationFailure, FakeOffers, FakeSigner, FakeVerifier, Gate, ManualClock, VERIFIED_PRESENTATION,
 };
 use crate::token::{issue_token, IssueToken, TokenEvent};
 use crate::values::{ClientRegistration, INTERACTION_TYPE_OPENID4VP, UNIME_CLIENT_ID, UNIME_REDIRECT_URI};
@@ -142,6 +142,25 @@ fn interactive_request(issuer_state: Option<&str>) -> InteractiveAuthorizationRe
         },
         interaction_types_supported: INTERACTION_TYPE_OPENID4VP.to_string(),
     }
+}
+
+/// The `auth_session` of a new interactive request with `issuer_state`, and the `state` of its `OpenID4VP` request.
+async fn started(context: &Context, issuer_state: Option<&str>) -> (String, String) {
+    let response = context
+        .authorization
+        .interactive_authorization_request(interactive_request(issuer_state))
+        .await
+        .unwrap();
+    let state = response.openid4vp_request.unwrap()["state"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    (response.auth_session.unwrap(), state)
+}
+
+/// A response to the `OpenID4VP` request `state` with the presentation `vp_token`.
+fn presented(state: &str, vp_token: &str) -> serde_json::Value {
+    json!({ "vp_token": vp_token, "state": state })
 }
 
 fn by_reference(request_uri: &str) -> AuthorizationRequestByReference {
@@ -314,9 +333,11 @@ async fn serves_the_interactive_and_the_pre_authorized_flow() {
         .await
         .unwrap();
     assert_eq!(response.status, InteractiveAuthorizationStatus::RequireInteraction);
+    let state = context.verifier.created().pop().unwrap();
+    assert!(uuid::Uuid::parse_str(&state).is_ok(), "{state}");
     assert_eq!(
         response.openid4vp_request,
-        Some(json!({ "response_mode": "iae_post", "state": "offer-1" }))
+        Some(json!({ "response_mode": "iae_post", "state": state }))
     );
     let auth_session = response.auth_session.unwrap();
     assert!(auth_session.starts_with("urn:uuid:"));
@@ -324,7 +345,7 @@ async fn serves_the_interactive_and_the_pre_authorized_flow() {
     let follow_up = authorization
         .interactive_authorization_follow_up(
             auth_session.clone(),
-            Some(json!({ "vp_token": VERIFIED_PRESENTATION })),
+            Some(presented(&state, VERIFIED_PRESENTATION)),
             None,
         )
         .await
@@ -332,7 +353,7 @@ async fn serves_the_interactive_and_the_pre_authorized_flow() {
     assert_eq!(follow_up.status, InteractiveAuthorizationStatus::Ok);
     assert_eq!(follow_up.expires_in, Some(600));
     let code = follow_up.code.unwrap();
-    assert_eq!(context.verifier.calls(), ["create offer-1", "verify"]);
+    assert_eq!(context.verifier.calls(), ["create", "verify"]);
     let token = authorization.issue_token(token_request(&code)).await.unwrap();
     assert_eq!(
         FakeSigner::claims_of(&token.access_token).issuer_state.as_deref(),
@@ -532,16 +553,10 @@ async fn two_decisions_on_one_request_record_one() {
 async fn a_response_verified_while_consent_is_granted_conflicts() {
     let database = Database::start().await;
     let context = start(&database).await;
-    let auth_session = context
-        .authorization
-        .interactive_authorization_request(interactive_request(Some("offer-1")))
-        .await
-        .unwrap()
-        .auth_session
-        .unwrap();
+    let (auth_session, state) = started(&context, Some("offer-1")).await;
     let gate = Arc::new(Gate::default());
     context.verifier.hold_verifications(Arc::clone(&gate));
-    let response = || Some(json!({ "vp_token": VERIFIED_PRESENTATION }));
+    let response = || Some(presented(&state, VERIFIED_PRESENTATION));
 
     let held = context
         .authorization
@@ -574,19 +589,13 @@ async fn a_response_verified_while_consent_is_granted_conflicts() {
 async fn a_response_verified_across_the_expiry_records_that_the_request_expired() {
     let database = Database::start().await;
     let context = start(&database).await;
-    let auth_session = context
-        .authorization
-        .interactive_authorization_request(interactive_request(Some("offer-1")))
-        .await
-        .unwrap()
-        .auth_session
-        .unwrap();
+    let (auth_session, state) = started(&context, Some("offer-1")).await;
     let gate = Arc::new(Gate::default());
     context.verifier.hold_verifications(Arc::clone(&gate));
 
     let held = context.authorization.interactive_authorization_follow_up(
         auth_session,
-        Some(json!({ "vp_token": VERIFIED_PRESENTATION })),
+        Some(presented(&state, VERIFIED_PRESENTATION)),
         None,
     );
     let expire = async {
@@ -676,7 +685,7 @@ async fn refuses_events_too_large_before_anything_is_written() {
         .await;
     assert!(matches!(interactive, Err(InteractiveAuthorizationError::TooLarge)));
     // The verification context was asked before the decision, and keeps what it recorded.
-    assert_eq!(context.verifier.calls(), ["create offer-1"]);
+    assert_eq!(context.verifier.calls(), ["create"]);
 
     let other = start_with(&database, FakeOffers::default(), ManualClock::default()).await;
     let registered = other
@@ -735,29 +744,24 @@ async fn refuses_events_too_large_before_anything_is_written() {
 }
 
 /// A request whose `OpenID4VP` request cannot be created is not recorded; one whose response is not verified is not
-/// decided; a decided or unknown one is refused before the verification context is asked.
+/// decided; a decided or unknown one, and a response to another `OpenID4VP` request, are refused before the
+/// verification context is asked.
 #[tokio::test]
 async fn the_verification_context_is_asked_only_where_the_decision_needs_it() {
     let database = Database::start().await;
     let context = start(&database).await;
     let authorization = &context.authorization;
 
+    context.verifier.fail_creations(Some(CreationFailure::Unavailable));
     let refused = authorization
-        .interactive_authorization_request(interactive_request(Some(STATE_WITHOUT_VERIFIER)))
+        .interactive_authorization_request(interactive_request(Some("offer-1")))
         .await;
     assert!(matches!(refused, Err(InteractiveAuthorizationError::Internal(_))));
     assert_eq!(stored_types(&database).await, ["client.registered"]);
+    context.verifier.fail_creations(None);
 
-    let auth_session = authorization
-        .interactive_authorization_request(interactive_request(None))
-        .await
-        .unwrap()
-        .auth_session
-        .unwrap();
-    assert_eq!(
-        context.verifier.calls(),
-        [format!("create {STATE_WITHOUT_VERIFIER}"), "create ".to_string()]
-    );
+    let (auth_session, state) = started(&context, None).await;
+    assert_eq!(context.verifier.calls(), ["create", "create"]);
 
     let missing = authorization
         .interactive_authorization_follow_up(auth_session.clone(), None, None)
@@ -770,12 +774,25 @@ async fn the_verification_context_is_asked_only_where_the_decision_needs_it() {
         .interactive_authorization_follow_up("urn:uuid:unknown".to_string(), Some(json!({})), None)
         .await;
     assert!(matches!(unknown, Err(InteractiveAuthorizationError::RequestNotFound)));
+    for other in [
+        Some(json!({ "vp_token": VERIFIED_PRESENTATION })),
+        Some(presented("", VERIFIED_PRESENTATION)),
+        Some(presented("offer-1", VERIFIED_PRESENTATION)),
+    ] {
+        let refused = authorization
+            .interactive_authorization_follow_up(auth_session.clone(), other, None)
+            .await;
+        assert!(matches!(
+            refused,
+            Err(InteractiveAuthorizationError::InvalidOpenId4VPResponseError(_))
+        ));
+    }
     assert_eq!(context.verifier.calls().len(), 2, "not asked for these");
 
     let unverified = authorization
         .interactive_authorization_follow_up(
             auth_session.clone(),
-            Some(json!({ "vp_token": "example-unverified-presentation" })),
+            Some(presented(&state, "example-unverified-presentation")),
             None,
         )
         .await;
@@ -788,14 +805,14 @@ async fn the_verification_context_is_asked_only_where_the_decision_needs_it() {
     authorization
         .interactive_authorization_follow_up(
             auth_session.clone(),
-            Some(json!({ "vp_token": VERIFIED_PRESENTATION })),
+            Some(presented(&state, VERIFIED_PRESENTATION)),
             None,
         )
         .await
         .unwrap();
     let calls = context.verifier.calls().len();
     let decided = authorization
-        .interactive_authorization_follow_up(auth_session, Some(json!({ "vp_token": VERIFIED_PRESENTATION })), None)
+        .interactive_authorization_follow_up(auth_session, Some(presented(&state, VERIFIED_PRESENTATION)), None)
         .await;
     assert!(matches!(
         decided,
@@ -815,6 +832,64 @@ async fn the_verification_context_is_asked_only_where_the_decision_needs_it() {
             "authorization-code.created",
         ]
     );
+}
+
+/// Each interactive request has an `OpenID4VP` request of its own, also two with the same issuer state or without
+/// one, and each completes with a response to its own.
+#[tokio::test]
+async fn interactive_requests_have_openid4vp_requests_of_their_own() {
+    let database = Database::start().await;
+    let context = start(&database).await;
+    let first = started(&context, Some("offer-1")).await;
+    let second = started(&context, Some("offer-1")).await;
+    let third = started(&context, None).await;
+    let fourth = started(&context, None).await;
+    let states = [&first.1, &second.1, &third.1, &fourth.1];
+    assert_eq!(context.verifier.created(), states.map(String::clone));
+    assert_eq!(
+        states.iter().collect::<std::collections::HashSet<_>>().len(),
+        4,
+        "{states:?}"
+    );
+
+    let other = context
+        .authorization
+        .interactive_authorization_follow_up(first.0.clone(), Some(presented(&second.1, VERIFIED_PRESENTATION)), None)
+        .await;
+    assert!(matches!(
+        other,
+        Err(InteractiveAuthorizationError::InvalidOpenId4VPResponseError(_))
+    ));
+    for (auth_session, state) in [first, second, third, fourth] {
+        let completed = context
+            .authorization
+            .interactive_authorization_follow_up(auth_session, Some(presented(&state, VERIFIED_PRESENTATION)), None)
+            .await
+            .unwrap();
+        assert!(completed.code.is_some());
+    }
+}
+
+/// An `OpenID4VP` request the verification context refuses as too large is a request too large to be kept; a conflict
+/// of its write is a conflict. Neither records the request.
+#[tokio::test]
+async fn a_too_large_or_conflicting_openid4vp_request_is_answered_as_such() {
+    let database = Database::start().await;
+    let context = start(&database).await;
+
+    context.verifier.fail_creations(Some(CreationFailure::TooLarge));
+    let too_large = context
+        .authorization
+        .interactive_authorization_request(interactive_request(Some("offer-1")))
+        .await;
+    assert!(matches!(too_large, Err(InteractiveAuthorizationError::TooLarge)));
+    context.verifier.fail_creations(Some(CreationFailure::Conflict));
+    let conflict = context
+        .authorization
+        .interactive_authorization_request(interactive_request(Some("offer-1")))
+        .await;
+    assert!(matches!(conflict, Err(InteractiveAuthorizationError::Conflict)));
+    assert_eq!(stored_types(&database).await, ["client.registered"]);
 }
 
 /// What the token endpoint asks of the issuance context and of the signer, and what a failure of each leaves behind.

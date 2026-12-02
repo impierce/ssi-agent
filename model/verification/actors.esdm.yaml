@@ -35,10 +35,10 @@ scope:
 type: system
 description: >-
   The instance itself, as `Caller::Internal`: the route that creates an authorization request signs its request
-  object and reads it back; the redirect route reads the request before it sends the response to it.
+  object and answers with what it wrote, after the checker allowed it to sign and read the request.
 responsibilities:
   - signs the request object of a request just created
-  - reads authorization requests for the routes
+  - reads the request object for `GET /request/<request_id>`
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: actor
@@ -53,5 +53,5 @@ description: >-
   response to it.
 responsibilities:
   - creates OpenID4VP requests with a fixed DCQL query
-  - reads the request it created
+  - takes the request it created as written
   - verifies OpenID4VP responses it received at `/auth/par`

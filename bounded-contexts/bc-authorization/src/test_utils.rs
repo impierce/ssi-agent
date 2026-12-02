@@ -8,7 +8,9 @@
     reason = "test helpers, which panic on what a test does not expect"
 )]
 
-use crate::ports::{Offers, OpenId4VpPresentationService, PreAuthorizedOffer, PublicOffer, TokenSigner};
+use crate::ports::{
+    Offers, OpenId4VpPresentationService, PreAuthorizedOffer, PresentationRequestError, PublicOffer, TokenSigner,
+};
 use crate::values::{AccessTokenClaims, Clock};
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -17,8 +19,19 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 
-/// The issuer state for which [`FakeVerifier`] fails to create an `OpenID4VP` request.
-pub const STATE_WITHOUT_VERIFIER: &str = "offer-without-verifier";
+/// The `state` for which [`FakeVerifier`] fails to create an `OpenID4VP` request, as the scenarios of the model name it.
+pub const STATE_WITHOUT_VERIFIER: &str = "presentation-request-without-verifier";
+
+/// How [`FakeVerifier`] fails to create the `OpenID4VP` requests a test tells it to fail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CreationFailure {
+    /// The verifier is unavailable.
+    Unavailable,
+    /// The request is too large to be kept.
+    TooLarge,
+    /// Writing the request conflicts with another write.
+    Conflict,
+}
 
 /// The `vp_token` of the only `OpenID4VP` response [`FakeVerifier`] verifies.
 pub const VERIFIED_PRESENTATION: &str = "example-verified-presentation";
@@ -49,13 +62,16 @@ impl Gate {
 }
 
 /// The `OpenID4VP` presentation service of the tests, in place of the verification context. It creates the request
-/// `{"response_mode": "iae_post", "state": <state>}` for any state but [`STATE_WITHOUT_VERIFIER`], and verifies a
-/// response only if its `vp_token` is [`VERIFIED_PRESENTATION`]. It checks nothing else: no signature, nonce, or tie
-/// of the response to the request. It records every call (`create <state>`, `verify`), and holds a verification at
+/// `{"response_mode": "iae_post", "state": <state>}` for any state but [`STATE_WITHOUT_VERIFIER`], unless a test told
+/// it to fail ([`FakeVerifier::fail_creations`]), and verifies a response only if its `vp_token` is
+/// [`VERIFIED_PRESENTATION`]. It checks nothing else: no signature, nonce, or tie of the response to the request; the
+/// authorization context checks the `state`. It records every call (`create`, `verify`), and holds a verification at
 /// [`FakeVerifier::verification_gate`] if a test sets one.
 #[derive(Debug, Default)]
 pub struct FakeVerifier {
     calls: Mutex<Vec<String>>,
+    created: Mutex<Vec<String>>,
+    creation_failure: Mutex<Option<CreationFailure>>,
     pub verification_gate: Mutex<Option<Arc<Gate>>>,
 }
 
@@ -63,6 +79,16 @@ impl FakeVerifier {
     /// The calls asked so far, in order.
     pub fn calls(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
+    }
+
+    /// The `state` of every request created so far, in order.
+    pub fn created(&self) -> Vec<String> {
+        self.created.lock().unwrap().clone()
+    }
+
+    /// Fails every creation with `failure` from now on, `None` for none.
+    pub fn fail_creations(&self, failure: Option<CreationFailure>) {
+        *self.creation_failure.lock().unwrap() = failure;
     }
 
     /// Holds every verification at `gate` from now on.
@@ -73,9 +99,25 @@ impl FakeVerifier {
 
 #[async_trait]
 impl OpenId4VpPresentationService for FakeVerifier {
-    async fn create_openid4vp_presentation_request(&self, state: String) -> anyhow::Result<Value> {
-        self.calls.lock().unwrap().push(format!("create {state}"));
-        anyhow::ensure!(state != STATE_WITHOUT_VERIFIER, "the verifier is unavailable");
+    async fn create_openid4vp_presentation_request(&self, state: String) -> Result<Value, PresentationRequestError> {
+        self.calls.lock().unwrap().push("create".to_string());
+        let failure = *self.creation_failure.lock().unwrap();
+        match failure {
+            Some(CreationFailure::TooLarge) => return Err(PresentationRequestError::TooLarge),
+            Some(CreationFailure::Conflict) => return Err(PresentationRequestError::Conflict),
+            Some(CreationFailure::Unavailable) => {
+                return Err(PresentationRequestError::Other(anyhow::anyhow!(
+                    "the verifier is unavailable"
+                )))
+            }
+            None if state == STATE_WITHOUT_VERIFIER => {
+                return Err(PresentationRequestError::Other(anyhow::anyhow!(
+                    "the verifier is unavailable"
+                )))
+            }
+            None => {}
+        }
+        self.created.lock().unwrap().push(state.clone());
         Ok(json!({ "response_mode": "iae_post", "state": state }))
     }
 

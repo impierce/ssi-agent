@@ -1,8 +1,8 @@
 //! The errors the deciders refuse a command with. The variants and messages of the `cqrs-es` implementation are kept,
 //! since the invariants of the model name them; the variants added by this crate (`AlreadyRegistered`,
-//! `AlreadyCreated`, `NotFound`, `AlreadyIssued`, `TooLarge`) are refusals the implementation before it did not make,
-//! documented in `model/authorization/BEHAVIOUR-CHANGES.md`. Each enum implements [`Categorized`]: every refusal is
-//! `Domain`.
+//! `AlreadyCreated`, `NotFound`, `AlreadyIssued`, `TooLarge`, `ResponseToAnotherRequest`) are refusals the
+//! implementation before it did not make, documented in `model/authorization/BEHAVIOUR-CHANGES.md`. Each enum
+//! implements [`Categorized`]: every refusal is `Domain`.
 
 use architecturekit::{Categorized, Category};
 use thiserror::Error;
@@ -24,6 +24,10 @@ pub enum OAuth2AuthorizationRequestError {
     OpenID4VpCreationError(String),
     #[error("Failed to verify OpenID4VP presentation response: {0}")]
     OpenID4VpVerificationError(String),
+    /// The response is no answer to the `OpenID4VP` request of the request: its `state` is another, or the request has
+    /// none.
+    #[error("The OpenID4VP response does not answer the OpenID4VP request of the authorization request")]
+    ResponseToAnotherRequest,
     #[error("Consent has already been given or denied")]
     ConsentAlreadyDecided,
     #[error("The authorization request already exists")]

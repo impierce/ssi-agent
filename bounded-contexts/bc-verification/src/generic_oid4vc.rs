@@ -10,7 +10,7 @@ pub type OID4VPAuthorizationResponse = oid4vc_core::authorization_response::Auth
 pub type SIOPv2AuthorizationRequest = oid4vc_core::authorization_request::AuthorizationRequest<Object<SIOPv2>>;
 pub type OID4VPAuthorizationRequest = oid4vc_core::authorization_request::AuthorizationRequest<Object<OID4VP>>;
 
-/// This enum serves as an abstraction over the different types of authorization responses UniCore can provide
+/// This enum serves as an abstraction over the different types of authorization responses `UniCore` can provide
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 #[serde(untagged)]
 pub enum GenericAuthorizationResponse {
@@ -19,20 +19,23 @@ pub enum GenericAuthorizationResponse {
 }
 
 impl GenericAuthorizationResponse {
+    #[must_use]
     pub fn as_siopv2_authorization_response(&self) -> Option<&SIOPv2AuthorizationResponse> {
         match self {
             GenericAuthorizationResponse::SIOPv2(authorization_response) => Some(authorization_response),
-            _ => None,
+            GenericAuthorizationResponse::OID4VP(_) => None,
         }
     }
 
+    #[must_use]
     pub fn as_oid4vp_authorization_response(&self) -> Option<&OID4VPAuthorizationResponse> {
         match self {
             GenericAuthorizationResponse::OID4VP(authorization_response) => Some(authorization_response),
-            _ => None,
+            GenericAuthorizationResponse::SIOPv2(_) => None,
         }
     }
 
+    #[must_use]
     pub fn state(&self) -> Option<&String> {
         match self {
             GenericAuthorizationResponse::SIOPv2(authorization_response) => authorization_response.state.as_ref(),
@@ -49,20 +52,23 @@ pub enum GenericAuthorizationRequest {
 }
 
 impl GenericAuthorizationRequest {
+    #[must_use]
     pub fn as_siopv2_authorization_request(&self) -> Option<&SIOPv2AuthorizationRequest> {
         match self {
             GenericAuthorizationRequest::SIOPv2(authorization_request) => Some(authorization_request),
-            _ => None,
+            GenericAuthorizationRequest::OID4VP(_) => None,
         }
     }
 
+    #[must_use]
     pub fn as_oid4vp_authorization_request(&self) -> Option<&OID4VPAuthorizationRequest> {
         match self {
             GenericAuthorizationRequest::OID4VP(authorization_request) => Some(authorization_request),
-            _ => None,
+            GenericAuthorizationRequest::SIOPv2(_) => None,
         }
     }
 
+    #[must_use]
     pub fn client_id(&self) -> String {
         match self {
             GenericAuthorizationRequest::SIOPv2(authorization_request) => {

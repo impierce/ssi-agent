@@ -59,7 +59,7 @@ but for these, listed with their entries in `model/authorization/BEHAVIOUR-CHANG
   `authorization-oauth2-authorization-requests`).
 - The context logs `Authorization context runs on EventSourcingDB` at `info` at start. The log lines of its commands
   name an instance by the segment of its subject, not by its ID (A-B-12). To find the lines of one request, code or
-  token whose ID you hold, compute its segment as `bc_authorization::subjects::segment` does: take the SHA-256 of the
+  token whose ID you hold, compute its segment as `bc_authorization::subjects::segment` does, through `eventsourcingdb::hashed_segment`: take the SHA-256 of the
   namespace `unicore/authorization/subject-segment/v1`, the aggregate name (`oauth2-authorization-request`,
   `authorization-code`, `access-token` or `client`) and the ID, each preceded by its length in bytes as eight bytes
   big-endian; its first 16 bytes, as a UUID of version 8 and the RFC 9562 variant, are the segment.

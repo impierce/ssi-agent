@@ -8,7 +8,7 @@ How the engineering skills should consume this repo's domain documentation when 
 - **`docs/glossary/ubiquitous-language.md`** — the domain-pure vocabulary (DID, Credential, Holder, Issuer, Verifier, Issuance Flow, …), free of implementation detail.
 - **`docs/adr/`** — read the ADRs that touch the area you're about to work in.
 
-This is a **single-context** repo: one `CONTEXT.md` at the root, one `docs/adr/`. There is no `CONTEXT-MAP.md`; the per-crate bounded contexts (`agent_issuance`, `bc-holder`, `agent_verification`, `bc-authorization`, `bc-identity`, …) are mapped from within the root `CONTEXT.md`.
+This is a **single-context** repo: one `CONTEXT.md` at the root, one `docs/adr/`. There is no `CONTEXT-MAP.md`; the per-crate bounded contexts (`agent_issuance`, `bc-holder`, `bc-verification`, `bc-authorization`, `bc-identity`, …) are mapped from within the root `CONTEXT.md`.
 
 If any of these files don't exist, **proceed silently**. Don't flag their absence; don't suggest creating them upfront. The producer skill (`/grill-with-docs`) creates them lazily when terms or decisions actually get resolved.
 

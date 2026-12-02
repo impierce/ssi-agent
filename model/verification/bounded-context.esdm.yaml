@@ -36,4 +36,4 @@ ubiquitousLanguage:
       answer.
 metadata:
   annotations:
-    unicore.crate: agent_verification
+    unicore.crate: bc-verification

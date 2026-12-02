@@ -219,6 +219,8 @@ paths:
                 $ref: '#/components/schemas/OID4VCError_TokenErrorResponse'
         '422':
           description: The request body is not a valid authorization request
+        '503':
+          description: The interactive authorization request, or its OpenID4VP request, conflicted with another write; nothing was written, try again
   /auth/token:
     post:
       tags:
@@ -577,6 +579,10 @@ paths:
           description: The authorization response is malformed, has no `state`, or is invalid
         '404':
           description: No authorization request exists for the `state`
+        '500':
+          description: 'The response could not be recorded: EventSourcingDB failed'
+        '503':
+          description: Another response to the request, or its creation, was recorded at the same time; nothing was written
   /request/{request_id}:
     get:
       tags:
@@ -916,11 +922,13 @@ paths:
         '400':
           description: Malformed JSON request body
         '413':
-          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
+          description: 'Request body larger than `max_request_body_bytes` (2 MiB by default), or the authorization request or its request object is too large to be kept: an event of it would exceed 64 KiB'
         '415':
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '503':
+          description: A response to the request, or another creation of it, was recorded at the same time; try again
   /v0/authorization_requests/{authorization_request_id}:
     get:
       tags:

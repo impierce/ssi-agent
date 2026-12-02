@@ -1,0 +1,179 @@
+{
+  "com.impierce.unicore.verification.authorization-request.created": {
+    "type": "object",
+    "properties": {
+      "authorization_request": {
+        "description": "The request: SIOPv2 with `response_type` `id_token` and a `redirect_uri`, or OpenID4VP with `response_type` `vp_token`, a `response_uri` and the DCQL query. Fields the protocol types leave empty are left out.",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "redirect_uri": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string"
+              },
+              "response_type": {
+                "const": "id_token"
+              },
+              "scope": {
+                "type": "string"
+              },
+              "response_mode": {
+                "type": "string"
+              },
+              "nonce": {
+                "type": "string"
+              },
+              "client_metadata": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "client_id",
+              "redirect_uri",
+              "state",
+              "response_type",
+              "scope",
+              "nonce",
+              "client_metadata"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "response_uri": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string"
+              },
+              "response_type": {
+                "const": "vp_token"
+              },
+              "dcql_query": {
+                "type": "object"
+              },
+              "response_mode": {
+                "type": "string"
+              },
+              "scope": {
+                "type": "string"
+              },
+              "nonce": {
+                "type": "string"
+              },
+              "client_metadata": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "client_id",
+              "response_uri",
+              "state",
+              "response_type",
+              "dcql_query",
+              "response_mode",
+              "nonce",
+              "client_metadata"
+            ]
+          }
+        ]
+      }
+    },
+    "required": [
+      "authorization_request"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.verification.authorization-request.form-url-encoded-created": {
+    "type": "object",
+    "properties": {
+      "form_url_encoded_authorization_request": {
+        "type": "string",
+        "description": "`openid://?client_id=<client ID>&request_uri=<request URI>`, both percent-encoded."
+      }
+    },
+    "required": [
+      "form_url_encoded_authorization_request"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.verification.authorization-request.object-signed": {
+    "type": "object",
+    "properties": {
+      "signed_authorization_request_object": {
+        "type": "string",
+        "description": "A compact JWS; a placeholder in scenarios."
+      }
+    },
+    "required": [
+      "signed_authorization_request_object"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.verification.authorization-request.siopv2-authorization-response-verified": {
+    "type": "object",
+    "properties": {
+      "id_token": {
+        "type": "string",
+        "description": "The ID token as the wallet sent it; a placeholder in scenarios."
+      },
+      "state": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "validated": {
+        "type": "boolean",
+        "description": "Always `true`."
+      }
+    },
+    "required": [
+      "id_token",
+      "state",
+      "validated"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.verification.authorization-request.oid4vp-authorization-response-verified": {
+    "type": "object",
+    "properties": {
+      "vp_token": {
+        "type": "object",
+        "description": "The decoded VP token: for each credential query answered, the decoded credentials of its presentations, with all their claims.",
+        "additionalProperties": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object"
+          }
+        }
+      },
+      "state": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "validated": {
+        "type": "boolean",
+        "description": "Always `true`."
+      }
+    },
+    "required": [
+      "vp_token",
+      "state",
+      "validated"
+    ],
+    "additionalProperties": false
+  }
+}
