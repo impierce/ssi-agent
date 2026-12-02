@@ -1,0 +1,283 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: event-publishers
+scope:
+  domain: unicore
+  boundedContext: event-publishing
+  readModel: event-publishers
+description: >-
+  What the routes answer of event publishers. The events of a scenario belong to the publisher named by the `id` of
+  the `created` event before them.
+scenarios:
+  - name: read-http-publisher
+    description: Header values are redacted; `publisherType` is repeated outside the configuration.
+    given:
+      - boundedContext: event-publishing
+        aggregate: event-publisher
+        event: created
+        data: &http-created
+          id: example-publisher-1
+          name: Example Webhook
+          description: Forwards issuance events
+          enabled: true
+          filter:
+            types: [com.impierce.unicore.issuance.credential.issued]
+          config:
+            type: http
+            targetUrl: https://webhook.example.org/unicore
+            headers: { authorization: Bearer example-webhook-token }
+          occurred_at: "2026-01-01T00:00:00Z"
+    when:
+      query: get-event-publisher-by-id
+      parameters: { id: example-publisher-1 }
+    then:
+      result:
+        id: example-publisher-1
+        name: Example Webhook
+        description: Forwards issuance events
+        enabled: true
+        publisherType: http
+        filter:
+          types: [com.impierce.unicore.issuance.credential.issued]
+        config:
+          publisherType: http
+          targetUrl: https://webhook.example.org/unicore
+          headers: { authorization: "****" }
+        createdAt: "2026-01-01T00:00:00Z"
+        lastModifiedAt: "2026-01-01T00:00:00Z"
+
+  - name: read-nats-publisher-without-description
+    given:
+      - boundedContext: event-publishing
+        aggregate: event-publisher
+        event: created
+        data: &nats-created
+          id: example-publisher-2
+          name: Example NATS
+          description: null
+          enabled: false
+          filter:
+            types: ["*"]
+          config:
+            type: nats
+            natsUrl: nats://nats.example.org:4222
+            subject: unicore.events
+          occurred_at: "2025-12-01T00:00:00Z"
+    when:
+      query: get-event-publisher-by-id
+      parameters: { id: example-publisher-2 }
+    then:
+      result: &nats-result
+        id: example-publisher-2
+        name: Example NATS
+        enabled: false
+        publisherType: nats
+        filter:
+          types: ["*"]
+        config:
+          publisherType: nats
+          natsUrl: nats://nats.example.org:4222
+          subject: unicore.events
+        createdAt: "2025-12-01T00:00:00Z"
+        lastModifiedAt: "2025-12-01T00:00:00Z"
+
+  - name: read-updated-and-deactivated-publisher
+    given:
+      - boundedContext: event-publishing
+        aggregate: event-publisher
+        event: created
+        data: *http-created
+      - boundedContext: event-publishing
+        aggregate: event-publisher
+        event: updated
+        data:
+          name: Renamed Webhook
+          description: null
+          enabled: true
+          filter:
+            types: [com.impierce.unicore.issuance.*]
+          config:
+            type: http
+            targetUrl: https://webhook.example.org/unicore/v2
+          occurred_at: "2026-01-02T00:00:00Z"
+      - boundedContext: event-publishing
+        aggregate: event-publisher
+        event: deactivated
+        data:
+          occurred_at: "2026-01-03T00:00:00Z"
+    when:
+      query: get-event-publisher-by-id
+      parameters: { id: example-publisher-1 }
+    then:
+      result:
+        id: example-publisher-1
+        name: Renamed Webhook
+        enabled: false
+        publisherType: http
+        filter:
+          types: [com.impierce.unicore.issuance.*]
+        config:
+          publisherType: http
+          targetUrl: https://webhook.example.org/unicore/v2
+        createdAt: "2026-01-01T00:00:00Z"
+        lastModifiedAt: "2026-01-03T00:00:00Z"
+
+  - name: read-activated-publisher
+    given:
+      - boundedContext: event-publishing
+        aggregate: event-publisher
+        event: created
+        data: *nats-created
+      - boundedContext: event-publishing
+        aggregate: event-publisher
+        event: activated
+        data:
+          filter:
+            types: ["*"]
+          config:
+            type: nats
+            natsUrl: nats://nats.example.org:4222
+            subject: unicore.events
+          occurred_at: "2025-12-02T00:00:00Z"
+    when:
+      query: get-event-publisher-by-id
+      parameters: { id: example-publisher-2 }
+    then:
+      result:
+        id: example-publisher-2
+        name: Example NATS
+        enabled: true
+        publisherType: nats
+        filter:
+          types: ["*"]
+        config:
+          publisherType: nats
+          natsUrl: nats://nats.example.org:4222
+          subject: unicore.events
+        createdAt: "2025-12-01T00:00:00Z"
+        lastModifiedAt: "2025-12-02T00:00:00Z"
+
+  - name: read-deleted-publisher
+    given:
+      - boundedContext: event-publishing
+        aggregate: event-publisher
+        event: created
+        data: *http-created
+      - boundedContext: event-publishing
+        aggregate: event-publisher
+        event: deleted
+        data:
+          occurred_at: "2026-01-02T00:00:00Z"
+    when:
+      query: get-event-publisher-by-id
+      parameters: { id: example-publisher-1 }
+    then:
+      result: null
+
+  - name: read-publisher-created-again-after-deletion
+    given:
+      - boundedContext: event-publishing
+        aggregate: event-publisher
+        event: created
+        data: *http-created
+      - boundedContext: event-publishing
+        aggregate: event-publisher
+        event: deleted
+        data:
+          occurred_at: "2026-01-02T00:00:00Z"
+      - boundedContext: event-publishing
+        aggregate: event-publisher
+        event: created
+        data:
+          id: example-publisher-1
+          name: Other Webhook
+          description: null
+          enabled: true
+          filter:
+            types: [com.impierce.unicore.issuance.credential.offered]
+          config:
+            type: http
+            targetUrl: https://other.example.org/unicore
+          occurred_at: "2026-01-03T00:00:00Z"
+    when:
+      query: get-event-publisher-by-id
+      parameters: { id: example-publisher-1 }
+    then:
+      result:
+        id: example-publisher-1
+        name: Other Webhook
+        enabled: true
+        publisherType: http
+        filter:
+          types: [com.impierce.unicore.issuance.credential.offered]
+        config:
+          publisherType: http
+          targetUrl: https://other.example.org/unicore
+        createdAt: "2026-01-03T00:00:00Z"
+        lastModifiedAt: "2026-01-03T00:00:00Z"
+
+  - name: read-unknown-publisher
+    given: []
+    when:
+      query: get-event-publisher-by-id
+      parameters: { id: example-publisher-1 }
+    then:
+      result: null
+
+  - name: list-publishers-by-creation-time
+    description: Deleted publishers are left out; the others are ordered by creation time.
+    given:
+      - boundedContext: event-publishing
+        aggregate: event-publisher
+        event: created
+        data: *http-created
+      - boundedContext: event-publishing
+        aggregate: event-publisher
+        event: created
+        data: *nats-created
+      - boundedContext: event-publishing
+        aggregate: event-publisher
+        event: created
+        data:
+          id: example-publisher-3
+          name: Deleted Webhook
+          description: null
+          enabled: true
+          filter:
+            types: [com.impierce.unicore.issuance.credential.offered]
+          config:
+            type: http
+            targetUrl: https://other.example.org/unicore
+          occurred_at: "2025-11-01T00:00:00Z"
+      - boundedContext: event-publishing
+        aggregate: event-publisher
+        event: deleted
+        data:
+          occurred_at: "2026-01-02T00:00:00Z"
+    when:
+      query: get-event-publisher-list
+      parameters: {}
+    then:
+      result:
+        - *nats-result
+        - id: example-publisher-1
+          name: Example Webhook
+          description: Forwards issuance events
+          enabled: true
+          publisherType: http
+          filter:
+            types: [com.impierce.unicore.issuance.credential.issued]
+          config:
+            publisherType: http
+            targetUrl: https://webhook.example.org/unicore
+            headers: { authorization: "****" }
+          createdAt: "2026-01-01T00:00:00Z"
+          lastModifiedAt: "2026-01-01T00:00:00Z"
+
+  - name: list-no-publishers
+    given: []
+    when:
+      query: get-event-publisher-list
+      parameters: {}
+    then:
+      result: []

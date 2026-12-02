@@ -1369,9 +1369,14 @@ dependencies = [
 name = "bc-event-publishing"
 version = "0.1.0"
 dependencies = [
+ "agent_api_http",
+ "agent_shared",
  "async-nats",
+ "axum",
+ "bc-event-publishing",
  "chrono",
  "futures",
+ "model-conformance",
  "reqwest 0.12.28",
  "rstest",
  "serde",
@@ -1381,6 +1386,7 @@ dependencies = [
  "thiserror 1.0.69",
  "tokio",
  "tokio-stream",
+ "tower 0.4.13",
  "tracing",
  "tracing-test",
  "url",
