@@ -11,12 +11,11 @@
 use crate::error::KeyError::{self, AlreadyRecorded, NotFound, TooLarge};
 use crate::schemas::event;
 use crate::subjects::{KEYS, KEY_PROVIDERS};
-use crate::values::{KeyProviderSettings, KeyProviderType, KeyReference};
+use crate::values::{KeyProviderSettings, KeyProviderType, KeyReference, StackitRegion};
 use crate::Id;
 use architecturekit::{Command, Decider, Events, Precondition, Revision, State, Subject};
 use eventsourcingdb::EventSize;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use sha2::{Digest as _, Sha256};
 use shared_kernel::authorization::CommandOperation;
 
@@ -97,26 +96,61 @@ pub fn subject(key_id: &Id) -> Subject {
     KEYS.build(&[key_id])
 }
 
+/// The namespace of the names [`key_id`] hashes, which also versions how they are built.
+const KEY_ID_NAMESPACE: &str = "unicore/key-management/key-id/v1";
+
+/// The name of a provider type in the names [`key_id`] hashes. It is fixed here, apart from its name in the API, so
+/// that renaming a type does not change the ID of any key.
+fn provider_type_name(provider_type: KeyProviderType) -> &'static str {
+    match provider_type {
+        KeyProviderType::InMemory => "in-memory",
+        KeyProviderType::AwsKmsAmbient => "aws-kms-ambient",
+        KeyProviderType::StackitKms => "stackit-kms",
+    }
+}
+
+/// The name of a STACKIT region in the names [`key_id`] hashes, fixed as [`provider_type_name`].
+fn region_name(region: StackitRegion) -> &'static str {
+    match region {
+        StackitRegion::Eu01 => "eu01",
+    }
+}
+
+/// `value` as a UUID in lowercase with hyphens if it is one in any form STACKIT may be given it in, else as it is.
+fn canonical_uuid(value: &str) -> String {
+    uuid::Uuid::try_parse(value.trim()).map_or_else(|_| value.to_string(), |uuid| uuid.hyphenated().to_string())
+}
+
 /// The ID of the key a provider names `identity` (see `KeyProviderAdapter::key_identity`), in a provider of
-/// `provider_type` with `settings`: a name-based UUID (version 8, from SHA-256, as RFC 9562 describes it) of the
-/// provider type, the location the settings name, and the identity. The account the instance signs in as is not part
-/// of it: a key is one key whoever reaches it.
+/// `provider_type` with `settings`: a name-based UUID (version 8, from SHA-256, as RFC 9562 describes it) of
+/// [`KEY_ID_NAMESPACE`], the provider type, the location the settings name (STACKIT KMS: project, region and key ring,
+/// project and key ring as UUIDs in lowercase), and the identity. Each part is hashed after its length in bytes (eight
+/// bytes, big-endian), in this fixed order, so that no two lists of parts hash the same input. The account the
+/// instance signs in as is not part of it: a key is one key whoever reaches it.
 ///
 /// # Panics
 ///
 /// Never: a UUID is an ID.
 #[must_use]
 pub fn key_id(provider_type: KeyProviderType, settings: Option<&KeyProviderSettings>, identity: &str) -> Id {
-    let location = match settings {
-        Some(KeyProviderSettings::StackitKms(settings)) => json!({
-            "projectId": settings.project_id,
-            "region": settings.region,
-            "keyRingId": settings.key_ring_id,
-        }),
-        None => serde_json::Value::Null,
-    };
-    let name = json!(["unicore-key-management-key", provider_type, location, identity]).to_string();
-    let digest = Sha256::digest(name.as_bytes());
+    let mut parts = vec![
+        KEY_ID_NAMESPACE.to_string(),
+        provider_type_name(provider_type).to_string(),
+    ];
+    if let Some(KeyProviderSettings::StackitKms(settings)) = settings {
+        parts.extend([
+            canonical_uuid(&settings.project_id),
+            region_name(settings.region).to_string(),
+            canonical_uuid(&settings.key_ring_id),
+        ]);
+    }
+    parts.push(identity.to_string());
+    let mut hasher = Sha256::new();
+    for part in &parts {
+        hasher.update((part.len() as u64).to_be_bytes());
+        hasher.update(part.as_bytes());
+    }
+    let digest = hasher.finalize();
     let mut bytes = [0_u8; 16];
     bytes.copy_from_slice(&digest[..16]);
     let uuid = uuid::Builder::from_custom_bytes(bytes).into_uuid();
@@ -222,6 +256,9 @@ pub fn adopt_key(size: EventSize) -> KeyDecider<AdoptKey> {
 #[derive(Clone, Debug)]
 pub struct DeleteKey {
     pub key_id: Id,
+    /// The last event of the key when it was read before the provider deleted it, if it was: the deletion records
+    /// only the deletion of that record of the key, not of one recorded since.
+    pub read_at: Option<Revision>,
 }
 
 impl DeleteKey {
@@ -241,7 +278,12 @@ impl Command for DeleteKey {
     }
 
     fn preconditions(&self) -> Vec<Precondition> {
-        vec![Precondition::on_state_read()]
+        let mut preconditions = vec![Precondition::on_state_read()];
+        preconditions.extend(
+            self.read_at
+                .map(|revision| Precondition::on_event_id(subject(&self.key_id), revision)),
+        );
+        preconditions
     }
 }
 
@@ -264,6 +306,7 @@ pub(crate) mod tests {
     use architecturekit::ExecuteError;
     use identity_kit::jose::JwsAlgorithm;
     use identity_kit::keys::KeyId;
+    use serde_json::json;
 
     /// An ES256 key in the in-memory provider.
     pub(crate) fn reference() -> KeyReference {
@@ -283,13 +326,45 @@ pub(crate) mod tests {
         }
     }
 
-    fn stackit(key_ring_id: &str, service_account_email: &str) -> KeyProviderSettings {
+    const PROJECT: &str = "4a1d2f6e-0f33-4c55-9b56-6f8e8a2b1c3d";
+    const KEY_RING: &str = "9c0e7b52-5d2a-4f0e-8a51-3b6d1e2f4a7c";
+    const STACKIT_KEY: &str = "0b6a7f8e-3f4c-4d2a-9b1e-5c8d7e6f5a4b";
+    const AWS_KEY: &str = "arn:aws:kms:eu-central-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+
+    fn stackit_in(project_id: &str, key_ring_id: &str, service_account_email: &str) -> KeyProviderSettings {
         KeyProviderSettings::StackitKms(StackitKmsSettings {
-            project_id: "4a1d2f6e-0f33-4c55-9b56-6f8e8a2b1c3d".to_string(),
+            project_id: project_id.to_string(),
             region: StackitRegion::Eu01,
             key_ring_id: key_ring_id.to_string(),
             service_account_email: service_account_email.to_string(),
         })
+    }
+
+    fn stackit(key_ring_id: &str, service_account_email: &str) -> KeyProviderSettings {
+        stackit_in(PROJECT, key_ring_id, service_account_email)
+    }
+
+    /// The IDs of keys recorded once stay theirs: one fixed ID per provider type. A change of how IDs are derived
+    /// fails here, and needs a new [`KEY_ID_NAMESPACE`].
+    #[test]
+    fn a_key_id_is_fixed_per_provider_type() {
+        assert_eq!(
+            key_id(KeyProviderType::InMemory, None, "issuer").as_str(),
+            "fd13c56d-f563-8e51-8be1-12769a97dae6"
+        );
+        assert_eq!(
+            key_id(KeyProviderType::AwsKmsAmbient, None, AWS_KEY).as_str(),
+            "cddcfb68-e6f8-8ef4-bbac-3c294b13e3f5"
+        );
+        assert_eq!(
+            key_id(
+                KeyProviderType::StackitKms,
+                Some(&stackit(KEY_RING, "unicore-kms@sa.stackit.cloud")),
+                STACKIT_KEY
+            )
+            .as_str(),
+            "84497a7f-2286-8144-b27a-243f8a391613"
+        );
     }
 
     #[test]
@@ -314,15 +389,49 @@ pub(crate) mod tests {
     #[test]
     fn a_key_id_names_the_key_ring_but_not_the_account_signed_in_as() {
         let in_ring =
-            |ring: &str, account: &str| key_id(KeyProviderType::StackitKms, Some(&stackit(ring, account)), "3f1c2b7a");
+            |ring: &str, account: &str| key_id(KeyProviderType::StackitKms, Some(&stackit(ring, account)), STACKIT_KEY);
 
         assert_eq!(
-            in_ring("ring", "a@sa.stackit.cloud"),
-            in_ring("ring", "b@sa.stackit.cloud")
+            in_ring(KEY_RING, "a@sa.stackit.cloud"),
+            in_ring(KEY_RING, "b@sa.stackit.cloud")
         );
         assert_ne!(
-            in_ring("ring", "a@sa.stackit.cloud"),
-            in_ring("other", "a@sa.stackit.cloud")
+            in_ring(KEY_RING, "a@sa.stackit.cloud"),
+            in_ring("1d2c3b4a-0f33-4c55-9b56-6f8e8a2b1c3d", "a@sa.stackit.cloud")
+        );
+    }
+
+    /// A project or key ring given in another form of the same UUID is the same location.
+    #[test]
+    fn a_key_id_takes_a_stackit_location_in_any_form_of_its_uuids() {
+        let at = |project: &str, ring: &str| {
+            key_id(
+                KeyProviderType::StackitKms,
+                Some(&stackit_in(project, ring, "unicore-kms@sa.stackit.cloud")),
+                STACKIT_KEY,
+            )
+        };
+
+        let expected = at(PROJECT, KEY_RING);
+        assert_eq!(at(&PROJECT.to_uppercase(), &KEY_RING.to_uppercase()), expected);
+        assert_eq!(at(&PROJECT.replace('-', ""), &format!("{{{KEY_RING}}}")), expected);
+        assert_eq!(at(&format!(" {PROJECT} "), KEY_RING), expected);
+    }
+
+    /// Parts are hashed with their lengths, so that moving a character from one part to the next is another key.
+    #[test]
+    fn a_key_id_tells_its_parts_apart() {
+        assert_ne!(
+            key_id(
+                KeyProviderType::StackitKms,
+                Some(&stackit_in("project", "ring", "a@sa.stackit.cloud")),
+                "key"
+            ),
+            key_id(
+                KeyProviderType::StackitKms,
+                Some(&stackit_in("project", "rin", "a@sa.stackit.cloud")),
+                "gkey"
+            )
         );
     }
 

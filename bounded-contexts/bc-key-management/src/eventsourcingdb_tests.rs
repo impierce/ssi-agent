@@ -5,14 +5,15 @@
 use crate::access::Access;
 use crate::adapter::test_utils::InMemoryFactory;
 use crate::error::{KeyError, KeyProviderError};
-use crate::facade::{KeyManagement, KeyManagementError, RecordedKey, Settings, SigningKeyError};
+use crate::facade::{KeyManagement, KeyManagementError, RecordFailure, RecordedKey, Settings, SigningKeyError};
 use crate::key::key_id;
 use crate::key_providers::RemoveKeyProvider;
 use crate::settings::tests::stackit;
 use crate::test_database::Database;
-use crate::test_utils::{Failures, FakeProvider};
+use crate::test_utils::{Failures, FakeProvider, Gate};
 use crate::usage::{KeyUsage, KeyUsageError, Unused};
 use crate::values::{KeyProviderAdapter, KeyProviderAdapters, KeyProviderType, KeyReference, KeyRefusal};
+use crate::Id;
 use architecturekit::eventsourcingdb::request_options::ReadEventsOptions;
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use async_trait::async_trait;
@@ -267,6 +268,11 @@ async fn another_version_of_a_recorded_key_is_recorded_already() {
         .await
         .unwrap();
     assert_eq!(created.reference.provider_key_id.as_str(), "issuer/1");
+    assert_eq!(
+        provider.find_key("issuer").await.unwrap().unwrap().as_str(),
+        "issuer/2",
+        "the provider names the key by another version now"
+    );
 
     let adopted = key_management
         .adopt_key(internal(), IN_MEMORY, "issuer".to_string())
@@ -309,6 +315,49 @@ async fn two_deletions_of_one_key_record_it_once() {
         .filter(|event| event.ty().ends_with("key.deleted"))
         .count();
     assert_eq!(deletions, 1);
+}
+
+/// A deletion records only the deletion of the record it read: a key deleted and adopted again while a deletion that
+/// read it before waits for its provider stays recorded, and that deletion fails with a conflict.
+#[tokio::test]
+async fn a_deletion_keeps_a_key_recorded_again_meanwhile() {
+    let database = Database::start().await;
+    let provider = Arc::new(FakeProvider::default());
+    let key_management = Arc::new(with_provider(&database, &provider).await);
+    put(&provider, "issuer").await;
+    let key = key_management
+        .adopt_key(internal(), IN_MEMORY, "issuer".to_string())
+        .await
+        .unwrap();
+    let gate = Arc::new(Gate::default());
+    provider.fail(Failures {
+        deletion_gate: Some(Arc::clone(&gate)),
+        ..Failures::default()
+    });
+    let delayed = {
+        let key_management = Arc::clone(&key_management);
+        let id = key.id.clone();
+        tokio::spawn(async move { key_management.delete_key(internal(), &id).await })
+    };
+    gate.entered().await;
+    provider.fail(Failures::default());
+
+    key_management.delete_key(internal(), &key.id).await.unwrap();
+    put(&provider, "issuer").await;
+    let again = key_management
+        .adopt_key(internal(), IN_MEMORY, "issuer".to_string())
+        .await
+        .unwrap();
+    gate.release();
+    let deleted = delayed.await.unwrap();
+
+    assert!(
+        matches!(deleted, Err(KeyManagementError::Store(StoreFailure::Conflict))),
+        "{deleted:?}"
+    );
+    assert_eq!(again.id, key.id);
+    assert_eq!(ids(&key_management).await, std::slice::from_ref(&key.id));
+    assert!(key_management.signing_key(&key.id).await.is_ok());
 }
 
 /// A key deleted and adopted again, as one whose deletion was cancelled in its provider, is recorded again under its
@@ -710,6 +759,182 @@ async fn a_creation_refused_by_the_decider_deletes_the_key_again() {
     assert_eq!(provider.calls().last(), Some(&"delete"));
 }
 
+/// A key `label` the provider holds, as it would be recorded in the in-memory provider, with its ID.
+async fn attempt(provider: &FakeProvider, label: &str) -> (Id, KeyReference) {
+    put(provider, label).await;
+    let reference = KeyReference {
+        provider_type: IN_MEMORY,
+        settings: None,
+        provider_key_id: label.into(),
+        label: Some(label.to_string()),
+        algorithm: JwsAlgorithm::ES256,
+        public_key: provider.store.public_jwk(&label.into()).await.unwrap(),
+    };
+    (key_id(IN_MEMORY, None, label), reference)
+}
+
+/// A creation whose store cannot tell whether it recorded the key reads the key's events: a key recorded is answered
+/// and kept, one not recorded is deleted from the provider again, and one whose events cannot be read either is kept
+/// in the provider and named.
+#[tokio::test]
+async fn a_creation_of_unknown_outcome_reads_whether_the_key_is_recorded() {
+    let database = Database::start().await;
+    let provider = Arc::new(FakeProvider::default());
+    let key_management = with_provider(&database, &provider).await;
+    let adapter: &dyn KeyProviderAdapter = provider.as_ref();
+    let unknown = || KeyManagementError::Store(StoreFailure::OutcomeUnknown("the connection was lost".to_string()));
+
+    let recorded = key_management
+        .create_key(internal(), IN_MEMORY, JwsAlgorithm::ES256, Some("recorded".to_string()))
+        .await
+        .unwrap();
+    let settled = key_management
+        .inner
+        .settle_unrecorded(
+            adapter,
+            "recorded".into(),
+            unknown(),
+            Some((Id::new(&recorded.id).unwrap(), recorded.reference.clone())),
+        )
+        .await;
+    assert_eq!(settled.unwrap(), recorded);
+    assert!(provider.store.exists(&"recorded".into()).await.unwrap());
+
+    let unrecorded = attempt(&provider, "unrecorded").await;
+    let settled = key_management
+        .inner
+        .settle_unrecorded(adapter, "unrecorded".into(), unknown(), Some(unrecorded))
+        .await;
+    assert!(
+        matches!(settled, Err(KeyManagementError::Store(StoreFailure::OutcomeUnknown(_)))),
+        "{settled:?}"
+    );
+    assert!(!provider.store.exists(&"unrecorded".into()).await.unwrap());
+
+    let unreadable = attempt(&provider, "unreadable").await;
+    drop(database);
+    let settled = key_management
+        .inner
+        .settle_unrecorded(adapter, "unreadable".into(), unknown(), Some(unreadable))
+        .await;
+    assert!(
+        matches!(
+            &settled,
+            Err(KeyManagementError::Unresolved { key, read: StoreFailure::Unavailable(_), .. })
+                if key.as_str() == "unreadable"
+        ),
+        "{settled:?}"
+    );
+    assert!(provider.store.exists(&"unreadable".into()).await.unwrap());
+}
+
+/// A key whose record was written stays in the provider, also when what was written cannot be read back.
+#[tokio::test]
+async fn a_creation_whose_record_was_written_keeps_the_key() {
+    let database = Database::start().await;
+    let provider = Arc::new(FakeProvider::default());
+    let key_management = with_provider(&database, &provider).await;
+    put(&provider, "issuer").await;
+    let failure = RecordFailure::Written(KeyManagementError::Store(StoreFailure::OutcomeUnknown(
+        "no key was written".to_string(),
+    )));
+
+    let answered = key_management
+        .inner
+        .finish_creation(provider.as_ref(), "issuer".into(), Err(failure))
+        .await;
+
+    assert!(
+        matches!(
+            answered,
+            Err(KeyManagementError::Store(StoreFailure::OutcomeUnknown(_)))
+        ),
+        "{answered:?}"
+    );
+    assert!(!provider.calls().contains(&"delete"));
+    assert!(provider.store.exists(&"issuer".into()).await.unwrap());
+}
+
+/// A key adopted by its label while its creation runs is the key the creation made: the creation answers with it as
+/// recorded, and does not delete it from the provider, where the adopted record names it.
+#[tokio::test]
+async fn a_key_adopted_while_it_is_created_is_kept() {
+    let database = Database::start().await;
+    let provider = Arc::new(FakeProvider::default());
+    let key_management = Arc::new(with_provider(&database, &provider).await);
+    let gate = Arc::new(Gate::default());
+    provider.fail(Failures {
+        creation_gate: Some(Arc::clone(&gate)),
+        ..Failures::default()
+    });
+    let creating = {
+        let key_management = Arc::clone(&key_management);
+        tokio::spawn(async move {
+            key_management
+                .create_key(internal(), IN_MEMORY, JwsAlgorithm::ES256, Some("issuer".to_string()))
+                .await
+        })
+    };
+    gate.entered().await;
+    provider.fail(Failures::default());
+
+    let adopted = key_management
+        .adopt_key(internal(), IN_MEMORY, "issuer".to_string())
+        .await
+        .unwrap();
+    gate.release();
+    let created = creating.await.unwrap().unwrap();
+
+    assert_eq!(created, adopted);
+    assert!(!provider.calls().contains(&"delete"));
+    assert!(provider.store.exists(&"issuer".into()).await.unwrap());
+    assert_eq!(ids(&key_management).await, std::slice::from_ref(&adopted.id));
+    assert!(key_management.signing_key(&adopted.id).await.is_ok());
+}
+
+/// A key adopted by its label while its creation runs, before the creation fails to read its public key, stays in the
+/// provider, where the adopted record names it: the creation fails, and the adopted key is listed and signs. The
+/// provider names the created key by another version than the adopted one.
+#[tokio::test]
+async fn a_key_adopted_while_its_public_key_is_unreadable_is_kept() {
+    let database = Database::start().await;
+    let provider = Arc::new(FakeProvider::versioned());
+    let key_management = Arc::new(with_provider(&database, &provider).await);
+    let gate = Arc::new(Gate::default());
+    provider.fail(Failures {
+        creation_gate: Some(Arc::clone(&gate)),
+        ..Failures::default()
+    });
+    let creating = {
+        let key_management = Arc::clone(&key_management);
+        tokio::spawn(async move {
+            key_management
+                .create_key(internal(), IN_MEMORY, JwsAlgorithm::ES256, Some("issuer".to_string()))
+                .await
+        })
+    };
+    gate.entered().await;
+    provider.fail(Failures::default());
+
+    let adopted = key_management
+        .adopt_key(internal(), IN_MEMORY, "issuer".to_string())
+        .await
+        .unwrap();
+    provider.fail(Failures {
+        public_jwk: true,
+        ..Failures::default()
+    });
+    gate.release();
+    let created = creating.await.unwrap();
+    provider.fail(Failures::default());
+
+    assert!(matches!(created, Err(KeyManagementError::Provider(_))), "{created:?}");
+    assert!(!provider.calls().contains(&"delete"));
+    assert!(provider.store.exists(&"issuer".into()).await.unwrap());
+    assert_eq!(ids(&key_management).await, std::slice::from_ref(&adopted.id));
+    assert!(key_management.signing_key(&adopted.id).await.is_ok());
+}
+
 /// A creation during which the list of providers changes fails with a conflict when it records the key, and deletes
 /// the key from the provider again: no key is recorded with settings that may no longer be those of its provider.
 #[tokio::test]
@@ -717,8 +942,9 @@ async fn a_creation_during_which_the_providers_change_fails_with_a_conflict() {
     let database = Database::start().await;
     let provider = Arc::new(FakeProvider::default());
     let key_management = Arc::new(with_provider(&database, &provider).await);
+    let gate = Arc::new(Gate::default());
     provider.fail(Failures {
-        creation_delay: Duration::from_millis(500),
+        creation_gate: Some(Arc::clone(&gate)),
         ..Failures::default()
     });
     let creating = {
@@ -729,14 +955,13 @@ async fn a_creation_during_which_the_providers_change_fails_with_a_conflict() {
                 .await
         })
     };
-    while !provider.calls().contains(&"create_key") {
-        tokio::task::yield_now().await;
-    }
+    gate.entered().await;
 
     key_management
         .add_key_provider(internal(), KeyProviderType::AwsKmsAmbient, "AWS", None)
         .await
         .unwrap();
+    gate.release();
 
     let created = creating.await.unwrap();
     assert!(
@@ -753,28 +978,32 @@ async fn records_the_key_although_the_caller_gives_up() {
     let database = Database::start().await;
     let provider = Arc::new(FakeProvider::default());
     let key_management = with_provider(&database, &provider).await;
+    let gate = Arc::new(Gate::default());
     provider.fail(Failures {
-        creation_delay: Duration::from_millis(300),
+        creation_gate: Some(Arc::clone(&gate)),
         ..Failures::default()
     });
     let creation = key_management.create_key(internal(), IN_MEMORY, JwsAlgorithm::ES256, None);
     tokio::select! {
-        _ = creation => panic!("the creation finished before the caller gave up"),
-        () = async {
-            while !provider.calls().contains(&"create_key") {
-                tokio::task::yield_now().await;
-            }
-        } => {}
+        _ = creation => panic!("the creation finished while the provider held it"),
+        () = gate.entered() => {}
     }
+    // The caller has given up: its future is dropped.
+    gate.release();
 
-    let mut recorded = Vec::new();
-    for _ in 0..200 {
-        recorded = ids(&key_management).await;
-        if !recorded.is_empty() {
-            break;
+    // A guard against a creation that never finishes, not an order of events: the read model shows the key once the
+    // creation has recorded it.
+    let recorded = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let recorded = ids(&key_management).await;
+            if !recorded.is_empty() {
+                break recorded;
+            }
+            tokio::task::yield_now().await;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    })
+    .await
+    .expect("the key is recorded");
     assert_eq!(recorded.len(), 1);
 }
 
@@ -787,23 +1016,36 @@ async fn an_adoption_failing_at_each_step_records_nothing() {
     put(&provider, "issuer").await;
     let adopt = || key_management.adopt_key(internal(), IN_MEMORY, "issuer".to_string());
 
-    for failures in [
-        Failures {
-            find_key: true,
-            ..Failures::default()
-        },
-        Failures {
-            public_jwk: true,
-            ..Failures::default()
-        },
-        Failures {
-            refusal: Some(KeyRefusal::AlgorithmRefused("no".to_string())),
-            ..Failures::default()
-        },
-    ] {
-        provider.fail(failures);
-        assert!(adopt().await.is_err());
-    }
+    provider.fail(Failures {
+        find_key: true,
+        ..Failures::default()
+    });
+    let adopted = adopt().await;
+    assert!(matches!(adopted, Err(KeyManagementError::Provider(_))), "{adopted:?}");
+    assert_eq!(provider.calls().last(), Some(&"find_key"));
+
+    provider.fail(Failures {
+        public_jwk: true,
+        ..Failures::default()
+    });
+    let adopted = adopt().await;
+    assert!(matches!(adopted, Err(KeyManagementError::Provider(_))), "{adopted:?}");
+    assert_eq!(provider.calls().last(), Some(&"public_jwk"));
+
+    provider.fail(Failures {
+        refusal: Some(KeyRefusal::AlgorithmRefused("no".to_string())),
+        ..Failures::default()
+    });
+    let adopted = adopt().await;
+    assert!(
+        matches!(
+            adopted,
+            Err(KeyManagementError::Refused(KeyRefusal::AlgorithmRefused(_)))
+        ),
+        "{adopted:?}"
+    );
+    assert_eq!(provider.calls().last(), Some(&"check_spec"));
+    provider.fail(Failures::default());
     let missing = key_management
         .adopt_key(internal(), IN_MEMORY, "missing".to_string())
         .await;
@@ -836,6 +1078,9 @@ impl KeyUsage for SignsWithEveryKey {
     }
 }
 
+/// Whether a use case failed as expected.
+type ExpectedFailure = fn(&KeyManagementError) -> bool;
+
 /// Deleting a key, with what uses keys or the provider failing: the key stays recorded, and in the provider unless
 /// the provider deleted it; asking again deletes and records it.
 #[tokio::test]
@@ -850,29 +1095,29 @@ async fn a_deletion_failing_at_each_step_keeps_the_key_recorded() {
             .unwrap()
     };
 
-    for (usage, failures) in [
-        (Arc::new(Failing) as Arc<dyn KeyUsage>, Failures::default()),
-        (Arc::new(SignsWithEveryKey), Failures::default()),
+    let cases: [(Arc<dyn KeyUsage>, Failures, ExpectedFailure); 3] = [
+        (Arc::new(Failing), Failures::default(), |error| {
+            matches!(error, KeyManagementError::KeyUsage(_))
+        }),
+        (
+            Arc::new(SignsWithEveryKey),
+            Failures::default(),
+            |error| matches!(error, KeyManagementError::InUse { user, .. } if user == "did:web:example.org#key"),
+        ),
         (
             Arc::new(Unused),
             Failures {
                 delete: true,
                 ..Failures::default()
             },
+            |error| matches!(error, KeyManagementError::Provider(_)),
         ),
-    ] {
+    ];
+    for (usage, failures, expected) in cases {
         let key_management = start_with(&database, &provider, usage).await;
         provider.fail(failures);
         let deleted = key_management.delete_key(internal(), &key.id).await;
-        assert!(
-            matches!(
-                deleted,
-                Err(KeyManagementError::KeyUsage(_)
-                    | KeyManagementError::InUse { .. }
-                    | KeyManagementError::Provider(_))
-            ),
-            "{deleted:?}"
-        );
+        assert!(deleted.as_ref().is_err_and(expected), "{deleted:?}");
         assert_eq!(ids(&key_management).await, std::slice::from_ref(&key.id));
         assert_eq!(provider.key_ids().len(), 1);
     }
@@ -912,6 +1157,11 @@ async fn a_key_signs_only_while_its_provider_holds_it() {
     ));
     assert!(matches!(
         key_management.signing_key("no key").await,
+        Err(SigningKeyError::NotFound(_))
+    ));
+    let never_recorded = key_id(IN_MEMORY, None, "never recorded");
+    assert!(matches!(
+        key_management.signing_key(never_recorded.as_str()).await,
         Err(SigningKeyError::NotFound(_))
     ));
 }
@@ -1045,6 +1295,32 @@ async fn reference_of(
     }
 }
 
+/// Records `reference` without asking `provider`, under the ID `provider` names it by.
+async fn record(key_management: &KeyManagement, provider: &FakeProvider, reference: KeyReference) -> RecordedKey {
+    let identity = provider.key_identity(&reference.provider_key_id);
+    key_management.record_key(reference, &identity).await.unwrap()
+}
+
+/// A key recorded without its provider gets the ID adopting it gives it, also under another version.
+#[tokio::test]
+async fn a_key_recorded_without_its_provider_has_the_id_of_an_adopted_one() {
+    let database = Database::start().await;
+    let provider = Arc::new(FakeProvider::versioned());
+    let key_management = with_provider(&database, &provider).await;
+    let mut reference = reference_of(&provider, IN_MEMORY, JwsAlgorithm::ES256).await;
+    let label = reference.provider_key_id.to_string();
+    reference.provider_key_id = format!("{label}/3").into();
+
+    let recorded = record(&key_management, &provider, reference).await;
+
+    assert_eq!(recorded.id, key_id(IN_MEMORY, None, &label).as_str());
+    let adopted = key_management.adopt_key(internal(), IN_MEMORY, label).await;
+    assert!(
+        matches!(adopted, Err(KeyManagementError::AlreadyRecorded(_))),
+        "{adopted:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_key_signs_with_the_adapter_of_its_provider() {
     let database = Database::start().await;
@@ -1068,10 +1344,12 @@ async fn a_key_signs_with_the_adapter_of_its_provider() {
     )
     .await
     .unwrap();
-    let key = key_management
-        .record_key(reference_of(&aws, KeyProviderType::AwsKmsAmbient, JwsAlgorithm::ES256).await)
-        .await
-        .unwrap();
+    let key = record(
+        &key_management,
+        &aws,
+        reference_of(&aws, KeyProviderType::AwsKmsAmbient, JwsAlgorithm::ES256).await,
+    )
+    .await;
 
     let signer = key_management.signing_key(&key.id).await.unwrap();
 
@@ -1091,14 +1369,18 @@ async fn a_key_without_an_adapter_or_of_another_algorithm_cannot_sign() {
     let database = Database::start().await;
     let provider = Arc::new(FakeProvider::default());
     let key_management = with_provider(&database, &provider).await;
-    let without_adapter = key_management
-        .record_key(reference_of(&provider, KeyProviderType::AwsKmsAmbient, JwsAlgorithm::ES256).await)
-        .await
-        .unwrap();
-    let other_algorithm = key_management
-        .record_key(reference_of(&provider, IN_MEMORY, JwsAlgorithm::EdDSA).await)
-        .await
-        .unwrap();
+    let without_adapter = record(
+        &key_management,
+        &provider,
+        reference_of(&provider, KeyProviderType::AwsKmsAmbient, JwsAlgorithm::ES256).await,
+    )
+    .await;
+    let other_algorithm = record(
+        &key_management,
+        &provider,
+        reference_of(&provider, IN_MEMORY, JwsAlgorithm::EdDSA).await,
+    )
+    .await;
 
     assert!(matches!(
         key_management.signing_key(&without_adapter.id).await,

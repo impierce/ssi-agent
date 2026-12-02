@@ -11,8 +11,8 @@ use crate::values::{ConnectionError, InMemoryKeyStore, KeyProviderAdapter, KeyRe
 use async_trait::async_trait;
 use identity_kit::jose::{Jwk, JwsAlgorithm};
 use identity_kit::keys::{KeyId, KeySpec, KeyStore, KeyStoreCapabilities, KeyStoreError};
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use tokio::sync::Notify;
 
 /// What a [`FakeProvider`] fails or refuses.
 #[derive(Clone, Debug, Default)]
@@ -25,14 +25,42 @@ pub struct Failures {
     pub public_jwk: bool,
     pub exists: bool,
     pub delete: bool,
-    /// How long creating a key takes.
-    pub creation_delay: Duration,
+    /// Holds every creation of a key, once the provider holds the key, until the test releases it.
+    pub creation_gate: Option<Arc<Gate>>,
+    /// Holds every deletion of a key, once the provider no longer holds the key, until the test releases it.
+    pub deletion_gate: Option<Arc<Gate>>,
+}
+
+/// Where a test holds a call of a [`FakeProvider`]: the call signals that it has entered, and waits until the test
+/// releases it. Either side may come first.
+#[derive(Debug, Default)]
+pub struct Gate {
+    entered: Notify,
+    released: Notify,
+}
+
+impl Gate {
+    /// Waits until a call has entered the gate.
+    pub async fn entered(&self) {
+        self.entered.notified().await;
+    }
+
+    /// Lets the call through, also one that has not entered yet.
+    pub fn release(&self) {
+        self.released.notify_one();
+    }
+
+    async fn pass(&self) {
+        self.entered.notify_one();
+        self.released.notified().await;
+    }
 }
 
 /// A key provider in memory that records every call it is asked, in order, by the name of the method of the port
 /// (`test_connection`, `list_keys`, `check_spec`, `create_key`, `find_key`, `public_jwk`, `exists`, `sign`, `delete`),
 /// and fails or refuses what [`Failures`] says. With `versioned`, an id `<key>/<version>` names one key in every
-/// version, as STACKIT KMS names keys, and [`FakeProvider::find_key`] answers with version 1.
+/// version, as STACKIT KMS names keys: [`KeyProviderAdapter::create_key`] answers with version 1, and
+/// [`FakeProvider::find_key`] with version 2, as for a key rotated since it was created.
 ///
 /// It checks what the context asks of a provider, and in which order: that nothing is asked before every
 /// authorization question, what is left in the provider when a step after a call fails, and which ID a key gets.
@@ -86,9 +114,9 @@ impl FakeProvider {
         }
     }
 
-    fn versioned_id(&self, key: KeyId) -> KeyId {
+    fn versioned_id(&self, key: KeyId, version: u32) -> KeyId {
         if self.versioned {
-            KeyId::new(format!("{key}/1"))
+            KeyId::new(format!("{key}/{version}"))
         } else {
             key
         }
@@ -125,10 +153,15 @@ impl KeyStore for FakeProvider {
     }
 
     async fn delete(&self, key: &KeyId) -> Result<(), KeyStoreError> {
-        if self.call("delete").delete {
+        let failures = self.call("delete");
+        if failures.delete {
             return Err(failure("delete"));
         }
-        self.store.delete(&self.stored(key)).await
+        let deleted = self.store.delete(&self.stored(key)).await;
+        if let Some(gate) = &failures.deletion_gate {
+            gate.pass().await;
+        }
+        deleted
     }
 }
 
@@ -154,12 +187,14 @@ impl KeyProviderAdapter for FakeProvider {
 
     async fn create_key(&self, spec: KeySpec) -> Result<KeyId, KeyStoreError> {
         let failures = self.call("create_key");
-        tokio::time::sleep(failures.creation_delay).await;
         if failures.create_key {
             return Err(failure("create_key"));
         }
         let key = self.store.generate(spec).await?;
-        Ok(self.versioned_id(key))
+        if let Some(gate) = &failures.creation_gate {
+            gate.pass().await;
+        }
+        Ok(self.versioned_id(key, 1))
     }
 
     async fn find_key(&self, label: &str) -> Result<Option<KeyId>, KeyStoreError> {
@@ -168,7 +203,7 @@ impl KeyProviderAdapter for FakeProvider {
         }
         let key = KeyId::new(label);
         if self.store.exists(&key).await? {
-            Ok(Some(self.versioned_id(key)))
+            Ok(Some(self.versioned_id(key, 2)))
         } else {
             Ok(None)
         }

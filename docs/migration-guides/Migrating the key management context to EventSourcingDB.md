@@ -8,9 +8,11 @@ the releases that moved the holder and library contexts there; if you skipped th
 first. Without the `kms` feature flag, nothing in this guide applies. The other contexts, identity among them, stay on
 the event store (`event_store`).
 
-There is no way back: once keys are recorded in EventSourcingDB, an earlier release neither reads nor lists them, and
-the keys and DID document changes made after the update are not in the event store. Keep a backup of the event store
-from before the update if you may need to return to the earlier release.
+There is no way back: key providers and keys recorded after the update are in EventSourcingDB only, which an earlier
+release neither reads nor lists. The identity context stays in the event store, so the changes to the DID document made
+after the update are there too, and an earlier release reads them; but they name keys by the IDs of this release, which
+an earlier release does not know. Keep a backup of the event store from before the update if you may need to return to
+the earlier release.
 
 ## 1. Run and configure EventSourcingDB
 
@@ -40,6 +42,16 @@ created without a label has none; give it one in the provider before you adopt i
 2. Adopt every key with `POST /v0/adopt-key`, by its provider type and label. The answer has the key's new `id`. Key IDs
    are now derived from the key itself, so adopting the same key again later gives the same `id`, but it differs from
    the `id` the earlier release gave the key.
+
+Adopting looks the label up where the provider as added now keeps keys: for STACKIT KMS, the key ring its settings name;
+for AWS KMS, the account and region UniCore runs in. An earlier release refused to remove a provider that still had
+keys, so the keys it recorded are in the key ring of the provider's settings, unless a key was recorded while its
+provider was being removed. Such a key, recorded with other STACKIT settings, is found only while the provider is added
+with those settings, and a provider that has keys cannot be removed to change them: the keys of one key ring at a time
+can be recorded. Decide which key ring the provider uses before adopting any key.
+
+Every key an earlier release recorded is of an algorithm adopting takes: STACKIT KMS keys sign with ES256 only, and AWS
+KMS refused Ed25519 keys from the first release that recorded keys on.
 
 ## 4. After updating: the identity context
 
@@ -83,9 +95,14 @@ every method has its key.
 | --- | --- | --- |
 | a provider or key whose record would be an event of more than 64 KiB (a very long name or label) | `201` | `413` `kms#key-provider-too-large` or `kms#key-too-large`; a key created in the provider is deleted again |
 | `POST /v0/create-key` or `POST /v0/adopt-key` while a provider is added or removed | the key is recorded | `503` `persistence#aggregate-conflict`; a created key is deleted from the provider again |
+| `POST /v0/create-key` when EventSourcingDB cannot tell whether it recorded the key | the key is deleted from the provider again; `500` | the key's record is read: `201` if it is recorded, else the key is deleted again and `500` `persistence#outcome-unknown`; if the record cannot be read either, the key is kept in the provider and `500` `persistence#outcome-unknown` names it |
+| `POST /v0/adopt-key` for a key while `POST /v0/create-key` creates it under that label | the adoption records it, the creation deletes it from the provider | the adoption records it, the creation answers `201` with that key and keeps it |
 | two `POST /v0/adopt-key` for one key at the same time | both record it, under two IDs | one records it, the other answers `503` `persistence#aggregate-conflict` or `409` `kms#key-already-recorded` |
 | `POST /v0/create-key` in the in-memory provider under the label of a recorded key the provider lost on a restart | `201`, a second record | `409` `kms#key-already-recorded`; delete the recorded key first |
 | `POST /v0/adopt-key` for a key recorded with other STACKIT settings of the same key ring (another service account) | `201`, a second record | `409` `kms#key-already-recorded` |
+| `POST /v0/delete-key`, `POST /v0/add-key-provider` or `POST /v0/remove-key-provider` racing another request on the same key or on the providers | a conflict only with the PostgreSQL or MongoDB event store | `503` `persistence#aggregate-conflict` with every configuration; `delete-key` also when the key was deleted and adopted again meanwhile |
+| `POST /v0/test-key-provider-connection`, `GET /v0/get-key-provider-keys/{provider_type}` while EventSourcingDB cannot be read | answered from the event store | `500` `persistence#database-connection-error`; the provider is not asked |
+| `GET /v0/get-all-key-providers`, `GET /v0/get-all-keys` while a store fails | `500` when the event store fails | answered from memory; `/readyz` tells whether the read models are current |
 | an authorization checker asked about creating or adopting a key | asked twice, on a new random key ID | asked once, on the provider type (`in_memory`, `aws_kms_ambient`, `stackit_kms`) |
 
 New server errors: `persistence#outcome-unknown`, `persistence#event-verification-failed` and

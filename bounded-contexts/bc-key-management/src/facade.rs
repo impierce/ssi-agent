@@ -36,8 +36,8 @@ use crate::Id;
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use architecturekit::{
     step_stored, wait_caught_up, CancellationToken, CaughtUpError, Command, EventSchema, Events, ExecuteError,
-    InMemoryView, Permanent, ProjectionOptions, ProjectionRun, ReadError, ReadOptions, Reconnect, RegisterSchemasError,
-    Revision, Revisioned, State, Store, Subject, Subjects,
+    Permanent, ProjectionOptions, ProjectionRun, ReadError, ReadOptions, Reconnect, RegisterSchemasError, Revision,
+    Revisioned, State, Store, Subject, Subjects,
 };
 use eventsourcingdb::read_your_writes::written_event;
 use eventsourcingdb::{classify, error_chain, EventSize, StoreFailure, Supervision};
@@ -122,6 +122,18 @@ pub enum KeyManagementError {
         cause: Box<KeyManagementError>,
         deletion: KeyStoreError,
     },
+    /// The provider created the key, and the store could not tell whether it recorded it, nor be read to find out, so
+    /// the provider still has it. The message names the key in the provider, and neither failure.
+    #[error(
+        "The provider created key `{key}`, but whether it was recorded could not be found out, so it is kept in the \
+         provider; if it is not among the keys, adopt it, or delete it in the provider"
+    )]
+    Unresolved {
+        key: KeyId,
+        #[source]
+        cause: Box<KeyManagementError>,
+        read: StoreFailure,
+    },
     #[error(transparent)]
     Store(StoreFailure),
 }
@@ -138,13 +150,14 @@ impl KeyManagementError {
     }
 }
 
-/// The failure of the store a failed read is.
+/// The failure of the store a failed read is. A read writes nothing, so none is of unknown outcome: a range without
+/// room for an event, which no read of the context asks for, is unexpected.
 fn read_failure(error: ReadError) -> StoreFailure {
     match error {
         ReadError::Transient(error) => StoreFailure::Unavailable(error),
         ReadError::Permanent(error @ Permanent::Unverified(_)) => StoreFailure::Unverified(error),
-        ReadError::Permanent(error) => StoreFailure::Unexpected(error),
-        ReadError::EmptyRange(range) => StoreFailure::OutcomeUnknown(range.to_string()),
+        ReadError::Permanent(error) => StoreFailure::Unexpected(Box::new(error)),
+        ReadError::EmptyRange(range) => StoreFailure::Unexpected(Box::new(range)),
     }
 }
 
@@ -274,7 +287,12 @@ impl Inner {
         while let Some(stored) = events.next().await {
             let stored = stored.map_err(read_failure)?;
             state = step_stored(&state, &stored).map_err(|error| read_failure(error.into()))?;
-            last = stored.id().parse::<Revision>().ok();
+            last = Some(
+                stored
+                    .id()
+                    .parse::<Revision>()
+                    .map_err(|error| StoreFailure::Unexpected(Box::new(error)))?,
+            );
         }
         Ok((state, last))
     }
@@ -312,7 +330,7 @@ impl Inner {
         adapter: &dyn KeyProviderAdapter,
         key: &KeyId,
         creation: Creation,
-    ) -> Result<RecordedKey, KeyManagementError> {
+    ) -> Result<RecordedKey, RecordFailure> {
         let Creation {
             provider_type,
             settings,
@@ -320,35 +338,180 @@ impl Inner {
             algorithm,
             providers_read_at,
         } = creation;
-        let public_key = adapter.public_jwk(key).await.map_err(KeyManagementError::Provider)?;
         let id = key_id(provider_type, settings.as_ref(), &adapter.key_identity(key));
+        let public_key = adapter.public_jwk(key).await.map_err(|error| RecordFailure::Unread {
+            cause: KeyManagementError::Provider(error),
+            id: id.clone(),
+        })?;
+        let reference = KeyReference {
+            provider_type,
+            settings,
+            provider_key_id: key.clone(),
+            label,
+            algorithm,
+            public_key,
+        };
         let written = self
             .execute(
                 &self.deciders.create_key,
                 CreateKey {
                     key_id: id.clone(),
-                    reference: KeyReference {
-                        provider_type,
-                        settings,
-                        provider_key_id: key.clone(),
-                        label,
-                        algorithm,
-                        public_key,
-                    },
+                    reference: reference.clone(),
                     providers_read_at,
                 },
             )
             .await
-            .map_err(|error| KeyManagementError::store(error, KeyManagementError::Key))?;
+            .map_err(|error| RecordFailure::Unwritten {
+                cause: KeyManagementError::store(error, KeyManagementError::Key),
+                attempt: Some(Box::new((id.clone(), reference))),
+            })?;
         read_your_writes(&self.keys.view, &written, "keys").await;
+        // The key is recorded from here on: a failure is answered, and the key kept in the provider.
         let created = written_event::<KeyCreated>(&written)
-            .map_err(|error| KeyManagementError::Store(StoreFailure::Unexpected(error)))?
-            .ok_or_else(|| KeyManagementError::Store(StoreFailure::OutcomeUnknown("no key was written".to_string())))?;
+            .map_err(|error| {
+                RecordFailure::Written(KeyManagementError::Store(StoreFailure::Unexpected(Box::new(error))))
+            })?
+            .ok_or_else(|| {
+                RecordFailure::Written(KeyManagementError::Store(StoreFailure::OutcomeUnknown(
+                    "no key was written".to_string(),
+                )))
+            })?;
         Ok(RecordedKey {
             id: id.to_string(),
             reference: created.data.reference,
         })
     }
+
+    /// Answers a creation of `key` by how its record went: a key whose record was written is never deleted from the
+    /// provider, also when reading what was written fails; a key whose public key could not be read is settled by
+    /// [`Inner::settle_unread`], any other failure by [`Inner::settle_unrecorded`].
+    pub(crate) async fn finish_creation(
+        &self,
+        adapter: &dyn KeyProviderAdapter,
+        key: KeyId,
+        recorded: Result<RecordedKey, RecordFailure>,
+    ) -> Result<RecordedKey, KeyManagementError> {
+        match recorded {
+            Ok(recorded) => Ok(recorded),
+            Err(RecordFailure::Written(cause)) => Err(cause),
+            Err(RecordFailure::Unread { cause, id }) => self.settle_unread(adapter, key, cause, &id).await,
+            Err(RecordFailure::Unwritten { cause, attempt }) => {
+                self.settle_unrecorded(adapter, key, cause, attempt.map(|attempt| *attempt))
+                    .await
+            }
+        }
+    }
+
+    /// Settles a key the provider created as `key` whose record failed with `cause`: answers with the key if it is
+    /// recorded after all, else deletes it from the provider again. A key that may be recorded ([`may_be_recorded`])
+    /// is read first: recorded with the public key the provider gave, it is this key, by this request or another one,
+    /// and kept; recorded with another public key, it is another key under the same name, as one the in-memory
+    /// provider lost on a restart, and this one is deleted. If that read fails, the key is kept in the provider.
+    pub(crate) async fn settle_unrecorded(
+        &self,
+        adapter: &dyn KeyProviderAdapter,
+        key: KeyId,
+        cause: KeyManagementError,
+        attempt: Option<(Id, KeyReference)>,
+    ) -> Result<RecordedKey, KeyManagementError> {
+        if let Some((id, reference)) = attempt.filter(|_| may_be_recorded(&cause)) {
+            match self.load_key(&id).await {
+                Ok(recorded) => {
+                    if let Some(recorded) = recorded
+                        .reference
+                        .filter(|recorded| recorded.public_key == reference.public_key)
+                        .filter(|_| recorded.status == Status::Recorded)
+                    {
+                        return Ok(RecordedKey {
+                            id: id.to_string(),
+                            reference: recorded,
+                        });
+                    }
+                }
+                Err(read) => {
+                    return Err(KeyManagementError::Unresolved {
+                        key,
+                        cause: Box::new(cause),
+                        read,
+                    })
+                }
+            }
+        }
+        delete_unrecorded(adapter, key, cause).await
+    }
+
+    /// Settles a key the provider created as `key`, to be recorded as `id`, whose public key could not be read, with
+    /// `cause`. A key recorded under `id` names the same provider key: another request may have adopted it by its label
+    /// meanwhile, which without the public key cannot be told apart from another key under the same name, as one the
+    /// in-memory provider lost on a restart. So it is kept in the provider, and the creation fails with `cause`. A key
+    /// not recorded is deleted from the provider again. If the read fails, the key is kept in the provider.
+    pub(crate) async fn settle_unread(
+        &self,
+        adapter: &dyn KeyProviderAdapter,
+        key: KeyId,
+        cause: KeyManagementError,
+        id: &Id,
+    ) -> Result<RecordedKey, KeyManagementError> {
+        match self.load_key(id).await {
+            Ok(recorded)
+                if recorded.status == Status::Recorded
+                    && recorded.reference.as_ref().is_some_and(|recorded| {
+                        adapter.key_identity(&recorded.provider_key_id) == adapter.key_identity(&key)
+                    }) =>
+            {
+                Err(cause)
+            }
+            Ok(_) => delete_unrecorded(adapter, key, cause).await,
+            Err(read) => Err(KeyManagementError::Unresolved {
+                key,
+                cause: Box::new(cause),
+                read,
+            }),
+        }
+    }
+}
+
+/// Deletes a key the provider created as `key`, whose record failed with `cause`, from the provider again, and fails
+/// with `cause`, or with [`KeyManagementError::Abandoned`] if the deletion fails too.
+async fn delete_unrecorded(
+    adapter: &dyn KeyProviderAdapter,
+    key: KeyId,
+    cause: KeyManagementError,
+) -> Result<RecordedKey, KeyManagementError> {
+    match adapter.delete(&key).await {
+        Ok(()) => Err(cause),
+        Err(deletion) => Err(KeyManagementError::Abandoned {
+            key,
+            cause: Box::new(cause),
+            deletion,
+        }),
+    }
+}
+
+/// How recording a key the provider created failed.
+pub(crate) enum RecordFailure {
+    /// Before the record was written, or with the store unable to tell whether it was. `attempt` is the ID and the
+    /// reference the key was to be recorded with, once known.
+    Unwritten {
+        cause: KeyManagementError,
+        attempt: Option<Box<(Id, KeyReference)>>,
+    },
+    /// Before the record was attempted, as the public key could not be read. `id` is the ID the key was to be
+    /// recorded with.
+    Unread { cause: KeyManagementError, id: Id },
+    /// After the record was written: the key is recorded.
+    Written(KeyManagementError),
+}
+
+/// Whether a key whose record failed with `cause` may be recorded nonetheless: the store cannot tell whether it wrote,
+/// or the key's subject changed or was found recorded, as when another request adopted the key by its label while it
+/// was being created.
+fn may_be_recorded(cause: &KeyManagementError) -> bool {
+    matches!(
+        cause,
+        KeyManagementError::Store(StoreFailure::OutcomeUnknown(_) | StoreFailure::Conflict)
+            | KeyManagementError::Key(KeyError::AlreadyRecorded)
+    )
 }
 
 /// The key management context, running.
@@ -432,18 +595,6 @@ impl KeyManagement {
         Ok(key_management)
     }
 
-    /// The view of `key-providers`, to read with the functions of [`crate::queries`].
-    #[must_use]
-    pub fn key_providers_view(&self) -> &InMemoryView<KeyProviderType, KeyProviderItem> {
-        &self.inner.key_providers.view
-    }
-
-    /// The view of `keys`, to read with the functions of [`crate::queries`].
-    #[must_use]
-    pub fn keys_view(&self) -> &InMemoryView<String, KeyItem> {
-        &self.inner.keys.view
-    }
-
     /// The projections of the read models, watched since the start: a run that ends with a failure has been logged at
     /// `error`, and [`Supervision::is_ready`] tells the readiness probe whether the read models can be relied on.
     #[must_use]
@@ -490,7 +641,7 @@ impl KeyManagement {
             .map_err(|error| KeyManagementError::store(error, KeyManagementError::KeyProvider))?;
         read_your_writes(&self.inner.key_providers.view, &written, "key-providers").await;
         written_event::<KeyProviderAdded>(&written)
-            .map_err(|error| KeyManagementError::Store(StoreFailure::Unexpected(error)))?
+            .map_err(|error| KeyManagementError::Store(StoreFailure::Unexpected(Box::new(error))))?
             .map(|added| added.data)
             .ok_or_else(|| {
                 KeyManagementError::Store(StoreFailure::OutcomeUnknown("no provider was written".to_string()))
@@ -584,8 +735,13 @@ impl KeyManagement {
     /// where it is. The private key never leaves the provider.
     ///
     /// Once the provider is asked to create the key, creating and recording it finish even when the returned future is
-    /// dropped. A key that cannot be recorded is deleted from the provider again, which frees its label too, unless
-    /// the store cannot tell whether it was recorded: then it is kept, and can be adopted.
+    /// dropped. A key that cannot be recorded is deleted from the provider again, which frees its label too. When the
+    /// store cannot tell whether it recorded the key, or the record conflicts or finds the key recorded, the key's
+    /// events are read: a key recorded with the public key the provider gave, also by another request that adopted
+    /// it meanwhile, is answered, any other is deleted again, and if the read fails too, the key is kept in the
+    /// provider ([`KeyManagementError::Unresolved`]). When the provider cannot give the key's public key, the key's
+    /// events are read as well: a key recorded meanwhile, as by an adoption, is kept, and the creation fails. A key
+    /// whose record was written is never deleted.
     ///
     /// # Errors
     ///
@@ -627,19 +783,7 @@ impl KeyManagement {
                 providers_read_at: read_at,
             };
             let recorded = inner.record_created(adapter.as_ref(), &key, creation).await;
-            match recorded {
-                Ok(recorded) => Ok(recorded),
-                // The key may be recorded: deleting it would leave a record of a key the provider no longer has.
-                Err(cause @ KeyManagementError::Store(StoreFailure::OutcomeUnknown(_))) => Err(cause),
-                Err(cause) => match adapter.delete(&key).await {
-                    Ok(()) => Err(cause),
-                    Err(deletion) => Err(KeyManagementError::Abandoned {
-                        key,
-                        cause: Box::new(cause),
-                        deletion,
-                    }),
-                },
-            }
+            inner.finish_creation(adapter.as_ref(), key, recorded).await
         });
         creation
             .await
@@ -708,7 +852,7 @@ impl KeyManagement {
             .map_err(|error| KeyManagementError::store(error, KeyManagementError::Key))?;
         read_your_writes(&self.inner.keys.view, &written, "keys").await;
         let adopted = written_event::<KeyAdopted>(&written)
-            .map_err(|error| KeyManagementError::Store(StoreFailure::Unexpected(error)))?
+            .map_err(|error| KeyManagementError::Store(StoreFailure::Unexpected(Box::new(error))))?
             .ok_or_else(|| KeyManagementError::Store(StoreFailure::OutcomeUnknown("no key was written".to_string())))?;
         Ok(RecordedKey {
             id: id.to_string(),
@@ -719,7 +863,8 @@ impl KeyManagement {
     /// `POST /v0/delete-key`: deletes a key from its provider, which frees its label, and records it with
     /// `delete-key`. The provider need not be added any more: the key is reached with the settings it was recorded
     /// with. A key the provider no longer has counts as deleted there, so an interrupted deletion can be retried. A key
-    /// that something still signs with is kept.
+    /// that something still signs with is kept. The deletion is recorded only if the key's events are still those read
+    /// before the provider was asked, so that a key recorded again meanwhile stays recorded (a conflict otherwise).
     ///
     /// # Errors
     ///
@@ -729,7 +874,11 @@ impl KeyManagement {
         access.authorize_command(id, DeleteKey::OPERATION).await?;
         let not_found = || KeyManagementError::KeyNotFound(id.to_string());
         let key_id = Id::new(id).map_err(|_| not_found())?;
-        let key = self.inner.load_key(&key_id).await.map_err(KeyManagementError::Store)?;
+        let (key, read_at) = self
+            .inner
+            .load::<Key>(&KEYS.build(&[&key_id]))
+            .await
+            .map_err(KeyManagementError::Store)?;
         let Some(reference) = key.reference.filter(|_| key.status == Status::Recorded) else {
             return Err(not_found());
         };
@@ -759,7 +908,7 @@ impl KeyManagement {
 
         let written = self
             .inner
-            .execute(&self.inner.deciders.delete_key, DeleteKey { key_id })
+            .execute(&self.inner.deciders.delete_key, DeleteKey { key_id, read_at })
             .await
             .map_err(|error| KeyManagementError::store(error, KeyManagementError::Key))?;
         read_your_writes(&self.inner.keys.view, &written, "keys").await;
@@ -777,8 +926,10 @@ impl KeyManagement {
         Ok(keys.into_iter().map(RecordedKey::from).collect())
     }
 
-    /// `get-key-by-id`: the reference of a recorded key that is not deleted, from the read model. Not authorized: it is
-    /// internal and has no route.
+    /// `get-key-by-id`: the reference of a recorded key that is not deleted, from the read model, for the read-model
+    /// scenarios of the model (feature `test_utils`). Not authorized: it is internal and has no route; what signs for
+    /// identity reads the key from its events ([`KeyManagement::signing_key`]).
+    #[cfg(feature = "test_utils")]
     pub async fn key(&self, id: &str) -> Option<KeyReference> {
         let Ok(key) = queries::key(&self.inner.keys.view, id).await;
         key
@@ -827,18 +978,16 @@ impl KeyManagement {
     }
 
     /// Records `reference` with `adopt-key` under the ID of where it is, without asking its provider, for tests of
-    /// other contexts that cannot reach the provider (feature `test_utils`).
+    /// other contexts that cannot reach the provider (feature `test_utils`). `identity` is the provider's name for the
+    /// key, as `KeyProviderAdapter::key_identity` of the provider's adapter gives it for `reference.provider_key_id`,
+    /// so that the key gets the ID creating or adopting it gives it.
     ///
     /// # Errors
     ///
     /// If the command is refused or the store fails.
     #[cfg(feature = "test_utils")]
-    pub async fn record_key(&self, reference: KeyReference) -> Result<RecordedKey, KeyManagementError> {
-        let id = key_id(
-            reference.provider_type,
-            reference.settings.as_ref(),
-            reference.provider_key_id.as_str(),
-        );
+    pub async fn record_key(&self, reference: KeyReference, identity: &str) -> Result<RecordedKey, KeyManagementError> {
+        let id = key_id(reference.provider_type, reference.settings.as_ref(), identity);
         let written = self
             .inner
             .execute(
@@ -862,5 +1011,26 @@ impl KeyManagement {
 impl Drop for KeyManagement {
     fn drop(&mut self) {
         self.token.cancel();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use architecturekit::{check_read_options, UpperBound};
+
+    /// A read writes nothing: a range without room for an event is unexpected, not of unknown outcome.
+    #[test]
+    fn a_read_of_an_empty_range_is_unexpected() {
+        let options = ReadOptions {
+            upper_bound: UpperBound::BeforeEvent(Revision::from(0)),
+            ..ReadOptions::default()
+        };
+        let error = ReadError::from(check_read_options(&options).unwrap_err());
+
+        assert!(
+            matches!(read_failure(error), StoreFailure::Unexpected(_)),
+            "an empty range"
+        );
     }
 }

@@ -832,6 +832,21 @@ mod tests {
         assert_eq!(AwsKmsAmbientKeyProvider::new().aws_key_id(&KeyId::new(key_id)), key_id);
     }
 
+    /// The context derives a key's ID from `key_identity`: for AWS KMS the id itself, which is the key ARN for every
+    /// key the provider creates or finds (`first_key_arn`), never a version or an alias of it.
+    #[test]
+    fn names_a_key_by_the_id_it_is_given() {
+        let provider = AwsKmsAmbientKeyProvider::new();
+
+        for id in [
+            "arn:aws:kms:eu-central-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+            "1234abcd-12ab-34cd-56ef-1234567890ab",
+            "alias/issuer",
+        ] {
+            assert_eq!(provider.key_identity(&KeyId::new(id)), id);
+        }
+    }
+
     #[test]
     fn passes_an_alias_to_aws_as_it_is() {
         assert_eq!(

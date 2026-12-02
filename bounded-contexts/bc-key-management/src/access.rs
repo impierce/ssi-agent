@@ -3,7 +3,7 @@
 //! that record nothing, and those of the queries ([`queries`]).
 
 use crate::facade::KeyManagementError;
-use shared_kernel::authorization::{AllowAllAuthorizationChecker, AuthorizationChecker, Caller, QueryOperation};
+use shared_kernel::authorization::{AuthorizationChecker, Caller, QueryOperation};
 use std::sync::Arc;
 
 /// The names under which the queries are authorized.
@@ -47,10 +47,14 @@ impl Access {
         }
     }
 
-    /// Every operation is allowed, for [`Caller::Internal`].
+    /// Every operation is allowed, for [`Caller::Internal`], in tests (feature `test_utils`).
+    #[cfg(feature = "test_utils")]
     #[must_use]
     pub fn internal() -> Self {
-        Self::new(Arc::new(AllowAllAuthorizationChecker), Caller::Internal)
+        Self::new(
+            Arc::new(shared_kernel::authorization::AllowAllAuthorizationChecker),
+            Caller::Internal,
+        )
     }
 
     #[must_use]

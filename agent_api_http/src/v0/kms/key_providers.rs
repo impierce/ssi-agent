@@ -58,6 +58,7 @@ pub struct ConnectionTestResult {
         (status = 409, description = "A provider of this type, or with this name, already exists"),
         (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the provider is too large to be kept: an event of it would exceed 64 KiB"),
         (status = 422, description = "Request body does not match the expected schema"),
+        (status = 503, description = "Another request added or removed a key provider at the same time"),
     )
 )]
 #[axum_macros::debug_handler]
@@ -131,6 +132,7 @@ pub(crate) async fn get_all_key_providers(
         (status = 404, description = "No provider of this type has been added"),
         (status = 409, description = "The provider still has keys"),
         (status = 422, description = "Request body does not match the expected schema"),
+        (status = 503, description = "Another request added or removed a key provider at the same time"),
     )
 )]
 #[axum_macros::debug_handler]

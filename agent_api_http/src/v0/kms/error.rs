@@ -1,4 +1,4 @@
-use crate::error::{type_url, IntoApiErrorExt};
+use crate::error::{type_url, unexpected_error, IntoApiErrorExt};
 use bc_key_management::error::{KeyError, KeyProviderError};
 use bc_key_management::facade::KeyManagementError;
 use bc_key_management::values::KeyRefusal;
@@ -156,16 +156,19 @@ impl IntoApiErrorExt for KeyManagementError {
                 self,
             ),
             KeyManagementError::InUse { .. } => problem(StatusCode::CONFLICT, "Key In Use", "key-in-use", self),
-            KeyManagementError::KeyUsage(error) => ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
-                .title("Unexpected Error")
-                .type_url(type_url("unexpected#unexpected-error"))
-                .message(error.to_string())
-                .source(error)
-                .finish(),
+            // What failed in the identity context is no detail of this request: it is only the source, logged.
+            KeyManagementError::KeyUsage(error) => unexpected_error(Box::new(error)),
             // The key is left in the provider unrecorded; the message names it, so an operator can adopt or delete it.
             KeyManagementError::Abandoned { .. } => ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
                 .title("Unexpected Error")
                 .type_url(type_url("unexpected#unexpected-error"))
+                .message(self.to_string())
+                .source(self)
+                .finish(),
+            // The key is kept in the provider; the message names it, but neither failure, which the source holds.
+            KeyManagementError::Unresolved { .. } => ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
+                .title("Outcome Unknown")
+                .type_url(type_url("persistence#outcome-unknown"))
                 .message(self.to_string())
                 .source(self)
                 .finish(),
@@ -177,10 +180,12 @@ impl IntoApiErrorExt for KeyManagementError {
 mod tests {
     use super::*;
     use crate::error::tests::assert_problems;
+    use bc_key_management::usage::KeyUsageError;
     use bc_key_management::values::KeyProviderType;
     use eventsourcingdb::StoreFailure;
     use identity_kit::jose::{JwsAlgorithm, KeyType};
     use identity_kit::keys::KeyId;
+    use std::error::Error as _;
 
     fn provider_failure() -> KeyStoreError {
         KeyStoreError::backend(std::io::Error::other("throttled"))
@@ -298,6 +303,23 @@ mod tests {
         ]);
     }
 
+    /// The text of a failure of the identity context, which can name its store, is not shown to the caller.
+    #[test]
+    fn a_failure_of_what_uses_keys_is_answered_without_its_text() {
+        let api_error =
+            KeyManagementError::KeyUsage(KeyUsageError("the documents cannot be read".to_string())).into_api_error();
+
+        assert_eq!(
+            (api_error.status(), api_error.type_url()),
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Some(type_url("unexpected#unexpected-error").as_str())
+            )
+        );
+        assert_eq!(api_error.message(), None);
+        assert!(api_error.source().is_some());
+    }
+
     #[test]
     fn key_management_errors_successfully_convert_to_problem_details() {
         assert_problems([
@@ -372,6 +394,17 @@ mod tests {
                 },
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Some("unexpected#unexpected-error"),
+            ),
+            (
+                KeyManagementError::Unresolved {
+                    key: KeyId::new("issuer"),
+                    cause: Box::new(KeyManagementError::Store(StoreFailure::OutcomeUnknown(
+                        "failed".to_string(),
+                    ))),
+                    read: StoreFailure::OutcomeUnknown("failed".to_string()),
+                },
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Some("persistence#outcome-unknown"),
             ),
             (
                 KeyManagementError::Store(StoreFailure::Conflict),

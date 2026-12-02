@@ -164,7 +164,7 @@ fn read_failure(error: ReadError) -> StoreFailure {
     match error {
         ReadError::Transient(error) => StoreFailure::Unavailable(error),
         ReadError::Permanent(error @ Permanent::Unverified(_)) => StoreFailure::Unverified(error),
-        ReadError::Permanent(error) => StoreFailure::Unexpected(error),
+        ReadError::Permanent(error) => StoreFailure::Unexpected(Box::new(error)),
         ReadError::EmptyRange(range) => StoreFailure::OutcomeUnknown(range.to_string()),
     }
 }
@@ -790,7 +790,7 @@ impl Identity {
             )
             .await?;
         written_event::<ConnectionAdded>(&written)
-            .map_err(|error| IdentityError::Store(StoreFailure::Unexpected(error)))?
+            .map_err(|error| IdentityError::Store(StoreFailure::Unexpected(Box::new(error))))?
             .map(|added| ConnectionDto::from(added.data))
             .ok_or_else(|| IdentityError::Store(StoreFailure::OutcomeUnknown("no connection was written".to_string())))
     }

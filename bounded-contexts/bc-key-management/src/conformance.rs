@@ -193,7 +193,7 @@ impl ScenarioAdapter for Adapter {
                     }
                     "delete-key" => {
                         let Nothing {} = data(when)?;
-                        decide(&delete_key(), history, DeleteKey { key_id }).await
+                        decide(&delete_key(), history, DeleteKey { key_id, read_at: None }).await
                     }
                     other => Err(format!("no command `{other}` of `key`")),
                 }
