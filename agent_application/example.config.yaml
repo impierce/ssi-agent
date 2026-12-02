@@ -6,8 +6,11 @@ event_store:
 # Required: the holder context runs on EventSourcingDB, every other context on `event_store`.
 eventsourcingdb:
   url: "http://eventsourcingdb:3000"
-  # api_token: "" <== Should be injected through the env variable `UNICORE__EVENTSOURCINGDB__API_TOKEN`
-  source: "https://ssi-agent.example.org"
+  # api_token: "" <== Should be injected through the env variable `UNICORE__EVENTSOURCINGDB__API_TOKEN`; UniCore does not
+  # start without it.
+  # The source of every event written; the public URL of the instance if absent. Set it to a URI that names your
+  # instance, not to this example.
+  # source: "https://ssi-agent.example.org"
 application_url: "https://ssi-agent.example.org"
 
 # Only with the `development` profile; ignored with the `production` profile.

@@ -201,3 +201,27 @@ async fn the_application_does_not_start_without_an_eventsourcingdb_section() {
     );
     assert!(message.contains("UNICORE__EVENTSOURCINGDB__URL"), "{message}");
 }
+
+/// With an `eventsourcingdb` section without an API token, the application does not start, and names the setting.
+#[tokio::test]
+#[serial]
+async fn the_application_does_not_start_without_an_api_token() {
+    config_mut().event_store = EventStoreConfig {
+        type_: EventStoreType::InMemory,
+        connection_string: None,
+    };
+    config_mut().eventsourcingdb = Some(EventSourcingDbConfig {
+        url: "http://localhost:3000".parse().unwrap(),
+        api_token: String::new(),
+        source: None,
+        start_timeout_ms: None,
+    });
+
+    let services = HolderServices::default().await;
+    let Err(error) = state_with_holder_services(Arc::new(Subject::test_subject().await), services).await else {
+        panic!("the application starts without an API token");
+    };
+    let message = error.to_string();
+    assert!(message.contains("has no API token"), "{message}");
+    assert!(message.contains("UNICORE__EVENTSOURCINGDB__API_TOKEN"), "{message}");
+}

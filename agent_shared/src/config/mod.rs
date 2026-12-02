@@ -525,16 +525,34 @@ pub struct EventStoreConfig {
 
 /// The EventSourcingDB the holder context runs on; the other contexts run on the event store.
 #[skip_serializing_none]
-#[derive(Debug, Deserialize, Clone, Serialize)]
+#[derive(Deserialize, Clone, Serialize)]
 pub struct EventSourcingDbConfig {
     /// The base URL of its HTTP API.
     pub url: Url,
-    #[serde(serialize_with = "redact")]
+    /// Empty if absent, which the start of the application refuses with an error that names the setting, rather than
+    /// loading the configuration failing on a missing field.
+    #[serde(serialize_with = "redact", default)]
     pub api_token: String,
     /// The source of every event written, the public URL of the instance if absent.
     pub source: Option<String>,
     /// How long startup waits for the holder's read models to catch up, in milliseconds, 300000 (5 minutes) if absent.
     pub start_timeout_ms: Option<u64>,
+}
+
+/// Shows the API token as `<REDACTED>`, and the URL without its password, as serializing does.
+impl std::fmt::Debug for EventSourcingDbConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut url = self.url.clone();
+        if url.password().is_some() {
+            let _ = url.set_password(Some("REDACTED"));
+        }
+        f.debug_struct("EventSourcingDbConfig")
+            .field("url", &url.as_str())
+            .field("api_token", &"<REDACTED>")
+            .field("source", &self.source)
+            .field("start_timeout_ms", &self.start_timeout_ms)
+            .finish()
+    }
 }
 
 #[derive(Debug, Deserialize, Clone, Eq, PartialEq, Default, Serialize)]
@@ -980,6 +998,22 @@ mod tests {
     }
 
     #[test]
+    fn debug_of_the_eventsourcingdb_section_shows_no_secrets() {
+        let config = EventSourcingDbConfig {
+            url: "http://user:url-password@localhost:3000".parse().unwrap(),
+            api_token: "secret-api-token-of-at-least-32-characters".to_string(),
+            source: Some("https://unicore.example".to_string()),
+            start_timeout_ms: Some(1_000),
+        };
+        let debug = format!("{config:?}");
+        assert!(!debug.contains("secret-api-token"), "{debug}");
+        assert!(!debug.contains("url-password"), "{debug}");
+        assert!(debug.contains("<REDACTED>"), "{debug}");
+        assert!(debug.contains("localhost:3000"), "{debug}");
+        assert!(debug.contains("https://unicore.example"), "{debug}");
+    }
+
+    #[test]
     #[serial]
     fn redacted_configuration_contains_no_secrets() {
         let provisioned_config = config::Config::builder()
@@ -1390,6 +1424,27 @@ mod tests {
                 let eventsourcingdb = config.eventsourcingdb.expect("the example names the required section");
                 assert_eq!(eventsourcingdb.url.as_str(), "http://eventsourcingdb:3000/");
                 assert_eq!(eventsourcingdb.api_token, "unsafe-token");
+                assert_eq!(eventsourcingdb.source, None);
+            },
+        );
+    }
+
+    /// Without `UNICORE__EVENTSOURCINGDB__API_TOKEN`, the example loads with an empty token, which the start of the
+    /// application refuses with an error that names the variable.
+    #[test]
+    #[serial]
+    fn the_example_config_file_loads_without_an_api_token() {
+        temp_env::with_vars(
+            [
+                ("UNICORE__CONFIG_FILE", Some("../agent_application/example.config.yaml")),
+                ("UNICORE__SECRET_MANAGER__STRONGHOLD_PASSWORD", Some("unsafe-password")),
+                ("UNICORE__EVENTSOURCINGDB__API_TOKEN", None),
+            ],
+            || {
+                let provisioned_config = load_provisioned_config().unwrap();
+                let config =
+                    ApplicationConfiguration::load(provisioned_config, ApplicationProfile::Production).unwrap();
+                assert_eq!(config.eventsourcingdb.unwrap().api_token, "");
             },
         );
     }
