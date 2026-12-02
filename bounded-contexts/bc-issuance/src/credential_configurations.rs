@@ -123,7 +123,7 @@ impl CredentialConfigurationProjection {
                     .await;
             }
             Status::Draft | Status::Archived | Status::Deleted => {
-                self.remove_credential_configuration(template_id).await
+                self.remove_credential_configuration(template_id).await;
             }
         }
     }
