@@ -3,15 +3,16 @@
 What came up while the domain was written down as an [ESDM](https://www.esdm.io) model: where the model deliberately
 differs from the code, where the first draft of the model was wrong, and what the as-is behaviour turned out to be.
 
-- **Covered so far:** the `holder` bounded context (`agent_holder`).
-- **How the model is checked:** `model-conformance`, `agent_holder/src/conformance.rs` and
-  `bounded-contexts/bc-holder/src/conformance.rs` compare names with the code and run every scenario against the
-  aggregates and the read models of both implementations.
+- **Covered so far:** the `holder` bounded context, now `bc-holder` alone; `agent_holder` was removed at the cut-over
+  (section 7, "Cut-over").
+- **How the model is checked:** `model-conformance` and `bounded-contexts/bc-holder/src/conformance.rs` run every
+  scenario against the deciders and the read models of `bc-holder`. Until the cut-over, `agent_holder/src/conformance.rs`
+  compared names and ran them against `agent_holder` too.
 - **Rule:** the model describes the code as it is: on this branch, the behaviour of `bc-holder`. A finding listed
   here is not fixed by changing the model.
 - **Bugs are fixed in `bc-holder` only:** actual bugs of the as-is behaviour are fixed in `bc-holder`, each documented
-  in `model/BEHAVIOUR-CHANGES.md`. `agent_holder` is unchanged; the scenarios on which it differs are listed as known
-  differences with its outcome, and tested. Other findings are recorded in section 3 and left as they are.
+  in `model/BEHAVIOUR-CHANGES.md`. Until the cut-over, `agent_holder` stayed unchanged, and the scenarios on which it
+  differed were listed as known differences with its outcome, and tested. Other findings are recorded in section 3 and left as they are.
 - **Decisions:** section 6 lists every decision the modelling forced, with the alternative not taken. Section 7
   lists those of the `bc-holder` spike.
 
@@ -28,21 +29,22 @@ code.
 | Read models | two views per aggregate, one by ID and one of all | one read model per aggregate with a "by ID" and a "list" query |
 | Accept flow | `accept_credential_offer` of the holder port, which the handler of `POST /holder/offers/{offer_id}/accept` calls, sends `SendCredentialRequest` and `AddCredential` itself, in each adapter | two policies, marked "as is, not a subscriber", with delivery at most once |
 | Actors | every caller is allowed (`AllowAllAuthorizationChecker`); the credential offer endpoint is public | `api-client` and `credential-issuer` |
-| Failures of external calls | error variants of the aggregate | constraints on the command, without scenarios. ESDM ties a rejection to an invariant over state, and an unreachable issuer is not one. Differential tests in `bc-holder` check that both implementations refuse them alike. |
+| Failures of external calls | error variants of the aggregate | constraints on the command, without scenarios. ESDM ties a rejection to an invariant over state, and an unreachable issuer is not one. Tests in `bc-holder` (`external_failures.rs`, differential tests until the cut-over) check the refusals. |
 | Input rules | checks on the command's data | invariants over the kept state, for example `credential-decodable` on `holder-credential` |
 | OpenID4VCI payloads | typed (`CredentialOfferParameters`, `TokenResponse`, ...) | open objects with the few properties the model refers to |
 | Signed values in scenarios | real credentials and presentations | placeholders such as `<credential JWT>`, filled in by the test fixtures |
 
-The model describes `bc-holder`; its annotations link it to both implementations:
+The model describes `bc-holder`; its annotations link it to its code. Until the cut-over they named `agent_holder`
+where the table says so now for `bc-holder`:
 
 | Annotation | On | Names | Checked by |
 | --- | --- | --- | --- |
 | `cloudevents.type` | events | the event type `bc-holder` writes to EventSourcingDB | `event_types_are_those_of_the_model` in `bc-holder` |
-| `unicore.rust-type` | aggregates, commands, events | the types and enum variants of `agent_holder` | the name inventory of `agent_holder` |
-| `unicore.event-type`, `unicore.event-version`, `unicore.aggregate-type` | events, aggregates | the names `agent_holder` stores its events under | the name inventory of `agent_holder` |
-| `unicore.rust-views`, `unicore.crate` | read models, the bounded context | the views and the crate of `agent_holder` | none |
+| `unicore.rust-type` | aggregates, commands, events | the state, command and event types of `bc-holder` | none (the name inventory of `agent_holder` until the cut-over) |
+| `unicore.aggregate-type` | aggregates | the names `agent_holder` stored its events under in the event store, which are retired | none |
+| `unicore.rust-views`, `unicore.crate` | read models, the bounded context | the projections and the crate of `bc-holder` | none |
 | `unicore.rust-fn` | policies | the function of `bc-holder`'s facade that carries the policy out | none |
-| `unicore.operation`, `unicore.openapi-operation-id` | commands, queries | the operation name of authorization and the `operation_id` of the HTTP API, which both implementations share | none |
+| `unicore.operation`, `unicore.openapi-operation-id` | commands, queries | the operation name of authorization and the `operation_id` of the HTTP API, which both implementations shared | `operation_names_are_those_published` for the commands |
 
 The `state` of an aggregate is what its decisions need in `bc-holder`: `received-offer` keeps no credentials, and
 `holder-credential` and `presentation` keep nothing, since no decision on them depends on earlier events.
@@ -236,6 +238,10 @@ scenarios are its acceptance test. The application runs the holder routes on it 
 `eventsourcingdb` section, and on `agent_holder` otherwise; the holder API tests run against both. None of these decisions is final. Where `bc-holder` behaves differently from
 `agent_holder`, `model/BEHAVIOUR-CHANGES.md` lists it.
 
+Since the cut-over (step 3, [Cut-over](#cut-over) below), `bc-holder` is the only holder implementation and
+`agent_holder` is deleted. The tables of the spike stay as its record; where the cut-over changed a decision or
+removed a workaround, the cut-over subsection says so.
+
 | Question | Decision | Alternative not taken | Why |
 | --- | --- | --- | --- |
 | Replace `agent_holder` or build next to it? | A new crate next to it; the behaviour of `agent_holder` is unchanged, and it stays the default of the application. | Port in place | Both implementations run the same scenarios and serve the same API tests. |
@@ -360,3 +366,45 @@ Not verified:
 - the `log` records of ArchitectureKit in UniCore's log (B-17);
 - the application on Postgres or MongoDB with the holder on EventSourcingDB, and several instances sharing one
   database (B-11).
+
+### Cut-over
+
+Step 3 of `model/MIGRATION.md`: the HTTP handlers and the identity context call `bc-holder`, the application requires
+EventSourcingDB, and `agent_holder` (the `cqrs-es` aggregates, command handlers, views and queries, `CqrsHolder`, the
+known differences and the `cqrs-es` test adapter) is deleted. The last commit at which both implementations passed is
+`e7c0bede` (branch `claude/foundation-library`); the `beta` branch is the reference for the behaviour before.
+
+| Question | Decision | Alternative not taken | Why |
+| --- | --- | --- | --- |
+| Keep the port trait `HolderPort`? | No. The use cases are methods of `bc_holder::facade::Holder` in `api.rs`, each taking the `Access` it runs with, under the names of the port; the handlers and the identity context (`HolderPresentations`) call them on `HolderState.holder: Arc<Holder>`. | Keep the trait as a seam for a fake | Nothing implements it but `Holder`: no handler test uses a fake, the holder API tests run on a real database, and a second implementation is not planned. A trait can come back with the first fake that needs it. |
+| How do the use cases and the facade's commands share names? | The facade's commands, which answer with the events they wrote, are `execute_*` (`execute_receive_credential_offer`, ...); the use cases keep the port's names. | A type of their own for the use cases; methods on `HolderState` | The handlers hold one type; `HolderState` is data the deployment clones and changes. |
+| Where do `Access`, `HolderError`, `HolderState`, the response types, the services, `SignedCredential`, `presentation_claims` and the test helpers go? | Into `bc-holder`, with `git mv`: `access.rs` (was `agent_holder/src/port.rs`), `state.rs`, `views.rs` (the view structs of the aggregates, was `offer/aggregate.rs`), `services.rs`, `signed.rs`, `presentation_claims.rs`, `test_utils.rs`. The query operation names, which were attached to the view types, are marker types in `access::queries`. | A crate of their own for the API types | One crate per bounded context; nothing else uses them. |
+| How are errors answered? | `HolderError` carries the error enums of `bc-holder`, and the HTTP layer maps them directly. The variants `HolderError::OfferNotAcceptable`, `OfferAlreadyReceived`, `CredentialTooLarge`, `ReceivedCredentialTooLarge` and `PresentationTooLarge` are gone, since they are variants of the error enums; a credential the issuer sent that is too large for `credential-added` is answered as `OfferError::CredentialTooLargeError`. `StoreError::Deserialization`, which only `cqrs-es` raised, is gone. Status codes, problem types, titles and details are unchanged (test `refusals_of_bc_holder_keep_their_problem_details`). | Keep the error enums of `agent_holder` as types of the API | The workarounds "The error enums repeat those of `agent_holder`" and "Errors of `bc-holder` are mapped to those of `agent_holder` variant by variant" are removed. |
+| How do the operation names stay those published? | A test compares each command's `OPERATION` with its name as a literal (`operation_names_are_those_published`). | Taking the names from one place | The workaround "The commands of `bc-holder` repeat the operation names of `agent_holder`" is reduced to this test. |
+| How is the configuration section required? | `eventsourcingdb` stays an `Option` in `ApplicationConfiguration`; the start of the application refuses its absence with an error that names the settings (`UNICORE__EVENTSOURCINGDB__URL`, `UNICORE__EVENTSOURCINGDB__API_TOKEN`). | A field without `Option` | The configuration is loaded by the tests of every crate and outside the application; a missing required field fails loading with a generic deserialization error, everywhere, instead of the start with a clear one. |
+| What happens to the holder's events in an existing event store? | They stay, unread and not carried over (B-24, B-30). The verification of persisted events accepts their aggregate types (`holder_credential`, `presentation`, `received_offer`) unread (`event_verification::retired`). | Remove their verifiers, so that such an event store never becomes ready; move them into EventSourcingDB | Readiness of existing deployments; carrying data over is a decision of the team (B-24). |
+| Which client-visible function used a pattern to be removed? | None. The holder registered no integration event projector and no query of the event bus, and `holder_state` ignored the event bus, so neither server-sent events nor integration events carried holder events. The view repositories of `CqrsHolder` and the holder's persisted-event verification are removed with it. | | Nothing to observe in EventSourcingDB behind the API. |
+| How do the tests reach a database? | The test database helper is unchanged: the binary `EVENTSOURCINGDB_BINARY` names, or else a container. The holder's database tests run in every test run (`cargo test --workspace`); `docker-tests` of `bc-holder` gates `runs_on_a_database_in_a_container`, which forces the container path (`Database::start_in_container`). | Keep them behind `docker-tests` | The decision of the team for this step. |
+| How do the tests that start the application get a database? | Each starts its own and names it in the configuration (`bc_holder::test_utils::configure_test_database`); the three tests of `startup.rs` run one at a time, `run.rs` passes it through environment variables. | One database per test binary | The configuration is global per process; a database outlives no test. |
+| What becomes of the differential tests? | They stay as `external_failures.rs`, on `bc-holder` alone, each checking the refusal both implementations made. | Delete them | They are the only tests of the failures of external calls. |
+| How do the bug-fix entries of `model/BEHAVIOUR-CHANGES.md` stay tied to the model? | `bug_fixes_name_scenarios_of_the_model` (`bc-holder/src/conformance.rs`): the bug-fix entries are B-20, B-21, B-22 and B-28, each names scenarios, and each scenario exists in the model of the holder. `model-conformance` keeps its support for known differences, which the library uses. | `assert_documented` with an empty list | That function ties scenarios to a list of known differences, which the holder no longer has. |
+| What do the model's annotations name? | `unicore.rust-type`, `unicore.rust-views` and `unicore.crate` name the types and crate of `bc-holder`. `unicore.event-type` and `unicore.event-version`, the names `cqrs-es` stored events under, are removed; `unicore.aggregate-type` stays, as the names of the retired aggregate types in the event store. | Keep the names of `agent_holder` | They named deleted code. |
+| What of the tests of other crates that used `agent_holder`'s `test_utils`? | `agent_identity`, `agent_issuance` and `agent_authorization` declared it as a dev-dependency without using it; it is removed. `agent_api_http` and `agent_application` use `bc_holder::test_utils` and a test database. | | |
+| Where does CI get EventSourcingDB? | Every job that runs database tests downloads the Linux binary of 1.3.0 from `https://eventsourcingdb.s3.fr-par.scw.cloud/1.3.0/eventsourcingdb-linux-amd64`, checks a pinned SHA-256 and exports `EVENTSOURCINGDB_BINARY`. | The container in every job | The binary starts faster and needs no image pull. |
+
+Not ported, and why:
+
+- The aggregate tests of `agent_holder` against a real UniCore issuer (`bootstrap_issuer_server`): two of them were
+  expected to panic, since the token they compared is created anew each run. The model's scenarios, the external
+  failures and the API tests cover the holder against fake issuers; no test runs UniCore's own issuer against the
+  holder.
+- The `cqrs-es` test of `log_token_response`; `bc-holder` logs the token response itself (B-18).
+
+Workarounds and findings:
+
+| What | Where | Why | What would remove it |
+| --- | --- | --- | --- |
+| The CI checks the binary against a checksum taken from the binary downloaded on 2026-12-01, not one the vendor publishes: none was found next to the binary. The documentation site could not be reached from where this was written, so the download location was confirmed by its `HEAD` response only. | `.github/workflows/format-lint-test.yaml`, `coverage.yaml` | A pinned checksum detects a changed binary; it cannot tell a changed binary from a tampered one. | Checksums or signatures published by the vendor. |
+| The free tier of EventSourcingDB is an evaluation licence, which allows at most 25,000 events, according to the vendor's documentation of its limits, and which the binary logs at start (`evaluation license has limited capacity`). With every holder event in it, the holder context stops being able to write once that many are stored; what the database answers then was not tested. | the decision to run without a licence (`model/MIGRATION.md`) | Decided by the team. | A licence, or a decision on the limit before a context with many events is cut over. |
+| `/readyz` still does not show the holder's projections, and the application still never calls `Holder::stop`. The application now holds `Arc<Holder>`, so both are possible without a port. | `agent_application` | Out of scope of the cut-over. | Readiness that asks `Holder::runs`, a shutdown that calls `Holder::stop`. |
+| The feature `test_utils` of `bc-holder` pulls `model-conformance`, `axum` and `tokio` into the production crate as optional dependencies; `bc-holder` depends on itself with `test_utils` for its own tests. | `bc-holder/Cargo.toml` | The fixtures and helpers are shared by the tests of several crates. | A crate for test support of the holder context. |

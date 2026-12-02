@@ -316,7 +316,10 @@ now. This section is required: without it, UniCore does not start, and its error
 profile sets it.
 
 UniCore is tested against EventSourcingDB 1.3.0 (image `thenativeweb/eventsourcingdb:1.3.0`). It runs on
-EventSourcingDB's free tier, without a licence; see the vendor's documentation for what that tier allows.
+EventSourcingDB's free tier, without a licence. That tier is an evaluation licence, which, according to the vendor's
+documentation of its limits, allows at most 25,000 events; EventSourcingDB logs it at start
+(`evaluation license has limited capacity`). Every receipt, acceptance, credential and presentation of the holder
+writes one or more events.
 
 | Environment variable                         | `config.yaml`                      |
 | -------------------------------------------- | ---------------------------------- |

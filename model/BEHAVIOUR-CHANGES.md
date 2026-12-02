@@ -1,17 +1,25 @@
 # Behaviour changes of `bc-holder`
 
+> **Cut over.** The `cqrs-es` implementation `agent_holder` was removed at the cut-over (step 3 of
+> `model/MIGRATION.md`); `bc-holder` is the only holder implementation, and the application requires EventSourcingDB.
+> The last commit at which both implementations passed is `e7c0bede` (branch `claude/foundation-library`). The `beta`
+> branch is the reference for the behaviour before. Every entry below now applies to every deployment, not only to one
+> with an `eventsourcingdb` section; the entries of the cut-over itself are under [Cut-over](#cut-over). This file stays
+> the record: "Before" is `agent_holder`, "After" is `bc-holder`.
+
 Where `bounded-contexts/bc-holder` behaves differently from `agent_holder`, as a caller or an operator would observe
 it. The decisions behind them are in `model/FINDINGS.md`, section 7.
 
 - **Scope:** the commands, events, read models and queries of the holder context, the facade
   (`bc-holder/src/facade.rs`), and the holder routes of the HTTP API when the application runs the holder context on
   `bc-holder`.
-- **Wiring:** the holder routes call a port (`agent_holder::port::HolderPort`) with two adapters: `CqrsHolder` on
+- **Wiring (until the cut-over):** the holder routes called a port (`agent_holder::port::HolderPort`) with two adapters: `CqrsHolder` on
   `agent_holder`, the default, and `bc_holder::facade::Holder`, used when the configuration has an `eventsourcingdb`
   section. Both answer through UniCore's own HTTP layer (handlers, RFC 9457 problem details), not through
   ArchitectureKit's `httpapi`, which is not used. "Before" is the adapter on `cqrs-es`, "After" the one on `bc-holder`.
-- **Checked over HTTP:** the holder API tests (`agent_api_http/tests/holder.rs`) run every test body against both
-  adapters; with `bc-holder` on a real EventSourcingDB (feature `docker-tests`). The tests that expect different
+- **Checked over HTTP:** until the cut-over, the holder API tests (`agent_api_http/tests/holder.rs`) ran every test
+  body against both adapters, with `bc-holder` on a real EventSourcingDB (feature `docker-tests`); now they run once,
+  on `bc-holder`, in every test run. The tests that expect different
   outcomes are those of B-20, B-21, B-27 and B-28. Every route asks the authorization checker the same questions in
   the same order on both (`every_call_is_authorized_as_before_the_port`); a refusal can come at another point only
   where the outcome of a step differs, as in B-5.
@@ -21,10 +29,11 @@ it. The decisions behind them are in `model/FINDINGS.md`, section 7.
   status code and problem type. Cases only `bc-holder` has get the code of the closest case of `cqrs-es` and a problem
   type of their own, except the size refusals of B-27, whose codes the team chose (B-3, B-4, B-23).
 - **What the model describes:** the behaviour of `bc-holder`. Its aggregate and read-model scenarios pass against
-  `bc-holder`. `agent_holder` passes them too, except the scenarios a bug-fix entry names: for those,
-  `agent_holder/src/conformance.rs` lists the outcome `agent_holder` shows instead, and the tests check it.
-- **Kept in step by a test:** the scenarios each entry names under "Scenarios" are exactly those listed as known
-  differences in `agent_holder/src/conformance.rs` (`known_differences_are_those_documented`).
+  `bc-holder`. Until the cut-over, `agent_holder` passed them too, except the scenarios a bug-fix entry names, for
+  which `agent_holder/src/conformance.rs` listed and checked the outcome `agent_holder` showed instead.
+- **Kept in step by a test:** the bug-fix entries are B-20, B-21, B-22 and B-28, and every scenario each names under
+  "Scenarios" is one of the model (`bug_fixes_name_scenarios_of_the_model` in `bc-holder/src/conformance.rs`). Until the
+  cut-over, a test also checked that they were exactly the known differences of `agent_holder`.
 - **Unchanged as-is behaviour:** the findings of section 3 of `FINDINGS.md` hold for both implementations, unless
   they are marked as fixed there.
 
@@ -130,7 +139,8 @@ Each entry is fixed in `bc-holder` only. `agent_holder` keeps the behaviour unde
 | B-23 | The holder routes answer with the problem types of `docs/problem-details/holder.md` and of the event store. | Six problem types only this adapter answers with: `holder#credential-offer-not-acceptable` (`409`, B-20), `holder#credential-offer-already-received` (`409`, B-22, not reachable), `holder#credential-too-large` (`413` for a credential added, `502` for one the issuer sent, B-27), `holder#presentation-too-large` (`422`, B-27), `persistence#outcome-unknown` (`500`, B-4) and `persistence#event-verification-failed` (`500`, B-4). Each code is the one `cqrs-es` answers in the closest case: `409` as the other refusals for the status of an offer, `500` as a failure of the event store. The codes of B-27 were chosen by the team (`FINDINGS.md`, section 7): `413` since the credential is the content of the request; `502` since the accept request is fine but what the issuer sent cannot be kept, as when it does not verify (`holder#invalid-credential`); `422` since the presentation request is well-formed but cannot be carried out. |
 | B-27 | A credential or presentation of any size is kept. | An event of EventSourcingDB takes at most 64 KiB as stored, including its hash; the limit is fixed. `credential-added` holds a credential and its decoded content, `credential-response-received` the credential, `created` the presentation with its credentials. Each decider checks the size of the event before it decides, with the escapes the database writes, and refuses what does not fit, before anything is written: adding a credential of about 40 KiB and more with `CredentialError::CredentialTooLarge`; a credential request whose credential would not fit into `credential-added` (about 40 KiB) or `credential-response-received` (about 63 KiB) with `OfferError::CredentialTooLargeError`, after the issuer has issued it: the credential is lost and the offer stays `Accepted`; a presentation of more than about 48 KiB of credentials with `PresentationError::PresentationTooLargeError`. All are category `Domain`; over HTTP they answer `413`, `502` (`HolderError::ReceivedCredentialTooLarge`, also for a too-large `credential-added` while an offer is accepted) and `422` (B-23). Without the check, the database refuses the write as a permanent failure (`500`), and an accept fails after `credential-response-received`, leaving a `CredentialsReceived` offer without its credential that B-20 no longer accepts. The other events are not checked; one that is too large fails as a permanent failure. Tests: `a_credential_too_large_to_be_added_is_refused_before_anything_is_written`, `a_credential_too_large_for_its_response_is_refused_the_same_way`, `a_presentation_too_large_to_be_kept_is_refused`, `the_size_check_keeps_what_the_database_takes`, and over HTTP `adding_a_credential_too_large_for_an_event`. | `eventsourcingdb/src/size.rs`, `holder_credential.rs`, `received_offer.rs`, `presentation.rs`, `port.rs` | foundation (EventSourcingDB) | `agent_api_http/src/v0/holder/error.rs` | choice |
 
-Compared by differential tests (`bc-holder/src/differential.rs`), with the same refusal from both: an unreachable
+Compared by differential tests (`bc-holder/src/differential.rs` until the cut-over, `external_failures.rs` on `bc-holder`
+alone since), with the same refusal from both: an unreachable
 offer reference, issuer metadata or authorization server metadata, a missing token endpoint, a failed token or
 credential request, an empty, deferred, unsupported or invalid credential response, missing token response or
 credential configuration, a credential JWT without `vc` claim, and a holder without identifier for the preferred
@@ -174,3 +184,16 @@ and without a registered schema (test `keeps_integers_beyond_two_to_the_fifty_th
 No difference found in: conflict retries (neither implementation retries a conflicting command), the events each
 command writes and their data (the scenarios compare it exactly), and, apart from B-20 to B-22, B-27 and B-28, the
 refusals of each command and the external calls each command makes, in their order.
+
+## Cut-over
+
+What a client or an operator observes differently because `agent_holder` was removed and the application requires
+EventSourcingDB. No configuration key was removed: `event_store` stays, for the contexts not yet moved.
+
+| ID | Before | After | Where | Type |
+| --- | --- | --- | --- | --- |
+| B-29 | The `eventsourcingdb` section is optional; without it, the holder context runs on `event_store`. | The section is required. Without it, the application does not start, and its error says that the configuration has no `eventsourcingdb` section and names the settings it needs (`UNICORE__EVENTSOURCINGDB__URL`, `UNICORE__EVENTSOURCINGDB__API_TOKEN`). Start-up also does what B-10 says for every deployment: it registers the schemas, rebuilds the read models and fails if EventSourcingDB cannot be reached (tests `the_application_does_not_start_without_an_eventsourcingdb_section`, `the_application_does_not_start_without_its_eventsourcingdb`). | `agent_application` (`holder_state`) | foundation (EventSourcingDB) |
+| B-30 | A deployment on the default reads its holder offers, credentials and presentations from the event store, and `verify_persisted_events` checks their events against the event types of `agent_holder`; one that does not deserialize keeps `/readyz` from turning ready. | They are not carried over (B-24): after the update, the holder routes list nothing received before it. The events stay in the event store, unread. The verification of persisted events accepts their aggregate types (`holder_credential`, `presentation`, `received_offer`) whatever their payload, so they neither count as incompatible nor keep the application from turning ready (test `retired_holder_events_are_accepted_unread`). | `agent_application::event_verification` | choice |
+| B-31 | `/v0/configuration` shows `eventsourcingdb` and start-up logs `Holder context runs on EventSourcingDB` only for a deployment that sets the section (B-26). | Both for every deployment. | `agent_application` | foundation (EventSourcingDB) |
+| B-32 | The holder's events take space in the event store only. | They are written to EventSourcingDB, which runs on its free tier, an evaluation licence. According to the vendor's documentation of its limits, an evaluation licence allows at most 25,000 events, and the binary logs `evaluation license has limited capacity` with `maxEvents` 25000 at start. What a write answers beyond the limit was not tested. Several instances of UniCore on one EventSourcingDB see each other's writes late (B-11), now for every deployment. | EventSourcingDB | foundation (EventSourcingDB) |
+| B-33 | A holder route can answer `500` with `persistence#deserialization-error` when stored events do not deserialize. | Not any more; `bc-holder` never raised it. A stored event that does not match its type fails as `unexpected#unexpected-error` or `persistence#event-verification-failed` (B-3, B-4). | `agent_api_http/src/v0/holder/error.rs` | foundation (ArchitectureKit) |
