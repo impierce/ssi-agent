@@ -6,9 +6,10 @@ scope:
   boundedContext: key-management
 description: >-
   A key in one of the instance's key providers, from its recording, when it was created or adopted, to its deletion.
-  Its ID is derived from where the key is: a name-based UUID (version 8, SHA-256) of the provider type, the location
-  the provider's settings name (project, region and key ring; not the account signed in as) and the provider's name for
-  the key, the same for every version of it. So one provider key has one ID, and its subject is the consistency
+  Its ID is derived from where the key is: a name-based UUID (version 8, SHA-256) of a fixed namespace, a fixed name
+  of the provider type, the location the provider's settings name (project, region and key ring, project and key ring
+  as UUIDs in lowercase; not the account signed in as) and the provider's name for the key, the same for every version
+  of it, each part hashed after its length. So one provider key has one ID, and its subject is the consistency
   boundary of every record of it. An event of more than 64 KiB is refused before anything is written
   (`KeyError::TooLarge`), which no scenario shows.
 identifiedBy:

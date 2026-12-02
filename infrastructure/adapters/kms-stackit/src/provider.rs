@@ -202,9 +202,15 @@ impl KeyProviderAdapter for StackitKmsKeyProvider {
         }
     }
 
-    /// The key id without a version: two versions of one key name one key.
+    /// The key id without a version, in lowercase with hyphens: two versions of one key, and two forms of one key id,
+    /// name one key. A label, which no recorded key is named by, is its own identity.
     fn key_identity(&self, key: &KeyId) -> String {
-        KeyName::parse(key).key().to_string()
+        match KeyName::parse(key) {
+            KeyName::Version { key_id, .. } | KeyName::Key(key_id) => {
+                Uuid::try_parse(key_id).map_or_else(|_| key_id.to_string(), |uuid| uuid.hyphenated().to_string())
+            }
+            KeyName::Label(label) => label.to_string(),
+        }
     }
 }
 
@@ -360,8 +366,10 @@ mod tests {
         assert!(matches!(result, Err(KeyStoreError::InvalidKey { .. })), "{result:?}");
     }
 
+    /// What `key_identity` returns for each form of a key id: the key id in lowercase with hyphens, for every
+    /// version of the key and every form of the id; a label as it is.
     #[test]
-    fn takes_two_versions_of_one_key_for_one_key() {
+    fn names_a_key_by_its_key_id_in_every_version_and_form() {
         let provider = StackitKmsKeyProvider::new(
             &Url::parse(KMS_URL).unwrap(),
             &StackitKmsSettings {
@@ -373,15 +381,22 @@ mod tests {
             SignIn::workload_identity(PathBuf::from("token"), "unicore-kms@sa.stackit.cloud".to_string()),
         )
         .unwrap();
+        let identity = |id: &str| provider.key_identity(&KeyId::new(id));
 
+        for id in [
+            "0b6a7f8e-3f4c-4d2a-9b1e-5c8d7e6f5a4b/1",
+            "0b6a7f8e-3f4c-4d2a-9b1e-5c8d7e6f5a4b/2",
+            "0b6a7f8e-3f4c-4d2a-9b1e-5c8d7e6f5a4b",
+            "0B6A7F8E-3F4C-4D2A-9B1E-5C8D7E6F5A4B/1",
+            "0b6a7f8e3f4c4d2a9b1e5c8d7e6f5a4b",
+        ] {
+            assert_eq!(identity(id), "0b6a7f8e-3f4c-4d2a-9b1e-5c8d7e6f5a4b", "{id}");
+        }
         assert_eq!(
-            provider.key_identity(&KeyId::new("0b6a7f8e-3f4c-4d2a-9b1e-5c8d7e6f5a4b/1")),
-            provider.key_identity(&KeyId::new("0b6a7f8e-3f4c-4d2a-9b1e-5c8d7e6f5a4b/2"))
+            identity("1c7b8a9f-4a5d-4e3b-8c2f-6d9e8f7a6b5c/1"),
+            "1c7b8a9f-4a5d-4e3b-8c2f-6d9e8f7a6b5c"
         );
-        assert_ne!(
-            provider.key_identity(&KeyId::new("0b6a7f8e-3f4c-4d2a-9b1e-5c8d7e6f5a4b/1")),
-            provider.key_identity(&KeyId::new("1c7b8a9f-4a5d-4e3b-8c2f-6d9e8f7a6b5c/1"))
-        );
+        assert_eq!(identity("issuer"), "issuer");
     }
 
     #[tokio::test]
