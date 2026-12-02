@@ -23,7 +23,7 @@ use std::ops::Deref;
 use std::sync::{Arc, Mutex};
 use tower::ServiceExt;
 use wiremock::{
-    matchers::{method, path},
+    matchers::{body_partial_json, body_string_contains, header, method, path},
     Mock, MockServer, ResponseTemplate,
 };
 
@@ -184,8 +184,9 @@ async fn mock_issuer_issuing(credential: String) -> MockServer {
     mock_issuer_of(&[CREDENTIAL_CONFIGURATION_ID], credential).await
 }
 
-/// An issuer that supports the credential configurations `configuration_ids` and whose credential endpoint answers
-/// with `credential`.
+/// An issuer that supports the credential configurations `configuration_ids`, whose token endpoint redeems the
+/// pre-authorized code `code` and whose credential endpoint answers a request with its access token for one of
+/// them with `credential`. Any other request is answered `404`.
 async fn mock_issuer_of(configuration_ids: &[&str], credential: String) -> MockServer {
     let mock_server = MockServer::start().await;
     let uri = mock_server.uri();
@@ -224,6 +225,7 @@ async fn mock_issuer_of(configuration_ids: &[&str], credential: String) -> MockS
 
     Mock::given(method("POST"))
         .and(path("/token"))
+        .and(body_string_contains("pre-authorized_code=code"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "access_token": "access-token",
             "token_type": "bearer"
@@ -231,13 +233,19 @@ async fn mock_issuer_of(configuration_ids: &[&str], credential: String) -> MockS
         .mount(&mock_server)
         .await;
 
-    Mock::given(method("POST"))
-        .and(path("/credential"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "credentials": [{ "credential": credential }]
-        })))
-        .mount(&mock_server)
-        .await;
+    for configuration_id in configuration_ids {
+        Mock::given(method("POST"))
+            .and(path("/credential"))
+            .and(header("authorization", "Bearer access-token"))
+            .and(body_partial_json(
+                json!({ "credential_configuration_id": configuration_id }),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "credentials": [{ "credential": credential }]
+            })))
+            .mount(&mock_server)
+            .await;
+    }
 
     mock_server
 }

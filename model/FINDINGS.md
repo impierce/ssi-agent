@@ -223,7 +223,7 @@ made while writing the model and can be revisited.
 | How is a rejection matched? | By the error variant the invariant's rule names. | A hand-written table from error to invariant | One place to maintain. |
 | How is event data compared? | Exactly: `null` only matches `null`, absent only absent, arrays in order. | Treat `null` and absent alike | The events serialize `None` as `null`; the OpenID4VCI types leave it out. |
 | May the tests change production code? | Only `strum::VariantNames` on the command and event enums. | none | Needed to list variants. |
-| May the tests change test helpers? | The fake issuer takes its answers as parameters and gained a `/token` route, and switches that make a step fail. | A second fake issuer | Existing tests are unchanged otherwise. |
+| May the tests change test helpers? | The fake issuer takes its answers as parameters and gained a `/token` route, and switches that make a step fail. It answers only a token request for its pre-authorized code and a credential request with its access token for a configuration it supports, as do the issuers of the API tests. | A second fake issuer | Existing tests are unchanged otherwise. |
 | What fails the lint job? | Errors. Warnings are reported. | `--warnings-as-errors` | Warnings of later contexts are meant to become a backlog. |
 | Which ESDM version? | 0.15.0, with its schemas in `model/schemas`. | Latest at run time | Reproducible runs. |
 

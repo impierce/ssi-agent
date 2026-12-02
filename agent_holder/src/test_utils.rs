@@ -124,8 +124,10 @@ pub struct IssuerFailures {
     pub credential_request: bool,
 }
 
-/// Serves issuer metadata with `credential_configurations_supported`, and answers every token request with
-/// `token_response` and every credential request with `credential_response`.
+/// Serves issuer metadata with `credential_configurations_supported`, answers a token request for the pre-authorized
+/// code [`PRE_AUTHORIZED_CODE`] with `token_response`, and a credential request with the access token of
+/// `token_response` for one of the supported configurations with `credential_response`. Any other request is answered
+/// with `400`.
 pub async fn serve_fake_issuer(
     credential_configurations_supported: Value,
     token_response: Value,
@@ -166,6 +168,9 @@ pub async fn unreachable_url() -> Url {
     url
 }
 
+/// The pre-authorized code the issuers of [`serve_fake_issuer`] redeem; they refuse a token request with another one.
+pub const PRE_AUTHORIZED_CODE: &str = "code-1";
+
 /// [`serve_fake_issuer`], answering a token request only once `gate` releases it.
 pub async fn serve_fake_issuer_with_token_gate(
     credential_configurations_supported: Value,
@@ -202,6 +207,13 @@ async fn serve_issuer(
         }
     };
 
+    let refused = |what: String| -> Response { (StatusCode::BAD_REQUEST, what).into_response() };
+    let access_token = token_response["access_token"].as_str().unwrap_or_default().to_string();
+    let configuration_ids: Vec<String> = credential_configurations_supported
+        .as_object()
+        .map(|configurations| configurations.keys().cloned().collect())
+        .unwrap_or_default();
+
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let issuer_url: Url = format!("http://{}", listener.local_addr().unwrap()).parse().unwrap();
     let credential_issuer_metadata = json!({
@@ -230,7 +242,15 @@ async fn serve_issuer(
         )
         .route(
             "/token",
-            post(move || async move {
+            post(move |body: String| async move {
+                let form: std::collections::HashMap<String, String> =
+                    url::form_urlencoded::parse(body.as_bytes()).into_owned().collect();
+                if form.get("grant_type").map(String::as_str)
+                    != Some("urn:ietf:params:oauth:grant-type:pre-authorized_code")
+                    || form.get("pre-authorized_code").map(String::as_str) != Some(PRE_AUTHORIZED_CODE)
+                {
+                    return refused(format!("not the pre-authorized code `{PRE_AUTHORIZED_CODE}`: {body}"));
+                }
                 if let Some(gate) = gate {
                     gate.pass().await;
                 }
@@ -239,7 +259,22 @@ async fn serve_issuer(
         )
         .route(
             "/credential",
-            post(move || async move { answer(failures.credential_request, credential_response) }),
+            post(move |headers: axum::http::HeaderMap, body: String| async move {
+                let bearer = format!("Bearer {access_token}");
+                if headers
+                    .get(axum::http::header::AUTHORIZATION)
+                    .and_then(|value| value.to_str().ok())
+                    != Some(bearer.as_str())
+                {
+                    return refused("not the access token of the token response".to_string());
+                }
+                let request: Value = serde_json::from_str(&body).unwrap_or_default();
+                let configuration_id = request["credential_configuration_id"].as_str().unwrap_or_default();
+                if !configuration_ids.iter().any(|supported| supported == configuration_id) {
+                    return refused(format!("not a supported credential configuration: {body}"));
+                }
+                answer(failures.credential_request, credential_response)
+            }),
         );
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     issuer_url
@@ -271,8 +306,9 @@ pub async fn serve_status_list(holder: &Subject, revoked_index: u64) -> String {
 }
 
 /// The fixtures of the `received-offer` scenarios. The issuer is a local server: its metadata lists the credential
-/// configurations `badge` and `diploma`, its authorization server answers every token request with the access token
-/// `token-1`, and its credential endpoint every credential request with `<credential JWT>`. A command that generates
+/// configurations `badge` and `diploma`, its authorization server answers a token request for `code-1` with the access
+/// token `token-1`, and its credential endpoint a credential request with that token for a supported configuration
+/// with `<credential JWT>`. A command that generates
 /// a holder credential ID generates `generated_holder_credential_id`.
 pub async fn received_offer_fixtures(holder: &Subject, generated_holder_credential_id: &str) -> Fixtures {
     let credential = credential_jwt(holder, None).await;
