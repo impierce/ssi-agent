@@ -1555,7 +1555,7 @@ impl Identity {
 
     /// `POST /v0/add-linked-domains`: links `origins`, signing their credentials for every verification method of the
     /// documents that can publish, then synchronizes the documents. A change after which a document could not take
-    /// the service entry is refused before anything is written (see [`with_fitting_documents`]).
+    /// the service entry is refused before anything is written (see `with_fitting_documents`).
     ///
     /// # Errors
     ///
@@ -1611,7 +1611,7 @@ impl Identity {
 
     /// `POST /v0/add-linked-verifiable-presentations`: publishes the presentations of the holder, then synchronizes
     /// the documents. A change after which a document could not take the service entry is refused before anything is
-    /// written (see [`with_fitting_documents`]).
+    /// written (see `with_fitting_documents`).
     ///
     /// # Errors
     ///

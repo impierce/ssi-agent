@@ -442,7 +442,9 @@ added by the review of the cut-over); identity events are retired
 (`retired_identity_events_are_accepted_unread`).
 
 Verified: `cargo test --workspace` with the binary of EventSourcingDB 1.3.0; clippy of the workspace; the OpenAPI
-documents regenerated (changes: the `413` descriptions of seven routes, a `500` of the four changes of services); the
+documents regenerated (changes: the `413` descriptions of seven routes, a `500` of the four changes of services; at
+the review of the cut-over: the `404` of `update_profile`, the `413` of `remove_linked_domains` reduced to the request
+body, the `413` of `add_linked_domains` and `add_linked_verifiable_presentations` extended to the DID document); the
 read-model scenarios through the HTTP API; the integration events documentation unchanged.
 
 Not verified:

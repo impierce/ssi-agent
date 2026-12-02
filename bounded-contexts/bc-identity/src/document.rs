@@ -433,7 +433,7 @@ pub fn create_document(size: EventSize, services: Arc<IdentityServices>) -> Docu
 /// The events of updating the keys of `state` to the configured issuer keys of its algorithms, read from the secret
 /// manager of `services`: the verification methods of configured keys are replaced, those of added keys stay; one
 /// event per algorithm, each with the whole document. A `did:key` or `did:jwk` document of a fixed algorithm, whose
-/// DID is derived from its key, follows [`fixed_key_document_updated`] instead.
+/// DID is derived from its key, follows `fixed_key_document_updated` instead.
 ///
 /// # Errors
 ///

@@ -42,6 +42,7 @@ pub struct PatchProfileEndpointRequest {
     responses(
         (status = 200, description = "Profile updated successfully"),
         (status = 400, description = "Malformed JSON request body"),
+        (status = 404, description = "The profile does not exist yet; UniCore creates it when it starts"),
         (status = 409, description = "The profile was provisioned through configuration and cannot be modified at runtime"),
         (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the profile is too large to be kept, such as with a logo embedded as a `data:` URI: an event of it would exceed 64 KiB"),
         (status = 422, description = "Request body does not match the expected schema"),
