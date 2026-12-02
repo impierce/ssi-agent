@@ -3,15 +3,15 @@
 
 use cqrs_es::{test::TestFramework, Aggregate, DomainEvent as _};
 use model_conformance::model::Names;
-use model_conformance::scenario::{error_variant, tag, untag};
+use model_conformance::scenario::{error_variant, from_tagged, untag};
 use model_conformance::{Message, Model, Outcome, ScenarioAdapter};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 use std::fmt::Debug;
 
 /// Runs scenarios against an aggregate with the `cqrs-es` test framework. Events are read from and written as their
-/// externally tagged serialization, `{"Variant": data}`; commands, which deserialize untagged, are built by
-/// `command`, by variant. A refused command writes no event.
+/// externally tagged serialization, `{"Variant": data}`, or `"Variant"` for a unit variant, whose data are `{}`;
+/// commands, which deserialize untagged, are built by `command`, by variant. A refused command writes no event.
 pub struct CqrsAdapter<A: Aggregate> {
     names: Names,
     services: A::Services,
@@ -49,7 +49,7 @@ where
             .into_iter()
             .map(|event| {
                 let variant = self.names.event_variant(&event.name).map_err(|error| error.0)?;
-                serde_json::from_value(tag(variant, event.data))
+                from_tagged(variant, event.data)
                     .map_err(|error| format!("event `{}` does not deserialize as `{variant}`: {error}", event.name))
             })
             .collect::<Result<Vec<A::Event>, String>>()?;
