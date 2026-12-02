@@ -1,30 +1,39 @@
-//! The library context on EventSourcingDB, and the tasks of the application that consume its template events: the
-//! reaction of issuance, which keeps the credential configurations in step with the templates, and the bridge that
-//! publishes the template integration events to the event bus.
+//! The library context on EventSourcingDB, and the consumers of its template events in the application: the reaction
+//! of issuance, which keeps the credential configurations in step with the templates, and the bridge that publishes
+//! the template integration events to the event bus.
 //!
-//! Both observe the template events from the first one on, and act on those after `start`, the ID of the last
-//! template event when the library context had started. The reaction resyncs at `start` (see
-//! [`TemplateReaction`]); the bridge publishes nothing older, as the event bus of a new process held nothing older.
+//! Both are projections of `ArchitectureKit` on the tree of the templates (`Library::start_template_projection`):
+//! they read the template events from the first one on, the kit reconnects them after a failure that may pass and
+//! ends their run after one that will not, which [`Supervision`] logs once and `/readyz` shows. Both act on the
+//! events after `start`, the ID of the last template event when the library context had started. The reaction
+//! resyncs at `start` (see [`TemplateReaction`]); the bridge publishes nothing older, as the event bus of a new process
+//! held nothing older.
 
-use agent_issuance::application::template_reaction::{react_to_template_events, TemplateReaction};
+use agent_issuance::application::template_reaction::{TemplateReaction, PROJECTION_NAME as REACTION_NAME};
 use agent_issuance::state::IssuanceState;
-use architecturekit::{CancellationToken, Envelope, Revision, Revisioned as _};
-use bc_library::facade::{Library, TemplateEvents};
+use architecturekit::{
+    wait_caught_up, CancellationToken, Envelope, Projection, ProjectionRun, Revision, Revisioned as _,
+};
+use bc_library::facade::Library;
 use bc_library::integration_events::cloud_event;
 use bc_library::subjects::TEMPLATES;
 use bc_library::template::TemplateEvent;
-use eventsourcingdb::{error_chain, Connection};
-use futures::{Stream, StreamExt as _};
+use eventsourcingdb::{error_chain, Connection, Progress, Supervision};
 use shared_kernel::event_bus::EventBusHandle;
 use std::collections::HashMap;
+use std::convert::Infallible;
 use std::io;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll};
 use std::time::Duration;
-use tokio::sync::watch;
-use tokio::task::JoinHandle;
-use tracing::{debug, error, info, warn};
+use tracing::{info, warn};
+
+/// How long the application waits, before it serves, for the reaction of issuance and the bridge to have caught up
+/// with the template events: the reaction has then converged the credential configurations. A start that takes longer
+/// serves all the same, and logs it.
+pub(crate) const CONSUMERS_START_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The name of the projection of the bridge, as `/readyz` and the log name it.
+const BRIDGE_NAME: &str = "event-bus-template-bridge";
 
 /// Starts the library context on the EventSourcingDB of the configuration (`eventsourcingdb`), which it requires.
 pub(crate) async fn start_library() -> io::Result<Arc<Library>> {
@@ -65,62 +74,56 @@ pub(crate) async fn start_library() -> io::Result<Arc<Library>> {
     Ok(Arc::new(library))
 }
 
-/// The tasks that consume the template events of the library context. They stop with [`LibraryTasks::stop`], or
-/// when the last handle of them is dropped.
+/// The consumers of the template events of the library context. They stop with [`LibraryTasks::stop`], or when the
+/// last handle of them is dropped.
 pub struct LibraryTasks {
     library: Arc<Library>,
     token: CancellationToken,
-    handles: Mutex<Vec<JoinHandle<()>>>,
+    supervision: Supervision,
 }
 
 impl LibraryTasks {
-    /// Starts the reaction of issuance against `issuance_state` and the bridge to `event_bus`, from the template events
-    /// after the last one the library context had read when it started. Returns the tasks and the progress of the
-    /// reaction, which the template routes wait for.
+    /// Starts the reaction of issuance against `issuance_state` and the bridge to `event_bus`, each acting on the
+    /// template events after the last one the library context had read when it started. Waits, up to
+    /// [`CONSUMERS_START_TIMEOUT`], until both have caught up, so that the issuer metadata is served with the
+    /// configurations converged; one that takes longer, or stops before, is logged and the start goes on.
+    /// Returns the tasks and the progress of the reaction, which the template routes wait for.
     pub(crate) async fn start(
         library: Arc<Library>,
         issuance_state: Arc<IssuanceState>,
         event_bus: EventBusHandle,
-    ) -> (Self, watch::Receiver<Option<Revision>>) {
+    ) -> (Self, Progress) {
         let Ok(start) = library.templates_view().revision().await;
-        let token = CancellationToken::new();
-        let (reaction, processed) = TemplateReaction::new(issuance_state, start);
-        let observed = Arc::clone(&library);
-        let reaction = tokio::spawn(react_to_template_events(
-            reaction,
-            move |after| {
-                Logged::new(
-                    observed.observe_template_events(after),
-                    "issuance credential configurations",
-                )
-            },
+        let token = library.child_token();
+        let reaction = Arc::new(TemplateReaction::new(issuance_state, start));
+        reaction.begin().await;
+        let progress = reaction.progress();
+        let reaction_run = library.start_template_projection(reaction, REACTION_NAME, token.clone());
+        let bridge_run = library.start_template_projection(
+            Arc::new(TemplateBridge::new(event_bus, start)),
+            BRIDGE_NAME,
             token.clone(),
-        ));
-        let bridge = tokio::spawn(bridge_template_events(
-            Arc::clone(&library),
-            event_bus,
-            start,
-            token.clone(),
-        ));
+        );
+        wait_for_the_consumers(&[&reaction_run, &bridge_run], CONSUMERS_START_TIMEOUT).await;
         let tasks = Self {
             library,
             token,
-            handles: Mutex::new(vec![reaction, bridge]),
+            supervision: Supervision::start("library-consumers", vec![reaction_run, bridge_run]),
         };
-        (tasks, processed)
+        (tasks, progress)
     }
 
-    /// Stops the tasks and the projections of the library context, and waits until they have stopped.
+    /// The projections of the reaction and the bridge, watched since the start, for the readiness probe.
+    #[must_use]
+    pub fn supervision(&self) -> &Supervision {
+        &self.supervision
+    }
+
+    /// Stops the reaction, the bridge and the projections of the library context, and waits until they have stopped.
     pub async fn stop(&self) {
         self.token.cancel();
-        let handles: Vec<JoinHandle<()>> = self
-            .handles
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .drain(..)
-            .collect();
-        for handle in handles {
-            let _ = handle.await;
+        for run in self.supervision.runs() {
+            run.done().await;
         }
         self.library.stop().await;
     }
@@ -132,93 +135,125 @@ impl Drop for LibraryTasks {
     }
 }
 
-/// The template events of `events`, which logs at `error` why they ended if the projection that observes them
-/// failed. The library context stops them when it stops.
-struct Logged {
-    events: TemplateEvents,
-    consumer: &'static str,
-}
-
-impl Logged {
-    fn new(events: TemplateEvents, consumer: &'static str) -> Self {
-        Self { events, consumer }
+/// Waits up to `timeout` until `runs` have caught up. A run that ends before, or takes longer, is logged at `warn`:
+/// the application serves all the same, with credential configurations that may not have converged yet, and `/readyz`
+/// answers `503` until they have.
+async fn wait_for_the_consumers(runs: &[&ProjectionRun], timeout: Duration) {
+    match tokio::time::timeout(timeout, wait_caught_up(runs)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => warn!(
+            error = error_chain(&error),
+            "Consumer of template events stopped before it caught up; serving all the same"
+        ),
+        Err(_) => warn!(
+            timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+            "Consumers of template events have not caught up; serving all the same"
+        ),
     }
 }
-
-impl Stream for Logged {
-    type Item = Envelope<TemplateEvent>;
-
-    fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        let polled = self.events.poll_next_unpin(context);
-        if let Poll::Ready(None) = polled {
-            if let Some(failure) = self.events.run().error() {
-                error!(
-                    consumer = self.consumer,
-                    error = error_chain(&*failure),
-                    "Template events stopped with a failure"
-                );
-            }
-        }
-        polled
-    }
-}
-
-/// The first delay before observing again after the template events stopped, doubled on every further attempt up to
-/// ten seconds.
-const FIRST_RETRY_DELAY: Duration = Duration::from_millis(100);
-const MAX_RETRY_DELAY: Duration = Duration::from_secs(10);
 
 /// BRIDGE to the event bus, which goes away when the event bus does (once issuance and event publishing are on
-/// EventSourcingDB): publishes the integration event of every template event after `start` to `event_bus`, with the
+/// EventSourcingDB): publishes the integration event of every template event after `start` to the event bus, with the
 /// ID `template:<template ID>:<sequence>`, the sequence counted from the first event of the template, as the event
 /// store of `cqrs-es` numbered it. Server-sent events and the event publishers read the bus as before.
-async fn bridge_template_events(
-    library: Arc<Library>,
+struct TemplateBridge {
     event_bus: EventBusHandle,
     start: Option<Revision>,
-    token: CancellationToken,
-) {
-    let mut sequences: HashMap<String, usize> = HashMap::new();
-    let mut last: Option<Revision> = None;
-    let mut delay = FIRST_RETRY_DELAY;
-    loop {
-        let mut events = Logged::new(library.observe_template_events(last), "event bus bridge");
-        loop {
-            tokio::select! {
-                () = token.cancelled() => {
-                    debug!("Template event bridge to the event bus stopped");
-                    return;
-                }
-                event = events.next() => match event {
-                    Some(event) => {
-                        if let Some(template_id) = TEMPLATES.value(&event.subject, "template_id") {
-                            let sequence = sequences.entry(template_id.to_string()).or_default();
-                            *sequence += 1;
-                            if start.is_none_or(|start| event.id > start) {
-                                if let Some(cloud_event) = cloud_event(&event.data, *sequence, event.time) {
-                                    event_bus.publish(cloud_event);
-                                }
-                            }
-                        }
-                        last = Some(event.id);
-                        delay = FIRST_RETRY_DELAY;
-                    }
-                    None => break,
-                },
+    sequences: Mutex<HashMap<String, usize>>,
+}
+
+impl TemplateBridge {
+    fn new(event_bus: EventBusHandle, start: Option<Revision>) -> Self {
+        Self {
+            event_bus,
+            start,
+            sequences: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+impl Projection for TemplateBridge {
+    type Event = TemplateEvent;
+    type Error = Infallible;
+
+    async fn apply(&self, event: Envelope<TemplateEvent>) -> Result<(), Infallible> {
+        let Some(template_id) = TEMPLATES.value(&event.subject, "template_id") else {
+            return Ok(());
+        };
+        let sequence = {
+            let mut sequences = self.sequences.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let sequence = sequences.entry(template_id.to_string()).or_default();
+            *sequence += 1;
+            *sequence
+        };
+        if self.start.is_none_or(|start| event.id > start) {
+            if let Some(cloud_event) = cloud_event(&event.data, sequence, event.time) {
+                self.event_bus.publish(cloud_event);
             }
         }
-        drop(events);
-        if token.is_cancelled() {
-            return;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use architecturekit::testing::{project, StoredEvent};
+    use architecturekit::Subject;
+    use futures::StreamExt as _;
+    use serde_json::json;
+    use shared_kernel::event_bus::{EventBus as _, EventFilter};
+
+    fn title_updated(id: u32, template_id: &str, title: &str) -> StoredEvent {
+        StoredEvent::raw(
+            Subject::new(&format!("/library/template/{template_id}")),
+            id,
+            "com.impierce.unicore.library.template.title-updated",
+            json!({ "template_id": template_id, "title": title }),
+        )
+    }
+
+    /// The bridge numbers the events of each template from its first one, also those up to `start`, and publishes
+    /// only those after it; an event on a subject that names no template is skipped.
+    #[tokio::test]
+    async fn the_bridge_publishes_the_events_after_its_start_numbered_per_template() {
+        let event_bus = EventBusHandle::default();
+        let mut published = event_bus.subscribe(EventFilter::default());
+        let bridge = TemplateBridge::new(event_bus.clone(), Some(Revision::from(1)));
+
+        project(
+            &bridge,
+            [
+                title_updated(0, "a", "First"),
+                title_updated(1, "a", "Second"),
+                title_updated(2, "b", "First"),
+                StoredEvent::raw(
+                    Subject::new("/library/template"),
+                    3u32,
+                    "com.impierce.unicore.library.template.title-updated",
+                    json!({ "template_id": "c", "title": "Nowhere" }),
+                ),
+                title_updated(4, "a", "Third"),
+            ],
+        )
+        .await
+        .unwrap();
+
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            let event = tokio::time::timeout(Duration::from_secs(1), published.next())
+                .await
+                .expect("an event is published")
+                .unwrap()
+                .unwrap();
+            ids.push(event.id);
         }
-        warn!(
-            delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
-            "Template events stopped for the event bus bridge; observing again"
+        assert_eq!(ids, ["template:b:1", "template:a:3"]);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), published.next())
+                .await
+                .is_err(),
+            "no further event is published"
         );
-        tokio::select! {
-            () = token.cancelled() => return,
-            () = tokio::time::sleep(delay) => {}
-        }
-        delay = (delay * 2).min(MAX_RETRY_DELAY);
     }
 }

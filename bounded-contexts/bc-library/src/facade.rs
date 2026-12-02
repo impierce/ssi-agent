@@ -16,8 +16,9 @@
 use crate::access::Access;
 use crate::catalog::{
     add_template_ids, change_catalog_appearance, create_catalog, delete_catalog, make_catalog_private,
-    make_catalog_public, remove_template_ids, AddTemplateIds, CatalogDecider, CatalogEvent, ChangeCatalogAppearance,
-    CreateCatalog, DeleteCatalog, ExistingTemplates, MakeCatalogPrivate, MakeCatalogPublic, RemoveTemplateIds,
+    make_catalog_public, remove_template_ids, template_ids_added_fit, AddTemplateIds, CatalogDecider, CatalogEvent,
+    ChangeCatalogAppearance, CreateCatalog, DeleteCatalog, ExistingTemplates, MakeCatalogPrivate, MakeCatalogPublic,
+    RemoveTemplateIds,
 };
 use crate::error::{CatalogError, TemplateError};
 use crate::origin::TemplateOrigin;
@@ -36,23 +37,19 @@ use crate::{queries, Id};
 use agent_shared::config::Authorization;
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use architecturekit::{
-    step_stored, wait_caught_up, CancellationToken, Categorized, Category, CaughtUpError, Command, Envelope,
-    EventSchema, Events, ExecuteError, InMemoryView, Permanent, Projection, ProjectionOptions, ProjectionRun,
-    ReadError, ReadOptions, Reconnect, RegisterSchemasError, ResumableProjection, Revision, Revisioned, State, Store,
-    Subject, Subjects,
+    step_stored, wait_caught_up, CancellationToken, Categorized, Category, CaughtUpError, Command, EventSchema, Events,
+    ExecuteError, InMemoryView, Permanent, Projection, ProjectionOptions, ProjectionRun, ReadError, ReadOptions,
+    Reconnect, RegisterSchemasError, Revision, Revisioned, State, Store, Subject, Subjects,
 };
 use chrono::{DateTime, Utc};
 use eventsourcingdb::{classify, error_chain, EventSize, StoreFailure, Supervision};
-use futures::{Stream, StreamExt as _};
+use futures::StreamExt as _;
 use serde_json::Value;
 use shared_kernel::authorization::{AuthorizationError, CommandOperation};
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::fmt;
-use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context, Poll};
-use tokio::sync::mpsc;
 use tracing::warn;
 
 /// The client of the database the library context runs on.
@@ -159,6 +156,55 @@ async fn read_your_writes<V: Revisioned<Error = Infallible>>(view: &V, written: 
     }
 }
 
+/// [`read_your_writes`], until `deadline` at the latest.
+async fn read_your_writes_until<V: Revisioned<Error = Infallible>>(
+    view: &V,
+    revision: Option<Revision>,
+    deadline: tokio::time::Instant,
+    read_model: &str,
+) {
+    if let Err(error) = eventsourcingdb::read_your_writes::wait_until(view, revision, deadline).await {
+        warn!(read_model, error = %error, "Library read model behind a command");
+    }
+}
+
+/// What a command on a template answered with, with the revision of the events it wrote and the deadline of the
+/// request: the read model of templates has been waited for until the deadline, and a caller that waits for more, such
+/// as the reactions of other contexts, waits until the same deadline, so that every wait of one request together
+/// takes at most [`READ_YOUR_WRITES`]. It dereferences to the answer.
+#[derive(Debug)]
+pub struct Written<T> {
+    pub answer: T,
+    /// The ID of the last event the command wrote, `None` if it wrote none.
+    pub revision: Option<Revision>,
+    /// [`READ_YOUR_WRITES`] after the command was written.
+    pub deadline: tokio::time::Instant,
+}
+
+impl<T> std::ops::Deref for Written<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.answer
+    }
+}
+
+impl<T> Written<T> {
+    /// The answer, without the revision and the deadline.
+    pub fn into_answer(self) -> T {
+        self.answer
+    }
+}
+
+/// Waits for the read model of templates to show `written`, until [`READ_YOUR_WRITES`] from now, and returns the
+/// revision and the deadline for [`Written`].
+async fn templates_show(templates: &Templates, written: &[StoredEvent]) -> (Option<Revision>, tokio::time::Instant) {
+    let deadline = tokio::time::Instant::now() + READ_YOUR_WRITES;
+    let revision = architecturekit::revision_of(written);
+    read_your_writes_until(&templates.view, revision, deadline, "templates").await;
+    (revision, deadline)
+}
+
 /// The ID of `value`, or `not_found` if it is no subject segment and so cannot name anything stored.
 fn id_or<E>(value: &str, not_found: impl FnOnce() -> E) -> Result<Id, E> {
     Id::new(value).map_err(|_| not_found())
@@ -191,6 +237,7 @@ pub struct Library {
     pub(crate) catalogs: Arc<Catalogs>,
     token: CancellationToken,
     supervision: Supervision,
+    size: EventSize,
 }
 
 impl fmt::Debug for Library {
@@ -248,13 +295,14 @@ impl Library {
                 remove_template_ids: remove_template_ids(size.clone()),
                 delete_catalog: delete_catalog(),
                 create_new_template: create_new_template(size.clone()),
-                update_template: update_template(size),
+                update_template: update_template(size.clone()),
                 delete_template: delete_template(),
             },
             templates,
             catalogs,
             token,
             supervision: Supervision::start("library", runs),
+            size,
         };
         wait_caught_up(&library.supervision.runs().iter().collect::<Vec<_>>())
             .await
@@ -384,7 +432,11 @@ impl Library {
     /// # Errors
     ///
     /// If the caller may not, the command is refused, or the store fails.
-    pub async fn create_template(&self, access: &Access, template: NewTemplate) -> Result<Template, LibraryError> {
+    pub async fn create_template(
+        &self,
+        access: &Access,
+        template: NewTemplate,
+    ) -> Result<Written<Template>, LibraryError> {
         let NewTemplate {
             title,
             display,
@@ -442,7 +494,7 @@ impl Library {
         access: &Access,
         template_id: &str,
         template: NewTemplate,
-    ) -> Result<Template, LibraryError> {
+    ) -> Result<Written<Template>, LibraryError> {
         let id = id_or(template_id, || {
             LibraryError::Template(TemplateError::TemplateNotFound(template_id.to_string()))
         })?;
@@ -497,7 +549,7 @@ impl Library {
         &self,
         access: &Access,
         source_template_id: &str,
-    ) -> Result<Template, LibraryError> {
+    ) -> Result<Written<Template>, LibraryError> {
         let not_found =
             || LibraryError::Template(TemplateError::SourceTemplateNotFound(source_template_id.to_string()));
         access.authorize_query::<Template>(Some(source_template_id)).await?;
@@ -529,7 +581,7 @@ impl Library {
 
     /// Authorizes the command and the read of its answer before anything is written, so that a committed creation
     /// is never answered with a refusal.
-    async fn create(&self, access: &Access, command: CreateNewTemplate) -> Result<Template, LibraryError> {
+    async fn create(&self, access: &Access, command: CreateNewTemplate) -> Result<Written<Template>, LibraryError> {
         let template_id = command.template_id.clone();
         access
             .authorize_command(template_id.as_str(), CreateNewTemplate::OPERATION)
@@ -542,12 +594,18 @@ impl Library {
             .execute(&self.deciders.create_new_template, command)
             .await
             .map_err(|error| LibraryError::store(error, LibraryError::Template))?;
-        read_your_writes(&self.templates.view, &written, "templates").await;
+        let (revision, deadline) = templates_show(&self.templates, &written).await;
         // The answer is the template as its events say, which does not lag behind as the read model may.
-        self.load_template(&template_id)
+        let answer = self
+            .load_template(&template_id)
             .await?
             .map(|(template, _)| template)
-            .ok_or_else(|| LibraryError::Template(TemplateError::TemplateNotFound(template_id.to_string())))
+            .ok_or_else(|| LibraryError::Template(TemplateError::TemplateNotFound(template_id.to_string())))?;
+        Ok(Written {
+            answer,
+            revision,
+            deadline,
+        })
     }
 
     /// `POST /v0/update-template`: `update-template` with the given fields, after authorizing the command of each
@@ -562,7 +620,7 @@ impl Library {
         access: &Access,
         template_id: &str,
         mut changes: TemplateChanges,
-    ) -> Result<(), LibraryError> {
+    ) -> Result<Written<()>, LibraryError> {
         if template_id.is_empty() {
             return Err(LibraryError::Template(TemplateError::TemplateIdMissing));
         }
@@ -593,8 +651,12 @@ impl Library {
             )
             .await
             .map_err(|error| LibraryError::store(error, LibraryError::Template))?;
-        read_your_writes(&self.templates.view, &written, "templates").await;
-        Ok(())
+        let (revision, deadline) = templates_show(&self.templates, &written).await;
+        Ok(Written {
+            answer: (),
+            revision,
+            deadline,
+        })
     }
 
     /// `POST /v0/delete-template`: `delete-template`.
@@ -603,7 +665,7 @@ impl Library {
     ///
     /// [`TemplateError::TemplateIdMissing`] for an empty ID; if the caller may not, the command is refused, or the
     /// store fails.
-    pub async fn delete_template(&self, access: &Access, template_id: &str) -> Result<(), LibraryError> {
+    pub async fn delete_template(&self, access: &Access, template_id: &str) -> Result<Written<()>, LibraryError> {
         if template_id.is_empty() {
             return Err(LibraryError::Template(TemplateError::TemplateIdMissing));
         }
@@ -616,8 +678,12 @@ impl Library {
             .execute(&self.deciders.delete_template, DeleteTemplate { template_id: id })
             .await
             .map_err(|error| LibraryError::store(error, LibraryError::Template))?;
-        read_your_writes(&self.templates.view, &written, "templates").await;
-        Ok(())
+        let (revision, deadline) = templates_show(&self.templates, &written).await;
+        Ok(Written {
+            answer: (),
+            revision,
+            deadline,
+        })
     }
 
     /// `get-template-by-id`, for `GET /v0/get-template-by-id/{id}` and for issuing and reissuing credentials:
@@ -732,6 +798,17 @@ impl Library {
             .authorize_catalog_command(access, catalog_id, AddTemplateIds::OPERATION)
             .await?;
         authorize_answer(&access.internal(), &catalog_id).await?;
+        // An event that cannot be written is refused before the templates are read, one subject each.
+        if !template_ids_added_fit(&self.size, &catalog_id, &[], &template_ids) {
+            let listed = self
+                .load_catalog(&catalog_id)
+                .await?
+                .map(|catalog| catalog.template_ids)
+                .unwrap_or_default();
+            if !template_ids_added_fit(&self.size, &catalog_id, &listed, &template_ids) {
+                return Err(LibraryError::Catalog(CatalogError::CatalogTooLarge));
+            }
+        }
         let mut existing_templates = ExistingTemplates::new();
         for template_id in &template_ids {
             let Ok(id) = Id::new(template_id.as_str()) else {
@@ -886,25 +963,30 @@ impl Library {
 
     // Template events for other contexts.
 
-    /// The template events of the context, from the first one after `after`, or from the first of all, and then as
-    /// they are written, each with its envelope: ID, time, subject and type. A projection observes the tree of the
-    /// templates, as the read model does; it verifies every event and reconnects after a failure. The stream ends
-    /// when the context stops, or when the projection ends with a failure; dropping it stops the projection.
-    #[must_use]
-    pub fn observe_template_events(&self, after: Option<Revision>) -> TemplateEvents {
-        let (sender, receiver) = mpsc::channel(64);
-        let token = self.token.child_token();
-        let run = self.store.start_resumable_projection(
+    /// Starts `projection` on the template events of the context, from the first one on, as a projection of the store
+    /// of the context named `name`: the kit verifies every event, reconnects after a failure that may pass, from the
+    /// last event applied, and ends the run after one that will not. It stops when `token` is cancelled; take it from
+    /// [`Library::child_token`] to stop it with the context too. A consumer of another context, such as the reaction
+    /// of issuance, is such a projection.
+    pub fn start_template_projection<P: Projection>(
+        &self,
+        projection: Arc<P>,
+        name: &str,
+        token: CancellationToken,
+    ) -> ProjectionRun {
+        self.store.start_projection(
             Subjects::tree(TEMPLATES.root()),
-            Arc::new(Forward {
-                sender,
-                after,
-                token: token.clone(),
-            }),
-            token.clone(),
-            ProjectionOptions::named("library-template-events"),
-        );
-        TemplateEvents { receiver, run, token }
+            projection,
+            token,
+            ProjectionOptions::named(name),
+        )
+    }
+
+    /// A token that is cancelled when the context stops, for what runs on the context, such as the projections of
+    /// [`Library::start_template_projection`].
+    #[must_use]
+    pub fn child_token(&self) -> CancellationToken {
+        self.token.child_token()
     }
 }
 
@@ -929,64 +1011,5 @@ impl<E: Events + Clone + Send + 'static> State for Decoded<E> {
 
     fn evolve(self, event: &E) -> Self {
         Self(Some(event.clone()))
-    }
-}
-
-/// Hands every event it applies on to a [`TemplateEvents`], and starts after the event it was given.
-struct Forward {
-    sender: mpsc::Sender<Envelope<TemplateEvent>>,
-    after: Option<Revision>,
-    token: CancellationToken,
-}
-
-impl Projection for Forward {
-    type Event = TemplateEvent;
-    type Error = Infallible;
-
-    async fn apply(&self, event: Envelope<TemplateEvent>) -> Result<(), Infallible> {
-        if self.sender.send(event).await.is_err() {
-            // Nobody reads the stream any more.
-            self.token.cancel();
-        }
-        Ok(())
-    }
-}
-
-impl ResumableProjection for Forward {
-    async fn checkpoint(&self) -> Result<Option<Revision>, Infallible> {
-        Ok(self.after)
-    }
-
-    async fn save_checkpoint(&self, _event_id: Revision) -> Result<(), Infallible> {
-        Ok(())
-    }
-}
-
-/// The template events of the context as they are stored, in order (see [`Library::observe_template_events`]).
-pub struct TemplateEvents {
-    receiver: mpsc::Receiver<Envelope<TemplateEvent>>,
-    run: ProjectionRun,
-    token: CancellationToken,
-}
-
-impl TemplateEvents {
-    /// The run of the projection that observes the events, for its status and its failure.
-    #[must_use]
-    pub fn run(&self) -> &ProjectionRun {
-        &self.run
-    }
-}
-
-impl Stream for TemplateEvents {
-    type Item = Envelope<TemplateEvent>;
-
-    fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.receiver.poll_recv(context)
-    }
-}
-
-impl Drop for TemplateEvents {
-    fn drop(&mut self) {
-        self.token.cancel();
     }
 }

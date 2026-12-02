@@ -130,9 +130,9 @@ pub(crate) async fn create_template(
         )
         .await
         .map_err(IntoApiErrorExt::into_api_error)?;
-    state.wait_for_template_reactions().await;
+    state.wait_for_template_reactions(&template).await;
 
-    Ok(created(template))
+    Ok(created(template.into_answer()))
 }
 
 /// `201 Created` with the template and its location.
@@ -184,9 +184,9 @@ pub(crate) async fn duplicate_template(
         .duplicate_template(&state.access(caller(actor)), &source_template_id)
         .await
         .map_err(IntoApiErrorExt::into_api_error)?;
-    state.wait_for_template_reactions().await;
+    state.wait_for_template_reactions(&template).await;
 
-    Ok(created(template))
+    Ok(created(template.into_answer()))
 }
 
 #[derive(Debug, Deserialize, Serialize, Default, utoipa::ToSchema)]
@@ -266,7 +266,7 @@ pub(crate) async fn update_template(
     }): JsonBody<UpdateTemplateEndpointRequest>,
 ) -> Result<Response, ApiError> {
     // One command: every given field is written, or none.
-    state
+    let written = state
         .library
         .update_template(
             &state.access(caller(actor)),
@@ -288,7 +288,7 @@ pub(crate) async fn update_template(
         )
         .await
         .map_err(IntoApiErrorExt::into_api_error)?;
-    state.wait_for_template_reactions().await;
+    state.wait_for_template_reactions(&written).await;
 
     Ok(StatusCode::NO_CONTENT.into_response())
 }
@@ -384,12 +384,12 @@ pub(crate) async fn delete_template(
     RequestActor(actor): RequestActor,
     JsonBody(DeleteTemplateEndpointRequest { template_id }): JsonBody<DeleteTemplateEndpointRequest>,
 ) -> Result<Response, ApiError> {
-    state
+    let written = state
         .library
         .delete_template(&state.access(caller(actor)), &template_id)
         .await
         .map_err(IntoApiErrorExt::into_api_error)?;
-    state.wait_for_template_reactions().await;
+    state.wait_for_template_reactions(&written).await;
 
     Ok(StatusCode::NO_CONTENT.into_response())
 }
@@ -441,7 +441,8 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
+            .unwrap()
+            .into_answer();
     }
 
     #[test]
@@ -789,6 +790,38 @@ mod tests {
         assert_eq!(body["title"], "Template Not Found");
     }
 
+    /// The wait for the read model and the wait for the reactions share one deadline: with the read model stopped and
+    /// a reaction that never gets anywhere, the route answers after `READ_YOUR_WRITES`, not twice that.
+    #[tokio::test]
+    async fn a_template_route_waits_at_most_read_your_writes_in_all() {
+        let test_library = crate::tests::TestLibrary::start().await;
+        create_source_template(&test_library, "template-to-delete", Visibility::Private).await;
+        let mut state = (**test_library).clone();
+        state.template_reactions.push(eventsourcingdb::Progress::default());
+        state.library.stop().await;
+
+        let started = std::time::Instant::now();
+        let response = delete_template(
+            State(Arc::new(state)),
+            RequestActor(None),
+            JsonBody(DeleteTemplateEndpointRequest {
+                template_id: "template-to-delete".to_string(),
+            }),
+        )
+        .await
+        .unwrap();
+        let waited = started.elapsed();
+
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        let bound = bc_library::facade::READ_YOUR_WRITES;
+        assert!(waited >= bound, "waited {waited:?}");
+        // Two waits of their own would take twice the bound; the headroom below that is for slow runners.
+        assert!(
+            waited < bound * 2 - std::time::Duration::from_millis(500),
+            "waited {waited:?}"
+        );
+    }
+
     #[tokio::test]
     async fn update_template_applies_type_and_credential_expiration_changes() {
         let state = crate::tests::TestLibrary::start().await;
@@ -1032,7 +1065,8 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
+            .unwrap()
+            .into_answer();
         let update = |request: UpdateTemplateEndpointRequest| {
             update_template(
                 State((*state).clone()),

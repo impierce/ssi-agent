@@ -69,7 +69,7 @@ over: the handlers and the issuance context use it, and `agent_library` is remov
 | # | Context | Crate today | Aggregates | Commands | State |
 | --- | --- | --- | --- | --- | --- |
 | 1 | holder | `bc-holder` (was `agent_holder`) | 3 | 6 | cut over: `bc-holder` only, `agent_holder` removed; step 4: review of the cut-over worked off |
-| 2 | library | `bc-library` (was `agent_library`) | 2 | 23 | cut over: `bc-library` only, `agent_library` removed; step 4 for the cut-over open |
+| 2 | library | `bc-library` (was `agent_library`) | 2 | 23 | cut over: `bc-library` only, `agent_library` removed; step 4: review of the cut-over worked off |
 | 3 | key management | `agent_kms` | 2 | 5 | step 1 done |
 | 4 | identity | `agent_identity` | 4 | 25 | step 1 done |
 | 5 | authorization | `agent_authorization` | 4 | 8 | step 1 done |
@@ -98,14 +98,14 @@ event publishing shares.
   database. The authorization helper of the holder context (`bc_holder::access::Access`) answers with `HolderError`;
   each context has its own as long as their errors differ.
 - Server-sent events and integration events are served from the event bus, which reads the existing event stores. The
-  template integration events reach it through a bridge in the application (`bridge_template_events` in
-  `agent_application/src/library.rs`), which observes EventSourcingDB and goes away with the event bus. With MongoDB,
+  template integration events reach it through a bridge in the application (`TemplateBridge` in
+  `agent_application/src/library.rs`, a projection of ArchitectureKit), which observes EventSourcingDB and goes away with the event bus. With MongoDB,
   the catch-up of server-sent events holds no template events since the library's cut-over
   (`model/library/BEHAVIOUR-CHANGES.md`, L-B-22). To revisit when event publishing (step 8) is migrated: serve the bus,
   its catch-up and the event publishers from EventSourcingDB, and remove the bridge and `EventProjector::documented`.
-- The issuance context reacts to template events in a task of the application (`TemplateReaction`, started by
-  `LibraryTasks`), which folds every template event at each start, and template routes wait for it
-  (`LibraryState::wait_for_template_reactions`). Every instance reacts to every event and issues the same commands of
+- The issuance context reacts to template events in a projection of ArchitectureKit (`TemplateReaction`, started by
+  `LibraryTasks`), which folds every template event at each start and converges the credential configurations to the
+  templates, and template routes wait for it (`LibraryState::wait_for_template_reactions`). Every instance reacts to every event and issues the same commands of
   the server configuration. To revisit when issuance (step 7) is migrated: a reaction with a position kept in
   EventSourcingDB, once per event, and the port `agent_issuance::application::templates::Templates` against the
   facade.
