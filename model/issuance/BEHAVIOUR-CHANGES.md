@@ -145,6 +145,18 @@ behind them are in `FINDINGS.md`, section 8.
   without reading a read model, and so can the reaction to template events (D7).
 - **Scenarios:** `remove-unknown-credential-configuration`, `update-issuer-url-unchanged`, `update-issuer-display-unchanged`, `update-cryptographic-binding-methods-unchanged`, `update-signing-algorithms-unchanged`, `update-credential-configuration-unchanged`
 
+### S-B-12: A notification is added only to a credential that was created
+
+- **Type:** bug fix
+- **Before:** the aggregate takes a notification for any credential, also one never created (finding "The aggregate
+  takes every notification"); only the notification endpoint's lookup of the notification ID in the view of all
+  credentials keeps a notification from naming no credential.
+- **After:** `add-notification` is refused with `CredentialError::NotFound` for a credential never created, on the
+  state of the credential's subject. The notification endpoint still finds the credential by its notification ID in
+  the `credentials` read model first, so a wallet sees no difference. Duplicate notifications are kept, a design
+  question.
+- **Scenarios:** `add-notification-to-unknown-credential`
+
 ## Entries to come
 
 - With the cut-over (part 3 of step 2, step 3): the events of `agent_issuance` are not carried over (D10 of

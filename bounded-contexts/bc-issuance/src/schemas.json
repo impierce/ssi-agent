@@ -1,4 +1,217 @@
 {
+  "com.impierce.unicore.issuance.credential.notification-received": {
+    "additionalProperties": false,
+    "properties": {
+      "credential_id": {
+        "type": "string"
+      },
+      "notification": {
+        "description": "An OpenID4VCI notification request.",
+        "properties": {
+          "event": {
+            "enum": [
+              "credential_accepted",
+              "credential_failure",
+              "credential_deleted"
+            ]
+          },
+          "event_description": {
+            "type": "string"
+          },
+          "notification_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "notification_id",
+          "event"
+        ],
+        "type": "object"
+      }
+    },
+    "required": [
+      "credential_id",
+      "notification"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.credential.signed": {
+    "additionalProperties": false,
+    "properties": {
+      "credential_id": {
+        "type": "string"
+      },
+      "credential_status": {
+        "properties": {
+          "index": {
+            "type": "integer"
+          },
+          "status": {
+            "type": [
+              "string",
+              "integer"
+            ]
+          },
+          "status_list_url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "index",
+          "status",
+          "status_list_url"
+        ],
+        "type": "object"
+      },
+      "signed_credential": {
+        "description": "A JWT or an SD-JWT; a placeholder in scenarios.",
+        "type": "string"
+      },
+      "status": {
+        "const": "Issued"
+      }
+    },
+    "required": [
+      "credential_id",
+      "signed_credential",
+      "credential_status",
+      "status"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.credential.signed-credential-created": {
+    "additionalProperties": false,
+    "properties": {
+      "credential_id": {
+        "type": "string"
+      },
+      "notification_id": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "signed_credential": {
+        "description": "The signed credential as the API client gave it; a placeholder in scenarios."
+      },
+      "template_id": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "credential_id",
+      "template_id",
+      "signed_credential",
+      "notification_id"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.credential.status-updated": {
+    "additionalProperties": false,
+    "properties": {
+      "credential_id": {
+        "type": "string"
+      },
+      "credential_status": {
+        "properties": {
+          "index": {
+            "type": "integer"
+          },
+          "status": {
+            "type": [
+              "string",
+              "integer"
+            ]
+          },
+          "status_list_url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "index",
+          "status",
+          "status_list_url"
+        ],
+        "type": "object"
+      }
+    },
+    "required": [
+      "credential_id",
+      "credential_status"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.credential.unsigned-credential-created": {
+    "additionalProperties": false,
+    "properties": {
+      "created_at": {
+        "description": "RFC 3339; a placeholder in scenarios.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "credential_configuration": {
+        "description": "The `credential_configurations_supported` object of the template's configuration.",
+        "properties": {
+          "format": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "format"
+        ],
+        "type": "object"
+      },
+      "credential_id": {
+        "type": "string"
+      },
+      "data": {
+        "description": "The credential as it will be signed, under `raw`.",
+        "properties": {
+          "raw": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "raw"
+        ],
+        "type": "object"
+      },
+      "expires_at": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "notification_id": {
+        "description": "64 hexadecimal characters of 32 random bytes; a placeholder in scenarios.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "template_id": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "credential_id",
+      "template_id",
+      "data",
+      "notification_id",
+      "credential_configuration",
+      "created_at",
+      "expires_at"
+    ],
+    "type": "object"
+  },
   "com.impierce.unicore.issuance.nonce.generated": {
     "additionalProperties": false,
     "properties": {

@@ -11,10 +11,12 @@ publish = false
 [dependencies]
 agent_secret_manager = { path = "../../agent_secret_manager" }
 agent_shared = { path = "../../agent_shared" }
+bc-library = { path = "../bc-library" }
 eventsourcingdb = { path = "../../infrastructure/stores/eventsourcingdb" }
 shared-kernel.workspace = true
 
 identity-kit.workspace = true
+oid4vc-core.workspace = true
 oid4vci.workspace = true
 
 architecturekit = "1.0.2"
@@ -22,8 +24,10 @@ async-trait.workspace = true
 base64.workspace = true
 chrono.workspace = true
 futures.workspace = true
+iso8601.workspace = true
 jsonwebtoken.workspace = true
 rand.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 strum = { workspace = true, features = ["derive"] }
@@ -37,13 +41,17 @@ uuid.workspace = true
 agent_secret_manager = { path = "../../agent_secret_manager", features = ["test_utils"] }
 agent_shared = { path = "../../agent_shared", features = ["test_utils"] }
 bc-issuance = { path = ".", features = ["test_utils"] }
+bc-library = { path = "../bc-library", features = ["test_utils"] }
 model-conformance = { path = "../../model-conformance" }
 
 identity-kit = { workspace = true, features = ["in-memory"] }
 
 architecturekit = { version = "1.0.2", features = ["testing"] }
+serial_test = "3.0"
+sha2.workspace = true
 tracing-subscriber.workspace = true
 tracing-test.workspace = true
+wiremock.workspace = true
 
 [features]
 # Runs the test that starts EventSourcingDB in a Docker container, whatever `EVENTSOURCINGDB_BINARY` says. The other

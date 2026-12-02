@@ -3,11 +3,15 @@
 //! projections of this crate, or against the state of a subject for the queries that look up one instance by its ID.
 //!
 //! The time of a command is the time of the machine; the IDs are counted and the random values come from a fixed
-//! seed (`test_utils`). The model describes this crate, so no scenario is listed as a known difference here. The
-//! aggregates `credential` and `offer` are not in this crate yet; [`NOT_YET_HERE`] lists what of the model they hold
-//! back, and the coverage check leaves it out.
+//! seed (`test_utils`). The model describes this crate, so no scenario is listed as a known difference here. What is not
+//! in this crate yet, [`NOT_YET_HERE`] lists, and the coverage check leaves it out. The scenarios of credentials and
+//! offers, which need issuers, wallets and holders, are run by modules of their own.
 
-use crate::error::{NonceError, PublicOfferError, ReissuanceError, ServerConfigError, StatusListError};
+use crate::conformance_credential::CREDENTIAL;
+use crate::credential::CredentialEvent;
+use crate::error::{
+    CredentialError, NonceError, PublicOfferError, ReissuanceError, ServerConfigError, StatusListError,
+};
 use crate::event_types;
 use crate::nonce::{generate_nonce, redeem_nonce, GenerateNonce, Nonce, NonceEvent, RedeemNonce};
 use crate::projections::StatusLists;
@@ -51,7 +55,7 @@ const PUBLIC_OFFER: &str = "public-offer";
 const REISSUANCE: &str = "reissuance";
 const STATUS_LIST: &str = "status-list";
 const SERVER_CONFIG: &str = "server-config";
-const AGGREGATES: [&str; 5] = [NONCE, PUBLIC_OFFER, REISSUANCE, STATUS_LIST, SERVER_CONFIG];
+const AGGREGATES: [&str; 6] = [NONCE, PUBLIC_OFFER, REISSUANCE, STATUS_LIST, SERVER_CONFIG, CREDENTIAL];
 const READ_MODELS: [&str; 5] = [
     "nonces",
     "public-offers",
@@ -66,12 +70,22 @@ const STATUS_LIST_OF_SCENARIOS: &str = "status-list-1";
 /// The scenarios of read models that need the events of an aggregate not in this crate yet, by read model.
 const SCENARIOS_NOT_YET_HERE: [(&str, &str); 1] = [("public-offers", "list-public-offer-with-issuances")];
 
-/// What the model holds that this crate does not decide or answer yet: the aggregates `credential` and `offer` and
-/// their read models, which later steps of the migration bring, and those of this step not built yet.
-const NOT_YET_HERE: [&str; 4] = ["`credential`", "`offer`", "`credentials`", "`offers`"];
+/// What the model holds that this crate does not decide or answer yet: the aggregate `offer` and the read models of
+/// credentials and offers, which later steps of the migration bring.
+const NOT_YET_HERE: [&str; 3] = ["`offer`", "`credentials`", "`offers`"];
 
 /// The commands this crate decides, by aggregate, as the model names them.
-const COMMANDS: [(&str, &[&str]); 5] = [
+const COMMANDS: [(&str, &[&str]); 6] = [
+    (
+        CREDENTIAL,
+        &[
+            "create-unsigned-credential",
+            "create-signed-credential",
+            "sign-credential",
+            "add-notification",
+            "update-credential-status",
+        ],
+    ),
     (NONCE, &["generate-nonce", "redeem-nonce"]),
     (
         PUBLIC_OFFER,
@@ -633,6 +647,7 @@ fn names_are_those_of_the_model() {
     check_events(REISSUANCE, ReissuanceEvent::EVENT_TYPES);
     check_events(STATUS_LIST, StatusListEvent::EVENT_TYPES);
     check_events(SERVER_CONFIG, ServerConfigEvent::EVENT_TYPES);
+    check_events(CREDENTIAL, CredentialEvent::EVENT_TYPES);
 
     for (aggregate, commands) in COMMANDS {
         let modelled: BTreeSet<&str> = model
@@ -690,6 +705,7 @@ fn every_refusal_is_named_by_one_invariant() {
     assert_one_invariant_per_error(REISSUANCE, "ReissuanceError", ReissuanceError::VARIANTS);
     assert_one_invariant_per_error(STATUS_LIST, "StatusListError", StatusListError::VARIANTS);
     assert_one_invariant_per_error(SERVER_CONFIG, "ServerConfigError", ServerConfigError::VARIANTS);
+    assert_one_invariant_per_error(CREDENTIAL, "CredentialError", CredentialError::VARIANTS);
 }
 
 /// The schemas the store registers are the data schemas of the events of the model.

@@ -9,7 +9,8 @@ use serde_json::{json, Value};
 use std::sync::LazyLock;
 
 /// The invariants of the model for refusals of `bc-issuance` that this crate does not make, by aggregate.
-pub(super) const INVARIANTS_NOT_IN_THIS_CRATE: [(&str, &str); 7] = [
+pub(super) const INVARIANTS_NOT_IN_THIS_CRATE: [(&str, &str); 8] = [
+    ("credential", "credential-created"),
     ("nonce", "generated-once"),
     ("nonce", "nonce-generated"),
     ("nonce", "redeemed-once"),
@@ -196,6 +197,18 @@ fn listed_differences() -> Vec<KnownDifference> {
                     "used_indices": "<5734 indices in use, then 123>",
                     "index": 123,
                     "status": "VALID"
+                }),
+            )],
+        ),
+        KnownDifference::events(
+            "credential",
+            "add-notification-to-unknown-credential",
+            "S-B-12",
+            [(
+                "notification-received",
+                json!({
+                    "credential_id": "123e4567-e89b-12d3-a456-426614174000",
+                    "notification": { "notification_id": "notification-1", "event": "credential_accepted" }
                 }),
             )],
         ),

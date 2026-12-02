@@ -328,9 +328,19 @@ async fn credential_behaves_as_modelled(feature: &str, subject: Subject, fixture
         issuer: Arc::new(subject),
     });
     let adapter = CqrsAdapter::<Credential>::new(&model, ISSUANCE, CREDENTIAL, services, credential_command);
-    run_features(&model, ISSUANCE, CREDENTIAL, &fixtures, &[], &adapter)
-        .await
-        .assert_conforms();
+    run_features(
+        &model,
+        ISSUANCE,
+        CREDENTIAL,
+        &fixtures,
+        &super::known_differences::of(CREDENTIAL)
+            .into_iter()
+            .filter(|difference| model.has_scenario(ISSUANCE, difference.scenario))
+            .collect::<Vec<_>>(),
+        &adapter,
+    )
+    .await
+    .assert_conforms();
 }
 
 #[tokio::test(flavor = "multi_thread")]

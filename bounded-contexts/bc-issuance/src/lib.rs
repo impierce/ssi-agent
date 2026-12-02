@@ -1,13 +1,13 @@
 //! The `issuance` bounded context on `ArchitectureKit` and `EventSourcingDB`: the `OpenID4VCI` credential issuer of the
 //! instance. This crate grows next to `agent_issuance`, which the application still runs, one aggregate after the
-//! other (`model/MIGRATION.md`, step 2): so far the nonces, status lists, public offers, reissuances and the server
-//! config. What it does differently from `agent_issuance` is listed in `model/issuance/BEHAVIOUR-CHANGES.md`.
+//! other (`model/MIGRATION.md`, step 2): the nonces, status lists, public offers, reissuances, the server config, the
+//! credentials and the offers. What it does differently from `agent_issuance` is listed in `model/issuance/BEHAVIOUR-CHANGES.md`.
 //!
 //! # Decisions
 //!
 //! - **Consistency units**: one subject per aggregate instance, `/issuance/<aggregate>/<segment>`. IDs that a caller
-//!   chooses or a wallet presents (a nonce, the offer ID of a public offer) become a segment through
-//!   [`subjects::segment`]; the UUIDs the context generates (status lists, reissuances) and the static ID of the server
+//!   chooses or a wallet presents (a nonce, the ID of an offer or of the offer of a public offer) become a segment through
+//!   [`subjects::segment`]; the UUIDs the context generates (status lists, reissuances, credentials) and the static ID of the server
 //!   config are segments as they are. The events carry the real IDs.
 //! - **Event types**: `com.impierce.unicore.issuance.<aggregate>.<event>`, with the names of the model in kebab case.
 //!   See [`event_types`].
@@ -21,6 +21,7 @@
 //! - **Facade**: [`facade::Issuance`] executes the use cases.
 
 pub mod access;
+pub mod credential;
 pub mod error;
 pub mod facade;
 pub mod nonce;
@@ -42,6 +43,8 @@ pub use eventsourcingdb::test_database;
 
 #[cfg(test)]
 mod conformance;
+#[cfg(test)]
+mod conformance_credential;
 #[cfg(test)]
 mod eventsourcingdb_tests;
 #[cfg(test)]
@@ -81,6 +84,8 @@ pub mod subjects {
         PublicOffer,
         Reissuance,
         ServerConfig,
+        Credential,
+        Offer,
     }
 
     impl Aggregate {
@@ -93,6 +98,8 @@ pub mod subjects {
                 Self::PublicOffer => "public-offer",
                 Self::Reissuance => "reissuance",
                 Self::ServerConfig => "server-config",
+                Self::Credential => "credential",
+                Self::Offer => "offer",
             }
         }
 
@@ -103,6 +110,8 @@ pub mod subjects {
                 Self::PublicOffer => &PUBLIC_OFFERS,
                 Self::Reissuance => &REISSUANCES,
                 Self::ServerConfig => &SERVER_CONFIGS,
+                Self::Credential => &CREDENTIALS,
+                Self::Offer => &OFFERS,
             }
         }
 
@@ -122,10 +131,16 @@ pub mod subjects {
     pub static SERVER_CONFIGS: LazyLock<SubjectScheme> =
         LazyLock::new(|| SubjectScheme::new("/issuance/server-config/{id}"));
 
+    pub static CREDENTIALS: LazyLock<SubjectScheme> = LazyLock::new(|| SubjectScheme::new("/issuance/credential/{id}"));
+    pub static OFFERS: LazyLock<SubjectScheme> = LazyLock::new(|| SubjectScheme::new("/issuance/offer/{segment}"));
+
     /// The ID of a status list: a UUID the index allocation generates, a segment of a subject as it is.
     pub type StatusListId = eventsourcingdb::SubjectId<{ max_len_after("/issuance/status-list/") }>;
     /// The ID of a reissuance: a UUID the route generates, a segment of a subject as it is.
     pub type ReissuanceId = eventsourcingdb::SubjectId<{ max_len_after("/issuance/reissuance/") }>;
+
+    /// The ID of a credential: a UUID the routes and the reissuance generate, a segment of a subject as it is.
+    pub type CredentialId = eventsourcingdb::SubjectId<{ max_len_after("/issuance/credential/") }>;
 
     /// The namespace of the names [`segment`] hashes, which also versions how they are built.
     const SEGMENT_NAMESPACE: &str = "unicore/issuance/subject-segment/v1";
@@ -160,6 +175,18 @@ pub mod subjects {
     #[must_use]
     pub fn reissuance(id: &ReissuanceId) -> Subject {
         REISSUANCES.build(&[id.as_str()])
+    }
+
+    /// The subject of the credential `id`.
+    #[must_use]
+    pub fn credential(id: &CredentialId) -> Subject {
+        CREDENTIALS.build(&[id.as_str()])
+    }
+
+    /// The subject of the offer `offer_id`, which the API client chooses or the routes generate.
+    #[must_use]
+    pub fn offer(offer_id: &str) -> Subject {
+        OFFERS.build(&[&segment(Aggregate::Offer, offer_id)])
     }
 
     /// The ID of the one server config of the instance.
@@ -197,6 +224,12 @@ pub mod subjects {
                     "offer-1",
                     "094ab880-02e8-807e-87d4-46f4ac674292",
                 ),
+                (Aggregate::Offer, "offer-1", "d3842b06-fa23-854b-9911-28f86166b222"),
+                (
+                    Aggregate::Offer,
+                    "a/b?c=d \u{e9}",
+                    "ddd34a2f-403f-81cb-84aa-76647418a9d3",
+                ),
                 (
                     Aggregate::PublicOffer,
                     "a/b?c=d \u{e9}",
@@ -220,7 +253,7 @@ pub mod subjects {
         fn every_string_has_a_subject() {
             let long = "a".repeat(2 * 1024 * 1024);
             for id in ["", "a/b", "public_offer:offer-1", "ä ö\n\u{0}", "../..", long.as_str()] {
-                for subject in [nonce(id), public_offer(id)] {
+                for subject in [nonce(id), public_offer(id), offer(id)] {
                     assert!(subject.as_str().len() <= 100, "{}", subject.as_str());
                     let segment = subject.as_str().rsplit('/').next().unwrap();
                     assert_eq!(segment.len(), 36);

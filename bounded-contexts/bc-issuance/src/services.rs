@@ -88,6 +88,20 @@ impl Services {
         (self.ids)()
     }
 
+    /// `bytes` random bytes as hexadecimal characters, two per byte: the form of nonces, notification IDs and
+    /// pre-authorized codes.
+    #[must_use]
+    pub fn random_hex(&self, bytes: usize) -> String {
+        use std::fmt::Write as _;
+
+        let mut random = vec![0_u8; bytes];
+        self.randomness.fill(&mut random);
+        random.iter().fold(String::with_capacity(2 * bytes), |mut hex, byte| {
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        })
+    }
+
     /// The random values.
     #[must_use]
     pub fn randomness(&self) -> &dyn Randomness {

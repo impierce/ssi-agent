@@ -58,6 +58,7 @@ pub(crate) async fn start_with(database: &Database, services: Services) -> Issua
         Settings {
             services,
             status_list_signer: Arc::new(PlainSigner::default()),
+            issuer: Arc::new(agent_secret_manager::subject::Subject::test_subject().await),
         },
     )
     .await

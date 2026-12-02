@@ -15,6 +15,11 @@
 //!   offers, never the nonce or the offer ID.
 
 use crate::access::Access;
+use crate::credential::{
+    add_notification, create_signed_credential, create_unsigned_credential, sign_credential, update_credential_status,
+    AddNotification, CreateSignedCredential, CreateUnsignedCredential, CredentialDecider, CredentialEvent,
+    SignCredential, UpdateCredentialStatus,
+};
 use crate::error::{NonceError, PublicOfferError, ReissuanceError, ServerConfigError, StatusListError};
 use crate::nonce::{generate_nonce, redeem_nonce, GenerateNonce, NonceDecider, NonceEvent, RedeemNonce};
 use crate::projections;
@@ -37,6 +42,7 @@ use crate::status_list::{
     StatusListState, UpdateIndex,
 };
 use crate::subjects::{self, Aggregate, ReissuanceId, StatusListId};
+use agent_secret_manager::subject::Subject as Issuer;
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use architecturekit::{
     wait_caught_up, CancellationToken, CaughtUpError, Command, EventSchema, Events, ExecuteError, LoadError, Permanent,
@@ -67,6 +73,7 @@ pub fn schemas() -> Vec<EventSchema> {
         ReissuanceEvent::schemas(),
         StatusListEvent::schemas(),
         ServerConfigEvent::schemas(),
+        CredentialEvent::schemas(),
     ]
     .concat()
 }
@@ -106,6 +113,9 @@ pub struct Settings {
     pub services: Services,
     /// Signs the Status List Tokens.
     pub status_list_signer: Arc<dyn StatusListSigner>,
+    /// The keys of the instance, through the secret manager: sign credentials, verify key proofs and resolve the keys
+    /// of access tokens.
+    pub issuer: Arc<Issuer>,
 }
 
 /// How often the index allocation tries again after another index was added to the list it chose at the same time,
@@ -193,10 +203,15 @@ pub(crate) struct Deciders {
     pub(crate) add_index: StatusListDecider<AddIndex>,
     pub(crate) update_index: StatusListDecider<UpdateIndex>,
     pub(crate) server_config: ServerConfigDecider,
+    pub(crate) create_unsigned_credential: CredentialDecider<CreateUnsignedCredential>,
+    pub(crate) create_signed_credential: CredentialDecider<CreateSignedCredential>,
+    pub(crate) sign_credential: CredentialDecider<SignCredential>,
+    pub(crate) add_notification: CredentialDecider<AddNotification>,
+    pub(crate) update_credential_status: CredentialDecider<UpdateCredentialStatus>,
 }
 
 impl Deciders {
-    pub(crate) fn new(size: &EventSize, services: &Services) -> Self {
+    pub(crate) fn new(size: &EventSize, services: &Services, issuer: &Arc<Issuer>) -> Self {
         Self {
             generate_nonce: generate_nonce(size.clone(), services.clone()),
             redeem_nonce: redeem_nonce(size.clone(), services.clone()),
@@ -207,6 +222,11 @@ impl Deciders {
             add_index: add_index(size.clone(), services.clone()),
             update_index: update_index(size.clone(), services.clone()),
             server_config: crate::server_config::decide(size.clone(), services.clone()),
+            create_unsigned_credential: create_unsigned_credential(size.clone(), services.clone()),
+            create_signed_credential: create_signed_credential(size.clone(), services.clone()),
+            sign_credential: sign_credential(size.clone(), services.clone(), Arc::clone(issuer)),
+            add_notification: add_notification(size.clone(), services.clone()),
+            update_credential_status: update_credential_status(size.clone(), services.clone()),
         }
     }
 }
@@ -222,6 +242,7 @@ pub(crate) struct Inner {
     pub(crate) reissuances_run: ProjectionRun,
     pub(crate) status_lists: Arc<projections::StatusLists>,
     pub(crate) status_list_signer: Arc<dyn StatusListSigner>,
+    pub(crate) issuer: Arc<Issuer>,
 }
 
 impl Inner {
@@ -331,11 +352,12 @@ impl Issuance {
         let Settings {
             services,
             status_list_signer,
+            issuer,
         } = settings;
         let issuance = Self {
             inner: Arc::new(Inner {
                 store,
-                deciders: Deciders::new(&size, &services),
+                deciders: Deciders::new(&size, &services, &issuer),
                 services,
                 public_offers,
                 public_offers_run,
@@ -343,6 +365,7 @@ impl Issuance {
                 reissuances_run,
                 status_lists,
                 status_list_signer,
+                issuer,
             }),
             token,
             supervision: Supervision::start("issuance", runs),
