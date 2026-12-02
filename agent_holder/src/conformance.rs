@@ -312,6 +312,7 @@ fn received_offer_names_match() {
             command_variants: OfferCommand::VARIANTS,
             event_enum: type_name::<OfferEvent>(),
             event_variants: OfferEvent::VARIANTS,
+            commands_not_in_code: &[],
         },
     );
 }
@@ -329,6 +330,7 @@ fn holder_credential_names_match() {
             command_variants: CredentialCommand::VARIANTS,
             event_enum: type_name::<CredentialEvent>(),
             event_variants: CredentialEvent::VARIANTS,
+            commands_not_in_code: &[],
         },
     );
 }
@@ -346,6 +348,7 @@ fn presentation_names_match() {
             command_variants: PresentationCommand::VARIANTS,
             event_enum: type_name::<PresentationEvent>(),
             event_variants: PresentationEvent::VARIANTS,
+            commands_not_in_code: &[],
         },
     );
 }

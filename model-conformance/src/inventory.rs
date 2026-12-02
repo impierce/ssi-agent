@@ -22,6 +22,8 @@ pub struct Inventory<'a> {
     pub event_enum: &'a str,
     /// The variant names of the event enum.
     pub event_variants: &'a [&'a str],
+    /// Commands of the model the code does not have, by their name in the model, each a documented difference.
+    pub commands_not_in_code: &'a [&'a str],
 }
 
 /// Every way the model and `inventory` disagree, one line each; empty if they agree.
@@ -56,8 +58,19 @@ pub fn check_inventory(model: &Model, inventory: &Inventory<'_>) -> Vec<String> 
         Err(error) => problems.push(error.0),
     }
 
+    for name in inventory.commands_not_in_code {
+        if !model
+            .commands_of(bounded_context, aggregate)
+            .any(|command| command.name == *name)
+        {
+            problems.push(format!(
+                "command `{name}` is listed as not in the code, but the model has no such command"
+            ));
+        }
+    }
     let commands = model
         .commands_of(bounded_context, aggregate)
+        .filter(|command| !inventory.commands_not_in_code.contains(&command.name.as_str()))
         .map(|command| (command.name.as_str(), &command.metadata, &command.source));
     compare(
         &mut problems,
@@ -223,7 +236,20 @@ metadata:
             command_variants: commands,
             event_enum: "lighting::LampEvent",
             event_variants: events,
+            commands_not_in_code: &[],
         }
+    }
+
+    #[test]
+    fn skips_the_commands_listed_as_not_in_the_code() {
+        let mut lacking = inventory(&["SwitchOn"], &["SwitchedOn"]);
+        lacking.commands_not_in_code = &["dim"];
+        assert_eq!(check_inventory(&model(MODEL), &lacking), Vec::<String>::new());
+        lacking.commands_not_in_code = &["dim", "blink"];
+        assert_eq!(
+            check_inventory(&model(MODEL), &lacking),
+            ["command `blink` is listed as not in the code, but the model has no such command"]
+        );
     }
 
     #[test]

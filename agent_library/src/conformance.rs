@@ -88,6 +88,7 @@ fn catalog_names_match() {
             command_variants: CatalogCommand::VARIANTS,
             event_enum: type_name::<CatalogEvent>(),
             event_variants: CatalogEvent::VARIANTS,
+            commands_not_in_code: &[],
         },
     );
 }
@@ -105,6 +106,7 @@ fn template_names_match() {
             command_variants: TemplateCommand::VARIANTS,
             event_enum: type_name::<TemplateEvent>(),
             event_variants: TemplateEvent::VARIANTS,
+            commands_not_in_code: &[],
         },
     );
 }
