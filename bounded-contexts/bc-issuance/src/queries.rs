@@ -5,9 +5,11 @@
 use crate::nonce::Nonce;
 use crate::public_offer::PublicOffer;
 use crate::reissuance::{Reissuance, ReissuanceCreated};
+use crate::status_list::StatusListState;
 use architecturekit::View;
 use chrono::{DateTime, Utc};
 use futures::TryStreamExt as _;
+use identity_kit::status_list::StatusList;
 use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
 
@@ -129,6 +131,41 @@ pub fn reissuance(state: &Reissuance) -> Option<ReissuanceItem> {
 
 /// `list-credential-reissuances`: every reissuance, in the order of their creation.
 pub async fn list_reissuances<V: View<ReissuanceItem, Error = Infallible>>(view: &V) -> Vec<ReissuanceItem> {
+    let Ok(items) = view.all().try_collect::<Vec<_>>().await;
+    items
+}
+
+/// The answer of `get-status-list`, and an item of the `status-lists` read model: a list, its entries and the indices
+/// in use.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StatusListItem {
+    pub id: String,
+    pub list: StatusList,
+    pub used_indices: Vec<usize>,
+}
+
+impl Default for StatusListItem {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            list: crate::status_list::empty_list(),
+            used_indices: vec![],
+        }
+    }
+}
+
+/// `get-status-list`, from the state of the list's subject: `None` for a list never created.
+#[must_use]
+pub fn status_list(state: &StatusListState) -> Option<StatusListItem> {
+    state.id.as_ref().map(|id| StatusListItem {
+        id: id.clone(),
+        list: state.list.clone(),
+        used_indices: state.used_indices.clone(),
+    })
+}
+
+/// `list-status-lists`: every status list, in the order of their creation.
+pub async fn list_status_lists<V: View<StatusListItem, Error = Infallible>>(view: &V) -> Vec<StatusListItem> {
     let Ok(items) = view.all().try_collect::<Vec<_>>().await;
     items
 }

@@ -36,8 +36,9 @@ scope:
   domain: unicore
   boundedContext: issuance
 description: >-
-  Every status list, by its ID, with its entries and the indices in use. The view of all status lists holds the same
-  per ID, in the order of their first event.
+  Every status list, by its ID, with its entries and the indices in use, in the order of their first event, for the
+  index allocation to find a list with room. `get-status-list` and `get-status-list-token` are answered from the state
+  of the list's subject instead. `agent_issuance` keeps a view per list and a view of all.
 paradigm: document
 schema:
   type: object

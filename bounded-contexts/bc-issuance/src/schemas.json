@@ -146,5 +146,120 @@
       "created_at"
     ],
     "type": "object"
+  },
+  "com.impierce.unicore.issuance.status-list.created": {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "status_list": {
+        "description": "The whole list: `bits` and the ZLIB-compressed entries, base64url-encoded, as `lst`; a placeholder in scenarios.",
+        "properties": {
+          "bits": {
+            "const": 2
+          },
+          "lst": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "bits",
+          "lst"
+        ],
+        "type": [
+          "object",
+          "string"
+        ]
+      },
+      "used_indices": {
+        "items": {
+          "type": "integer"
+        },
+        "maxItems": 0,
+        "type": "array"
+      }
+    },
+    "required": [
+      "id",
+      "status_list",
+      "used_indices"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.status-list.index-added": {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "index": {
+        "type": "integer"
+      },
+      "status": {
+        "description": "`VALID`, `INVALID` or `SUSPENDED`, or the number of the status otherwise.",
+        "type": [
+          "string",
+          "integer"
+        ]
+      },
+      "status_list": {
+        "description": "The whole list after the change; a placeholder in scenarios.",
+        "type": [
+          "object",
+          "string"
+        ]
+      },
+      "used_indices": {
+        "description": "Every index in use, in the order they were added, this one last; a placeholder in scenarios.",
+        "items": {
+          "type": "integer"
+        },
+        "type": [
+          "array",
+          "string"
+        ]
+      }
+    },
+    "required": [
+      "id",
+      "status_list",
+      "used_indices",
+      "index",
+      "status"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.status-list.index-updated": {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "index": {
+        "type": "integer"
+      },
+      "status": {
+        "description": "`VALID`, `INVALID` or `SUSPENDED`, or the number of the status otherwise.",
+        "type": [
+          "string",
+          "integer"
+        ]
+      },
+      "status_list": {
+        "description": "The whole list after the change; a placeholder in scenarios.",
+        "type": [
+          "object",
+          "string"
+        ]
+      }
+    },
+    "required": [
+      "id",
+      "status_list",
+      "index",
+      "status"
+    ],
+    "type": "object"
   }
 }

@@ -93,3 +93,30 @@ impl Randomness for SeededRandomness {
 pub fn fixed_services(clock: &ManualClock) -> Services {
     Services::new(clock.clock(), counted_ids(), Arc::new(SeededRandomness::new(0)))
 }
+
+/// A signer of Status List Tokens that signs nothing: its "token" is the JSON of the claims, which a test reads back.
+/// It fails on request.
+#[derive(Debug, Default)]
+pub struct PlainSigner {
+    fail: std::sync::atomic::AtomicBool,
+}
+
+impl PlainSigner {
+    /// Makes every further signing fail, or succeed again.
+    pub fn fail(&self, fail: bool) {
+        self.fail.store(fail, Ordering::SeqCst);
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::signing::StatusListSigner for PlainSigner {
+    async fn sign(
+        &self,
+        token: &identity_kit::status_list::StatusListToken,
+    ) -> Result<String, crate::signing::SigningFailed> {
+        if self.fail.load(Ordering::SeqCst) {
+            return Err(crate::signing::SigningFailed);
+        }
+        serde_json::to_string(token).map_err(|_| crate::signing::SigningFailed)
+    }
+}

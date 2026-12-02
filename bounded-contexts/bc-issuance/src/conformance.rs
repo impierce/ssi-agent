@@ -7,9 +7,10 @@
 //! aggregates `credential` and `offer` are not in this crate yet; [`NOT_YET_HERE`] lists what of the model they hold
 //! back, and the coverage check leaves it out.
 
-use crate::error::{NonceError, PublicOfferError, ReissuanceError};
+use crate::error::{NonceError, PublicOfferError, ReissuanceError, StatusListError};
 use crate::event_types;
 use crate::nonce::{generate_nonce, redeem_nonce, GenerateNonce, Nonce, NonceEvent, RedeemNonce};
+use crate::projections::StatusLists;
 use crate::projections::{PublicOffers, Reissuances};
 use crate::public_offer::{
     change_public_offer, create_public_offer, Change, ChangePublicOffer, CreatePublicOffer, PublicOffer,
@@ -18,11 +19,16 @@ use crate::public_offer::{
 use crate::queries;
 use crate::reissuance::{create_reissuance, CreateReissuance, NewReissuance, Reissuance, ReissuanceEvent};
 use crate::services::Services;
-use crate::subjects::ReissuanceId;
+use crate::status_list::{
+    add_index, create_status_list, update_index, AddIndex, CreateStatusList, StatusListEvent, StatusListState,
+    UpdateIndex,
+};
+use crate::subjects::{ReissuanceId, StatusListId};
 use crate::test_utils::{counted_ids, SeededRandomness};
 use architecturekit::testing::{given, project, stored_events_at};
 use architecturekit::{replay, Command, Decider, Events, ExecuteError, State};
 use eventsourcingdb::EventSize;
+use identity_kit::status_list::{StatusList, StatusListToken, StatusType};
 use model_conformance::scenario::error_variant;
 use model_conformance::scenario_data::{scenario_data, validate, DataOf};
 use model_conformance::{
@@ -42,27 +48,29 @@ const CLOUDEVENTS_TYPE: &str = "cloudevents.type";
 const NONCE: &str = "nonce";
 const PUBLIC_OFFER: &str = "public-offer";
 const REISSUANCE: &str = "reissuance";
-const AGGREGATES: [&str; 3] = [NONCE, PUBLIC_OFFER, REISSUANCE];
-const READ_MODELS: [&str; 3] = ["nonces", "public-offers", "reissuances"];
+const STATUS_LIST: &str = "status-list";
+const AGGREGATES: [&str; 4] = [NONCE, PUBLIC_OFFER, REISSUANCE, STATUS_LIST];
+const READ_MODELS: [&str; 4] = ["nonces", "public-offers", "reissuances", "status-lists"];
+
+/// The list of the scenarios of a status list, whose commands name none.
+const STATUS_LIST_OF_SCENARIOS: &str = "status-list-1";
 
 /// The scenarios of read models that need the events of an aggregate not in this crate yet, by read model.
 const SCENARIOS_NOT_YET_HERE: [(&str, &str); 1] = [("public-offers", "list-public-offer-with-issuances")];
 
 /// What the model holds that this crate does not decide or answer yet: the aggregates `credential` and `offer` and
 /// their read models, which later steps of the migration bring, and those of this step not built yet.
-const NOT_YET_HERE: [&str; 8] = [
+const NOT_YET_HERE: [&str; 6] = [
     "`credential`",
     "`offer`",
     "`credentials`",
     "`offers`",
-    "`status-list`",
-    "`status-lists`",
     "`server-config`",
     "`server-configs`",
 ];
 
 /// The commands this crate decides, by aggregate, as the model names them.
-const COMMANDS: [(&str, &[&str]); 3] = [
+const COMMANDS: [(&str, &[&str]); 4] = [
     (NONCE, &["generate-nonce", "redeem-nonce"]),
     (
         PUBLIC_OFFER,
@@ -74,6 +82,7 @@ const COMMANDS: [(&str, &[&str]); 3] = [
         ],
     ),
     (REISSUANCE, &["create-reissuance"]),
+    (STATUS_LIST, &["create-status-list", "add-index", "update-index"]),
 ];
 
 pub(crate) fn model() -> Model {
@@ -186,6 +195,19 @@ struct PublicOfferData {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct CreateStatusListData {
+    id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IndexData {
+    index: usize,
+    status: StatusType,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CreateReissuanceData {
     reissuance_id: String,
     original_credential_id: String,
@@ -259,6 +281,33 @@ impl ScenarioAdapter for Adapter {
                     },
                 };
                 decide(&create_reissuance(size(), services()), history, command).await
+            }
+            (STATUS_LIST, command) => {
+                let history = typed_events::<StatusListEvent>(STATUS_LIST, history)?;
+                let list = |id: String| StatusListId::new(id).map_err(|error| error.to_string());
+                match command {
+                    "create-status-list" => {
+                        let CreateStatusListData { id } = data(when)?;
+                        let command = CreateStatusList { id: list(id)? };
+                        decide(&create_status_list(size(), services()), history, command).await
+                    }
+                    "add-index" => {
+                        let IndexData { index, status } = data(when)?;
+                        let id = list(STATUS_LIST_OF_SCENARIOS.to_string())?;
+                        decide(&add_index(size(), services()), history, AddIndex { id, index, status }).await
+                    }
+                    "update-index" => {
+                        let IndexData { index, status } = data(when)?;
+                        let id = list(STATUS_LIST_OF_SCENARIOS.to_string())?;
+                        decide(
+                            &update_index(size(), services()),
+                            history,
+                            UpdateIndex { id, index, status },
+                        )
+                        .await
+                    }
+                    other => Err(format!("no command `{other}` of `{STATUS_LIST}`")),
+                }
             }
             (aggregate, other) => Err(format!("no command `{other}` of `{aggregate}`")),
         }
@@ -351,6 +400,51 @@ impl ReadModelAdapter for ReadModelsAdapter {
                 }
                 to_json(queries::list_reissuances(&reissuances.view).await)
             }
+            "get-status-list" => {
+                let events = by_id(given, STATUS_LIST, "id")?;
+                let state: StatusListState = state_of(STATUS_LIST, &events, &parameter(&query, "status_list_id")?)?;
+                to_json(queries::status_list(&state))
+            }
+            "get-status-list-token" => {
+                let events = by_id(given, STATUS_LIST, "id")?;
+                let id = parameter(&query, "status_list_id")?;
+                let state: StatusListState = state_of(STATUS_LIST, &events, &id)?;
+                let Some(item) = queries::status_list(&state) else {
+                    return Ok(Value::Null);
+                };
+                let signer = crate::signing::InstanceSigner::new(Arc::new(
+                    agent_secret_manager::subject::Subject::test_subject().await,
+                ));
+                let id = StatusListId::new(id).map_err(|error| error.to_string())?;
+                crate::facade::signed_token(&signer, &id, item.list, chrono::Utc::now())
+                    .await
+                    .map(Value::String)
+                    .map_err(|error| error.to_string())
+            }
+            "list-status-lists" => {
+                let status_lists = StatusLists::default();
+                for (index, (id, event)) in by_id(given, STATUS_LIST, "id")?.into_iter().enumerate() {
+                    let events = typed_events::<StatusListEvent>(STATUS_LIST, vec![event])?;
+                    let subject =
+                        crate::subjects::status_list(&StatusListId::new(id).map_err(|error| error.to_string())?);
+                    let event_id = u32::try_from(index).map_err(|error| error.to_string())?;
+                    project(
+                        &status_lists,
+                        stored_events_at(&subject, event_id, chrono::Utc::now(), events),
+                    )
+                    .await
+                    .map_err(|error| format!("{error:?}"))?;
+                }
+                let lists = queries::list_status_lists(&status_lists.view).await;
+                if lists.is_empty() {
+                    return Ok(Value::Null);
+                }
+                let mut by_id = serde_json::Map::new();
+                for list in lists {
+                    by_id.insert(list.id.clone(), to_json(list)?);
+                }
+                Ok(Value::Object(by_id))
+            }
             other => Err(format!("no query `{other}`")),
         }
     }
@@ -399,6 +493,7 @@ fn names_are_those_of_the_model() {
     check_events(NONCE, NonceEvent::EVENT_TYPES);
     check_events(PUBLIC_OFFER, PublicOfferEvent::EVENT_TYPES);
     check_events(REISSUANCE, ReissuanceEvent::EVENT_TYPES);
+    check_events(STATUS_LIST, StatusListEvent::EVENT_TYPES);
 
     for (aggregate, commands) in COMMANDS {
         let modelled: BTreeSet<&str> = model
@@ -454,6 +549,7 @@ fn every_refusal_is_named_by_one_invariant() {
     assert_one_invariant_per_error(NONCE, "NonceError", NonceError::VARIANTS);
     assert_one_invariant_per_error(PUBLIC_OFFER, "PublicOfferError", PublicOfferError::VARIANTS);
     assert_one_invariant_per_error(REISSUANCE, "ReissuanceError", ReissuanceError::VARIANTS);
+    assert_one_invariant_per_error(STATUS_LIST, "StatusListError", StatusListError::VARIANTS);
 }
 
 /// The schemas the store registers are the data schemas of the events of the model.
@@ -595,6 +691,121 @@ async fn reissuance_behaves_as_modelled() {
 #[tokio::test]
 async fn reissuances_answer_as_modelled() {
     read_model_answers_as_modelled("reissuances", &Fixtures::new()).await;
+}
+
+/// A list of 8192 entries with the statuses `entries` and every other entry `VALID`.
+pub(crate) fn list_with(entries: &[(u64, u8)]) -> Value {
+    let mut list = StatusList::from_bytes(2, vec![0; 2048]).unwrap();
+    for (index, status) in entries {
+        list.set(*index, StatusType(*status)).unwrap();
+    }
+    serde_json::to_value(list).unwrap()
+}
+
+/// Checks that a value is a list of 8192 two-bit entries with the statuses `entries`, and every other entry `VALID`
+/// or `INVALID`, as the random values of entries not in use are, with both among them.
+pub(crate) fn random_elsewhere(entries: &'static [(u64, u8)]) -> impl Fn(&Value) -> Result<(), String> {
+    move |value| {
+        let list: StatusList = serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
+        if list.bits() != 2 || list.len() != crate::status_list::ENTRIES {
+            return Err(format!("a list of {} entries of {} bits", list.len(), list.bits()));
+        }
+        let mut random = [0usize; 2];
+        for index in 0..crate::status_list::ENTRIES as u64 {
+            let status = list.get(index).unwrap().value();
+            match entries.iter().find(|(entry, _)| *entry == index) {
+                Some((_, expected)) if status != *expected => {
+                    return Err(format!("entry {index} is {status}, not {expected}"))
+                }
+                Some(_) => {}
+                None if status > 1 => return Err(format!("entry {index} is {status}, neither 0 nor 1")),
+                None => random[usize::from(status)] += 1,
+            }
+        }
+        if random.contains(&0) {
+            return Err(format!("the entries not named are not random: {random:?}"));
+        }
+        Ok(())
+    }
+}
+
+/// The values of the placeholders of indices in use.
+pub(crate) fn indices_fixtures(fixtures: Fixtures) -> Fixtures {
+    let in_use = |count: usize| Value::from((1000..1000 + count).collect::<Vec<_>>());
+    let mut then_123: Vec<usize> = (1000..6733).collect();
+    then_123.push(123);
+    fixtures
+        .value("<5733 indices in use>", in_use(5733))
+        .value("<5734 indices in use>", in_use(5734))
+        .value("<5733 indices in use, then 123>", Value::from(then_123))
+}
+
+#[tokio::test]
+async fn status_list_behaves_as_modelled() {
+    let fixtures = Fixtures::new()
+        .value("<empty status list>", list_with(&[]))
+        .matcher("<list: 123 VALID; random elsewhere>", random_elsewhere(&[(123, 0)]))
+        .matcher(
+            "<list: 123 VALID, 8191 SUSPENDED; random elsewhere>",
+            random_elsewhere(&[(123, 0), (8191, 2)]),
+        )
+        .matcher("<list: 123 INVALID; random elsewhere>", random_elsewhere(&[(123, 1)]))
+        .matcher("<list: 123 status 3; random elsewhere>", random_elsewhere(&[(123, 3)]));
+    aggregate_behaves_as_modelled(STATUS_LIST, &indices_fixtures(fixtures)).await;
+}
+
+/// Checks that a value is a status list token of the list `status_list_id` with the list `list`, signed by the key of
+/// the test subject its `kid` names, of type `statuslist+jwt`, without `iss`, `exp` and `ttl`.
+fn status_list_token(status_list_id: &'static str, list: Value) -> impl Fn(&Value) -> Result<(), String> {
+    move |value| {
+        let jwt = value.as_str().ok_or_else(|| format!("{value} is no string"))?;
+        let header = jsonwebtoken::decode_header(jwt).map_err(|error| error.to_string())?;
+        if header.typ.as_deref() != Some(StatusListToken::TYP) {
+            return Err(format!("the type is {:?}", header.typ));
+        }
+        let kid = header.kid.ok_or("no `kid`")?;
+        let key = tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(async {
+                agent_secret_manager::subject::Subject::test_subject()
+                    .await
+                    .resolve_public_key(&kid)
+                    .await
+            })
+        })
+        .map_err(|error| error.to_string())?;
+        let mut validation = jsonwebtoken::Validation::new(header.alg);
+        validation.required_spec_claims.clear();
+        validation.validate_exp = false;
+        let claims: Value = jsonwebtoken::decode(
+            jwt,
+            &key.to_decoding_key().map_err(|error| error.to_string())?,
+            &validation,
+        )
+        .map_err(|error| format!("the signature does not verify: {error}"))?
+        .claims;
+        let sub = format!("https://my-domain.example.org/ietf-oauth-token-status-list/{status_list_id}");
+        if claims["sub"] != sub.as_str() || claims["status_list"] != list || !claims["iat"].is_i64() {
+            return Err(format!("unexpected claims {claims}"));
+        }
+        for absent in ["iss", "exp", "ttl"] {
+            if claims.get(absent).is_some() {
+                return Err(format!("the claim `{absent}` is present"));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn status_lists_answer_as_modelled() {
+    let fixtures = Fixtures::new()
+        .value("<empty status list>", list_with(&[]))
+        .value("<list with 123 INVALID>", list_with(&[(123, 1)]))
+        .matcher(
+            "<status list token of status-list-1 with 123 INVALID signed by the instance>",
+            status_list_token("status-list-1", list_with(&[(123, 1)])),
+        );
+    read_model_answers_as_modelled("status-lists", &fixtures).await;
 }
 
 #[tokio::test]

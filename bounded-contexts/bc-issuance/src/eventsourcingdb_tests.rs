@@ -8,7 +8,7 @@ use crate::error::NonceError;
 use crate::facade::{Failure, Issuance, Settings};
 use crate::services::Services;
 use crate::test_database::Database;
-use crate::test_utils::{fixed_services, ManualClock};
+use crate::test_utils::{fixed_services, ManualClock, PlainSigner};
 use architecturekit::eventsourcingdb::request_options::ReadEventsOptions;
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use futures::TryStreamExt as _;
@@ -50,11 +50,18 @@ impl Hold {
     }
 }
 
-/// The context on `database` with `services`.
+/// The context on `database` with `services`, signing with a [`PlainSigner`].
 pub(crate) async fn start_with(database: &Database, services: Services) -> Issuance {
-    Issuance::start(database.client(), SOURCE, Settings { services })
-        .await
-        .unwrap()
+    Issuance::start(
+        database.client(),
+        SOURCE,
+        Settings {
+            services,
+            status_list_signer: Arc::new(PlainSigner::default()),
+        },
+    )
+    .await
+    .unwrap()
 }
 
 /// The context on `database` with fixed services.
@@ -416,5 +423,231 @@ mod reissuances {
         ));
         assert_eq!(stored_types(&database).await, ["reissuance.created"]);
         assert_eq!(second.list_reissuances(&Access::internal()).await.unwrap().len(), 1);
+    }
+}
+
+mod status_lists {
+    use super::*;
+    use crate::error::StatusListError;
+    use crate::facade::StatusListEntry;
+    use crate::status_list::{empty_list, IndexAdded, StatusListCreated, LIMIT};
+    use architecturekit::eventsourcingdb::event::EventCandidate;
+    use identity_kit::status_list::{StatusListToken, StatusType};
+
+    /// Writes the list `id` with `used` indices in use, as the deciders would have, but without them.
+    async fn list_with_indices_in_use(database: &Database, id: &str, used: Vec<usize>) {
+        let subject = format!("/issuance/status-list/{id}");
+        let candidate = |ty: &str, data: serde_json::Value| {
+            EventCandidate::builder()
+                .source(SOURCE.to_string())
+                .subject(subject.clone())
+                .ty(format!("com.impierce.unicore.issuance.status-list.{ty}"))
+                .data(data)
+                .build()
+        };
+        let last = *used.last().unwrap();
+        database
+            .client()
+            .write_events(
+                vec![
+                    candidate(
+                        "created",
+                        serde_json::to_value(StatusListCreated {
+                            id: id.to_string(),
+                            status_list: empty_list(),
+                            used_indices: vec![],
+                        })
+                        .unwrap(),
+                    ),
+                    candidate(
+                        "index-added",
+                        serde_json::to_value(IndexAdded {
+                            id: id.to_string(),
+                            status_list: empty_list(),
+                            used_indices: used,
+                            index: last,
+                            status: StatusType::VALID,
+                        })
+                        .unwrap(),
+                    ),
+                ],
+                vec![],
+            )
+            .await
+            .unwrap();
+    }
+
+    fn first_id() -> String {
+        "00000000-0000-0000-0000-000000000001".to_string()
+    }
+
+    #[tokio::test]
+    async fn the_first_allocation_creates_a_list_and_later_ones_take_it() {
+        let database = Database::start().await;
+        let issuance = start(&database).await;
+        let access = Access::internal();
+
+        let first = issuance.allocate_index(&access).await.unwrap();
+        let second = issuance.allocate_index(&access).await.unwrap();
+        assert_eq!(first.status_list_id.as_str(), first_id());
+        assert_eq!(second.status_list_id, first.status_list_id);
+        assert_ne!(first.index, second.index);
+        assert_eq!(
+            stored_types(&database).await,
+            [
+                "status-list.created",
+                "status-list.index-added",
+                "status-list.index-added"
+            ]
+        );
+        let last = stored(&database).await.pop().unwrap();
+        assert_eq!(
+            last.data()["used_indices"],
+            serde_json::json!([first.index, second.index])
+        );
+    }
+
+    #[tokio::test]
+    async fn the_index_comes_from_the_randomness_of_the_services() {
+        let one = Database::start().await;
+        let other = Database::start().await;
+        let first = start(&one).await.allocate_index(&Access::internal()).await.unwrap();
+        let second = start(&other).await.allocate_index(&Access::internal()).await.unwrap();
+        assert_eq!(first, second, "the same seed draws the same index");
+    }
+
+    #[tokio::test]
+    async fn a_full_list_leads_to_a_new_list() {
+        let database = Database::start().await;
+        list_with_indices_in_use(&database, "full-list", (0..LIMIT).collect()).await;
+        let issuance = start(&database).await;
+
+        let entry = issuance.allocate_index(&Access::internal()).await.unwrap();
+        assert_eq!(entry.status_list_id.as_str(), first_id());
+    }
+
+    /// Two allocations that have both read a list with room for one more index, held at their decision point: one
+    /// takes the last index; the other conflicts, loads the list again, finds it full and takes a new list.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn two_allocations_on_a_list_with_room_for_one_take_two_lists() {
+        let database = Database::start().await;
+        list_with_indices_in_use(&database, "almost-full", (0..LIMIT - 1).collect()).await;
+        let hold = Arc::new(Hold::new(2));
+        let mut services = fixed_services(&ManualClock::default());
+        services.hold = Some(Arc::clone(&hold));
+        let issuance = Arc::new(start_with(&database, services).await);
+
+        let allocate = || {
+            let issuance = Arc::clone(&issuance);
+            tokio::spawn(async move { issuance.allocate_index(&Access::internal()).await })
+        };
+        let (one, other) = (allocate(), allocate());
+        let mut lists: Vec<String> = [one.await.unwrap(), other.await.unwrap()]
+            .into_iter()
+            .map(|entry: Result<StatusListEntry, _>| entry.unwrap().status_list_id.to_string())
+            .collect();
+        lists.sort();
+
+        assert!(hold.all_came(), "both deciders read the list");
+        assert_eq!(lists, [first_id(), "almost-full".to_string()]);
+        let added: Vec<_> = stored(&database)
+            .await
+            .into_iter()
+            .filter(|event| event.ty().ends_with("index-added"))
+            .collect();
+        assert_eq!(added.len(), 3, "the one written before and one per list");
+        assert_eq!(
+            added[1].data()["used_indices"].as_array().unwrap().len(),
+            LIMIT,
+            "the list is filled to 70%, not beyond"
+        );
+    }
+
+    /// Two allocations on one list held at their decision point: one conflicts, draws again and is written too.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_allocation_that_conflicts_draws_again() {
+        let database = Database::start().await;
+        start(&database)
+            .await
+            .allocate_index(&Access::internal())
+            .await
+            .unwrap();
+        let hold = Arc::new(Hold::new(2));
+        let mut services = fixed_services(&ManualClock::default());
+        services.hold = Some(Arc::clone(&hold));
+        let issuance = Arc::new(start_with(&database, services).await);
+
+        let allocate = || {
+            let issuance = Arc::clone(&issuance);
+            tokio::spawn(async move { issuance.allocate_index(&Access::internal()).await })
+        };
+        let (one, other) = (allocate(), allocate());
+        let (one, other) = (one.await.unwrap().unwrap(), other.await.unwrap().unwrap());
+
+        assert!(hold.all_came());
+        assert_eq!(one.status_list_id, other.status_list_id);
+        assert_ne!(one.index, other.index);
+        assert_eq!(
+            stored_types(&database)
+                .await
+                .iter()
+                .filter(|ty| *ty == "status-list.index-added")
+                .count(),
+            3
+        );
+    }
+
+    #[tokio::test]
+    async fn an_index_in_use_is_updated_and_served_in_the_token() {
+        let database = Database::start().await;
+        let clock = ManualClock::default();
+        let issuance = start_with(&database, fixed_services(&clock)).await;
+        let access = Access::internal();
+        let entry = issuance.allocate_index(&access).await.unwrap();
+        let id = entry.status_list_id.to_string();
+
+        issuance
+            .update_index(&access, &id, entry.index, StatusType::INVALID)
+            .await
+            .unwrap();
+        let token: StatusListToken =
+            serde_json::from_str(&issuance.status_list_token(&id).await.unwrap().unwrap()).unwrap();
+        assert_eq!(token.status_list.get(entry.index as u64), Some(StatusType::INVALID));
+        assert_eq!(token.iat, clock.now().timestamp());
+        assert!(token.sub.ends_with(&format!("/{id}")), "{}", token.sub);
+
+        let unused = (0..8192).find(|index| *index != entry.index).unwrap();
+        assert!(matches!(
+            issuance.update_index(&access, &id, unused, StatusType::INVALID).await,
+            Err(Failure::Refused(StatusListError::IndexNotInUse(_)))
+        ));
+        assert!(matches!(
+            issuance.update_index(&access, "unknown", 1, StatusType::INVALID).await,
+            Err(Failure::Refused(StatusListError::AggregateNotFound))
+        ));
+        assert!(matches!(
+            issuance.update_index(&access, "no/list", 1, StatusType::INVALID).await,
+            Err(Failure::Refused(StatusListError::AggregateNotFound))
+        ));
+        assert_eq!(issuance.status_list_token("unknown").await.unwrap(), None);
+        assert_eq!(issuance.status_list_token("no/list").await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn a_second_start_takes_the_list_of_the_first() {
+        let database = Database::start().await;
+        let first = start(&database)
+            .await
+            .allocate_index(&Access::internal())
+            .await
+            .unwrap();
+        // The second start counts its IDs from 1 again; it takes the list it finds, it does not create one.
+        let second = start(&database)
+            .await
+            .allocate_index(&Access::internal())
+            .await
+            .unwrap();
+        assert_eq!(first.status_list_id, second.status_list_id);
+        assert_ne!(first.index, second.index);
     }
 }

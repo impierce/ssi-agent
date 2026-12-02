@@ -5,8 +5,9 @@
 //! section 8.
 
 use crate::public_offer::PublicOfferEvent;
-use crate::queries::{PublicOfferItem, ReissuanceItem};
+use crate::queries::{PublicOfferItem, ReissuanceItem, StatusListItem};
 use crate::reissuance::ReissuanceEvent;
+use crate::status_list::StatusListEvent;
 use architecturekit::{Envelope, InMemoryView, Projection, Revision, ViewError};
 
 /// `public-offers`, for `list-public-offers`: every public offer by its offer ID, deleted ones included, which the
@@ -80,6 +81,60 @@ impl Projection for Reissuances {
         self.view.upsert(&created.reissuance_id, &event, |item| {
             *item = ReissuanceItem::from(created);
         })?;
+        Ok(())
+    }
+
+    fn seen(&self, event_id: Revision) {
+        self.view.seen(event_id);
+    }
+}
+
+/// `status-lists`, for `list-status-lists`, which the index allocation reads to find a list with room: every status
+/// list by its ID, with its entries and the indices in use.
+#[derive(Debug)]
+pub struct StatusLists {
+    pub(crate) view: InMemoryView<String, StatusListItem>,
+}
+
+impl Default for StatusLists {
+    fn default() -> Self {
+        Self {
+            view: InMemoryView::new(|item: &StatusListItem| item.id.clone()),
+        }
+    }
+}
+
+impl Projection for StatusLists {
+    type Event = StatusListEvent;
+    type Error = ViewError;
+
+    async fn apply(&self, event: Envelope<StatusListEvent>) -> Result<(), ViewError> {
+        match &event.data {
+            StatusListEvent::Created(created) => {
+                self.view.upsert(&created.id, &event, |item| {
+                    *item = StatusListItem {
+                        id: created.id.clone(),
+                        list: created.status_list.clone(),
+                        used_indices: created.used_indices.clone(),
+                    };
+                })?;
+            }
+            StatusListEvent::IndexAdded(added) => {
+                self.view.upsert(&added.id, &event, |item| {
+                    *item = StatusListItem {
+                        id: added.id.clone(),
+                        list: added.status_list.clone(),
+                        used_indices: added.used_indices.clone(),
+                    };
+                })?;
+            }
+            StatusListEvent::IndexUpdated(updated) => {
+                self.view.upsert(&updated.id, &event, |item| {
+                    item.id.clone_from(&updated.id);
+                    item.list = updated.status_list.clone();
+                })?;
+            }
+        }
         Ok(())
     }
 

@@ -19,14 +19,10 @@ actors:
 constraints:
   - name: when-no-list-has-room
     rule: >-
-      `status_list_with_room` reads the view of all status lists and takes the first one in which the indices in use
-      and those wanted fit in 70% of the entries (5734); without one it sends the command with a new UUID as
-      `Caller::Internal`. The credential endpoint asks for room for every credential of the offer it signs on a new
-      entry, signing at creation for one.
-  - name: not-checked-to-be-new
-    rule: >-
-      The command is not checked to be new; for an existing ID, the list is replaced by an empty one and no index is
-      in use any more.
+      The index allocation of the facade (`allocate_index`) reads the `status-lists` read model and takes the first
+      list with fewer than 5734 indices in use that it did not find full in this allocation; without one it sends the
+      command with a new UUID of the ID source, as the caller of the allocation. It allocates one index per call; the
+      credential endpoint calls it for every credential it signs on a new entry, signing at creation for one.
 metadata:
   annotations:
     unicore.rust-type: agent_issuance::status_list::command::StatusListCommand::CreateStatusList
@@ -52,12 +48,12 @@ publishes:
 actors:
   - instance
 constraints:
-  - name: chosen-from-the-read-model
+  - name: chosen-from-the-state
     rule: >-
-      `add_index` reads the list from the `status-lists` read model and chooses an unused index at random (from 123 on,
-      the first unused, under the feature `test_utils`), then sends the command with `VALID` as `Caller::Internal`. A
-      list not in the read model or without unused index fails the caller. On a conflict of versions or
-      `index-unused` it reads and chooses again, five times at most.
+      The index allocation loads the state of the list it chose and draws an unused index from the randomness of the
+      context, then sends the command with `VALID`. On a conflict or `index-unused` it loads and draws again; on
+      `room-left`, or a list whose state has no room, it takes another list or a new one; five attempts at most, the
+      failure of the last one fails the caller.
 metadata:
   annotations:
     unicore.rust-type: agent_issuance::status_list::command::StatusListCommand::AddIndex
@@ -89,10 +85,6 @@ constraints:
       succeeded, to the list named by the last path segment of the credential's status list URL, with the
       credential's index. A failure answers with the error of the status list, after the credential's status was
       changed.
-  - name: index-not-checked-to-be-used
-    rule: >-
-      The index is not checked to be in use; the status of an index not in use is overwritten by a random value in
-      the same event.
 metadata:
   annotations:
     unicore.rust-type: agent_issuance::status_list::command::StatusListCommand::UpdateIndex

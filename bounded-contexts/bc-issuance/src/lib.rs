@@ -30,6 +30,8 @@ pub mod queries;
 pub mod reissuance;
 mod schemas;
 pub mod services;
+pub mod signing;
+pub mod status_list;
 #[cfg(feature = "test_utils")]
 pub mod test_utils;
 

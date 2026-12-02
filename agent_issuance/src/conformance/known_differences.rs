@@ -6,8 +6,15 @@ use super::{model, ISSUANCE};
 use model_conformance::{assert_documented, KnownDifference, Model};
 use serde_json::json;
 
-/// The invariants of the model for refusals of `bc-issuance` that this crate does not make.
-pub(super) const INVARIANTS_NOT_IN_THIS_CRATE: [&str; 3] = ["generated-once", "nonce-generated", "redeemed-once"];
+/// The invariants of the model for refusals of `bc-issuance` that this crate does not make, by aggregate.
+pub(super) const INVARIANTS_NOT_IN_THIS_CRATE: [(&str, &str); 6] = [
+    ("nonce", "generated-once"),
+    ("nonce", "nonce-generated"),
+    ("nonce", "redeemed-once"),
+    ("status-list", "created-once"),
+    ("status-list", "room-left"),
+    ("status-list", "index-in-use"),
+];
 
 /// The scenarios on which this crate shows a documented difference, with what it does instead.
 pub(super) fn known_differences() -> Vec<KnownDifference> {
@@ -55,6 +62,44 @@ pub(super) fn known_differences() -> Vec<KnownDifference> {
             "take-public-offer-offline-under-other-offer-id",
             "S-B-4",
             [("taken-offline", json!({ "offer_id": "offer-2" }))],
+        ),
+        KnownDifference::events(
+            "status-list",
+            "create-status-list-again",
+            "S-B-6",
+            [(
+                "created",
+                json!({ "id": "status-list-1", "status_list": "<empty status list>", "used_indices": [] }),
+            )],
+        ),
+        KnownDifference::events(
+            "status-list",
+            "update-unused-index",
+            "S-B-7",
+            [(
+                "index-updated",
+                json!({
+                    "id": "status-list-1",
+                    "status_list": "<list: random everywhere>",
+                    "index": 200,
+                    "status": "SUSPENDED"
+                }),
+            )],
+        ),
+        KnownDifference::events(
+            "status-list",
+            "add-index-beyond-the-limit",
+            "S-B-8",
+            [(
+                "index-added",
+                json!({
+                    "id": "status-list-1",
+                    "status_list": "<list: 123 VALID; random elsewhere>",
+                    "used_indices": "<5734 indices in use, then 123>",
+                    "index": 123,
+                    "status": "VALID"
+                }),
+            )],
         ),
         KnownDifference::result(
             "public-offers",

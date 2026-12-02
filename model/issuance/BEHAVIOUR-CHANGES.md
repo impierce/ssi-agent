@@ -74,3 +74,33 @@ behind them are in `FINDINGS.md`, section 8.
 - **After:** the read model keeps a deleted public offer as deleted, whatever event follows, and the list leaves it out.
   Since S-B-3 no such event follows but a new `created`.
 - **Scenarios:** `list-deleted-public-offer-taken-offline`
+
+### S-B-6: A status list is created once
+
+- **Type:** bug fix
+- **Before:** `create-status-list` for an existing list replaces it by an empty one with no index in use, so the
+  credentials on it read as `VALID` and their indices can be given out again (finding "`create-status-list` is not
+  checked to be new"). Only the index allocation creates lists, with a new UUID.
+- **After:** it is refused with `StatusListError::AlreadyCreated`.
+- **Scenarios:** `create-status-list-again`
+
+### S-B-7: Only an index in use is updated
+
+- **Type:** bug fix
+- **Before:** `update-index` on an index not in use writes `index-updated`, whose list gives that index a random value
+  all the same (finding "`update-index` does not check that the index is in use").
+- **After:** it is refused with `StatusListError::IndexNotInUse`, after the checks of the list and of the status.
+  `PATCH /v0/credentials/<id>` sends only the index of the credential, which is in use.
+- **Scenarios:** `update-unused-index`
+
+### S-B-8: The 70% limit of a status list is checked when an index is added
+
+- **Type:** bug fix
+- **Before:** the limit is checked only when the index allocation chooses a list from the view of all lists, so
+  allocations at the same time can fill a list beyond 70%, up to every entry (finding "The 70% limit is checked when a
+  list is chosen, not when an index is added").
+- **After:** `add-index` refuses an index while 5734 entries are in use with `StatusListError::NoRoom`, on the state
+  it reads with "state as read"; the index allocation then takes another list, or a new one
+  (`model/issuance/FINDINGS.md`, section 8, D3). An allocation that took the list to 70% is unchanged
+  (`add-index-up-to-the-limit`).
+- **Scenarios:** `add-index-beyond-the-limit`

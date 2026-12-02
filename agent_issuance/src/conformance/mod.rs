@@ -108,7 +108,7 @@ fn assert_one_invariant_per_error(aggregate: &str, error_enum: &str, variants: &
         }
     }
     for invariant in &found.invariants {
-        if known_differences::INVARIANTS_NOT_IN_THIS_CRATE.contains(&invariant.name.as_str()) {
+        if known_differences::INVARIANTS_NOT_IN_THIS_CRATE.contains(&(aggregate, invariant.name.as_str())) {
             continue;
         }
         if !variants.iter().any(|variant| invariant.rule.contains(&named(variant))) {

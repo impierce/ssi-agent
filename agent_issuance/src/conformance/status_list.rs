@@ -108,6 +108,11 @@ fn random_elsewhere(entries: &'static [(u64, u8)]) -> impl Fn(&Value) -> Result<
     }
 }
 
+/// The indices from 1000 on, `count` of them, and `then` after them: the values of the placeholders of indices in use.
+fn in_use(count: usize, then: Option<usize>) -> Value {
+    Value::from((1000..1000 + count).chain(then).collect::<Vec<_>>())
+}
+
 /// The fixtures of the lists of the scenarios.
 fn list_fixtures() -> Fixtures {
     Fixtures::new()
@@ -131,11 +136,22 @@ async fn status_list_behaves_as_modelled() {
         )
         .matcher("<list: 123 INVALID; random elsewhere>", random_elsewhere(&[(123, 1)]))
         .matcher("<list: 123 status 3; random elsewhere>", random_elsewhere(&[(123, 3)]))
-        .matcher("<list: random everywhere>", random_elsewhere(&[]));
+        .matcher("<list: random everywhere>", random_elsewhere(&[]))
+        .value("<5733 indices in use>", in_use(5733, None))
+        .value("<5734 indices in use>", in_use(5734, None))
+        .value("<5733 indices in use, then 123>", in_use(5733, Some(123)))
+        .value("<5734 indices in use, then 123>", in_use(5734, Some(123)));
 
-    run_features(&model, ISSUANCE, STATUS_LIST, &fixtures, &[], &adapter)
-        .await
-        .assert_conforms();
+    run_features(
+        &model,
+        ISSUANCE,
+        STATUS_LIST,
+        &fixtures,
+        &super::known_differences::of(STATUS_LIST),
+        &adapter,
+    )
+    .await
+    .assert_conforms();
 }
 
 /// Checks that a value is a status list token of the list `status_list_id` with the list `list`, signed by the

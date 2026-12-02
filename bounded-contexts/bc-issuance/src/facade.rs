@@ -15,7 +15,7 @@
 //!   offers, never the nonce or the offer ID.
 
 use crate::access::Access;
-use crate::error::{NonceError, PublicOfferError, ReissuanceError};
+use crate::error::{NonceError, PublicOfferError, ReissuanceError, StatusListError};
 use crate::nonce::{generate_nonce, redeem_nonce, GenerateNonce, NonceDecider, NonceEvent, RedeemNonce};
 use crate::projections;
 use crate::public_offer::{
@@ -28,7 +28,12 @@ use crate::reissuance::{
     ReissuanceEvent,
 };
 use crate::services::Services;
-use crate::subjects::{self, Aggregate, ReissuanceId};
+use crate::signing::StatusListSigner;
+use crate::status_list::{
+    add_index, create_status_list, update_index, AddIndex, CreateStatusList, StatusListDecider, StatusListEvent,
+    StatusListState, UpdateIndex,
+};
+use crate::subjects::{self, Aggregate, ReissuanceId, StatusListId};
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use architecturekit::{
     wait_caught_up, CancellationToken, CaughtUpError, Command, EventSchema, Events, ExecuteError, LoadError, Permanent,
@@ -36,11 +41,14 @@ use architecturekit::{
     Subjects,
 };
 use eventsourcingdb::{classify, error_chain, EventSize, StoreFailure, Supervision};
+use identity_kit::status_list::{StatusListToken, StatusType};
 use shared_kernel::authorization::{AuthorizationError, CommandOperation};
+use std::collections::HashSet;
 use std::convert::Infallible;
 use std::fmt;
 use std::sync::Arc;
 use tracing::warn;
+use url::Url;
 
 /// The client of the database the issuance context runs on.
 pub use architecturekit::eventsourcingdb::Client as DatabaseClient;
@@ -54,6 +62,7 @@ pub fn schemas() -> Vec<EventSchema> {
         NonceEvent::schemas(),
         PublicOfferEvent::schemas(),
         ReissuanceEvent::schemas(),
+        StatusListEvent::schemas(),
     ]
     .concat()
 }
@@ -91,6 +100,58 @@ impl<D: std::error::Error + 'static> From<ExecuteError<D>> for Failure<D> {
 pub struct Settings {
     /// The time, new IDs and random values.
     pub services: Services,
+    /// Signs the Status List Tokens.
+    pub status_list_signer: Arc<dyn StatusListSigner>,
+}
+
+/// How often the index allocation tries again after another index was added to the list it chose at the same time,
+/// as before.
+pub const ALLOCATION_ATTEMPTS: usize = 5;
+
+/// An entry of a status list given to a credential.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatusListEntry {
+    pub status_list_id: StatusListId,
+    pub index: usize,
+}
+
+/// The URL of the status list `id`: the configured `ietf_oauth_token_status_list_uri` with the ID as a further path
+/// segment, as the credentials carry it and `sub` of its token names it.
+///
+/// # Errors
+///
+/// If the configured URL cannot take a path segment.
+pub fn status_list_url(id: &StatusListId) -> Result<Url, StatusListTokenError> {
+    let mut url = agent_shared::config::config().ietf_oauth_token_status_list_uri.clone();
+    url.path_segments_mut()
+        .map_err(|()| StatusListTokenError::StatusListUrlParsingError)?
+        .push(id.as_str());
+    Ok(url)
+}
+
+/// The Status List Token of the list `id` with the entries `list`, issued at `iat`, signed by `signer`.
+pub(crate) async fn signed_token(
+    signer: &dyn StatusListSigner,
+    id: &StatusListId,
+    list: identity_kit::status_list::StatusList,
+    iat: chrono::DateTime<chrono::Utc>,
+) -> Result<String, StatusListTokenError> {
+    let token = StatusListToken::new(status_list_url(id)?.to_string(), iat, list);
+    signer
+        .sign(&token)
+        .await
+        .map_err(|_| StatusListTokenError::JwtEncodeError)
+}
+
+/// Why a Status List Token was not served.
+#[derive(Debug, thiserror::Error)]
+pub enum StatusListTokenError {
+    #[error("Failed to encode the status list token as JWT.")]
+    JwtEncodeError,
+    #[error("Failed to parse the `sub` url for the status list")]
+    StatusListUrlParsingError,
+    #[error(transparent)]
+    Store(#[from] StoreFailure),
 }
 
 /// Logs a projection that reads again after reading failed, at `warn`: it may pass, and needs attention if it repeats.
@@ -124,6 +185,9 @@ pub(crate) struct Deciders {
     pub(crate) create_public_offer: PublicOfferDecider<CreatePublicOffer>,
     pub(crate) change_public_offer: PublicOfferDecider<ChangePublicOffer>,
     pub(crate) create_reissuance: ReissuanceDecider<CreateReissuance>,
+    pub(crate) create_status_list: StatusListDecider<CreateStatusList>,
+    pub(crate) add_index: StatusListDecider<AddIndex>,
+    pub(crate) update_index: StatusListDecider<UpdateIndex>,
 }
 
 impl Deciders {
@@ -134,6 +198,9 @@ impl Deciders {
             create_public_offer: create_public_offer(size.clone(), services.clone()),
             change_public_offer: change_public_offer(size.clone(), services.clone()),
             create_reissuance: create_reissuance(size.clone(), services.clone()),
+            create_status_list: create_status_list(size.clone(), services.clone()),
+            add_index: add_index(size.clone(), services.clone()),
+            update_index: update_index(size.clone(), services.clone()),
         }
     }
 }
@@ -147,6 +214,8 @@ pub(crate) struct Inner {
     pub(crate) public_offers_run: ProjectionRun,
     pub(crate) reissuances: Arc<projections::Reissuances>,
     pub(crate) reissuances_run: ProjectionRun,
+    pub(crate) status_lists: Arc<projections::StatusLists>,
+    pub(crate) status_list_signer: Arc<dyn StatusListSigner>,
 }
 
 impl Inner {
@@ -245,8 +314,18 @@ impl Issuance {
             token.clone(),
             ProjectionOptions::named("issuance-reissuances"),
         );
-        let runs: Vec<ProjectionRun> = vec![public_offers_run.clone(), reissuances_run.clone()];
-        let Settings { services } = settings;
+        let status_lists = Arc::new(projections::StatusLists::default());
+        let status_lists_run = store.start_projection(
+            Subjects::tree(Aggregate::StatusList.root()),
+            Arc::clone(&status_lists),
+            token.clone(),
+            ProjectionOptions::named("issuance-status-lists"),
+        );
+        let runs: Vec<ProjectionRun> = vec![public_offers_run.clone(), reissuances_run.clone(), status_lists_run];
+        let Settings {
+            services,
+            status_list_signer,
+        } = settings;
         let issuance = Self {
             inner: Arc::new(Inner {
                 store,
@@ -256,6 +335,8 @@ impl Issuance {
                 public_offers_run,
                 reissuances,
                 reissuances_run,
+                status_lists,
+                status_list_signer,
             }),
             token,
             supervision: Supervision::start("issuance", runs),
@@ -499,5 +580,135 @@ impl Issuance {
             .authorize_query(None, "issuance.credential_reissuances.list")
             .await?;
         Ok(queries::list_reissuances(&self.inner.reissuances.view).await)
+    }
+
+    /// The index allocation, for every credential the instance signs on a new entry: takes a `VALID` index into use on
+    /// a status list with room and answers with it. The list is the first one the `status-lists` read model shows with
+    /// fewer than 70% of its entries in use; without one, a new list is created under an ID of the ID source. The
+    /// index is drawn at random from those not in use in the state of the list, which the store loads. When another
+    /// index was added to the list at the same time (a conflict, or the index drawn is in use), it draws again; when
+    /// the list has no room any more, which the read model may not show yet, it takes another list; at most
+    /// [`ALLOCATION_ATTEMPTS`] times.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not, the last attempt is refused or conflicts, or the store fails.
+    pub async fn allocate_index(&self, access: &Access) -> Result<StatusListEntry, Failure<StatusListError>> {
+        let mut full: HashSet<String> = HashSet::new();
+        let mut attempt = 1;
+        loop {
+            let status_list_id = self.status_list_with_room(access, &full).await?;
+            let state: StatusListState = self.inner.load(&subjects::status_list(&status_list_id)).await?;
+            let outcome = match state.unused_index(self.inner.services.randomness()) {
+                None => Err(Failure::Refused(StatusListError::NoRoom)),
+                Some(index) => {
+                    access
+                        .authorize_command(status_list_id.as_str(), AddIndex::OPERATION)
+                        .await?;
+                    self.inner
+                        .execute(
+                            &self.inner.deciders.add_index,
+                            AddIndex {
+                                id: status_list_id.clone(),
+                                index,
+                                status: StatusType::VALID,
+                            },
+                        )
+                        .await
+                        .map(|_| StatusListEntry {
+                            status_list_id: status_list_id.clone(),
+                            index,
+                        })
+                }
+            };
+            match outcome {
+                Err(Failure::Refused(StatusListError::NoRoom)) if attempt < ALLOCATION_ATTEMPTS => {
+                    full.insert(status_list_id.to_string());
+                }
+                Err(
+                    Failure::Store(StoreFailure::Conflict) | Failure::Refused(StatusListError::IndexAlreadyUsed(_)),
+                ) if attempt < ALLOCATION_ATTEMPTS => {}
+                outcome => return outcome,
+            }
+            attempt += 1;
+        }
+    }
+
+    /// The first list the read model shows with room, but those in `full`, or else a new list.
+    async fn status_list_with_room(
+        &self,
+        access: &Access,
+        full: &HashSet<String>,
+    ) -> Result<StatusListId, Failure<StatusListError>> {
+        let lists = queries::list_status_lists(&self.inner.status_lists.view).await;
+        if let Some(list) = lists
+            .iter()
+            .find(|list| list.used_indices.len() < crate::status_list::LIMIT && !full.contains(&list.id))
+        {
+            if let Ok(id) = StatusListId::new(list.id.clone()) {
+                return Ok(id);
+            }
+        }
+        let id = StatusListId::new(self.inner.services.new_id().to_string())
+            .map_err(|error| Failure::Store(StoreFailure::Unexpected(Box::new(error))))?;
+        access
+            .authorize_command(id.as_str(), CreateStatusList::OPERATION)
+            .await?;
+        self.inner
+            .execute(
+                &self.inner.deciders.create_status_list,
+                CreateStatusList { id: id.clone() },
+            )
+            .await?;
+        Ok(id)
+    }
+
+    /// `PATCH /v0/credentials/<id>`, after the credential's status changed: sets the status of the index `index` of the
+    /// list `status_list_id`, the last path segment of the credential's status list URL. An ID that is no ID of a
+    /// status list names none.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not, the list was never created ([`StatusListError::AggregateNotFound`]), the index is not in
+    /// use or the status does not fit, or the store fails.
+    pub async fn update_index(
+        &self,
+        access: &Access,
+        status_list_id: &str,
+        index: usize,
+        status: StatusType,
+    ) -> Result<(), Failure<StatusListError>> {
+        access.authorize_command(status_list_id, UpdateIndex::OPERATION).await?;
+        let Ok(id) = StatusListId::new(status_list_id) else {
+            return Err(Failure::Refused(StatusListError::AggregateNotFound));
+        };
+        self.inner
+            .execute(&self.inner.deciders.update_index, UpdateIndex { id, index, status })
+            .await?;
+        Ok(())
+    }
+
+    /// `GET /ietf-oauth-token-status-list/<status_list_id>`: the list as a Status List Token, signed now, with `sub` its
+    /// URL and `iat` the time of the clock; `None` for a list never created, and for an ID that is no ID of a list.
+    ///
+    /// # Errors
+    ///
+    /// If the store fails, the URL cannot be built or the token cannot be signed.
+    pub async fn status_list_token(&self, status_list_id: &str) -> Result<Option<String>, StatusListTokenError> {
+        let Ok(id) = StatusListId::new(status_list_id) else {
+            return Ok(None);
+        };
+        let state: StatusListState = self.inner.load(&subjects::status_list(&id)).await?;
+        let Some(item) = queries::status_list(&state) else {
+            return Ok(None);
+        };
+        signed_token(
+            self.inner.status_list_signer.as_ref(),
+            &id,
+            item.list,
+            self.inner.services.now(),
+        )
+        .await
+        .map(Some)
     }
 }
