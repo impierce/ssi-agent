@@ -111,8 +111,8 @@ The following commands can be used to assert code quality:
 - `cargo fmt --all` (format all code)
 - `cargo clippy --all-targets --all-features -- -D warnings` (check for code lints, treat all warnings as errors)
 - `cargo test generate_openapi_spec` (generate the OpenAPI specification by executing a test)
-- `cargo test --workspace` (run all tests)
-- `cargo test -p agent_application -p bc-event-publishing -p agent_api_http -p bc-holder -p bc-library --features agent_application/docker-tests,bc-event-publishing/docker-tests,agent_api_http/docker-tests,bc-holder/docker-tests,bc-library/docker-tests` (run the integration tests that start PostgreSQL, MongoDB, NATS, `grafana/otel-lgtm` and EventSourcingDB in Docker; requires a running Docker daemon, or, for EventSourcingDB only, its binary named by `EVENTSOURCINGDB_BINARY`)
+- `cargo test --workspace` (run all tests; the holder tests, and the application tests that start UniCore, need EventSourcingDB 1.3.0: the binary that `EVENTSOURCINGDB_BINARY` names, or else a Docker daemon that pulls `thenativeweb/eventsourcingdb:1.3.0`)
+- `cargo test -p agent_application -p bc-event-publishing -p bc-holder -p bc-library --features agent_application/docker-tests,bc-event-publishing/docker-tests,bc-holder/docker-tests,bc-library/docker-tests` (run the integration tests that start PostgreSQL, MongoDB, NATS and `grafana/otel-lgtm` in Docker, the database tests of `bc-library`, and the tests of `bc-holder` that start EventSourcingDB in a container whatever `EVENTSOURCINGDB_BINARY` says; requires a running Docker daemon; EventSourcingDB otherwise comes from `EVENTSOURCINGDB_BINARY` if set)
 - `cargo llvm-cov clean --workspace && cargo llvm-cov --all-features --workspace --json --output-path coverage.raw.json` (generate code coverage report)
 
 ## Agent skills

@@ -1,9 +1,9 @@
 //! Runs the scenarios of the model of the `holder` bounded context under `model/holder` against the deciders of this
 //! crate, with the given-when-then support of `ArchitectureKit`, and those of its read models against the projections
-//! and queries of this crate. The fixtures, the fake issuer and the status list host are those of `agent_holder`'s
-//! `test_utils`, which its own conformance tests use as well.
+//! and queries of this crate. The fixtures, the fake issuer and the status list host are those of [`crate::test_utils`].
 //!
-//! The model describes this crate, so no scenario is listed as a known difference here.
+//! The model describes this crate, so no scenario is listed as a known difference here. The bug fixes of
+//! `model/BEHAVIOUR-CHANGES.md` stay tied to scenarios of the model ([`bug_fixes_name_scenarios_of_the_model`]).
 
 use crate::event_types;
 use crate::holder_credential::{add_credential, HolderCredentialEvent};
@@ -14,10 +14,10 @@ use crate::received_offer::{
     accept_credential_offer, receive_credential_offer, reject_credential_offer, send_credential_request,
     ReceivedOfferEvent,
 };
+use crate::services::HolderServices;
 use crate::size::EventSize;
 use crate::subjects::{HOLDER_CREDENTIALS, PRESENTATIONS, RECEIVED_OFFERS};
-use agent_holder::services::HolderServices;
-use agent_holder::test_utils::{
+use crate::test_utils::{
     holder_credential_fixtures, presentation_fixtures, read_model_fixtures, received_offer_fixtures,
 };
 use agent_secret_manager::service::Service as _;
@@ -138,10 +138,10 @@ impl ScenarioAdapter for Adapter {
                 let history = typed_events::<ReceivedOfferEvent>(aggregate, history)?;
                 match command {
                     "receive-credential-offer" => {
-                        decide(&receive_credential_offer(Arc::clone(services)), history, data).await
+                        decide(&receive_credential_offer(Arc::clone(services), size()), history, data).await
                     }
                     "accept-credential-offer" => {
-                        decide(&accept_credential_offer(Arc::clone(services)), history, data).await
+                        decide(&accept_credential_offer(Arc::clone(services), size()), history, data).await
                     }
                     "send-credential-request" => {
                         let generate_id = || crate::Id::new(GENERATED_HOLDER_CREDENTIAL_ID).unwrap();
@@ -245,9 +245,7 @@ fn to_json(value: impl Serialize) -> Result<Value, String> {
 
 impl ReadModelAdapter for ProjectionsAdapter {
     async fn query(&self, given: Vec<ScopedMessage>, query: Message) -> Result<Value, String> {
-        use agent_holder::credential::aggregate::Credential as CredentialView;
-        use agent_holder::offer::aggregate::Offer as OfferView;
-        use agent_holder::presentation::aggregate::Presentation as PresentationView;
+        use crate::views::{Credential as CredentialView, Offer as OfferView, Presentation as PresentationView};
 
         match (self.read_model, query.name.as_str()) {
             ("received-offers", name) => {
@@ -436,4 +434,33 @@ async fn holder_credentials_answer_as_modelled() {
 #[tokio::test]
 async fn presentations_answer_as_modelled() {
     read_model_answers_as_modelled("presentations").await;
+}
+
+/// Every bug fix of `model/BEHAVIOUR-CHANGES.md` names the scenarios that show it, and each is a scenario of the
+/// model of the holder context, which this crate passes: the record of what changed stays checked after the
+/// implementation it changed from was removed.
+#[test]
+fn bug_fixes_name_scenarios_of_the_model() {
+    let path = Model::default_directory().join("BEHAVIOUR-CHANGES.md");
+    let markdown = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let documented = model_conformance::differences::documented_scenarios(&markdown).unwrap();
+    let model = model();
+    let bug_fixes: BTreeSet<&str> = markdown
+        .lines()
+        .filter_map(|line| line.strip_prefix("### "))
+        .filter_map(|heading| heading.split_once(':').map(|(id, _)| id))
+        .collect();
+    assert_eq!(bug_fixes, BTreeSet::from(["B-20", "B-21", "B-22", "B-28"]));
+    for entry in &bug_fixes {
+        let scenarios = documented
+            .get(*entry)
+            .unwrap_or_else(|| panic!("{entry} names no scenario"));
+        assert!(!scenarios.is_empty(), "{entry} names no scenario");
+        for scenario in scenarios {
+            assert!(
+                model.has_scenario(HOLDER, scenario),
+                "{entry} names `{scenario}`, which no feature of `{HOLDER}` has"
+            );
+        }
+    }
 }

@@ -55,7 +55,6 @@ version = "0.1.0"
 dependencies = [
  "agent_api_http",
  "agent_authorization",
- "agent_holder",
  "agent_identity",
  "agent_issuance",
  "agent_kms",
@@ -121,7 +120,6 @@ version = "0.1.0"
 dependencies = [
  "agent_api_http",
  "agent_authorization",
- "agent_holder",
  "agent_identity",
  "agent_issuance",
  "agent_kms",
@@ -170,7 +168,6 @@ name = "agent_authorization"
 version = "0.1.0"
 dependencies = [
  "agent_authorization",
- "agent_holder",
  "agent_issuance",
  "agent_secret_manager",
  "agent_shared",
@@ -202,58 +199,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "agent_holder"
-version = "0.1.0"
-dependencies = [
- "agent_api_http",
- "agent_authorization",
- "agent_holder",
- "agent_issuance",
- "agent_library",
- "agent_secret_manager",
- "agent_shared",
- "agent_store",
- "async-trait",
- "axum",
- "base64 0.22.1",
- "chrono",
- "cqrs-es",
- "identity-kit",
- "indexmap 2.14.2",
- "jsonwebtoken",
- "lazy_static",
- "mime",
- "model-conformance",
- "names",
- "oid4vc-core",
- "oid4vci",
- "rand 0.9.5",
- "reqwest 0.12.28",
- "reqwest 0.13.5",
- "rstest",
- "serde",
- "serde_json",
- "serial_test",
- "shared-kernel",
- "strum 0.26.3",
- "strum_macros 0.26.4",
- "temp-env",
- "thiserror 1.0.69",
- "tokio",
- "tower 0.4.13",
- "tracing",
- "tracing-test",
- "url",
- "utoipa",
- "uuid",
-]
-
-[[package]]
 name = "agent_identity"
 version = "0.1.0"
 dependencies = [
  "agent_api_http",
- "agent_holder",
  "agent_identity",
  "agent_issuance",
  "agent_secret_manager",
@@ -302,7 +251,6 @@ dependencies = [
 name = "agent_issuance"
 version = "0.1.0"
 dependencies = [
- "agent_holder",
  "agent_issuance",
  "agent_library",
  "agent_secret_manager",
@@ -1377,12 +1325,13 @@ dependencies = [
 name = "bc-holder"
 version = "0.1.0"
 dependencies = [
- "agent_holder",
  "agent_secret_manager",
  "agent_shared",
  "architecturekit",
  "async-trait",
+ "axum",
  "base64 0.22.1",
+ "bc-holder",
  "chrono",
  "eventsourcingdb 0.1.0",
  "futures",
@@ -1392,6 +1341,7 @@ dependencies = [
  "model-conformance",
  "oid4vc-core",
  "oid4vci",
+ "reqwest 0.13.5",
  "serde",
  "serde_json",
  "serial_test",
@@ -1400,6 +1350,7 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
+ "utoipa",
  "uuid",
 ]
 
@@ -2666,6 +2617,7 @@ version = "0.1.0"
 dependencies = [
  "agent_shared",
  "architecturekit",
+ "eventsourcingdb 0.1.0",
  "serde",
  "serde_json",
  "shared-kernel",
@@ -2673,6 +2625,7 @@ dependencies = [
  "thiserror 1.0.69",
  "tokio",
  "tracing",
+ "tracing-test",
  "url",
  "uuid",
 ]

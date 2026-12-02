@@ -128,7 +128,7 @@ cargo llvm-cov --all-features --workspace --lcov --output-path lcov.info
 ### Domain-Driven Design Bounded Contexts
 
 - **agent_issuance**: OpenID4VCI credential issuance flows
-- **agent_holder**: Credential storage and management
+- **bc-holder** (`bounded-contexts/bc-holder`): Credential storage and management, on ArchitectureKit and EventSourcingDB
 - **agent_verification**: Credential verification via OpenID4VP
 - **agent_authorization**: OAuth 2.0 authorization flows
 - **agent_identity**: DID document management and resolution

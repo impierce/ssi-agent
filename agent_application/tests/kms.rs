@@ -40,6 +40,7 @@ async fn a_kms_key_signs_with_the_key_its_provider_holds() {
         },
     )]
     .into();
+    let _database = bc_holder::test_utils::configure_test_database().await;
     let subject = Arc::new(Subject::test_subject().await);
     let app = router(state(subject.clone()).await.unwrap());
     post(

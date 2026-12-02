@@ -30,9 +30,7 @@ data:
 metadata:
   annotations:
     cloudevents.type: com.impierce.unicore.holder.received-offer.credential-offer-received
-    unicore.rust-type: agent_holder::offer::event::OfferEvent::CredentialOfferReceived
-    unicore.event-type: CredentialOfferReceived
-    unicore.event-version: "1"
+    unicore.rust-type: bc_holder::received_offer::CredentialOfferReceived
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -51,9 +49,7 @@ data:
 metadata:
   annotations:
     cloudevents.type: com.impierce.unicore.holder.received-offer.credential-offer-accepted
-    unicore.rust-type: agent_holder::offer::event::OfferEvent::CredentialOfferAccepted
-    unicore.event-type: CredentialOfferAccepted
-    unicore.event-version: "1"
+    unicore.rust-type: bc_holder::received_offer::CredentialOfferAccepted
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -78,9 +74,7 @@ data:
 metadata:
   annotations:
     cloudevents.type: com.impierce.unicore.holder.received-offer.token-response-received
-    unicore.rust-type: agent_holder::offer::event::OfferEvent::TokenResponseReceived
-    unicore.event-type: TokenResponseReceived
-    unicore.event-version: "1"
+    unicore.rust-type: bc_holder::received_offer::TokenResponseReceived
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -107,9 +101,7 @@ data:
 metadata:
   annotations:
     cloudevents.type: com.impierce.unicore.holder.received-offer.credential-response-received
-    unicore.rust-type: agent_holder::offer::event::OfferEvent::CredentialResponseReceived
-    unicore.event-type: CredentialResponseReceived
-    unicore.event-version: "1"
+    unicore.rust-type: bc_holder::received_offer::CredentialResponseReceived
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -128,6 +120,4 @@ data:
 metadata:
   annotations:
     cloudevents.type: com.impierce.unicore.holder.received-offer.credential-offer-rejected
-    unicore.rust-type: agent_holder::offer::event::OfferEvent::CredentialOfferRejected
-    unicore.event-type: CredentialOfferRejected
-    unicore.event-version: "1"
+    unicore.rust-type: bc_holder::received_offer::CredentialOfferRejected

@@ -1,11 +1,11 @@
 use crate::v0::holder::into_api_error;
 use crate::v0::openapi::PROTOCOL_TAG;
-use agent_holder::{port::Access, state::HolderState};
 use agent_shared::sensitive_logging::{sensitive, sensitive_debug};
 use axum::{
     extract::{Query, State},
     response::{IntoResponse, Response},
 };
+use bc_holder::{access::Access, state::HolderState};
 use http_api_problem::ApiError;
 use hyper::StatusCode;
 use oid4vci::credential_offer::CredentialOffer;

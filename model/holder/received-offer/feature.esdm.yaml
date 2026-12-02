@@ -136,6 +136,55 @@ scenarios:
       rejection:
         invariant: received-once
 
+  - name: receive-offer-too-large-for-an-event
+    description: >-
+      The issuer metadata of `badge` carries a `scope` of 70 KiB, so the event would exceed 64 KiB. Nothing is
+      kept.
+    given: []
+    when:
+      command: receive-credential-offer
+      actor: credential-issuer
+      data:
+        received_offer_id: offer-1
+        credential_offer:
+          credential_offer:
+            credential_issuer: <credential issuer URL with oversized metadata>
+            credential_configuration_ids: [badge]
+            grants:
+              "urn:ietf:params:oauth:grant-type:pre-authorized_code":
+                "pre-authorized_code": code-1
+    then:
+      rejection:
+        invariant: offer-fits-an-event
+
+  - name: accept-offer-with-token-response-too-large-for-an-event
+    description: >-
+      The authorization server answers the token request with an access token of 70 KiB, so the event would exceed
+      64 KiB. The pre-authorized code is redeemed; nothing is published.
+    given:
+      - event: credential-offer-received
+        data:
+          received_offer_id: offer-1
+          credential_offer:
+            credential_issuer: <credential issuer URL with an oversized token response>
+            credential_configuration_ids: [badge]
+            grants:
+              "urn:ietf:params:oauth:grant-type:pre-authorized_code":
+                "pre-authorized_code": code-1
+          credential_configurations:
+            badge:
+              format: jwt_vc_json
+              credential_definition:
+                type: [VerifiableCredential]
+    when:
+      command: accept-credential-offer
+      actor: api-client
+      data:
+        received_offer_id: offer-1
+    then:
+      rejection:
+        invariant: token-response-fits-an-event
+
   - name: accept-rejected-offer
     given:
       - event: credential-offer-received
