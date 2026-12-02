@@ -346,11 +346,19 @@ How long startup waits, in milliseconds, for the holder's read models to catch u
 - At startup, UniCore registers the schemas of the holder's event types, then rebuilds the holder's read models in
   memory from all of its events, and only serves requests once they have caught up. Startup takes longer as the events
   grow. UniCore does not start if EventSourcingDB cannot be reached or refuses a schema.
+- The read models are kept in memory by each instance. An instance does not see what another one writes until its own
+  read models have read it, so run one instance of UniCore against one EventSourcingDB.
+- After a command, a request waits up to 5 seconds for the read models to show it, so that a query right after it
+  sees it. If they do not, the command still succeeds, a warning is logged, and a query may not see it yet.
+- If EventSourcingDB cannot be reached while UniCore runs, the read models stop changing and reconnect with a delay of
+  up to a minute, logging each attempt; every command then waits the full 5 seconds. `/readyz` does not show this.
 - The holder's events are not in the event store, so switching between the two does not carry them over.
 - The holder routes answer as on the event store, with the exceptions listed in `model/BEHAVIOUR-CHANGES.md` of the
   repository: a few new problem types ([holder](../problem-details/holder.md),
-  [persistence](../problem-details/persistence.md)), and refusals of accepting an offer that has been rejected or
-  completed, or that offers several credential configurations.
+  [persistence](../problem-details/persistence.md)); refusals of accepting an offer that has been rejected or
+  completed, that offers several credential configurations, or one the issuer does not list; and refusals of a
+  credential or presentation too large for an event of EventSourcingDB, 64 KiB, which means a credential of about
+  40 KiB.
 
 #### Example
 
