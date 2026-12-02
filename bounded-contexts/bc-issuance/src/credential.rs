@@ -1188,3 +1188,28 @@ fn filter_schema_errors(errors: &mut JsonSchemaError) -> bool {
         false
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Ported from `agent_issuance` (`credential/aggregate.rs`, `status_list_id_of_reads_the_id_get_status_list_url_puts_in`).
+    #[test]
+    fn the_status_list_id_is_the_last_segment_of_the_status_list_url() {
+        let id = crate::subjects::StatusListId::new("list-1").unwrap();
+        let url = crate::facade::status_list_url(&id).unwrap();
+        assert_eq!(status_list_id_of(url.as_str()), Some("list-1".to_string()));
+        assert_eq!(status_list_id_of(""), None);
+    }
+
+    /// Ported from `agent_issuance` (`custom_serializer_for_credential_expiry`).
+    #[test]
+    fn a_credential_that_never_expires_is_never() {
+        let deserialized: CredentialExpiry = serde_json::from_value(serde_json::json!("never")).unwrap();
+        assert_eq!(deserialized, CredentialExpiry::Never);
+        assert_eq!(
+            serde_json::to_value(&CredentialExpiry::Never).unwrap(),
+            serde_json::json!("never")
+        );
+    }
+}

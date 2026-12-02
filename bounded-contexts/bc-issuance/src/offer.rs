@@ -743,3 +743,47 @@ pub fn create_credential_response(size: EventSize, services: Services) -> OfferD
         }
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::SystemRandomness;
+
+    /// Ported from `agent_issuance` (`utils/generate_tx_code.rs`): a code has the length and the alphabet of its
+    /// constraints.
+    #[test]
+    fn a_transaction_code_has_the_length_and_alphabet_of_its_constraints() {
+        let numeric = tx_code(
+            &TxCodeConstraints {
+                input_mode: Some(InputMode::Numeric),
+                length: Some(6),
+                description: None,
+            },
+            &SystemRandomness,
+        );
+        assert_eq!(numeric.len(), 6);
+        assert!(numeric.chars().all(|c| c.is_ascii_digit()), "{numeric}");
+
+        let text = tx_code(
+            &TxCodeConstraints {
+                input_mode: Some(InputMode::Text),
+                length: Some(8),
+                description: None,
+            },
+            &SystemRandomness,
+        );
+        assert_eq!(text.len(), 8);
+        assert!(text.chars().all(|c| c.is_ascii_alphabetic()), "{text}");
+    }
+
+    /// Ported from `agent_issuance` (`offer/aggregate.rs`, `did_of_did_url`).
+    #[test]
+    fn the_did_of_a_did_url_drops_path_query_and_fragment() {
+        assert_eq!(did("did:key:z6Mk#z6Mk"), "did:key:z6Mk");
+        assert_eq!(
+            did("did:web:example.com:user/path?query#key-1"),
+            "did:web:example.com:user"
+        );
+        assert_eq!(did("did:key:z6Mk"), "did:key:z6Mk");
+    }
+}

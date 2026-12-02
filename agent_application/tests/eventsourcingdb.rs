@@ -785,6 +785,12 @@ async fn the_application_publishes_the_issuance_integration_events() {
         published.push(shown);
     }
     published.sort_by_key(|event| event["id"].as_str().unwrap().to_string());
+    let (status, _) = get(&app, "/readyz").await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the projections and the bridge of issuance are ready"
+    );
     let event = |id: &str, ty: &str, subject: &str, data: Value| {
         json!({
             "specversion": "1.0",

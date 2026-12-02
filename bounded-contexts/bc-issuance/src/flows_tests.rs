@@ -815,6 +815,62 @@ async fn a_reissuance_records_the_relation_then_the_credential_and_its_offer() {
     ));
 }
 
+/// Ported from `agent_issuance` (`reissuance/service.rs`, the `create_reissuance_rejects_*` tests): a reissuance is
+/// refused before anything is written for an original credential never created, a payload that is no object, and an
+/// original credential not issued yet.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_reissuance_is_refused_before_writing_for_an_unknown_or_pending_original_or_a_payload_no_object() {
+    let database = Database::start().await;
+    let issuance = prepared(&database, fixed_services(&ManualClock::default()), false).await;
+    let access = Access::internal();
+    let pending = issuance
+        .create_credential(
+            &access,
+            SD_JWT_TEMPLATE,
+            "offer-1",
+            NewCredential::Unsigned {
+                credential: json!({ "first_name": "Ferris" }),
+                expires_at: Some(CredentialExpiry::Never),
+            },
+        )
+        .await
+        .unwrap();
+    let before = stored(&database).await.len();
+    let request = |original_credential_id: &str, credential: Value| ReissueRequest {
+        original_credential_id: original_credential_id.to_string(),
+        credential_configuration_id: SD_JWT_TEMPLATE.to_string(),
+        credential,
+        expires_at: None,
+        reason: None,
+        trigger_type: None,
+        triggered_by: None,
+    };
+
+    assert!(matches!(
+        issuance
+            .reissue_credential(&access, request("00000000-0000-4000-8000-000000000000", json!({})))
+            .await,
+        Err(IssueError::NotFound)
+    ));
+    assert!(matches!(
+        issuance
+            .reissue_credential(&access, request(&pending.credential_id, json!("no object")))
+            .await,
+        Err(IssueError::InvalidRequest(InvalidRequest::ReissuancePayloadNotObject))
+    ));
+    assert!(matches!(
+        issuance
+            .reissue_credential(
+                &access,
+                request(&pending.credential_id, json!({ "first_name": "Ferris" }))
+            )
+            .await,
+        Err(IssueError::InvalidRequest(InvalidRequest::OriginalCredentialNotIssued))
+    ));
+    assert_eq!(stored(&database).await.len(), before, "nothing is written");
+}
+
 /// No offer ID, pre-authorized code, transaction code, nonce, access token, claim, signed credential or email reaches a
 /// log line of this crate or of the crates it runs on, at any level, through the flows of an offer from its creation to
 /// a notification; the refusal of a key proof is logged once, without its detail.
