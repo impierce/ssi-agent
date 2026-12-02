@@ -1,7 +1,8 @@
-//! The port through which the KMS talks to key providers, how adapters are built from a provider's settings, and the
+//! The port through which the key management context talks to key providers, how adapters are built from a provider's settings, and the
 //! in-memory provider.
 
-use crate::key_provider::{aggregate::KeyProviderType, settings::KeyProviderSettings};
+use crate::settings::KeyProviderSettings;
+use crate::values::KeyProviderType;
 use async_trait::async_trait;
 use identity_kit::jose::{Jwk, JwsAlgorithm};
 pub use identity_kit::keys::InMemoryKeyStore;
@@ -98,10 +99,11 @@ pub trait KeyProviderAdapter: KeyStore {
     /// Only when the provider can't answer.
     async fn find_key(&self, label: &str) -> Result<Option<KeyId>, KeyStoreError>;
 
-    /// Whether `a` and `b` name one key, such as two versions of it. Only equal ids do, unless the provider names a
-    /// key in more than one way for good.
-    fn same_key(&self, a: &KeyId, b: &KeyId) -> bool {
-        a == b
+    /// The provider's name for the key `key` names, the same for every id that names it for good, such as each
+    /// version of it, and different for every other key of the provider. It is the id itself, unless the provider
+    /// names a key in more than one way for good.
+    fn key_identity(&self, key: &KeyId) -> String {
+        key.as_str().to_string()
     }
 }
 
@@ -287,7 +289,7 @@ impl KeyProviderAdapter for UnreachableKeyProvider {
 #[cfg(any(test, feature = "test_utils"))]
 pub mod test_utils {
     use super::{ConnectionError, InMemoryKeyStore, KeyProviderAdapter, KeyProviderFactory};
-    use crate::key_provider::settings::KeyProviderSettings;
+    use crate::settings::KeyProviderSettings;
     use std::sync::{Arc, Mutex};
 
     /// Builds an in-memory provider for each settings, and records the settings of every build it is asked for. Fails
@@ -313,7 +315,7 @@ pub mod test_utils {
 mod tests {
     use super::test_utils::InMemoryFactory;
     use super::*;
-    use crate::key_provider::settings::tests::stackit;
+    use crate::settings::tests::stackit;
 
     fn adapters(factory: &InMemoryFactory) -> KeyProviderAdapters {
         KeyProviderAdapters::default().with_factory(KeyProviderType::StackitKms, factory.clone())

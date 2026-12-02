@@ -6,9 +6,9 @@
 use crate::api::{Key, KeyState, Version};
 use crate::key_name::KeyName;
 use crate::provider::{newest_usable, StackitKmsKeyProvider};
-use agent_kms::adapter::KeyProviderAdapter as _;
 use async_trait::async_trait;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+use bc_key_management::adapter::KeyProviderAdapter as _;
 use identity_kit::{
     jose::{ecdsa_signature_from_der, Jwk, JwsAlgorithm, KeyType},
     keys::{KeyId, KeySpec, KeyStore, KeyStoreCapabilities, KeyStoreError},

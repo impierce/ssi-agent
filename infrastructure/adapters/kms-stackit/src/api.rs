@@ -2,8 +2,8 @@
 
 use crate::answer::refusal_message;
 use crate::sign_in::{AccessTokens, SignInError};
-use agent_kms::key_provider::settings::StackitKmsSettings;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+use bc_key_management::settings::StackitKmsSettings;
 use reqwest::{Method, StatusCode};
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};

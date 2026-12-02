@@ -6,30 +6,36 @@ scope:
   boundedContext: key-management
 description: >-
   A key in one of the instance's key providers, from its recording, when it was created or adopted, to its deletion.
-  What the key is lives in its events and the `keys` read model; the aggregate keeps only where it stands.
+  Its ID is derived from where the key is: a name-based UUID (version 8, SHA-256) of a fixed namespace, a fixed name
+  of the provider type, the location the provider's settings name (project, region and key ring, project and key ring
+  as UUIDs in lowercase; not the account signed in as) and the provider's name for the key, the same for every version
+  of it, each part hashed after its length. So one provider key has one ID, and its subject is the consistency
+  boundary of every record of it. An event of more than 64 KiB is refused before anything is written
+  (`KeyError::TooLarge`), which no scenario shows.
 identifiedBy:
   source: generated
-  generator: uuid
+  generator: name-based-uuid-of-the-provider-key
 state:
   type: object
   description: >-
     Where the key stands: `Unrecorded` before its first event, `Recorded` after `created` or `adopted`, `Deleted` after
-    `deleted`. The reference is not kept: no decision reads it.
+    `deleted`. The reference of a recorded key is kept too, which no decision reads: deleting and signing read the key
+    from its events.
   properties:
     status:
       enum: [Unrecorded, Recorded, Deleted]
       default: Unrecorded
   required: [status]
 invariants:
-  - name: recorded-once
+  - name: not-recorded-already
     rule: >-
-      A key is created or adopted only while it is unrecorded; a recorded or deleted key is not recorded again
-      (`KeyError::AlreadyRecorded`).
+      A key is created or adopted only while it is not recorded: never recorded, or deleted. A recorded key is not
+      recorded again (`KeyError::AlreadyRecorded`); a deleted one may be, as when a key whose deletion was cancelled in
+      its provider is adopted again, or an in-memory key is created again under its label.
   - name: deleted-only-if-recorded
     rule: >-
       A key is deleted only while it is recorded; one never recorded, or deleted already, is not
       (`KeyError::NotFound`).
 metadata:
   annotations:
-    unicore.rust-type: agent_kms::key::aggregate::Key
     unicore.aggregate-type: key

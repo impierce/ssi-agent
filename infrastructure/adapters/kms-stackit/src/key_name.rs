@@ -31,14 +31,6 @@ impl<'a> KeyName<'a> {
             _ => Self::Label(id),
         }
     }
-
-    /// The key id this names the key by, or the label.
-    pub(crate) fn key(&self) -> &'a str {
-        match self {
-            Self::Version { key_id, .. } | Self::Key(key_id) => key_id,
-            Self::Label(label) => label,
-        }
-    }
 }
 
 fn is_key_id(id: &str) -> bool {

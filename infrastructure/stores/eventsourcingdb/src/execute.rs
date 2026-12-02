@@ -62,9 +62,10 @@ pub enum StoreFailure {
     /// An event read failed its verification.
     #[error(transparent)]
     Unverified(Permanent),
-    /// Anything else that wrote nothing, such as data a registered schema refuses.
+    /// Anything else that wrote nothing, such as data a registered schema refuses, or a read whose answer cannot be
+    /// used, such as an event ID that is no revision.
     #[error(transparent)]
-    Unexpected(Permanent),
+    Unexpected(Box<dyn std::error::Error + Send + Sync>),
     /// The events may have been written; the text is the failure with its causes.
     #[error("{0}")]
     OutcomeUnknown(String),
@@ -84,7 +85,7 @@ where
         ExecuteError::Transient(Transient::Conflict(_)) => Err(StoreFailure::Conflict),
         ExecuteError::Transient(error) => Err(StoreFailure::Unavailable(error)),
         ExecuteError::Permanent(error @ Permanent::Unverified(_)) => Err(StoreFailure::Unverified(error)),
-        ExecuteError::Permanent(error) => Err(StoreFailure::Unexpected(error)),
+        ExecuteError::Permanent(error) => Err(StoreFailure::Unexpected(Box::new(error))),
         ExecuteError::OutcomeUnknown(failure) => Err(StoreFailure::OutcomeUnknown(error_chain(
             &ExecuteError::<D>::OutcomeUnknown(failure),
         ))),

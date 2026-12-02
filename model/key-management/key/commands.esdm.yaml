@@ -47,17 +47,21 @@ actors:
 constraints:
   - name: authorized-before-the-provider
     rule: >-
-      `create_key` generates the key's ID, a UUID, and authorizes the caller on it before anything else.
+      `KeyManagement::create_key` asks first whether the caller may create a key on the provider type
+      (`kms.keys.create`, the aggregate ID being the provider type, since the key's ID is known only once the provider
+      has created it), then whether it may read the providers (`kms.key_providers.list`), and only then asks the
+      provider anything.
   - name: provider-added
     rule: >-
-      The provider of the type must be added and visible under the instance's profile, read from the `key-providers`
-      read model (`KeyProviderAccessError::NotFound`, `404`), and the instance must have an adapter for it
-      (`KeyProviderAccessError::Unsupported`, `501`). An adapter that cannot be built from the provider's settings
-      fails every request with its reason.
+      The provider of the type must be added and visible under the instance's profile, read from the events of
+      `key-providers` (`KeyProviderError::NotFound`, `404`), and the instance must have an adapter for it
+      (`KeyManagementError::Unsupported`, `501`). An adapter that cannot be built from the provider's settings fails
+      every request with its reason. The command requires that `key-providers` has had no event since it was read, so
+      a key is not recorded with the settings of a provider removed or changed meanwhile; that fails with a conflict.
   - name: algorithm-keys-are-created-for
     rule: >-
-      Keys are created for `ES256` (P-256) and `EdDSA` (Ed25519) only (`RecordKeyError::UnsupportedAlgorithm`). The
-      API refuses other algorithms by its schema with `422` first.
+      Keys are created for `ES256` (P-256) and `EdDSA` (Ed25519) only (`KeyManagementError::UnsupportedAlgorithm`).
+      The API refuses other algorithms by its schema with `422` first.
   - name: provider-refusal-before-creation
     rule: >-
       The provider may refuse the algorithm or the label before anything is created (`KeyRefusal`, `400`): AWS KMS
@@ -68,11 +72,20 @@ constraints:
       The provider creates the key and returns its provider key ID, then gives its public key. A label that names a
       key there already fails with `KeyStoreError::AlreadyExists` (`409`); any other failure of the provider is a
       `502`, and nothing is recorded.
+  - name: identified-by-the-provider-key
+    rule: >-
+      The key's ID is derived from the provider type, the location of the provider's settings and the name the
+      provider gives the key it created (see the aggregate).
   - name: deleted-again-if-not-recorded
     rule: >-
       If the public key cannot be read or the command fails, the key is deleted from the provider again. If that fails
-      too, the request fails with `RecordKeyError::Abandoned` (`500`), and the key stays in the provider unrecorded,
-      to be adopted.
+      too, the request fails with `KeyManagementError::Abandoned` (`500`), and the key stays in the provider
+      unrecorded, to be adopted. If the store cannot tell whether the event was written, or the command conflicts or
+      finds the key recorded, the key's events are read: if they record the key with the public key the provider gave,
+      also as adopted by another request meanwhile, it is answered as created; if not, it is deleted from the provider
+      again as above; if they cannot be read, the key is kept in the provider and the request fails with
+      `KeyManagementError::Unresolved` (`500`), which names the key in the provider. Once the event is written, the
+      key is never deleted from the provider, also when the request fails after it.
   - name: finished-when-dropped
     rule: >-
       Once the provider is asked, creating and recording run to the end, also when the caller gives up.
@@ -82,7 +95,6 @@ constraints:
       provider key ID and public key the provider returned.
 metadata:
   annotations:
-    unicore.rust-type: agent_kms::key::command::KeyCommand::CreateKey
     unicore.operation: kms.keys.create
     unicore.openapi-operation-id: create_key
 ---
@@ -135,25 +147,28 @@ actors:
 constraints:
   - name: authorized-before-the-provider
     rule: >-
-      `adopt_key` generates the key's ID, a UUID, and authorizes the caller on it before anything else.
+      `KeyManagement::adopt_key` asks first whether the caller may adopt a key on the provider type
+      (`kms.keys.adopt`), then whether it may read the providers (`kms.key_providers.list`), and only then asks the
+      provider anything.
   - name: provider-added
     rule: >-
       The provider of the type must be added and visible, and the instance must have an adapter for it, as for
-      `create-key`.
+      `create-key`, and `key-providers` must have had no event since it was read.
   - name: found-by-label
     rule: >-
-      The provider is asked for the key the label names now (`RecordKeyError::LabelNotFound`, `404`; a failure of
-      the provider is a `502`). AWS KMS answers no key for a label that cannot name an alias.
+      The provider is asked for the key the label names now (`KeyManagementError::LabelNotFound`, `404`; a failure
+      of the provider is a `502`). AWS KMS answers no key for a label that cannot name an alias. The key's ID is
+      derived from it, as for `create-key`, so another version of a STACKIT key has the same ID.
   - name: not-recorded-yet
     rule: >-
-      The key is refused if the `keys` read model holds a key of the same provider type and settings whose provider
-      key ID the provider says names the same key, such as another version of a STACKIT key
-      (`RecordKeyError::AlreadyRecorded`, `409`). The read model may lag behind the key's events, and nothing else
-      keeps two requests from adopting one key.
+      The key is refused if its events say it is recorded (`KeyManagementError::AlreadyRecorded`, `409`), before the
+      provider is asked for its public key. Two requests that adopt one key at the same time decide on one subject:
+      one is written, the other fails with a conflict, or, if it read the key after the first was written, with
+      `KeyError::AlreadyRecorded` (`409`).
   - name: key-of-a-supported-curve
     rule: >-
       The provider gives the public key; one of curve P-256 is adopted for `ES256`, one of Ed25519 for `EdDSA`, any
-      other is refused (`RecordKeyError::UnsupportedKey`, `400`). Then the provider may refuse the key as for
+      other is refused (`KeyManagementError::UnsupportedKey`, `400`). Then the provider may refuse the key as for
       `create-key` (`KeyRefusal`, `400`).
   - name: reference-from-provider
     rule: >-
@@ -161,7 +176,6 @@ constraints:
       provider key ID, algorithm and public key the provider gave.
 metadata:
   annotations:
-    unicore.rust-type: agent_kms::key::command::KeyCommand::AdoptKey
     unicore.operation: kms.keys.adopt
     unicore.openapi-operation-id: adopt_key
 ---
@@ -184,22 +198,22 @@ actors:
 constraints:
   - name: key-read-first
     rule: >-
-      After authorizing the caller on the key's ID, `delete_key` reads the key from the `keys` read model and answers
-      `DeleteKeyError::NotFound` (`404`) if there is none or it is deleted. The command is sent only for a key found
-      there.
+      After authorizing the caller on the key's ID, `KeyManagement::delete_key` reads the key from its events and
+      answers `KeyManagementError::KeyNotFound` (`404`) if it is not recorded. The command is sent only for a key
+      recorded there, and requires the key's subject to be still at the event read then: if the key was deleted, or
+      deleted and recorded again, meanwhile, it fails with a conflict (`503`), and a record made since stays.
   - name: not-in-use
     rule: >-
       The identity context is asked what signs with the key (`KeyUsage`, the identity query
       `get-verification-method-of-key`); a key added to a DID document as a verification method is kept
-      (`DeleteKeyError::InUse`, `409`).
+      (`KeyManagementError::InUse`, `409`).
   - name: deleted-in-the-provider-first
     rule: >-
       The key is deleted in its provider, reached with the settings it was recorded with, whether or not the provider
-      is still added (`DeleteKeyError::Unsupported`, `501`, without an adapter). A key the provider no longer has
+      is still added (`KeyManagementError::Unsupported`, `501`, without an adapter). A key the provider no longer has
       counts as deleted there, so an interrupted deletion can be retried. Any other failure is a `502`, and nothing is
       recorded. AWS KMS schedules the deletion and frees the alias.
 metadata:
   annotations:
-    unicore.rust-type: agent_kms::key::command::KeyCommand::DeleteKey
     unicore.operation: kms.keys.delete
     unicore.openapi-operation-id: delete_key

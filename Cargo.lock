@@ -57,7 +57,6 @@ dependencies = [
  "agent_authorization",
  "agent_identity",
  "agent_issuance",
- "agent_kms",
  "agent_secret_manager",
  "agent_shared",
  "agent_store",
@@ -72,6 +71,7 @@ dependencies = [
  "base64 0.22.1",
  "bc-event-publishing",
  "bc-holder",
+ "bc-key-management",
  "bc-library",
  "chrono",
  "cqrs-es",
@@ -125,7 +125,6 @@ dependencies = [
  "agent_authorization",
  "agent_identity",
  "agent_issuance",
- "agent_kms",
  "agent_secret_manager",
  "agent_shared",
  "agent_store",
@@ -136,6 +135,7 @@ dependencies = [
  "axum",
  "bc-event-publishing",
  "bc-holder",
+ "bc-key-management",
  "bc-library",
  "chrono",
  "eventsourcingdb 0.1.0",
@@ -306,32 +306,6 @@ dependencies = [
  "utoipa",
  "uuid",
  "wiremock",
-]
-
-[[package]]
-name = "agent_kms"
-version = "0.1.0"
-dependencies = [
- "agent_api_http",
- "agent_kms",
- "agent_shared",
- "agent_store",
- "async-trait",
- "axum",
- "cqrs-es",
- "identity-kit",
- "indexmap 2.14.2",
- "model-conformance",
- "serde",
- "serde_json",
- "shared-kernel",
- "strum 0.26.3",
- "thiserror 1.0.69",
- "tokio",
- "tower 0.4.13",
- "tracing",
- "utoipa",
- "uuid",
 ]
 
 [[package]]
@@ -1351,6 +1325,33 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
+ "utoipa",
+ "uuid",
+]
+
+[[package]]
+name = "bc-key-management"
+version = "0.1.0"
+dependencies = [
+ "agent_shared",
+ "architecturekit",
+ "async-trait",
+ "bc-key-management",
+ "chrono",
+ "eventsourcingdb 0.1.0",
+ "futures",
+ "identity-kit",
+ "indexmap 2.14.2",
+ "model-conformance",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "shared-kernel",
+ "strum 0.26.3",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "tracing-test",
  "utoipa",
  "uuid",
 ]
@@ -4031,11 +4032,11 @@ dependencies = [
 name = "kms-aws"
 version = "0.1.0"
 dependencies = [
- "agent_kms",
  "async-trait",
  "aws-config",
  "aws-sdk-kms",
  "base64 0.22.1",
+ "bc-key-management",
  "ed25519-dalek 3.0.0",
  "futures",
  "identity-kit",
@@ -4052,10 +4053,10 @@ dependencies = [
 name = "kms-stackit"
 version = "0.1.0"
 dependencies = [
- "agent_kms",
  "async-trait",
  "aws-lc-rs",
  "base64 0.22.1",
+ "bc-key-management",
  "identity-kit",
  "jsonwebtoken",
  "p256",

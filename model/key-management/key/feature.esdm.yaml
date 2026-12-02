@@ -6,8 +6,8 @@ scope:
   boundedContext: key-management
   aggregate: key
 description: >-
-  Behaviour of a key. The aggregate decides on where the key stands alone; the reference is taken as the service
-  built it.
+  Behaviour of a key. The decider decides on where the key stands alone; the reference is taken as the facade built
+  it.
 scenarios:
   - name: create-key
     given: []
@@ -107,10 +107,12 @@ scenarios:
       data: { reference: *in-memory-key }
     then:
       rejection:
-        invariant: recorded-once
+        invariant: not-recorded-already
 
   - name: create-deleted-key
-    description: A deleted key stays deleted; it is not recorded again under its ID.
+    description: >-
+      A deleted key is recorded again under its ID, as an in-memory key created again under its label after its
+      deletion.
     given:
       - event: created
         data: { reference: *in-memory-key }
@@ -121,8 +123,9 @@ scenarios:
       actor: api-client
       data: { reference: *in-memory-key }
     then:
-      rejection:
-        invariant: recorded-once
+      events:
+        - event: created
+          data: { reference: *in-memory-key }
 
   - name: adopt-key
     given: []
@@ -145,7 +148,7 @@ scenarios:
       data: { reference: *aws-key }
     then:
       rejection:
-        invariant: recorded-once
+        invariant: not-recorded-already
 
   - name: adopt-adopted-key
     given:
@@ -157,9 +160,10 @@ scenarios:
       data: { reference: *aws-key }
     then:
       rejection:
-        invariant: recorded-once
+        invariant: not-recorded-already
 
   - name: adopt-deleted-key
+    description: A deleted key is recorded again under its ID, as one whose deletion was cancelled in its provider.
     given:
       - event: adopted
         data: { reference: *aws-key }
@@ -170,8 +174,9 @@ scenarios:
       actor: api-client
       data: { reference: *aws-key }
     then:
-      rejection:
-        invariant: recorded-once
+      events:
+        - event: adopted
+          data: { reference: *aws-key }
 
   - name: delete-created-key
     given:
