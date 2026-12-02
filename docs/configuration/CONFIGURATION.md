@@ -277,7 +277,8 @@ log_format: text
 
 ### Event store
 
-The event store is used to persist events and serves as UniCore's persistence layer.
+The event store is used to persist events and serves as UniCore's persistence layer for every context but the holder
+context, which runs on [EventSourcingDB](#eventsourcingdb). UniCore needs both.
 
 | Environment variable                      | `config.yaml`                   |
 | ----------------------------------------- | ------------------------------- |
@@ -307,12 +308,15 @@ event_store:
   connection_string: postgresql://user:password@database:5432/demo
 ```
 
-### EventSourcingDB for the holder context
+### EventSourcingDB
 
-The holder context, the credentials and presentations your organisation holds itself, can run on
-[EventSourcingDB](https://www.eventsourcingdb.io) instead of the event store. This is a technical preview: every other
-context stays on the event store. Without this section, the holder context runs on the event store like every other
-context. Neither profile sets it.
+The holder context, the credentials and presentations your organisation holds itself, runs on
+[EventSourcingDB](https://www.eventsourcingdb.io); every other context stays on the [event store](#event-store) for
+now. This section is required: without it, UniCore does not start, and its error names the settings it needs. Neither
+profile sets it.
+
+UniCore is tested against EventSourcingDB 1.3.0 (image `thenativeweb/eventsourcingdb:1.3.0`). It runs on
+EventSourcingDB's free tier, without a licence; see the vendor's documentation for what that tier allows.
 
 | Environment variable                         | `config.yaml`                      |
 | -------------------------------------------- | ---------------------------------- |
@@ -325,11 +329,11 @@ context. Neither profile sets it.
 
 ##### `url`
 
-The base URL of EventSourcingDB's HTTP API. Required in the section.
+The base URL of EventSourcingDB's HTTP API. Required.
 
 ##### `api_token`
 
-The API token of EventSourcingDB. Required in the section. It is redacted in the [current
+The API token of EventSourcingDB. Required. It is redacted in the [current
 configuration](#inspecting-the-current-configuration) and in the log.
 
 ##### `source`
@@ -352,9 +356,11 @@ How long startup waits, in milliseconds, for the holder's read models to catch u
   sees it. If they do not, the command still succeeds, a warning is logged, and a query may not see it yet.
 - If EventSourcingDB cannot be reached while UniCore runs, the read models stop changing and reconnect with a delay of
   up to a minute, logging each attempt; every command then waits the full 5 seconds. `/readyz` does not show this.
-- The holder's events are not in the event store, so switching between the two does not carry them over.
-- The holder routes answer as on the event store, with the exceptions listed in `model/BEHAVIOUR-CHANGES.md` of the
-  repository: a few new problem types ([holder](../problem-details/holder.md),
+- The holder's events written by earlier versions, which kept the holder context in the event store, are not carried
+  over to EventSourcingDB: offers, credentials and presentations received before the update are no longer listed.
+  They stay in the event store, unread; the verification of persisted events accepts them.
+- The holder routes answer as they did on the event store, with the exceptions listed in `model/BEHAVIOUR-CHANGES.md`
+  of the repository: a few new problem types ([holder](../problem-details/holder.md),
   [persistence](../problem-details/persistence.md)); refusals of accepting an offer that has been rejected or
   completed, that offers several credential configurations, or one the issuer does not list; and refusals of a
   credential or presentation too large for an event of EventSourcingDB, 64 KiB, which means a credential of about
@@ -365,8 +371,20 @@ How long startup waits, in milliseconds, for the holder's read models to catch u
 ```yaml
 eventsourcingdb:
   url: http://eventsourcingdb:3000
+  # api_token <== injected through `UNICORE__EVENTSOURCINGDB__API_TOKEN`
   source: https://unicore.example.org
 ```
+
+For local development, EventSourcingDB runs in a container next to UniCore, for example:
+
+```bash
+docker run -d -p 3000:3000 thenativeweb/eventsourcingdb:1.3.0 run \
+  --api-token=change-me-local-dev-token --data-directory-temporary --http-enabled --https-enabled=false
+```
+
+with `UNICORE__EVENTSOURCINGDB__URL=http://localhost:3000` and
+`UNICORE__EVENTSOURCINGDB__API_TOKEN=change-me-local-dev-token`. `agent_application/docker/compose.yaml` starts it the
+same way.
 
 ### Maximum request body size
 

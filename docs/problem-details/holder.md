@@ -24,13 +24,12 @@ The credential offer has already been accepted or rejected. An offer can only be
 
 ## Credential Offer Not Acceptable
 
-The credential offer has been rejected, or its credentials have been received, so it cannot be accepted again. Only
-answered while the holder context runs on EventSourcingDB (see [Configuration](../configuration/CONFIGURATION.md#eventsourcingdb-for-the-holder-context)).
+The credential offer has been rejected, or its credentials have been received, so it cannot be accepted again.
 
 ## Credential Offer Already Received
 
-A credential offer has already been received under this ID. Only refused while the holder context runs on
-EventSourcingDB. UniCore chooses a new ID for every offer it receives, so the HTTP API does not answer with it.
+A credential offer has already been received under this ID. UniCore chooses a new ID for every offer it receives, so
+the HTTP API does not answer with it.
 
 ## Credential Offer Not Accepted
 
@@ -88,8 +87,8 @@ The requested flow requires a batch credential request. UniCore does not yet sup
 
 The credential, or the credential the issuer sent, is too large to be kept: an event of EventSourcingDB may take at most
 64 KiB, and the holder keeps a credential together with its decoded content. `413` for a credential supplied to the
-holder endpoint, `502` for one an issuer sent in a credential response. Only answered while the holder context runs on
-EventSourcingDB. A credential the issuer sent is lost: it was issued, but nothing of it is kept.
+holder endpoint, `502` for one an issuer sent in a credential response. A credential the issuer sent is lost: it was
+issued, but nothing of it is kept.
 
 ## Unsupported Credential Format
 
@@ -126,5 +125,4 @@ The presentation names both credential JWTs and `vc+sd-jwt` credentials. A prese
 ## Presentation Too Large
 
 The signed presentation would be too large to be kept: an event of EventSourcingDB may take at most 64 KiB, and a
-presentation carries its credentials. Answered with `422`. Only answered while the holder context runs on
-EventSourcingDB. Present fewer credentials at once.
+presentation carries its credentials. Answered with `422`. Present fewer credentials at once.

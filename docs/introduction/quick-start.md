@@ -48,10 +48,23 @@ services:
       timeout: 5s
       retries: 5
 
+  # The holder context of UniCore runs on EventSourcingDB, in evaluation mode without a licence.
+  eventsourcingdb:
+    image: thenativeweb/eventsourcingdb:1.3.0
+    restart: always
+    command: >
+      run
+      --api-token=local-dev-eventsourcingdb-token
+      --data-directory-temporary
+      --http-enabled
+      --https-enabled=false
+
   ssi-agent:
     image: impiercetechnologies/ssi-agent:1.0.0-beta.13
     depends_on:
       - mongodb
+      - eventsourcingdb
+    restart: on-failure
     ports:
       - 3033:3033
     environment:
@@ -59,6 +72,8 @@ services:
       UNICORE__APPLICATION_URL: ${UNICORE__APPLICATION_URL}
       UNICORE__EVENT_STORE__TYPE: mongodb
       UNICORE__EVENT_STORE__CONNECTION_STRING: mongodb://mongodb:27017/ssi-agent?directConnection=true&retryWrites=false&replicaSet=rs0
+      UNICORE__EVENTSOURCINGDB__URL: http://eventsourcingdb:3000
+      UNICORE__EVENTSOURCINGDB__API_TOKEN: local-dev-eventsourcingdb-token
       UNICORE__SECRET_MANAGER__STRONGHOLD_PASSWORD: "secure_password"
 ```
 
