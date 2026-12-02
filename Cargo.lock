@@ -164,6 +164,7 @@ dependencies = [
  "tracing",
  "tracing-opentelemetry",
  "tracing-subscriber",
+ "tracing-test",
  "utoipa",
  "verification-authorization",
 ]

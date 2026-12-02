@@ -11,7 +11,7 @@ use architecturekit::{
     wait_caught_up, CancellationToken, Envelope, Projection, ProjectionRun, Revision, Revisioned as _,
 };
 use bc_identity::connection::ConnectionEvent;
-use bc_identity::facade::{Identity, Settings};
+use bc_identity::facade::{Identity, IdentityError, Settings};
 use bc_identity::integration_events::cloud_event;
 use bc_identity::key_source::KeySource;
 use bc_identity::services::IdentityServices;
@@ -23,6 +23,7 @@ use std::convert::Infallible;
 use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
@@ -141,7 +142,13 @@ impl IdentityTasks {
         wait_for_the_bridge(&bridge_run, BRIDGE_START_TIMEOUT).await;
         let tasks = vec![
             tokio::spawn(maintain_hourly(Arc::clone(&identity), token.clone())),
-            tokio::spawn(retry_keys(Arc::clone(&identity), keys, token.clone())),
+            tokio::spawn(retry_keys(
+                Arc::new(KeyRetry {
+                    identity: Arc::clone(&identity),
+                    keys,
+                }),
+                token.clone(),
+            )),
         ];
         Self {
             identity,
@@ -177,9 +184,44 @@ impl Drop for IdentityTasks {
     }
 }
 
-/// Maintains the services every hour, the first time an hour after the start, which maintained them already. A
-/// maintenance that fails is logged and tried again an hour later.
-async fn maintain_hourly(identity: Arc<Identity>, token: CancellationToken) {
+/// What the hourly maintenance maintains: the services of the identity context.
+trait Maintained: Send + Sync + 'static {
+    fn maintain(&self) -> impl std::future::Future<Output = Result<(), IdentityError>> + Send;
+}
+
+impl Maintained for Identity {
+    async fn maintain(&self) -> Result<(), IdentityError> {
+        self.maintain_services().await
+    }
+}
+
+/// What the retry of signing keys retries: the keys of the `did:web` document that cannot be had.
+trait Retried: Send + Sync + 'static {
+    /// Asks again for the keys that cannot be had, and tells whether any still cannot.
+    fn retry(&self) -> impl std::future::Future<Output = bool> + Send;
+    /// Notified whenever a key that could sign fails to sign.
+    fn key_failures(&self) -> Arc<Notify>;
+}
+
+/// The keys of the identity context's `did:web` document, from `keys`.
+struct KeyRetry {
+    identity: Arc<Identity>,
+    keys: Arc<dyn KeySource>,
+}
+
+impl Retried for KeyRetry {
+    async fn retry(&self) -> bool {
+        self.identity.retry_unavailable_keys(self.keys.as_ref()).await
+    }
+
+    fn key_failures(&self) -> Arc<Notify> {
+        self.identity.key_failures()
+    }
+}
+
+/// Maintains `target` every hour, the first time an hour after the start, which maintained it already. A maintenance
+/// that fails is logged and tried again an hour later. Stops when `token` is cancelled.
+async fn maintain_hourly<M: Maintained>(target: Arc<M>, token: CancellationToken) {
     let mut interval = tokio::time::interval(MAINTENANCE_INTERVAL);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     interval.tick().await;
@@ -188,7 +230,7 @@ async fn maintain_hourly(identity: Arc<Identity>, token: CancellationToken) {
             () = token.cancelled() => return,
             _ = interval.tick() => {}
         }
-        if let Err(error) = identity.maintain_services().await {
+        if let Err(error) = target.maintain().await {
             warn!(
                 error = error_chain(&error),
                 "Identity service maintenance failed; retrying in one hour"
@@ -197,14 +239,14 @@ async fn maintain_hourly(identity: Arc<Identity>, token: CancellationToken) {
     }
 }
 
-/// Retries the signing keys of the `did:web` document that cannot be had right away, then after waits that double from
-/// one second up to five minutes, until none is left. It starts again whenever a key fails to sign. Keys that can sign
-/// are never asked for.
-async fn retry_keys(identity: Arc<Identity>, keys: Arc<dyn KeySource>, token: CancellationToken) {
-    let key_failures = identity.key_failures();
+/// Retries the signing keys of `target` that cannot be had right away, then after waits that double from one second
+/// up to five minutes, until none is left. It starts again whenever a key fails to sign. Keys that can sign are never
+/// asked for. Stops when `token` is cancelled.
+async fn retry_keys<R: Retried>(target: Arc<R>, token: CancellationToken) {
+    let key_failures = target.key_failures();
     loop {
         let mut delay = FIRST_RETRY_DELAY;
-        while identity.retry_unavailable_keys(keys.as_ref()).await {
+        while target.retry().await {
             tokio::select! {
                 () = token.cancelled() => return,
                 () = tokio::time::sleep(delay) => {}
@@ -282,6 +324,102 @@ impl Projection for ConnectionBridge {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::time::Instant;
+
+    /// Records the time of every maintenance, signals each, and fails every one.
+    #[derive(Default)]
+    struct FailingMaintenance {
+        times: Mutex<Vec<Instant>>,
+        maintained: Notify,
+    }
+
+    impl Maintained for FailingMaintenance {
+        async fn maintain(&self) -> Result<(), IdentityError> {
+            self.times.lock().unwrap().push(Instant::now());
+            self.maintained.notify_one();
+            Err(IdentityError::NoDidWebDocument)
+        }
+    }
+
+    /// The maintenance runs an hour after the start and every hour after; a failure is logged and does not end it,
+    /// and it stops with its token. The clock of the runtime is paused, so the hours pass as soon as nothing else runs.
+    #[tokio::test(start_paused = true)]
+    #[tracing_test::traced_test]
+    async fn maintains_every_hour_and_logs_a_failure() {
+        let target = Arc::new(FailingMaintenance::default());
+        let token = CancellationToken::new();
+        let started = Instant::now();
+        let task = tokio::spawn(maintain_hourly(Arc::clone(&target), token.clone()));
+
+        target.maintained.notified().await;
+        target.maintained.notified().await;
+        token.cancel();
+        task.await.unwrap();
+
+        let times = target.times.lock().unwrap().clone();
+        assert_eq!(
+            times.iter().map(|time| *time - started).collect::<Vec<_>>(),
+            [MAINTENANCE_INTERVAL, MAINTENANCE_INTERVAL * 2]
+        );
+        assert!(logs_contain(
+            "Identity service maintenance failed; retrying in one hour"
+        ));
+    }
+
+    /// Answers `true`, keys left to retry, as often as `left` says, and records the time of every retry.
+    #[derive(Default)]
+    struct Keys {
+        left: Mutex<usize>,
+        times: Mutex<Vec<Instant>>,
+        retried: Notify,
+        key_failures: Arc<Notify>,
+    }
+
+    impl Retried for Keys {
+        async fn retry(&self) -> bool {
+            self.times.lock().unwrap().push(Instant::now());
+            self.retried.notify_one();
+            let mut left = self.left.lock().unwrap();
+            let any = *left > 0;
+            *left = left.saturating_sub(1);
+            any
+        }
+
+        fn key_failures(&self) -> Arc<Notify> {
+            Arc::clone(&self.key_failures)
+        }
+    }
+
+    /// The keys are retried right away, then after waits that double, until none is left; a key that fails to sign
+    /// starts the retries again; the retry stops with its token.
+    #[tokio::test(start_paused = true)]
+    async fn retries_keys_after_doubling_waits_and_again_after_a_failure() {
+        let target = Arc::new(Keys {
+            left: Mutex::new(2),
+            ..Keys::default()
+        });
+        let token = CancellationToken::new();
+        let started = Instant::now();
+        let task = tokio::spawn(retry_keys(Arc::clone(&target), token.clone()));
+        for _ in 0..3 {
+            target.retried.notified().await;
+        }
+
+        target.key_failures.notify_one();
+        target.retried.notified().await;
+        token.cancel();
+        task.await.unwrap();
+
+        let times: Vec<Duration> = target
+            .times
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|time| *time - started)
+            .collect();
+        assert_eq!(times[..3], [Duration::ZERO, FIRST_RETRY_DELAY, FIRST_RETRY_DELAY * 3]);
+        assert_eq!(times.len(), 4);
+    }
     use architecturekit::testing::{project, StoredEvent};
     use architecturekit::Subject;
     use futures::{FutureExt as _, StreamExt as _};
