@@ -844,3 +844,77 @@ async fn lists_are_newest_first(backend: Backend) {
     presentation_ids.reverse();
     assert_eq!(ids(&presentations), presentation_ids);
 }
+
+/// A request that loses a race with another write to its offer answers `503` with
+/// `persistence#aggregate-conflict`, as `cqrs-es` answers a conflict; the in-memory event store of `cqrs-es` detects
+/// none (B-2), so this runs on `EventSourcingDB` only.
+#[cfg(feature = "docker-tests")]
+#[tokio::test]
+#[serial_test::serial]
+async fn eventsourcingdb_answers_a_conflict_with_503() {
+    use agent_holder::test_utils::{serve_fake_issuer_with_token_gate, TokenGate, PRE_AUTHORIZED_CODE};
+
+    let app = setup(Backend::EventSourcingDb).await;
+    let gate = Arc::new(TokenGate::default());
+    let issuer = serve_fake_issuer_with_token_gate(
+        json!({ CREDENTIAL_CONFIGURATION_ID: { "format": "jwt_vc_json", "credential_definition": { "type": ["VerifiableCredential"] } } }),
+        json!({ "access_token": "token-1", "token_type": "bearer" }),
+        json!({ "credentials": [{ "credential": credential_jwt("Offered") }] }),
+        Arc::clone(&gate),
+    )
+    .await;
+    let credential_offer = json!({
+        "credential_issuer": issuer.as_str().trim_end_matches('/'),
+        "credential_configuration_ids": [CREDENTIAL_CONFIGURATION_ID],
+        "grants": {
+            "urn:ietf:params:oauth:grant-type:pre-authorized_code": { "pre-authorized_code": PRE_AUTHORIZED_CODE }
+        }
+    });
+    let query = serde_urlencoded::to_string([("credential_offer", credential_offer.to_string())]).unwrap();
+    let (status, _) = get(&app, &format!("/credential_offer?{query}")).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, offers) = get(&app, "/v0/holder/offers").await;
+    let offer_id = offers[0]["id"].as_str().unwrap().to_string();
+
+    let accepting = tokio::spawn({
+        let (router, uri) = (app.router.clone(), format!("/v0/holder/offers/{offer_id}/accept"));
+        async move { post(&router, &uri, json!({})).await }
+    });
+    gate.arrived().await;
+    let (status, _) = post(&app, &format!("/v0/holder/offers/{offer_id}/reject"), json!({})).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    gate.release();
+
+    let (status, body) = accepting.await.unwrap();
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(
+        body["type"]
+            .as_str()
+            .is_some_and(|problem_type| problem_type.ends_with("persistence#aggregate-conflict")),
+        "{body}"
+    );
+}
+
+/// A command on a database that has stopped answers `500` with `persistence#database-connection-error`, as a failure
+/// of the event store of `cqrs-es` does.
+#[cfg(feature = "docker-tests")]
+#[tokio::test]
+#[serial_test::serial]
+async fn eventsourcingdb_answers_a_stopped_database_with_500() {
+    let mut app = setup(Backend::EventSourcingDb).await;
+    drop(app._database.take());
+
+    let (status, body) = post(
+        &app,
+        "/v0/holder/credentials",
+        json!({ "credential": credential_jwt("Ferris") }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert!(
+        body["type"]
+            .as_str()
+            .is_some_and(|problem_type| problem_type.ends_with("persistence#database-connection-error")),
+        "{body}"
+    );
+}

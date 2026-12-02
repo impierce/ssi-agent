@@ -326,6 +326,7 @@ database of its own.
 | `a_credential_too_large_to_be_added_is_refused_before_anything_is_written`, `a_credential_too_large_for_its_response_is_refused_the_same_way`, `a_presentation_too_large_to_be_kept_is_refused` | The three cases of B-27: a credential of about 40 KiB, one of about 63 KiB and a presentation of about 48 KiB of credentials are refused by their deciders; nothing is written and an accepted offer stays `Accepted`. |
 | `keeps_integers_beyond_two_to_the_fifty_third` | 9007199254740993, 9223372036854775807 and 18446744073709551615 in event data are read back exactly, in a type with a registered schema and in one without. |
 | `the_size_check_keeps_what_the_database_takes` | Of ever larger credentials, each is kept or refused by the check, never by the database, and the largest kept comes within 64 bytes of the estimated limit; an event over 64 KiB is refused by the database with `event-too-large`. |
+| `failures_of_the_store_map_to_errors_of_the_port` | Data the registered schema refuses is `Permanent::Other`, mapped to `StoreError::Unexpected`; a command on a stopped database is `Transient::Other`, mapped to `StoreError::Unavailable`. The race test maps its conflict to `StoreError::Conflict`. |
 | `commands_answer_without_waiting_for_a_read_model_that_lags` | With the projections stopped, every command through the port is carried out and answers from what it wrote; the read model still shows the state before. |
 | `rebuilds_the_read_models_on_a_new_start` | A new start rebuilds all three read models to equal items. |
 
@@ -334,6 +335,7 @@ Through the HTTP API, with the same binary:
 | Test | Verified |
 | --- | --- |
 | `agent_api_http/tests/holder.rs`, `eventsourcingdb::*` (12 tests) | Every holder API test body passes on `bc-holder` as on `agent_holder`, but for the outcomes of B-20, B-21, B-27 and B-28, which differ as documented; the authorization requests of every route are those of `agent_holder` and of the handlers before the port (also checked against the code before the port). |
+| `eventsourcingdb_answers_a_conflict_with_503`, `eventsourcingdb_answers_a_stopped_database_with_500` | A real race answers `503` `persistence#aggregate-conflict`; a stopped database answers `500` `persistence#database-connection-error`. |
 | `signed_presentation_is_subject_to_authorization_on_eventsourcingdb` | A replaced checker is asked and its refusal answered with `403`. |
 | `agent_application/tests/eventsourcingdb.rs` | The application's real router, with the holder on EventSourcingDB by configuration and the other contexts on the in-memory event store: receive an offer on the public endpoint, accept it, read the credential, create a presentation and read it back, signed too; a second start on the same database rebuilds the offer and the presentation. A database that cannot be reached stops the start, with its cause in the error. |
 
@@ -343,8 +345,9 @@ Not verified:
 - signature verification, recursive preconditions, `from_latest`, the state cache and upcasters, none of which
   `bc-holder` uses;
 - a database restart while projections run, and large numbers of events;
-- the answers for a conflict, an unknown outcome and a failed verification over HTTP: they are mapped and the mapping
-  is tested, but no test makes the database produce them through a route;
+- an unknown outcome and a failed verification: the kit's failures cannot be built outside it, and no test makes the
+  database produce them; their mapping to `HolderError` is read, their answers over HTTP are tested from the port's
+  errors;
 - the `log` records of ArchitectureKit in UniCore's log (B-17);
 - the application on Postgres or MongoDB with the holder on EventSourcingDB, and several instances sharing one
   database (B-11).

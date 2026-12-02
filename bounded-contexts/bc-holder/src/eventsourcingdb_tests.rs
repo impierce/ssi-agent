@@ -10,6 +10,7 @@ use crate::received_offer::{CredentialOfferRejected, ReceiveCredentialOffer, Rec
 use crate::subjects::{HOLDER_CREDENTIALS, RECEIVED_OFFERS};
 use crate::test_database::Database;
 use crate::Id;
+use agent_holder::port::{HolderError, StoreError};
 use agent_holder::services::HolderServices;
 use agent_holder::test_utils::{credential_jwt, serve_fake_issuer, serve_fake_issuer_with_token_gate, TokenGate};
 use agent_secret_manager::service::Service as _;
@@ -213,7 +214,7 @@ async fn registers_the_schema_of_every_event_type() {
 }
 
 /// The type of `credential-offer-rejected` with data its schema does not allow.
-#[derive(serde::Serialize, serde::Deserialize, architecturekit::Event)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, architecturekit::Event)]
 #[event(type = "com.impierce.unicore.holder.received-offer.credential-offer-rejected")]
 struct CredentialOfferRejectedWithoutStatus {
     received_offer_id: String,
@@ -295,6 +296,10 @@ async fn a_decision_on_a_state_that_has_moved_on_fails_with_a_conflict() {
         "{error:?}"
     );
     assert_eq!(error.category(), Some(Category::Transient));
+    assert!(matches!(
+        crate::port::store_error(error, crate::port::offer_error),
+        HolderError::Store(StoreError::Conflict)
+    ));
 
     let store = Store::builder(database.client(), SOURCE).build();
     let offer: ReceivedOffer = store.load(&RECEIVED_OFFERS.build(&[&received_offer_id])).await.unwrap();
@@ -758,4 +763,65 @@ async fn keeps_integers_beyond_two_to_the_fifty_third() {
         .await
         .unwrap();
     assert_eq!(*read.lock().unwrap(), [with_schema, without_schema]);
+}
+
+/// The failures of the store a command can meet are mapped to the errors of the port the HTTP API answers with: a
+/// database that cannot be reached to `Unavailable`, data the database refuses to `Unexpected`. A conflict is checked
+/// in `a_decision_on_a_state_that_has_moved_on_fails_with_a_conflict`.
+#[tokio::test]
+async fn failures_of_the_store_map_to_errors_of_the_port() {
+    let database = Database::start().await;
+    let services = HolderServices::default().await;
+    let holder = start(&database, &services).await;
+
+    // Data the registered schema refuses.
+    #[derive(Clone, Debug, architecturekit::Events)]
+    enum Refused {
+        Rejected(CredentialOfferRejectedWithoutStatus),
+    }
+    #[derive(Clone, Debug, Default)]
+    struct Nothing;
+    impl architecturekit::State for Nothing {
+        type Event = Refused;
+        fn evolve(self, _: &Refused) -> Self {
+            self
+        }
+    }
+    let decider = architecturekit::Decider::new(
+        |command: crate::received_offer::RejectCredentialOffer, _: Nothing| async move {
+            Ok::<_, OfferError>(vec![Refused::Rejected(CredentialOfferRejectedWithoutStatus {
+                received_offer_id: command.received_offer_id.to_string(),
+            })])
+        },
+    );
+    let store = Store::builder(database.client(), SOURCE).build();
+    let refused = store
+        .execute(
+            &decider,
+            crate::received_offer::RejectCredentialOffer {
+                received_offer_id: id(),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(refused, ExecuteError::Permanent(Permanent::Other(_))),
+        "{refused:?}"
+    );
+    assert!(matches!(
+        crate::port::store_error(refused, crate::port::offer_error),
+        HolderError::Store(StoreError::Unexpected(_))
+    ));
+
+    // A database that has stopped.
+    drop(database);
+    let unreachable = holder.reject_credential_offer(id()).await.unwrap_err();
+    assert!(
+        matches!(unreachable, ExecuteError::Transient(Transient::Other(_))),
+        "{unreachable:?}"
+    );
+    assert!(matches!(
+        crate::port::store_error(unreachable, crate::port::offer_error),
+        HolderError::Store(StoreError::Unavailable(_))
+    ));
 }

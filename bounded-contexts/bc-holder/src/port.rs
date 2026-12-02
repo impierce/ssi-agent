@@ -43,7 +43,7 @@ use std::convert::Infallible;
 use tracing::warn;
 
 /// Maps a failure of a command to the error of the port. The facade has logged it, with its causes.
-fn store_error<D>(error: ExecuteError<D>, decider: impl FnOnce(D) -> HolderError) -> HolderError
+pub(crate) fn store_error<D>(error: ExecuteError<D>, decider: impl FnOnce(D) -> HolderError) -> HolderError
 where
     D: std::error::Error + 'static,
 {
@@ -61,7 +61,7 @@ where
     }
 }
 
-fn offer_error(error: OfferError) -> HolderError {
+pub(crate) fn offer_error(error: OfferError) -> HolderError {
     #[allow(clippy::enum_glob_use, reason = "an exhaustive match on every variant")]
     use OfferError::*;
     HolderError::Offer(match error {
