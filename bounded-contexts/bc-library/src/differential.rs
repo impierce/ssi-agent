@@ -112,7 +112,8 @@ async fn a_structured_template_is_decided_alike() {
     let content = json!({
         "title": "Transcript of records",
         "description": "  ",
-        "display": { "name": "" },
+        // A logo changes the public content, which a display of an empty name alone does not (L-B-16).
+        "display": { "name": "", "logo": { "uri": "https://university.example/logo.png" } },
         "dataModel": "w3c_vc_data_model_v2-0",
         "holderType": "individual",
         "type": ["Transcript", "VerifiableCredential", "Transcript"],

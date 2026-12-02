@@ -555,6 +555,60 @@ impl AuthorizationChecker for Capturing {
     }
 }
 
+/// Allows every command and every query of an actor, refuses every query of [`Caller::Internal`].
+struct RefusingInternalReads;
+
+#[async_trait]
+impl AuthorizationChecker for RefusingInternalReads {
+    async fn is_authorized(&self, request: &AuthorizationRequest) -> Result<(), AuthorizationError> {
+        match (&request.caller, &request.operation) {
+            (Caller::Internal, AuthorizationOperation::Query { .. }) => Err(AuthorizationError::Forbidden),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// A checker that allows a creation but refuses the read of its answer refuses the creation before anything is
+/// written, so that a committed creation is never answered with an authorization error.
+#[tokio::test]
+async fn a_refused_read_of_the_answer_refuses_a_creation_before_it_is_written() {
+    let database = Database::start().await;
+    let library = start(&database).await;
+    let access = Access::new(Arc::new(RefusingInternalReads), Caller::Actor(actor()));
+
+    let template = library.create_template(&access, new_template("Diploma")).await;
+    assert!(
+        matches!(
+            template,
+            Err(LibraryError::Authorization(AuthorizationError::Forbidden))
+        ),
+        "{template:?}"
+    );
+    let catalog = library
+        .create_catalog(&access, display("Diplomas"), CatalogVisibility::Private)
+        .await;
+    assert!(
+        matches!(catalog, Err(LibraryError::Authorization(AuthorizationError::Forbidden))),
+        "{catalog:?}"
+    );
+
+    let stored: Vec<StoredEvent> = database
+        .client()
+        .read_events(
+            "/library",
+            Some(architecturekit::eventsourcingdb::request_options::ReadEventsOptions {
+                recursive: true,
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap();
+    assert!(stored.is_empty(), "{stored:?}");
+}
+
 /// The HTTP API of `agent_library` on the in-memory event store, with a checker that records what it is asked.
 async fn handlers() -> (axum::Router, Arc<Mutex<Vec<AuthorizationRequest>>>) {
     let requests = Arc::new(Mutex::new(Vec::new()));

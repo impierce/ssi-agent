@@ -363,26 +363,31 @@ pub struct RemoveTemplateIds {
 }
 catalog_command!(RemoveTemplateIds, "library.catalogs.templates.remove");
 
-/// Removes the IDs the catalog lists, in the given order; nothing is published if it lists none of them.
+/// Removes the IDs the catalog lists, in the given order, duplicates included; nothing is published if it lists none
+/// of them.
 #[must_use]
-pub fn remove_template_ids() -> CatalogDecider<RemoveTemplateIds> {
-    Decider::new(|command: RemoveTemplateIds, catalog: Catalog| async move {
-        require_catalog(&catalog, &command.catalog_id)?;
+pub fn remove_template_ids(size: EventSize) -> CatalogDecider<RemoveTemplateIds> {
+    Decider::new(move |command: RemoveTemplateIds, catalog: Catalog| {
+        let size = size.clone();
+        async move {
+            require_catalog(&catalog, &command.catalog_id)?;
 
-        let to_remove: Vec<String> = command
-            .template_ids
-            .into_iter()
-            .filter(|id| catalog.template_ids.contains(id))
-            .collect();
-        if to_remove.is_empty() {
-            debug!("No matching template IDs to remove, ignoring RemoveTemplateIds command");
-            return Ok(vec![]);
+            let to_remove: Vec<String> = command
+                .template_ids
+                .into_iter()
+                .filter(|id| catalog.template_ids.contains(id))
+                .collect();
+            if to_remove.is_empty() {
+                debug!("No matching template IDs to remove, ignoring RemoveTemplateIds command");
+                return Ok(vec![]);
+            }
+
+            let event = CatalogEvent::TemplateIdsRemoved(TemplateIdsRemoved {
+                id: command.catalog_id.to_string(),
+                template_ids: to_remove,
+            });
+            fitting(&size, &command.catalog_id, vec![event])
         }
-
-        Ok(vec![CatalogEvent::TemplateIdsRemoved(TemplateIdsRemoved {
-            id: command.catalog_id.to_string(),
-            template_ids: to_remove,
-        })])
     })
 }
 
@@ -436,6 +441,26 @@ mod tests {
         given(
             &change_catalog_appearance(EventSize::new("https://unicore.test")),
             [created()],
+        )
+        .when(command)
+        .await
+        .then_failed_matching(|error| matches!(error, ExecuteError::Decider(CatalogTooLarge)));
+    }
+
+    /// One listed ID repeated until the event of the removal would not fit is refused before anything is written.
+    #[tokio::test]
+    async fn refuses_a_removal_too_large_for_an_event() {
+        let added = CatalogEvent::TemplateIdsAdded(TemplateIdsAdded {
+            id: "catalog-1".to_string(),
+            template_ids: vec!["template-1".to_string()],
+        });
+        let command = RemoveTemplateIds {
+            catalog_id: Id::new("catalog-1").unwrap(),
+            template_ids: vec!["template-1".to_string(); 6_000],
+        };
+        given(
+            &remove_template_ids(EventSize::new("https://unicore.test")),
+            [created(), added],
         )
         .when(command)
         .await

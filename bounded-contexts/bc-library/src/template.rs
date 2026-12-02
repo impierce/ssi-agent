@@ -949,7 +949,7 @@ pub struct ReplaceContent {
 template_command!(ReplaceContent, "library.templates.content.replace");
 
 /// Each field of the content is decided as its own command decides it; a field whose public content does not change
-/// publishes nothing. The origin is always published, last.
+/// publishes nothing, but for a display whose stored value changes. The origin is always published, last.
 #[must_use]
 pub fn replace_content(size: EventSize) -> TemplateDecider<ReplaceContent> {
     Decider::new(move |command: ReplaceContent, state: TemplateState| {
@@ -992,8 +992,10 @@ pub fn replace_content(size: EventSize) -> TemplateDecider<ReplaceContent> {
                 fields.push(Field::SchemaPropertiesAttributes(attributes));
             }
 
+            // A display whose stored value changes is kept even if it renders the same: an empty name shows the
+            // title, which may change later.
             let mut events = decide_fields(template, command.template_id.as_str(), fields, |before, after| {
-                before.public_content() != after.public_content()
+                before.public_content() != after.public_content() || before.display != after.display
             })?;
             if let Some(origin) = &command.origin {
                 origin.validate()?;

@@ -70,6 +70,24 @@ scenarios:
       rejection:
         invariant: catalog-created-once
 
+  - name: create-catalog-again-after-deletion
+    description: A catalog is created once under its ID, also after its deletion.
+    given:
+      - event: created
+        data: *created
+      - event: deleted
+        data: { id: catalog-1 }
+    when:
+      command: create-catalog
+      actor: api-client
+      data:
+        catalog_id: catalog-1
+        display: { name: Badges, description: Badges of the faculty, icon: null }
+        visibility: Public
+    then:
+      rejection:
+        invariant: catalog-created-once
+
   - name: change-catalog-created-again-after-deletion
     description: A catalog created again after its deletion stays deleted.
     given:

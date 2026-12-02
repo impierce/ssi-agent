@@ -305,6 +305,18 @@ fn known_differences() -> Vec<KnownDifference> {
         ),
         KnownDifference::events(
             CATALOG,
+            "create-catalog-again-after-deletion",
+            "L-B-1",
+            [("created", created_catalog("Badges", "Badges of the faculty", "Public"))],
+        ),
+        KnownDifference::events(
+            TEMPLATE,
+            "replace-content-clearing-display-name",
+            "L-B-16",
+            [("origin-updated", json!({ "template_id": "template-1", "origin": null }))],
+        ),
+        KnownDifference::events(
+            CATALOG,
             "change-appearance-of-unknown-catalog",
             "L-B-2",
             [(

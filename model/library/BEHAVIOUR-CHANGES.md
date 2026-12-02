@@ -33,7 +33,7 @@ Each entry is fixed in `bc-library` only. `agent_library` keeps the behaviour un
   read", so of two creations under one new ID at the same time, one fails with a conflict instead of replacing the
   other (test `a_creation_racing_another_under_the_same_id_fails_with_a_conflict`).
 - **Over HTTP:** not reachable; the handlers generate every ID.
-- **Scenarios:** `create-catalog-again`, `create-template-again`, `create-template-again-after-deletion`
+- **Scenarios:** `create-catalog-again`, `create-catalog-again-after-deletion`, `create-template-again`, `create-template-again-after-deletion`
 
 ### L-B-2: Only a created template or catalog that is not deleted is changed or deleted
 
@@ -79,6 +79,17 @@ Each entry is fixed in `bc-library` only. `agent_library` keeps the behaviour un
   `rebuilds_the_read_models_on_a_new_start`).
 - **Scenarios:** `list-catalogs-newest-first`, `list-leaves-out-deleted-catalogs`, `read-catalog-with-added-and-removed-templates`, `read-catalog-with-a-template-added-twice`, `read-private-catalog`
 
+### L-B-16: `replace-content` keeps a display whose stored value changes
+
+- **Type:** bug fix
+- **Before:** `replace-content` publishes the event of a field only if the public content of the template changes.
+  A display rendered alike is dropped: replacing an explicit name equal to the title by an empty name keeps the
+  explicit name, so a later change of the title does not reach readers of the display.
+- **After:** the event of the display is also published when the stored display changes. The other fields are
+  decided as before.
+- **Over HTTP:** not reachable; no route sends `replace-content`.
+- **Scenarios:** `replace-content-clearing-display-name`
+
 ## Commands and events
 
 | ID | Before (`agent_library`) | After (`bc-library`) | Where | Type |
@@ -89,9 +100,10 @@ Each entry is fixed in `bc-library` only. `agent_library` keeps the behaviour un
 | L-B-8 | IDs may be any string. | An ID in a command is a subject segment of at most 1,006 characters. The facade answers an ID that is none as an unknown template or catalog. | `lib.rs`, `facade.rs` | foundation (EventSourcingDB) |
 | L-B-9 | Events are stored by aggregate type and ID with their Rust variant name. | On the subjects `/library/catalog/<id>` and `/library/template/<id>`, with the types `com.impierce.unicore.library.<aggregate>.<event>`. The data is that of the model; the store registers its schemas at start, and the database refuses data that does not match. | `lib.rs`, `schemas.json` | foundation (EventSourcingDB) |
 | L-B-10 | A command that loses a race fails with `AggregateConflict`; the in-memory store detects none. | A conflict is `StoreFailure::Conflict`, whatever the configuration; no command is decided again. | `facade.rs` | foundation (ArchitectureKit) |
-| L-B-11 | Values of any size are kept. | An event of more than 64 KiB is refused before anything is written, with `TemplateError::TemplateTooLarge` or `CatalogError::CatalogTooLarge`, category `Domain`. Every decider checks every event it decides on. Where: a template's logo as a `data:` URI and its schema (`created`, `display-updated`, `schema-updated`, the events of `replace-content` and `update-template`), its attributes and description; a catalog's icon (`created`, `appearance-changed`) and the IDs of `template-ids-added` (test `refuses_events_too_large_before_anything_is_written`). | `catalog.rs`, `template.rs`, `eventsourcingdb/src/size.rs` | foundation (EventSourcingDB) |
+| L-B-11 | Values of any size are kept. | An event of more than 64 KiB is refused before anything is written, with `TemplateError::TemplateTooLarge` or `CatalogError::CatalogTooLarge`, category `Domain`. Every decider checks every event it decides on. Where: a template's logo as a `data:` URI and its schema (`created`, `display-updated`, `schema-updated`, the events of `replace-content` and `update-template`), its attributes and description; a catalog's icon (`created`, `appearance-changed`) and the IDs of `template-ids-added` and `template-ids-removed` (an ID the catalog lists, repeated) (test `refuses_events_too_large_before_anything_is_written`). | `catalog.rs`, `template.rs`, `eventsourcingdb/src/size.rs` | foundation (EventSourcingDB) |
 | L-B-12 | Events carry the caller's ID and type as metadata. | No caller: EventSourcingDB records the time of an event, not who caused it. | `facade.rs` | choice |
 | L-B-13 | The command handler logs `Executing command`, `Command rejected`, `Command failed` and the event store `Event committed`. | The same lines, at the same levels, with the operation names of `agent_library`; `update-template` logs the operation `library.templates.update`, which no authorization rule uses. The facade also logs `Library read model behind a command` and `Library projection reconnects` at `warn`. | `facade.rs`, `eventsourcingdb/src/execute.rs` | foundation (ArchitectureKit) |
+| L-B-17 | The handlers of creations and of changes of a catalog write the command, then read the answer through the query handler, authorized for `Caller::Internal` (creations, templates of a catalog) or the caller (appearance, visibility). A checker that refuses that read leaves the command written and answers with an authorization error. | Every question of a use case is asked before its command is written, the read of the answer included; the questions and their order are unchanged. A refused read refuses the command, and nothing is written (test `a_refused_read_of_the_answer_refuses_a_creation_before_it_is_written`). | `facade.rs` | bug fix |
 
 ## Read models and queries
 

@@ -178,7 +178,7 @@ impl ScenarioAdapter for Adapter {
                             .collect();
                         decide_command(&add_template_ids(size()), history, command).await
                     }
-                    "remove-template-ids" => decide(&remove_template_ids(), history, data).await,
+                    "remove-template-ids" => decide(&remove_template_ids(size()), history, data).await,
                     "delete-catalog" => decide(&delete_catalog(), history, data).await,
                     other => Err(format!("no command `{other}` of `catalog`")),
                 }
@@ -396,7 +396,13 @@ fn scenario_data_match_the_schemas() {
         .collect();
     let mut mismatches = check_scenario_data(&model, LIBRARY);
     for datum in scenario_data(&model, LIBRARY) {
-        let DataOf::Event { aggregate, event } = datum.of else {
+        // An event of another bounded context has no schema registered by this crate.
+        let DataOf::Event {
+            bounded_context: LIBRARY,
+            aggregate,
+            event,
+        } = datum.of
+        else {
             continue;
         };
         let what = datum.describe();
