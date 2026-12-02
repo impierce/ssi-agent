@@ -273,6 +273,7 @@ dependencies = [
  "jsonwebtoken",
  "lazy_static",
  "mime",
+ "model-conformance",
  "names",
  "oid4vc-core",
  "oid4vci",
