@@ -22,6 +22,7 @@ members = [
     "bounded-contexts/bc-event-publishing",
     "bounded-contexts/bc-holder",
 
+    "infrastructure/stores/eventsourcingdb",
     "infrastructure/stores/mongodb",
     "infrastructure/adapters/kms-aws",
     "infrastructure/adapters/kms-stackit",

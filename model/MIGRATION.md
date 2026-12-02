@@ -82,8 +82,11 @@ event publishing shares.
 
 ## Open across contexts
 
-- Shared pieces of `bc-holder` (test database, size check, authorization helpers of the port) are to move into a
-  crate of their own before the third context copies them.
+- The pieces every context on EventSourcingDB needs are in the crate `eventsourcingdb`
+  (`infrastructure/stores/eventsourcingdb`): connecting from the configuration, subject IDs, the size check, executing
+  a command with the log lines of `cqrs-es`, telling store failures apart, reading one's own writes, and the test
+  database. The authorization helpers of the holder port (`Access`) answer with `HolderError` and stay in
+  `agent_holder`; each context has its own until the ports are cut over.
 - Server-sent events and integration events are served from the event bus today, which reads the existing event
   stores. They are to be served by observing EventSourcingDB, behind the same API, before a context that publishes
   there is cut over.
