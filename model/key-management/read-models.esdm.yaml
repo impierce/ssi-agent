@@ -6,8 +6,8 @@ scope:
   boundedContext: key-management
 description: >-
   The added key providers: their names by type, in the order they were added, and the settings of those that have any.
-  One document, under the ID `key_providers`. Development providers added under the `development` profile stay in it
-  under any other profile; the queries leave them out there.
+  One item per provider type, ordered by the event that added it. Development providers added under the `development`
+  profile stay in it under any other profile; the queries leave them out there.
 paradigm: document
 schema:
   type: object

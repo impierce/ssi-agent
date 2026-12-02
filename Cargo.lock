@@ -1355,6 +1355,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "bc-key-management"
+version = "0.1.0"
+dependencies = [
+ "agent_kms",
+ "agent_shared",
+ "architecturekit",
+ "async-trait",
+ "bc-key-management",
+ "chrono",
+ "eventsourcingdb 0.1.0",
+ "futures",
+ "identity-kit",
+ "indexmap 2.14.2",
+ "model-conformance",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "shared-kernel",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "tracing-test",
+ "utoipa",
+ "uuid",
+]
+
+[[package]]
 name = "bc-library"
 version = "0.1.0"
 dependencies = [

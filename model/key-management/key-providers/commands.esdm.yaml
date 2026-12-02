@@ -29,8 +29,8 @@ actors:
 constraints:
   - name: name-trimmed-by-handler
     rule: >-
-      The API handler trims the name before it sends the command, and answers `201` with the trimmed name and the
-      settings from the command, not from the read model.
+      The facade trims the name before it sends the command, the decider trims it again, and the route answers `201`
+      with the provider as its written event says, not from the read model.
   - name: settings-checked-for-shape-only
     rule: >-
       The API refuses settings with a member missing or unknown, or a region other than `eu01`, with `422`. The values
@@ -63,10 +63,11 @@ actors:
 constraints:
   - name: provider-without-keys
     rule: >-
-      Before the command, `remove_key_provider` reads the `keys` read model and refuses with
-      `RemoveKeyProviderError::HasKeys` (`409`) while a recorded, not deleted key has the provider type, whatever the
+      Before the command, `KeyManagement::remove_key_provider` reads the `keys` read model and refuses with
+      `KeyManagementError::HasKeys` (`409`) while a recorded, not deleted key has the provider type, whatever the
       settings it was recorded with. This check comes first, so a hidden development provider with keys is refused for
-      its keys, not as missing. The read model may lag behind the key's events.
+      its keys, not as missing. The read model may lag behind the key's events, so a key recorded at the same moment
+      can outlive its provider.
   - name: keys-keep-signing
     rule: >-
       Keys of a removed provider are not touched; they keep signing with the settings they were recorded with, but

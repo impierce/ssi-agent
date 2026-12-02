@@ -7,15 +7,17 @@ scope:
 description: >-
   The key providers the instance is connected to, all in one aggregate, so that "one provider per type" and "unique
   names" are decided against every provider in the same write. Whether development providers may be used is the
-  instance's profile, given to the aggregate as a service, not state.
+  instance's profile, given to the deciders when they are built, not state. Subject `/key-management/key-providers`.
+  An event of more than 64 KiB is refused before anything is written (`KeyProviderError::TooLarge`), which no scenario
+  shows.
 identifiedBy:
   source: static
   value: key_providers
 state:
   type: object
   description: >-
-    The name of every added provider, by type, in the order they were added. Settings are not kept: no decision reads
-    them. A development provider added under the `development` profile stays in the state under any other profile,
+    The name of every added provider, by type, in the order they were added. The settings are kept too, which no
+    decision reads: the facade reads an added provider and its settings from these events. A development provider added under the `development` profile stays in the state under any other profile,
     where the decisions treat it as hidden.
   properties:
     providers:

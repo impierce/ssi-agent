@@ -19,6 +19,7 @@ members = [
 
     "bounded-contexts/bc-event-publishing",
     "bounded-contexts/bc-holder",
+    "bounded-contexts/bc-key-management",
     "bounded-contexts/bc-library",
 
     "infrastructure/stores/eventsourcingdb",

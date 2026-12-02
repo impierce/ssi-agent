@@ -10,7 +10,7 @@ data:
   type: object
   properties:
     provider_type: { enum: [in_memory, aws_kms_ambient, stackit_kms] }
-    name: { type: string, description: Trimmed, of any length. }
+    name: { type: string, description: "Trimmed, of any length." }
     settings:
       type: object
       description: >-
@@ -29,6 +29,7 @@ metadata:
     unicore.rust-type: agent_kms::key_provider::event::KeyProviderEvent::KeyProviderAdded
     unicore.event-type: KeyProviderAdded
     unicore.event-version: "1"
+    cloudevents.type: com.impierce.unicore.key-management.key-providers.added
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -49,3 +50,4 @@ metadata:
     unicore.rust-type: agent_kms::key_provider::event::KeyProviderEvent::KeyProviderRemoved
     unicore.event-type: KeyProviderRemoved
     unicore.event-version: "1"
+    cloudevents.type: com.impierce.unicore.key-management.key-providers.removed

@@ -6,7 +6,8 @@
 //! Whether development providers may be used is the instance's profile, not state. The features of `key-providers`
 //! and of its read model are therefore split by profile, and each is run with the profile its name gives.
 //!
-//! The model describes this crate as it is, so there are no known differences.
+//! The model describes `bc-key-management`. Where this crate behaves otherwise on a scenario, the scenario is a known
+//! difference, documented in `model/key-management/BEHAVIOUR-CHANGES.md` ([`known_differences`]).
 
 use crate::key::{aggregate::Key, command::KeyCommand, event::KeyEvent};
 use crate::key_provider::{
@@ -20,8 +21,8 @@ use axum::http::{Request, StatusCode};
 use cqrs_es::{Aggregate, EventEnvelope, Query as _, View};
 use model_conformance::scenario::from_tagged;
 use model_conformance::{
-    assert_coverage, assert_inventory, assert_scenario_data, run_features, run_read_model_features, Fixtures,
-    Inventory, Message, Model, ReadModelAdapter, ScopedMessage, Tested,
+    assert_coverage, assert_documented, assert_inventory, assert_scenario_data, run_features, run_read_model_features,
+    Fixtures, Inventory, KnownDifference, Message, Model, ReadModelAdapter, ScopedMessage, Tested,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -211,9 +212,38 @@ async fn key_behaves_as_modelled() {
     let model = model();
     let adapter = CqrsAdapter::<Key>::new(&model, KEY_MANAGEMENT, KEY, (), key_command);
 
-    run_features(&model, KEY_MANAGEMENT, KEY, &Fixtures::new(), &[], &adapter)
-        .await
-        .assert_conforms();
+    run_features(
+        &model,
+        KEY_MANAGEMENT,
+        KEY,
+        &Fixtures::new(),
+        &known_differences(),
+        &adapter,
+    )
+    .await
+    .assert_conforms();
+}
+
+/// The scenarios on which this crate does not behave as `bc-key-management`, which the model describes, each with the
+/// entry of `model/key-management/BEHAVIOUR-CHANGES.md` that documents it and what this crate does instead.
+fn known_differences() -> Vec<KnownDifference> {
+    vec![
+        KnownDifference::rejected(KEY, "create-deleted-key", "K-B-1", "KeyError::AlreadyRecorded"),
+        KnownDifference::rejected(KEY, "adopt-deleted-key", "K-B-1", "KeyError::AlreadyRecorded"),
+    ]
+}
+
+#[test]
+fn known_differences_are_those_documented() {
+    let path = Model::default_directory().join("key-management/BEHAVIOUR-CHANGES.md");
+    let markdown = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    assert_documented(
+        &markdown,
+        "BEHAVIOUR-CHANGES.md",
+        &model(),
+        KEY_MANAGEMENT,
+        &known_differences(),
+    );
 }
 
 /// Answers the queries of the read models of this bounded context, on the views of this crate fed with the scenario's

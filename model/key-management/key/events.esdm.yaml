@@ -46,6 +46,7 @@ metadata:
     unicore.rust-type: agent_kms::key::event::KeyEvent::KeyCreated
     unicore.event-type: KeyCreated
     unicore.event-version: "1"
+    cloudevents.type: com.impierce.unicore.key-management.key.created
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -95,6 +96,7 @@ metadata:
     unicore.rust-type: agent_kms::key::event::KeyEvent::KeyAdopted
     unicore.event-type: KeyAdopted
     unicore.event-version: "1"
+    cloudevents.type: com.impierce.unicore.key-management.key.adopted
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -115,3 +117,4 @@ metadata:
     unicore.rust-type: agent_kms::key::event::KeyEvent::KeyDeleted
     unicore.event-type: KeyDeleted
     unicore.event-version: "1"
+    cloudevents.type: com.impierce.unicore.key-management.key.deleted
