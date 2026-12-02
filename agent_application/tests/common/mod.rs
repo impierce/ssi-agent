@@ -108,20 +108,24 @@ pub async fn assert_state_survives_a_restart(type_: EventStoreType, connection_s
     // Recorded directly: a key can't be created in AWS KMS here, and in-memory keys need the `development` profile.
     let key_id = kms
         .key_management
-        .record_key(KeyReference {
-            provider_type: KeyProviderType::AwsKmsAmbient,
-            settings: None,
-            provider_key_id: "arn:aws:kms:eu-central-1:123456789012:key/persisted".into(),
-            label: Some("issuer".to_string()),
-            algorithm: identity_kit::jose::JwsAlgorithm::ES256,
-            public_key: serde_json::from_value(json!({
-                "kty": "EC",
-                "crv": "P-256",
-                "x": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU",
-                "y": "x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"
-            }))
-            .unwrap(),
-        })
+        .record_key(
+            KeyReference {
+                provider_type: KeyProviderType::AwsKmsAmbient,
+                settings: None,
+                provider_key_id: "arn:aws:kms:eu-central-1:123456789012:key/persisted".into(),
+                label: Some("issuer".to_string()),
+                algorithm: identity_kit::jose::JwsAlgorithm::ES256,
+                public_key: serde_json::from_value(json!({
+                    "kty": "EC",
+                    "crv": "P-256",
+                    "x": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU",
+                    "y": "x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"
+                }))
+                .unwrap(),
+            },
+            // The ARN, as the AWS KMS adapter names a key.
+            "arn:aws:kms:eu-central-1:123456789012:key/persisted",
+        )
         .await
         .unwrap()
         .id;

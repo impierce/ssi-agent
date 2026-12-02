@@ -288,7 +288,7 @@ before. What a client or operator observes differently is in `BEHAVIOUR-CHANGES.
 | What | Where | Why | What would remove it |
 | --- | --- | --- | --- |
 | The database tests reach the facade's deciders to remove a provider that has keys, as a removal racing a record can. | `facade.rs` (`inner` is `pub(crate)`), `eventsourcingdb_tests.rs` | The facade refuses the removal; the race cannot be timed in a test. | None needed. |
-| `KeyManagement::record_key` (feature `test_utils`) records a key without its provider, for the application's restart test, which cannot reach AWS KMS. | `facade.rs` | The test recorded the key with the command handler before. | A fake AWS KMS in the application tests. |
+| `KeyManagement::record_key` (feature `test_utils`) records a key without its provider, for the application's restart test, which cannot reach AWS KMS. The caller gives the provider's name for the key (`key_identity`), so the key gets the ID adopting it gives (test `a_key_recorded_without_its_provider_has_the_id_of_an_adopted_one`). | `facade.rs` | The test recorded the key with the command handler before. | A fake AWS KMS in the application tests. |
 | The `409` of `create-key` in the OpenAPI documents describes a label taken in the provider; it is also answered for a key recorded already (K-B-3), which only the in-memory provider can cause. Its description is unchanged, as only added responses were allowed. | `keys.rs` | The generated documents change only by added responses. | A description that names both. |
 | `agent_shared::conformance` is used by no crate of the holder, library or key management context now. | `agent_shared` | The contexts still on `cqrs-es` use it. | Their cut-overs. |
 

@@ -931,18 +931,16 @@ impl KeyManagement {
     }
 
     /// Records `reference` with `adopt-key` under the ID of where it is, without asking its provider, for tests of
-    /// other contexts that cannot reach the provider (feature `test_utils`).
+    /// other contexts that cannot reach the provider (feature `test_utils`). `identity` is the provider's name for the
+    /// key, as `KeyProviderAdapter::key_identity` of the provider's adapter gives it for `reference.provider_key_id`,
+    /// so that the key gets the ID creating or adopting it gives it.
     ///
     /// # Errors
     ///
     /// If the command is refused or the store fails.
     #[cfg(feature = "test_utils")]
-    pub async fn record_key(&self, reference: KeyReference) -> Result<RecordedKey, KeyManagementError> {
-        let id = key_id(
-            reference.provider_type,
-            reference.settings.as_ref(),
-            reference.provider_key_id.as_str(),
-        );
+    pub async fn record_key(&self, reference: KeyReference, identity: &str) -> Result<RecordedKey, KeyManagementError> {
+        let id = key_id(reference.provider_type, reference.settings.as_ref(), identity);
         let written = self
             .inner
             .execute(

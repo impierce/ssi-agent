@@ -1172,6 +1172,32 @@ async fn reference_of(
     }
 }
 
+/// Records `reference` without asking `provider`, under the ID `provider` names it by.
+async fn record(key_management: &KeyManagement, provider: &FakeProvider, reference: KeyReference) -> RecordedKey {
+    let identity = provider.key_identity(&reference.provider_key_id);
+    key_management.record_key(reference, &identity).await.unwrap()
+}
+
+/// A key recorded without its provider gets the ID adopting it gives it, also under another version.
+#[tokio::test]
+async fn a_key_recorded_without_its_provider_has_the_id_of_an_adopted_one() {
+    let database = Database::start().await;
+    let provider = Arc::new(FakeProvider::versioned());
+    let key_management = with_provider(&database, &provider).await;
+    let mut reference = reference_of(&provider, IN_MEMORY, JwsAlgorithm::ES256).await;
+    let label = reference.provider_key_id.to_string();
+    reference.provider_key_id = format!("{label}/3").into();
+
+    let recorded = record(&key_management, &provider, reference).await;
+
+    assert_eq!(recorded.id, key_id(IN_MEMORY, None, &label).as_str());
+    let adopted = key_management.adopt_key(internal(), IN_MEMORY, label).await;
+    assert!(
+        matches!(adopted, Err(KeyManagementError::AlreadyRecorded(_))),
+        "{adopted:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_key_signs_with_the_adapter_of_its_provider() {
     let database = Database::start().await;
@@ -1195,10 +1221,12 @@ async fn a_key_signs_with_the_adapter_of_its_provider() {
     )
     .await
     .unwrap();
-    let key = key_management
-        .record_key(reference_of(&aws, KeyProviderType::AwsKmsAmbient, JwsAlgorithm::ES256).await)
-        .await
-        .unwrap();
+    let key = record(
+        &key_management,
+        &aws,
+        reference_of(&aws, KeyProviderType::AwsKmsAmbient, JwsAlgorithm::ES256).await,
+    )
+    .await;
 
     let signer = key_management.signing_key(&key.id).await.unwrap();
 
@@ -1218,14 +1246,18 @@ async fn a_key_without_an_adapter_or_of_another_algorithm_cannot_sign() {
     let database = Database::start().await;
     let provider = Arc::new(FakeProvider::default());
     let key_management = with_provider(&database, &provider).await;
-    let without_adapter = key_management
-        .record_key(reference_of(&provider, KeyProviderType::AwsKmsAmbient, JwsAlgorithm::ES256).await)
-        .await
-        .unwrap();
-    let other_algorithm = key_management
-        .record_key(reference_of(&provider, IN_MEMORY, JwsAlgorithm::EdDSA).await)
-        .await
-        .unwrap();
+    let without_adapter = record(
+        &key_management,
+        &provider,
+        reference_of(&provider, KeyProviderType::AwsKmsAmbient, JwsAlgorithm::ES256).await,
+    )
+    .await;
+    let other_algorithm = record(
+        &key_management,
+        &provider,
+        reference_of(&provider, IN_MEMORY, JwsAlgorithm::EdDSA).await,
+    )
+    .await;
 
     assert!(matches!(
         key_management.signing_key(&without_adapter.id).await,
