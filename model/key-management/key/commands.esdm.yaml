@@ -200,7 +200,8 @@ constraints:
     rule: >-
       After authorizing the caller on the key's ID, `KeyManagement::delete_key` reads the key from its events and
       answers `KeyManagementError::KeyNotFound` (`404`) if it is not recorded. The command is sent only for a key
-      recorded there, and fails with a conflict if the key changed meanwhile.
+      recorded there, and requires the key's subject to be still at the event read then: if the key was deleted, or
+      deleted and recorded again, meanwhile, it fails with a conflict (`503`), and a record made since stays.
   - name: not-in-use
     rule: >-
       The identity context is asked what signs with the key (`KeyUsage`, the identity query

@@ -27,6 +27,8 @@ pub struct Failures {
     pub delete: bool,
     /// Holds every creation of a key, once the provider holds the key, until the test releases it.
     pub creation_gate: Option<Arc<Gate>>,
+    /// Holds every deletion of a key, once the provider no longer holds the key, until the test releases it.
+    pub deletion_gate: Option<Arc<Gate>>,
 }
 
 /// Where a test holds a call of a [`FakeProvider`]: the call signals that it has entered, and waits until the test
@@ -151,10 +153,15 @@ impl KeyStore for FakeProvider {
     }
 
     async fn delete(&self, key: &KeyId) -> Result<(), KeyStoreError> {
-        if self.call("delete").delete {
+        let failures = self.call("delete");
+        if failures.delete {
             return Err(failure("delete"));
         }
-        self.store.delete(&self.stored(key)).await
+        let deleted = self.store.delete(&self.stored(key)).await;
+        if let Some(gate) = &failures.deletion_gate {
+            gate.pass().await;
+        }
+        deleted
     }
 }
 

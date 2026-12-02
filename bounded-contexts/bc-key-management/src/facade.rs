@@ -820,7 +820,8 @@ impl KeyManagement {
     /// `POST /v0/delete-key`: deletes a key from its provider, which frees its label, and records it with
     /// `delete-key`. The provider need not be added any more: the key is reached with the settings it was recorded
     /// with. A key the provider no longer has counts as deleted there, so an interrupted deletion can be retried. A key
-    /// that something still signs with is kept.
+    /// that something still signs with is kept. The deletion is recorded only if the key's events are still those read
+    /// before the provider was asked, so that a key recorded again meanwhile stays recorded (a conflict otherwise).
     ///
     /// # Errors
     ///
@@ -830,7 +831,11 @@ impl KeyManagement {
         access.authorize_command(id, DeleteKey::OPERATION).await?;
         let not_found = || KeyManagementError::KeyNotFound(id.to_string());
         let key_id = Id::new(id).map_err(|_| not_found())?;
-        let key = self.inner.load_key(&key_id).await.map_err(KeyManagementError::Store)?;
+        let (key, read_at) = self
+            .inner
+            .load::<Key>(&KEYS.build(&[&key_id]))
+            .await
+            .map_err(KeyManagementError::Store)?;
         let Some(reference) = key.reference.filter(|_| key.status == Status::Recorded) else {
             return Err(not_found());
         };
@@ -860,7 +865,7 @@ impl KeyManagement {
 
         let written = self
             .inner
-            .execute(&self.inner.deciders.delete_key, DeleteKey { key_id })
+            .execute(&self.inner.deciders.delete_key, DeleteKey { key_id, read_at })
             .await
             .map_err(|error| KeyManagementError::store(error, KeyManagementError::Key))?;
         read_your_writes(&self.inner.keys.view, &written, "keys").await;

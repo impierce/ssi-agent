@@ -256,6 +256,9 @@ pub fn adopt_key(size: EventSize) -> KeyDecider<AdoptKey> {
 #[derive(Clone, Debug)]
 pub struct DeleteKey {
     pub key_id: Id,
+    /// The last event of the key when it was read before the provider deleted it, if it was: the deletion records
+    /// only the deletion of that record of the key, not of one recorded since.
+    pub read_at: Option<Revision>,
 }
 
 impl DeleteKey {
@@ -275,7 +278,12 @@ impl Command for DeleteKey {
     }
 
     fn preconditions(&self) -> Vec<Precondition> {
-        vec![Precondition::on_state_read()]
+        let mut preconditions = vec![Precondition::on_state_read()];
+        preconditions.extend(
+            self.read_at
+                .map(|revision| Precondition::on_event_id(subject(&self.key_id), revision)),
+        );
+        preconditions
     }
 }
 

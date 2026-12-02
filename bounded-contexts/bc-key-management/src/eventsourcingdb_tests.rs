@@ -317,6 +317,49 @@ async fn two_deletions_of_one_key_record_it_once() {
     assert_eq!(deletions, 1);
 }
 
+/// A deletion records only the deletion of the record it read: a key deleted and adopted again while a deletion that
+/// read it before waits for its provider stays recorded, and that deletion fails with a conflict.
+#[tokio::test]
+async fn a_deletion_keeps_a_key_recorded_again_meanwhile() {
+    let database = Database::start().await;
+    let provider = Arc::new(FakeProvider::default());
+    let key_management = Arc::new(with_provider(&database, &provider).await);
+    put(&provider, "issuer").await;
+    let key = key_management
+        .adopt_key(internal(), IN_MEMORY, "issuer".to_string())
+        .await
+        .unwrap();
+    let gate = Arc::new(Gate::default());
+    provider.fail(Failures {
+        deletion_gate: Some(Arc::clone(&gate)),
+        ..Failures::default()
+    });
+    let delayed = {
+        let key_management = Arc::clone(&key_management);
+        let id = key.id.clone();
+        tokio::spawn(async move { key_management.delete_key(internal(), &id).await })
+    };
+    gate.entered().await;
+    provider.fail(Failures::default());
+
+    key_management.delete_key(internal(), &key.id).await.unwrap();
+    put(&provider, "issuer").await;
+    let again = key_management
+        .adopt_key(internal(), IN_MEMORY, "issuer".to_string())
+        .await
+        .unwrap();
+    gate.release();
+    let deleted = delayed.await.unwrap();
+
+    assert!(
+        matches!(deleted, Err(KeyManagementError::Store(StoreFailure::Conflict))),
+        "{deleted:?}"
+    );
+    assert_eq!(again.id, key.id);
+    assert_eq!(ids(&key_management).await, std::slice::from_ref(&key.id));
+    assert!(key_management.signing_key(&key.id).await.is_ok());
+}
+
 /// A key deleted and adopted again, as one whose deletion was cancelled in its provider, is recorded again under its
 /// ID, and signs again.
 #[tokio::test]
