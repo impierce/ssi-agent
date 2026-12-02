@@ -1373,6 +1373,7 @@ mod tests {
             [
                 ("UNICORE__CONFIG_FILE", Some("../agent_application/example.config.yaml")),
                 ("UNICORE__SECRET_MANAGER__STRONGHOLD_PASSWORD", Some("unsafe-password")),
+                ("UNICORE__EVENTSOURCINGDB__API_TOKEN", Some("unsafe-token")),
             ],
             || {
                 let provisioned_config = load_provisioned_config().unwrap();
@@ -1386,6 +1387,9 @@ mod tests {
                     serialized.get("application_url").unwrap(),
                     &json!("https://ssi-agent.example.org/")
                 );
+                let eventsourcingdb = config.eventsourcingdb.expect("the example names the required section");
+                assert_eq!(eventsourcingdb.url.as_str(), "http://eventsourcingdb:3000/");
+                assert_eq!(eventsourcingdb.api_token, "unsafe-token");
             },
         );
     }
