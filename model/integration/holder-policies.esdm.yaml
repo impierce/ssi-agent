@@ -47,7 +47,8 @@ constraints:
   - name: no-retry
     rule: >-
       A failed or interrupted request is not resumed. The offer stays `CredentialsReceived` without a holder
-      credential until it is accepted again, which obtains a new credential under a new ID.
+      credential for good: accepting it again is refused (`open-for-acceptance`), and nothing else adds its
+      credential, which the `credential-response-received` event still holds.
 metadata:
   annotations:
     unicore.rust-fn: bc_holder::facade::Holder::accept_credential_offer_checked
