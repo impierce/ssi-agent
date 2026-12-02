@@ -1,0 +1,36 @@
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: add-credential
+scope:
+  domain: unicore
+  boundedContext: holder
+  aggregate: holder-credential
+description: Adds a signed credential to the credentials the holder keeps.
+data:
+  type: object
+  properties:
+    holder_credential_id: { type: string }
+    received_offer_id:
+      type: [string, "null"]
+      description: The received offer the credential was obtained through, if any.
+    credential: { type: string, description: A credential JWT or a `vc+sd-jwt` credential. }
+  required: [holder_credential_id, credential]
+publishes:
+  - credential-added
+actors:
+  - api-client
+constraints:
+  - name: status-list-fetched
+    rule: >-
+      The status of a credential with a status claim is checked against the status list token the claim refers
+      to, which is fetched from where the claim points.
+  - name: credential-fits-an-event
+    rule: >-
+      Nothing is published if the event would exceed the size of an event of EventSourcingDB, 64 KiB as stored
+      (`CredentialError::CredentialTooLarge`). The event keeps the credential and its decoded content, so a
+      credential of about 40 KiB is too large.
+metadata:
+  annotations:
+    unicore.rust-type: agent_holder::credential::command::CredentialCommand::AddCredential
+    unicore.operation: holder.credentials.add
+    unicore.openapi-operation-id: create_holder_credential

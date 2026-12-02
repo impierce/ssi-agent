@@ -1,0 +1,24 @@
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: presentation
+scope:
+  domain: unicore
+  boundedContext: holder
+description: A presentation of holder credentials, signed by the holder.
+identifiedBy:
+  source: generated
+  generator: uuid
+state:
+  type: object
+  description: >-
+    No decision on a presentation depends on earlier events: a presentation created again under its ID replaces the earlier one.
+  properties: {}
+invariants:
+  - name: single-credential-format
+    rule: >-
+      A presentation holds either credential JWTs or `vc+sd-jwt` credentials, not both
+      (`PresentationError::MixedCredentialFormatsError`).
+metadata:
+  annotations:
+    unicore.rust-type: agent_holder::presentation::aggregate::Presentation
+    unicore.aggregate-type: presentation

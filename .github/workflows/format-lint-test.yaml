@@ -8,6 +8,7 @@ on:
       - next
       - beta
       - alpha
+      - foundation
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -82,4 +83,4 @@ jobs:
           save-if: ${{ github.event_name == 'push' }}
 
       - name: Test (Docker-backed)
-        run: cargo test -p agent_application -p bc-event-publishing --features agent_application/docker-tests,bc-event-publishing/docker-tests
+        run: cargo test -p agent_application -p bc-event-publishing -p agent_api_http -p bc-holder --features agent_application/docker-tests,bc-event-publishing/docker-tests,agent_api_http/docker-tests,bc-holder/docker-tests

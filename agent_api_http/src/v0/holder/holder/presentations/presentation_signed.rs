@@ -1,4 +1,4 @@
-use agent_holder::{presentation::aggregate::Presentation, state::HolderState};
+use agent_holder::state::HolderState;
 use axum::{
     extract::State,
     response::{IntoResponse, Response},
@@ -8,7 +8,8 @@ use hyper::{header, StatusCode};
 use std::sync::Arc;
 
 use crate::extractors::PathParams;
-use crate::{extractors::RequestActor, handlers::query_handler};
+use crate::extractors::RequestActor;
+use crate::v0::holder::{access, into_api_error};
 
 /// Get a signed credential presentation
 ///
@@ -35,19 +36,13 @@ pub(crate) async fn presentation_signed(
     RequestActor(actor): RequestActor,
     PathParams(presentation_id): PathParams<String>,
 ) -> Result<Response, ApiError> {
-    match query_handler(
-        state.authorization_checker.clone(),
-        actor,
-        &presentation_id,
-        Some(&presentation_id),
-        &state.query.presentation,
-    )
-    .await?
+    match state
+        .holder
+        .signed_presentation(&access(&state, actor), &presentation_id)
+        .await
+        .map_err(into_api_error)?
     {
-        Some(Presentation {
-            signed: Some(signed_presentation),
-            ..
-        }) => Ok((
+        Some(signed_presentation) => Ok((
             StatusCode::OK,
             [(header::CONTENT_TYPE, "application/jwt")],
             signed_presentation.as_str().to_string(),
@@ -81,15 +76,39 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn signed_presentation_is_subject_to_authorization() {
-        let authorization = Arc::new(DenyingAuthorization::default());
-        let mut state = agent_holder::holder_state(
+    /// The holder state of the adapter on `cqrs-es`.
+    async fn cqrs_es() -> agent_holder::state::HolderState {
+        agent_holder::holder_state(
             &agent_store::in_memory::InMemory,
             Arc::new(HolderServices::new(Arc::new(Subject::test_subject().await))),
             &shared_kernel::EventBusHandle::default(),
         )
-        .await;
+        .await
+    }
+
+    #[tokio::test]
+    async fn signed_presentation_is_subject_to_authorization() {
+        signed_presentation_is_subject_to_authorization_on(cqrs_es().await).await;
+    }
+
+    /// The same test against the adapter on a real `EventSourcingDB`.
+    #[cfg(feature = "docker-tests")]
+    #[tokio::test]
+    async fn signed_presentation_is_subject_to_authorization_on_eventsourcingdb() {
+        let database = bc_holder::test_database::Database::start().await;
+        let holder = bc_holder::facade::Holder::start(
+            database.client(),
+            "https://unicore.test",
+            Arc::new(HolderServices::new(Arc::new(Subject::test_subject().await))),
+        )
+        .await
+        .unwrap();
+        signed_presentation_is_subject_to_authorization_on(agent_holder::state::HolderState::new(Arc::new(holder)))
+            .await;
+    }
+
+    async fn signed_presentation_is_subject_to_authorization_on(mut state: agent_holder::state::HolderState) {
+        let authorization = Arc::new(DenyingAuthorization::default());
         state.authorization_checker = authorization.clone();
         let app = crate::app_with_base_path(
             crate::ApiState {

@@ -1,0 +1,182 @@
+//! End to end (`docker-tests` feature): the application's real router, with the holder context on a real
+//! EventSourcingDB (`bc_holder::test_database`) and every other context on the in-memory event store, drives a holder
+//! flow over HTTP.
+
+use agent_application::{router, state_with_holder_services};
+use agent_holder::services::HolderServices;
+use agent_holder::test_utils::{credential_jwt, serve_fake_issuer};
+use agent_secret_manager::{service::Service as _, subject::Subject};
+use agent_shared::config::{config_mut, EventSourcingDbConfig, EventStoreConfig, EventStoreType};
+use axum::{body::Body, extract::Request, http::StatusCode, Router};
+use bc_holder::facade::Holder;
+use bc_holder::test_database::{Database, API_TOKEN};
+use serde_json::{json, Value};
+use serial_test::serial;
+use std::sync::Arc;
+use std::time::Duration;
+use tower::ServiceExt;
+
+const SOURCE: &str = "https://unicore.test";
+
+async fn send(app: &Router, request: Request<Body>) -> (StatusCode, Value) {
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+
+    (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+}
+
+async fn get(app: &Router, uri: &str) -> (StatusCode, Value) {
+    send(app, Request::get(uri).body(Body::empty()).unwrap()).await
+}
+
+async fn post(app: &Router, uri: &str, body: Value) -> (StatusCode, Value) {
+    send(
+        app,
+        Request::post(uri)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap(),
+    )
+    .await
+}
+
+#[tokio::test]
+#[serial]
+async fn the_application_runs_the_holder_context_on_eventsourcingdb() {
+    let database = Database::start().await;
+    // Each file in `tests/` runs in its own process, so this only affects the configuration of this test binary.
+    config_mut().event_store = EventStoreConfig {
+        type_: EventStoreType::InMemory,
+        connection_string: None,
+    };
+    config_mut().eventsourcingdb = Some(EventSourcingDbConfig {
+        url: database.url().clone(),
+        api_token: API_TOKEN.to_string(),
+        source: Some(SOURCE.to_string()),
+        start_timeout_ms: None,
+    });
+
+    let services = HolderServices::default().await;
+    let credential = credential_jwt(&services.holder, None).await;
+    let issuer = serve_fake_issuer(
+        json!({
+            "badge": {
+                "format": "jwt_vc_json",
+                "credential_definition": { "type": ["VerifiableCredential"] },
+            }
+        }),
+        json!({ "access_token": "token-1", "token_type": "bearer" }),
+        json!({ "credentials": [{ "credential": credential }] }),
+    )
+    .await;
+    let state = state_with_holder_services(Arc::new(Subject::test_subject().await), services.clone())
+        .await
+        .unwrap();
+    let app = router(state);
+
+    // Receive an offer on the public credential offer endpoint.
+    let credential_offer = json!({
+        "credential_issuer": issuer.as_str().trim_end_matches('/'),
+        "credential_configuration_ids": ["badge"],
+        "grants": {
+            "urn:ietf:params:oauth:grant-type:pre-authorized_code": { "pre-authorized_code": "code-1" }
+        }
+    });
+    let mut uri = reqwest::Url::parse("http://unicore.test/credential_offer").unwrap();
+    uri.query_pairs_mut()
+        .append_pair("credential_offer", &credential_offer.to_string());
+    let (status, _) = get(&app, &format!("/credential_offer?{}", uri.query().unwrap())).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, offers) = get(&app, "/v0/holder/offers").await;
+    assert_eq!(status, StatusCode::OK);
+    let offer_id = offers[0]["id"].as_str().unwrap().to_string();
+    assert_eq!(offers[0]["status"], "Pending");
+
+    // Accept it, which requests and keeps its credential.
+    let (status, offer) = post(&app, &format!("/v0/holder/offers/{offer_id}/accept"), json!({})).await;
+    assert_eq!(status, StatusCode::CREATED, "{offer}");
+    assert_eq!(offer["status"], "CredentialsReceived");
+    let holder_credential_id = offer["credentials"][0]["holder_credential_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Read the credential.
+    let (status, holder_credential) = get(&app, &format!("/v0/holder/credentials/{holder_credential_id}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(holder_credential["received_offer_id"], offer_id.as_str());
+    assert_eq!(holder_credential["signed"], credential.as_str());
+
+    // Create a presentation of it and read it back.
+    let (status, presentation) = post(
+        &app,
+        "/v0/holder/presentations",
+        json!({ "credentialIds": [holder_credential_id] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{presentation}");
+    let presentation_id = presentation["id"].as_str().unwrap().to_string();
+    let (status, read) = get(&app, &format!("/v0/holder/presentations/{presentation_id}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(read, presentation);
+    let response = app
+        .clone()
+        .oneshot(
+            Request::get(format!("/v0/holder/presentations/{presentation_id}/signed"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    // The other contexts run on the in-memory event store as before.
+    let (status, profile) = get(&app, "/v0/profile").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(profile["source"], "Provisioned");
+
+    // The holder's events are in the database: another start rebuilds the same read models from them.
+    let again = tokio::time::timeout(
+        Duration::from_secs(30),
+        Holder::start(database.client(), SOURCE, services),
+    )
+    .await
+    .expect("the read models catch up in time")
+    .expect("the holder context starts");
+    let Ok(offer) = bc_holder::queries::received_offer(again.received_offers_view(), &offer_id).await;
+    assert!(offer.is_some());
+    let Ok(presentations) = bc_holder::queries::presentations(again.presentations_view()).await;
+    assert_eq!(presentations.len(), 1);
+}
+
+/// An EventSourcingDB that cannot be reached stops the start, with the cause in the error.
+#[tokio::test]
+#[serial]
+async fn the_application_does_not_start_without_its_eventsourcingdb() {
+    config_mut().event_store = EventStoreConfig {
+        type_: EventStoreType::InMemory,
+        connection_string: None,
+    };
+    let unreachable = agent_holder::test_utils::unreachable_url().await;
+    config_mut().eventsourcingdb = Some(EventSourcingDbConfig {
+        url: unreachable,
+        api_token: API_TOKEN.to_string(),
+        source: Some(SOURCE.to_string()),
+        start_timeout_ms: Some(10_000),
+    });
+
+    let services = HolderServices::default().await;
+    let Err(error) = state_with_holder_services(Arc::new(Subject::test_subject().await), services).await else {
+        panic!("the application starts without its EventSourcingDB");
+    };
+    let message = error.to_string();
+    assert!(
+        message.starts_with(
+            "Failed to start the holder context on EventSourcingDB: the schemas of the holder's event types could \
+             not be registered: "
+        ),
+        "{message}"
+    );
+    assert!(message.len() > 120, "the cause is missing: {message}");
+}

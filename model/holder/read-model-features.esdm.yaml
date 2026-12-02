@@ -1,0 +1,376 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: received-offers
+scope:
+  domain: unicore
+  boundedContext: holder
+  readModel: received-offers
+description: >-
+  What the queries of received offers answer. A query for an ID without an offer answers `null`, which the HTTP API
+  answers with `404`. `<credential JWT>` stands for a credential JWT.
+scenarios:
+  - name: list-received-offers-newest-first
+    description: An offer is listed by when it was received; a later event of an older offer does not move it.
+    given:
+      - boundedContext: holder
+        aggregate: received-offer
+        event: credential-offer-received
+        data: &received-1
+          received_offer_id: offer-1
+          credential_offer: &offer
+            credential_issuer: https://issuer.example
+            credential_configuration_ids: [badge]
+            grants:
+              "urn:ietf:params:oauth:grant-type:pre-authorized_code":
+                "pre-authorized_code": code-1
+          credential_configurations: &configurations
+            badge:
+              format: jwt_vc_json
+              credential_definition:
+                type: [VerifiableCredential]
+      - boundedContext: holder
+        aggregate: received-offer
+        event: credential-offer-received
+        data:
+          received_offer_id: offer-2
+          credential_offer: *offer
+          credential_configurations: *configurations
+      - boundedContext: holder
+        aggregate: received-offer
+        event: credential-offer-accepted
+        data: &accepted-1
+          received_offer_id: offer-1
+          status: Accepted
+      - boundedContext: holder
+        aggregate: received-offer
+        event: token-response-received
+        data: &token-1
+          received_offer_id: offer-1
+          token_response: &token
+            access_token: token-1
+            token_type: bearer
+    when:
+      query: get-all-holder-credential-offers
+      parameters: {}
+    then:
+      result:
+        - id: offer-2
+          credential_offer: *offer
+          status: Pending
+          credential_configurations: *configurations
+          token_response: null
+          credentials: []
+        - id: offer-1
+          credential_offer: *offer
+          status: Accepted
+          credential_configurations: *configurations
+          token_response: *token
+          credentials: []
+
+  - name: list-without-received-offers
+    given: []
+    when:
+      query: get-all-holder-credential-offers
+      parameters: {}
+    then:
+      result: []
+
+  - name: read-offer-with-received-credentials
+    given:
+      - boundedContext: holder
+        aggregate: received-offer
+        event: credential-offer-received
+        data: *received-1
+      - boundedContext: holder
+        aggregate: received-offer
+        event: credential-offer-accepted
+        data: *accepted-1
+      - boundedContext: holder
+        aggregate: received-offer
+        event: token-response-received
+        data: *token-1
+      - boundedContext: holder
+        aggregate: received-offer
+        event: credential-response-received
+        data:
+          received_offer_id: offer-1
+          status: CredentialsReceived
+          credentials:
+            - holder_credential_id: credential-1
+              credential: <credential JWT>
+    when:
+      query: get-holder-offer-by-id
+      parameters:
+        offer_id: offer-1
+    then:
+      result:
+        id: offer-1
+        credential_offer: *offer
+        status: CredentialsReceived
+        credential_configurations: *configurations
+        token_response: *token
+        credentials:
+          - holder_credential_id: credential-1
+            credential: <credential JWT>
+
+  - name: read-rejected-offer
+    given:
+      - boundedContext: holder
+        aggregate: received-offer
+        event: credential-offer-received
+        data: *received-1
+      - boundedContext: holder
+        aggregate: received-offer
+        event: credential-offer-rejected
+        data:
+          received_offer_id: offer-1
+          status: Rejected
+    when:
+      query: get-holder-offer-by-id
+      parameters:
+        offer_id: offer-1
+    then:
+      result:
+        id: offer-1
+        credential_offer: *offer
+        status: Rejected
+        credential_configurations: *configurations
+        token_response: null
+        credentials: []
+
+  - name: read-offer-received-again
+    description: >-
+      As `agent_holder` reads a second receipt under the same ID, which it writes: it replaces the offer and keeps
+      the status and the token response. `bc-holder` refuses a second receipt (`received-once`) and carries no events
+      over from `agent_holder`, so its read model never sees one; its projection answers the same.
+    given:
+      - boundedContext: holder
+        aggregate: received-offer
+        event: credential-offer-received
+        data: *received-1
+      - boundedContext: holder
+        aggregate: received-offer
+        event: credential-offer-accepted
+        data: *accepted-1
+      - boundedContext: holder
+        aggregate: received-offer
+        event: token-response-received
+        data: *token-1
+      - boundedContext: holder
+        aggregate: received-offer
+        event: credential-offer-received
+        data:
+          received_offer_id: offer-1
+          credential_offer: &offer-2
+            credential_issuer: https://issuer.example
+            credential_configuration_ids: [badge]
+            grants:
+              "urn:ietf:params:oauth:grant-type:pre-authorized_code":
+                "pre-authorized_code": code-2
+          credential_configurations: *configurations
+    when:
+      query: get-holder-offer-by-id
+      parameters:
+        offer_id: offer-1
+    then:
+      result:
+        id: offer-1
+        credential_offer: *offer-2
+        status: Accepted
+        credential_configurations: *configurations
+        token_response: *token
+        credentials: []
+
+  - name: read-unknown-offer
+    given:
+      - boundedContext: holder
+        aggregate: received-offer
+        event: credential-offer-received
+        data: *received-1
+    when:
+      query: get-holder-offer-by-id
+      parameters:
+        offer_id: offer-2
+    then:
+      result: null
+---
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: holder-credentials
+scope:
+  domain: unicore
+  boundedContext: holder
+  readModel: holder-credentials
+description: >-
+  What the queries of holder credentials answer. A query for an ID without a credential answers `null`, which the
+  HTTP API answers with `404`. `<credential JWT>` stands for a credential JWT.
+scenarios:
+  - name: list-holder-credentials-newest-first
+    given:
+      - boundedContext: holder
+        aggregate: holder-credential
+        event: credential-added
+        data: &added-1
+          holder_credential_id: credential-1
+          received_offer_id: offer-1
+          credential: <credential JWT>
+          data:
+            raw: &raw
+              "@context": [https://www.w3.org/2018/credentials/v1]
+              type: [VerifiableCredential]
+      - boundedContext: holder
+        aggregate: holder-credential
+        event: credential-added
+        data:
+          holder_credential_id: credential-2
+          received_offer_id: null
+          credential: <credential JWT>
+          data:
+            raw: *raw
+    when:
+      query: get-all-holder-credentials
+      parameters: {}
+    then:
+      result:
+        - id: credential-2
+          received_offer_id: null
+          signed: <credential JWT>
+          data:
+            raw: *raw
+        - id: credential-1
+          received_offer_id: offer-1
+          signed: <credential JWT>
+          data:
+            raw: *raw
+
+  - name: list-without-holder-credentials
+    given: []
+    when:
+      query: get-all-holder-credentials
+      parameters: {}
+    then:
+      result: []
+
+  - name: read-holder-credential
+    given:
+      - boundedContext: holder
+        aggregate: holder-credential
+        event: credential-added
+        data: *added-1
+    when:
+      query: get-holder-credential-by-id
+      parameters:
+        credential_id: credential-1
+    then:
+      result:
+        id: credential-1
+        received_offer_id: offer-1
+        signed: <credential JWT>
+        data:
+          raw: *raw
+
+  - name: read-unknown-holder-credential
+    given:
+      - boundedContext: holder
+        aggregate: holder-credential
+        event: credential-added
+        data: *added-1
+    when:
+      query: get-holder-credential-by-id
+      parameters:
+        credential_id: credential-2
+    then:
+      result: null
+---
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: presentations
+scope:
+  domain: unicore
+  boundedContext: holder
+  readModel: presentations
+description: >-
+  What the queries of presentations answer. A query for an ID without a presentation answers `null`, which the HTTP
+  API answers with `404`. `<presentation JWT>` stands for a signed presentation JWT.
+scenarios:
+  - name: list-presentations-newest-first
+    given:
+      - boundedContext: holder
+        aggregate: presentation
+        event: created
+        data: &created-1
+          presentation_id: presentation-1
+          signed_presentation: <presentation JWT>
+      - boundedContext: holder
+        aggregate: presentation
+        event: created
+        data:
+          presentation_id: presentation-2
+          signed_presentation: <presentation JWT>
+    when:
+      query: get-all-holder-presentations
+      parameters: {}
+    then:
+      result:
+        - id: presentation-2
+          signed: <presentation JWT>
+        - id: presentation-1
+          signed: <presentation JWT>
+
+  - name: list-without-presentations
+    given: []
+    when:
+      query: get-all-holder-presentations
+      parameters: {}
+    then:
+      result: []
+
+  - name: read-presentation
+    given:
+      - boundedContext: holder
+        aggregate: presentation
+        event: created
+        data: *created-1
+    when:
+      query: get-holder-presentation-by-id
+      parameters:
+        presentation_id: presentation-1
+    then:
+      result:
+        id: presentation-1
+        signed: <presentation JWT>
+
+  - name: read-unknown-presentation
+    given:
+      - boundedContext: holder
+        aggregate: presentation
+        event: created
+        data: *created-1
+    when:
+      query: get-holder-presentation-by-id
+      parameters:
+        presentation_id: presentation-2
+    then:
+      result: null
+
+  - name: read-signed-presentation
+    given:
+      - boundedContext: holder
+        aggregate: presentation
+        event: created
+        data: *created-1
+    when:
+      query: get-signed-holder-presentation
+      parameters:
+        presentation_id: presentation-1
+    then:
+      result: <presentation JWT>
+
+  - name: read-signed-presentation-of-unknown-presentation
+    given: []
+    when:
+      query: get-signed-holder-presentation
+      parameters:
+        presentation_id: presentation-1
+    then:
+      result: null

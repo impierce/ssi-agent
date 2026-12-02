@@ -1,0 +1,115 @@
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: received-offers
+scope:
+  domain: unicore
+  boundedContext: holder
+description: Every received offer with its current state, by ID.
+paradigm: document
+schema:
+  type: object
+  additionalProperties:
+    type: object
+    properties:
+      id: { type: string }
+      credential_offer: { type: [object, "null"] }
+      status:
+        type: string
+        enum: [Pending, Accepted, CredentialsReceived, Rejected]
+      credential_configurations: { type: [object, "null"] }
+      token_response: { type: [object, "null"] }
+      credentials:
+        type: array
+        items:
+          type: object
+          properties:
+            holder_credential_id: { type: string }
+            credential: { type: string }
+          required: [holder_credential_id, credential]
+    required: [id, status, credentials]
+projections:
+  - boundedContext: holder
+    aggregate: received-offer
+    event: credential-offer-received
+    rule: >-
+      Add the offer under `received_offer_id` with status `Pending`, or replace `credential_offer` and
+      `credential_configurations` of an existing one.
+  - boundedContext: holder
+    aggregate: received-offer
+    event: credential-offer-accepted
+    rule: Set `status`.
+  - boundedContext: holder
+    aggregate: received-offer
+    event: token-response-received
+    rule: Set `token_response`.
+  - boundedContext: holder
+    aggregate: received-offer
+    event: credential-response-received
+    rule: Set `status` and `credentials`.
+  - boundedContext: holder
+    aggregate: received-offer
+    event: credential-offer-rejected
+    rule: Set `status`.
+metadata:
+  annotations:
+    unicore.rust-views: agent_holder::offer::queries::ReceivedOfferView, agent_holder::offer::queries::all_offers::AllReceivedOffersView
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: holder-credentials
+scope:
+  domain: unicore
+  boundedContext: holder
+description: Every holder credential, by ID.
+paradigm: document
+schema:
+  type: object
+  additionalProperties:
+    type: object
+    properties:
+      id: { type: string }
+      received_offer_id: { type: [string, "null"] }
+      signed: { type: [string, "null"] }
+      data:
+        type: [object, "null"]
+        properties:
+          raw: {}
+        required: [raw]
+    required: [id]
+projections:
+  - boundedContext: holder
+    aggregate: holder-credential
+    event: credential-added
+    rule: >-
+      Add the credential under `holder_credential_id`, with `received_offer_id`, `credential` as `signed`, and
+      `data`. A credential added again under the same ID replaces the earlier one, with all its fields.
+metadata:
+  annotations:
+    unicore.rust-views: agent_holder::credential::queries::HolderCredentialView, agent_holder::credential::queries::all_credentials::AllHolderCredentialsView
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: presentations
+scope:
+  domain: unicore
+  boundedContext: holder
+description: Every presentation, by ID.
+paradigm: document
+schema:
+  type: object
+  additionalProperties:
+    type: object
+    properties:
+      id: { type: string }
+      signed: { type: [string, "null"] }
+    required: [id]
+projections:
+  - boundedContext: holder
+    aggregate: presentation
+    event: created
+    rule: >-
+      Add the presentation under `presentation_id`, with `signed_presentation` as `signed`. A presentation created
+      again under the same ID replaces the earlier one.
+metadata:
+  annotations:
+    unicore.rust-views: agent_holder::presentation::views::PresentationView, agent_holder::presentation::views::all_presentations::AllPresentationsView

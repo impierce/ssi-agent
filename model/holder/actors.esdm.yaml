@@ -1,0 +1,28 @@
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: api-client
+scope:
+  domain: unicore
+  boundedContext: holder
+type: system
+description: >-
+  A caller of the management API. The holder context allows every caller (`AllowAllAuthorizationChecker`).
+responsibilities:
+  - accepts or rejects received offers
+  - adds credentials directly
+  - creates presentations
+  - reads received offers, holder credentials and presentations
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: credential-issuer
+scope:
+  domain: unicore
+  boundedContext: holder
+type: system
+backedBy:
+  - credential-issuer
+description: >-
+  Whoever calls the public, unauthenticated credential offer endpoint (`GET /credential_offer`).
+responsibilities:
+  - delivers credential offers

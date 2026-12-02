@@ -89,6 +89,45 @@ impl<T: std::error::Error + IntoPublicError> From<AggregateError<T>> for PublicE
     }
 }
 
+type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
+
+/// A command lost a race with another write to its aggregate.
+pub(crate) fn aggregate_conflict() -> ApiError {
+    ApiError::builder(StatusCode::SERVICE_UNAVAILABLE)
+        .title("Aggregate Conflict")
+        .type_url(type_url("persistence#aggregate-conflict"))
+        .message("The server is currently unable to handle the request due to temporary overloading or maintenance. Please try again later.")
+        .finish()
+}
+
+/// The event store could not be reached.
+pub(crate) fn database_connection_error(error: BoxError) -> ApiError {
+    ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
+        .title("Database Connection Error")
+        .type_url(type_url("persistence#database-connection-error"))
+        .source_in_a_box(error)
+        .finish()
+}
+
+/// Stored events could not be read as events of the aggregate.
+pub(crate) fn deserialization_error(error: BoxError) -> ApiError {
+    ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
+        .title("Deserialization Error")
+        .type_url(type_url("persistence#deserialization-error"))
+        .message("The system failed to deserialize events from the event store due to a schema mismatch. Data migration is not supported; therefore, the only resolution is to reset the event store by wiping the existing data.")
+        .source_in_a_box(error)
+        .finish()
+}
+
+/// Any other failure of the event store.
+pub(crate) fn unexpected_error(error: BoxError) -> ApiError {
+    ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
+        .title("Unexpected Error")
+        .type_url(type_url("unexpected#unexpected-error"))
+        .source_in_a_box(error)
+        .finish()
+}
+
 impl<T: IntoApiErrorExt> IntoApiErrorExt for AggregateError<T>
 where
     T: Send + Sync + 'static,
@@ -96,27 +135,10 @@ where
     fn into_api_error(self) -> ApiError {
         match self {
             AggregateError::UserError(error) => error.into_api_error(),
-            AggregateError::AggregateConflict => ApiError::builder(StatusCode::SERVICE_UNAVAILABLE)
-            .title("Aggregate Conflict")
-            .type_url(type_url("persistence#aggregate-conflict"))
-            .message("The server is currently unable to handle the request due to temporary overloading or maintenance. Please try again later.")
-            .finish(),
-        AggregateError::DatabaseConnectionError(error) => ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
-            .title("Database Connection Error")
-            .type_url(type_url("persistence#database-connection-error"))
-            .source_in_a_box(error)
-            .finish(),
-        AggregateError::DeserializationError(error) => ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
-            .title("Deserialization Error")
-            .type_url(type_url("persistence#deserialization-error"))
-            .message("The system failed to deserialize events from the event store due to a schema mismatch. Data migration is not supported; therefore, the only resolution is to reset the event store by wiping the existing data.")
-            .source_in_a_box(error)
-            .finish(),
-        AggregateError::UnexpectedError(error) => ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
-            .title("Unexpected Error")
-            .type_url(type_url("unexpected#unexpected-error"))
-            .source_in_a_box(error)
-                .finish(),
+            AggregateError::AggregateConflict => aggregate_conflict(),
+            AggregateError::DatabaseConnectionError(error) => database_connection_error(error),
+            AggregateError::DeserializationError(error) => deserialization_error(error),
+            AggregateError::UnexpectedError(error) => unexpected_error(error),
         }
     }
 }

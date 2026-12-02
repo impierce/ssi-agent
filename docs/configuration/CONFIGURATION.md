@@ -307,6 +307,67 @@ event_store:
   connection_string: postgresql://user:password@database:5432/demo
 ```
 
+### EventSourcingDB for the holder context
+
+The holder context, the credentials and presentations your organisation holds itself, can run on
+[EventSourcingDB](https://www.eventsourcingdb.io) instead of the event store. This is a technical preview: every other
+context stays on the event store. Without this section, the holder context runs on the event store like every other
+context. Neither profile sets it.
+
+| Environment variable                         | `config.yaml`                      |
+| -------------------------------------------- | ---------------------------------- |
+| `UNICORE__EVENTSOURCINGDB__URL`              | `eventsourcingdb.url`              |
+| `UNICORE__EVENTSOURCINGDB__API_TOKEN`        | `eventsourcingdb.api_token`        |
+| `UNICORE__EVENTSOURCINGDB__SOURCE`           | `eventsourcingdb.source`           |
+| `UNICORE__EVENTSOURCINGDB__START_TIMEOUT_MS` | `eventsourcingdb.start_timeout_ms` |
+
+#### Values
+
+##### `url`
+
+The base URL of EventSourcingDB's HTTP API. Required in the section.
+
+##### `api_token`
+
+The API token of EventSourcingDB. Required in the section. It is redacted in the [current
+configuration](#inspecting-the-current-configuration) and in the log.
+
+##### `source`
+
+The source every holder event is written with. Defaults to `public_url`.
+
+##### `start_timeout_ms`
+
+How long startup waits, in milliseconds, for the holder's read models to catch up with the events. Defaults to
+`300000` (5 minutes). If they have not caught up by then, UniCore does not start, and says so.
+
+#### Behaviour
+
+- At startup, UniCore registers the schemas of the holder's event types, then rebuilds the holder's read models in
+  memory from all of its events, and only serves requests once they have caught up. Startup takes longer as the events
+  grow. UniCore does not start if EventSourcingDB cannot be reached or refuses a schema.
+- The read models are kept in memory by each instance. An instance does not see what another one writes until its own
+  read models have read it, so run one instance of UniCore against one EventSourcingDB.
+- After a command, a request waits up to 5 seconds for the read models to show it, so that a query right after it
+  sees it. If they do not, the command still succeeds, a warning is logged, and a query may not see it yet.
+- If EventSourcingDB cannot be reached while UniCore runs, the read models stop changing and reconnect with a delay of
+  up to a minute, logging each attempt; every command then waits the full 5 seconds. `/readyz` does not show this.
+- The holder's events are not in the event store, so switching between the two does not carry them over.
+- The holder routes answer as on the event store, with the exceptions listed in `model/BEHAVIOUR-CHANGES.md` of the
+  repository: a few new problem types ([holder](../problem-details/holder.md),
+  [persistence](../problem-details/persistence.md)); refusals of accepting an offer that has been rejected or
+  completed, that offers several credential configurations, or one the issuer does not list; and refusals of a
+  credential or presentation too large for an event of EventSourcingDB, 64 KiB, which means a credential of about
+  40 KiB.
+
+#### Example
+
+```yaml
+eventsourcingdb:
+  url: http://eventsourcingdb:3000
+  source: https://unicore.example.org
+```
+
 ### Maximum request body size
 
 The maximum size, in bytes, of an HTTP request body. A larger request is rejected with `413 Payload Too Large` ([problem details](../problem-details/request.md#payload-too-large)) before its body is read in full. The default of 2 MiB fits every request UniCore expects; raise it only if legitimate requests, such as large batches of credentials, exceed it.

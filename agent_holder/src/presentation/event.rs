@@ -1,9 +1,9 @@
 use cqrs_es::DomainEvent;
 use identity_kit::vc::Jwt;
 use serde::{Deserialize, Serialize};
-use strum::Display;
+use strum::{Display, VariantNames};
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Display)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Display, VariantNames)]
 pub enum PresentationEvent {
     PresentationCreated {
         presentation_id: String,

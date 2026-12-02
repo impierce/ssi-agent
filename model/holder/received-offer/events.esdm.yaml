@@ -1,0 +1,133 @@
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: credential-offer-received
+scope:
+  domain: unicore
+  boundedContext: holder
+  aggregate: received-offer
+description: A credential offer was received and the issuer's credential configurations for it were fetched.
+data:
+  type: object
+  properties:
+    received_offer_id: { type: string }
+    credential_offer:
+      type: object
+      description: The OpenID4VCI Credential Offer parameters.
+      properties:
+        credential_issuer: { type: string }
+        credential_configuration_ids:
+          type: array
+          items: { type: string }
+          minItems: 1
+        grants: { type: object }
+      required: [credential_issuer, credential_configuration_ids]
+    credential_configurations:
+      type: object
+      description: The issuer's Credential Configurations for the offered identifiers, by identifier.
+      additionalProperties:
+        type: object
+  required: [received_offer_id, credential_offer, credential_configurations]
+metadata:
+  annotations:
+    cloudevents.type: com.impierce.unicore.holder.received-offer.credential-offer-received
+    unicore.rust-type: agent_holder::offer::event::OfferEvent::CredentialOfferReceived
+    unicore.event-type: CredentialOfferReceived
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: credential-offer-accepted
+scope:
+  domain: unicore
+  boundedContext: holder
+  aggregate: received-offer
+description: The offer was accepted.
+data:
+  type: object
+  properties:
+    received_offer_id: { type: string }
+    status: { const: Accepted }
+  required: [received_offer_id, status]
+metadata:
+  annotations:
+    cloudevents.type: com.impierce.unicore.holder.received-offer.credential-offer-accepted
+    unicore.rust-type: agent_holder::offer::event::OfferEvent::CredentialOfferAccepted
+    unicore.event-type: CredentialOfferAccepted
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: token-response-received
+scope:
+  domain: unicore
+  boundedContext: holder
+  aggregate: received-offer
+description: The issuer's authorization server answered the token request for the offer.
+data:
+  type: object
+  properties:
+    received_offer_id: { type: string }
+    token_response:
+      type: object
+      description: The OAuth 2.0 token response, with the access token.
+      properties:
+        access_token: { type: string }
+        token_type: { type: string }
+      required: [access_token, token_type]
+  required: [received_offer_id, token_response]
+metadata:
+  annotations:
+    cloudevents.type: com.impierce.unicore.holder.received-offer.token-response-received
+    unicore.rust-type: agent_holder::offer::event::OfferEvent::TokenResponseReceived
+    unicore.event-type: TokenResponseReceived
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: credential-response-received
+scope:
+  domain: unicore
+  boundedContext: holder
+  aggregate: received-offer
+description: The credential issuer answered the credential request with a credential.
+data:
+  type: object
+  properties:
+    received_offer_id: { type: string }
+    status: { const: CredentialsReceived }
+    credentials:
+      type: array
+      items:
+        type: object
+        properties:
+          holder_credential_id: { type: string }
+          credential: { type: string, description: A credential JWT or a `vc+sd-jwt` credential. }
+        required: [holder_credential_id, credential]
+  required: [received_offer_id, status, credentials]
+metadata:
+  annotations:
+    cloudevents.type: com.impierce.unicore.holder.received-offer.credential-response-received
+    unicore.rust-type: agent_holder::offer::event::OfferEvent::CredentialResponseReceived
+    unicore.event-type: CredentialResponseReceived
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: credential-offer-rejected
+scope:
+  domain: unicore
+  boundedContext: holder
+  aggregate: received-offer
+description: The offer was rejected.
+data:
+  type: object
+  properties:
+    received_offer_id: { type: string }
+    status: { const: Rejected }
+  required: [received_offer_id, status]
+metadata:
+  annotations:
+    cloudevents.type: com.impierce.unicore.holder.received-offer.credential-offer-rejected
+    unicore.rust-type: agent_holder::offer::event::OfferEvent::CredentialOfferRejected
+    unicore.event-type: CredentialOfferRejected
+    unicore.event-version: "1"

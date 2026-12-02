@@ -1,0 +1,362 @@
+# Findings from modelling UniCore
+
+What came up while the domain was written down as an [ESDM](https://www.esdm.io) model: where the model deliberately
+differs from the code, where the first draft of the model was wrong, and what the as-is behaviour turned out to be.
+
+- **Covered so far:** the `holder` bounded context (`agent_holder`).
+- **How the model is checked:** `model-conformance`, `agent_holder/src/conformance.rs` and
+  `bounded-contexts/bc-holder/src/conformance.rs` compare names with the code and run every scenario against the
+  aggregates and the read models of both implementations.
+- **Rule:** the model describes the code as it is: on this branch, the behaviour of `bc-holder`. A finding listed
+  here is not fixed by changing the model.
+- **Bugs are fixed in `bc-holder` only:** actual bugs of the as-is behaviour are fixed in `bc-holder`, each documented
+  in `model/BEHAVIOUR-CHANGES.md`. `agent_holder` is unchanged; the scenarios on which it differs are listed as known
+  differences with its outcome, and tested. Other findings are recorded in section 3 and left as they are.
+- **Decisions:** section 6 lists every decision the modelling forced, with the alternative not taken. Section 7
+  lists those of the `bc-holder` spike.
+
+## 1. Where the model differs from the code
+
+These differences are deliberate. The model is at the logical level; the annotations (`unicore.*`) link back to the
+code.
+
+| Topic | Code | Model |
+| --- | --- | --- |
+| Names | `PascalCase` enum variants | kebab-case. An event drops its aggregate's name where it would repeat it: `PresentationCreated` is `created` on `presentation`. |
+| Aggregate names | structs `Offer`, `Credential`, `Presentation` | the persisted aggregate types: `received-offer`, `holder-credential`, `presentation` |
+| Aggregate identity | ID passed in by the caller, a UUID generated in the HTTP handler | `identifiedBy: generated, uuid` |
+| Read models | two views per aggregate, one by ID and one of all | one read model per aggregate with a "by ID" and a "list" query |
+| Accept flow | `accept_credential_offer` of the holder port, which the handler of `POST /holder/offers/{offer_id}/accept` calls, sends `SendCredentialRequest` and `AddCredential` itself, in each adapter | two policies, marked "as is, not a subscriber", with delivery at most once |
+| Actors | every caller is allowed (`AllowAllAuthorizationChecker`); the credential offer endpoint is public | `api-client` and `credential-issuer` |
+| Failures of external calls | error variants of the aggregate | constraints on the command, without scenarios. ESDM ties a rejection to an invariant over state, and an unreachable issuer is not one. Differential tests in `bc-holder` check that both implementations refuse them alike. |
+| Input rules | checks on the command's data | invariants over the kept state, for example `credential-decodable` on `holder-credential` |
+| OpenID4VCI payloads | typed (`CredentialOfferParameters`, `TokenResponse`, ...) | open objects with the few properties the model refers to |
+| Signed values in scenarios | real credentials and presentations | placeholders such as `<credential JWT>`, filled in by the test fixtures |
+
+The model describes `bc-holder`; its annotations link it to both implementations:
+
+| Annotation | On | Names | Checked by |
+| --- | --- | --- | --- |
+| `cloudevents.type` | events | the event type `bc-holder` writes to EventSourcingDB | `event_types_are_those_of_the_model` in `bc-holder` |
+| `unicore.rust-type` | aggregates, commands, events | the types and enum variants of `agent_holder` | the name inventory of `agent_holder` |
+| `unicore.event-type`, `unicore.event-version`, `unicore.aggregate-type` | events, aggregates | the names `agent_holder` stores its events under | the name inventory of `agent_holder` |
+| `unicore.rust-views`, `unicore.crate` | read models, the bounded context | the views and the crate of `agent_holder` | none |
+| `unicore.rust-fn` | policies | the function of `bc-holder`'s facade that carries the policy out | none |
+| `unicore.operation`, `unicore.openapi-operation-id` | commands, queries | the operation name of authorization and the `operation_id` of the HTTP API, which both implementations share | none |
+
+The `state` of an aggregate is what its decisions need in `bc-holder`: `received-offer` keeps no credentials, and
+`holder-credential` and `presentation` keep nothing, since no decision on them depends on earlier events.
+
+Not in the model yet:
+
+- the use of holder presentations by the identity context (linked verifiable presentations);
+- the HTTP layer beyond the `operation_id` of each command and query;
+- result shapes of the queries, which are only outlined; the read-model features state them by example.
+
+## 2. Where the first draft of the model was wrong
+
+Found by running the scenarios against the code. The model now states what the code does.
+
+| Draft claimed | Code does |
+| --- | --- |
+| A credential request for an offer that was never received is refused for the missing offer. | It is refused for its status: an unknown offer has the default status `Pending` (`CredentialOfferStatusNotAcceptedError`). |
+| The status of a credential with a status claim is always checked when it is added. | The rule is narrower; see the invariant `credential-status-valid` of `holder-credential`. |
+| A credential configuration of format `jwt_vc_json` needs only its `format`. | It also needs `credential_definition`; without it the event does not deserialize. |
+
+## 3. Findings in the as-is behaviour
+
+### Received offers
+
+| Finding | Where |
+| --- | --- |
+| Fixed in `bc-holder` (B-20). An offer can be accepted in any status. A rejected or completed offer is accepted again, which obtains another credential under a new ID. A warning is logged. | `AcceptCredentialOffer`, with a TODO in the code |
+| The accept flow is not resumed after a failure between its steps. The offer stays `Accepted` or `CredentialsReceived` without a kept credential until it is accepted again. In `bc-holder`, an `Accepted` offer is accepted again; a `CredentialsReceived` one no longer is (B-20). | `accept_credential_offer` of both adapters of the holder port |
+| A transaction code is never sent with the token request, so an offer that requires one cannot be redeemed. | `AcceptCredentialOffer` (`tx_code: None`) |
+| Only the pre-authorized code grant is supported. | `AcceptCredentialOffer`, with a TODO in the code |
+| Fixed in `bc-holder` (B-21). An offer of several credential configurations is refused only at the credential request, after it was accepted and a token was obtained. | `SendCredentialRequest` |
+| Fixed in `bc-holder` (B-28). An offer whose credential configuration the issuer's metadata does not list is received with no configurations, accepted, and refused only at the credential request; it stays `Accepted` for good. | `SendCredentialRequest` |
+| Only the first credential of an issuer's response is kept; further ones are dropped. | `SendCredentialRequest` |
+| A failed nonce request is ignored and the credential is requested without a nonce. | `SendCredentialRequest` |
+| Fixed in `bc-holder` (B-22). Receiving is not limited to new offers; a second receipt under the same ID replaces the first. Not reachable through the API, which generates the ID. | `ReceiveCredentialOffer` |
+| The offer keeps the received credentials, which duplicates `holder-credential`. | `Offer::credentials`, with a TODO in the code |
+| Three checks cannot fail for an accepted offer: missing token response, missing credential configurations, and an offer of no configuration (the type is non-empty). | `SendCredentialRequest` |
+| The aggregate's own state never holds its ID; only the view sets it. | `Offer::apply` |
+| In `bc-holder`, the token response is lost when accepting loses a race with another write to the offer: the token request was answered, and the pre-authorized code redeemed, but the write fails with a conflict. | `accept_credential_offer`, test `a_decision_on_a_state_that_has_moved_on_fails_with_a_conflict` |
+| In `bc-holder`, an issued credential is lost the same way when the credential request loses a race: `send-credential-request` declares "state as read", so if a concurrent accept of the same `Accepted` offer writes first, the write of `credential-response-received` fails with a conflict after the issuer has issued the credential. | `send_credential_request`, not tested |
+| A received offer never ends on its own: it does not expire, and no command removes it. A pending offer stays pending. | no such command |
+
+### Holder credentials
+
+| Finding | Where |
+| --- | --- |
+| The same credential can be added any number of times, each time under a new ID. | `AddCredential`, no check against kept credentials |
+| A credential whose status list token cannot be fetched or read is kept: the status check is skipped with a warning. This is deliberate in the code. | `CredentialStatusChecker::check_credential_status`, with a TODO in the code |
+| No command removes a holder credential. | no such command |
+
+### Presentations
+
+| Finding | Where |
+| --- | --- |
+| A request without credential IDs is not refused. Both implementations sign a VCDM 1.1 presentation without `verifiableCredential`, with the holder's DID as `iss` (differential test `creating_a_presentation_of_no_credential`). | `create_presentation` of the holder port, `presentation_claims` |
+| No command removes a presentation. | no such command |
+
+### Across the context
+
+| Finding | Where |
+| --- | --- |
+| Aggregates call external systems while handling a command: the credential issuer and the host of a status list. | `Offer::handle`, `Credential::handle` |
+| Application logic lived in the HTTP handlers. It moved to the adapters of the holder port (section 7); the handlers only translate requests and errors. The TODO stays. | TODO in `accept`, issue #114 |
+
+## 4. Findings about the tooling
+
+- **Fixed linter:** the rules of `esdm lint` cannot be configured or silenced. Errors fail a run; warnings are
+  reported. The holder model has neither.
+- **Rejections need invariants:** a scenario can only expect a rejection by a named invariant of the aggregate.
+- **Pinned version:** the model is written for ESDM 0.15.0, whose schemas are in `model/schemas`.
+- **Download in CI:** `lint-model.yaml` downloads the ESDM binary from the vendor's storage. The URL for 0.15.0
+  was checked to exist; the workflow itself has not run yet. No checksum is published for 0.15.0, so the download
+  is not pinned to one.
+- **Scenario data are validated:** `esdm lint` does not check scenario data against the schemas. The test
+  `scenario_data_match_the_schemas` of `bc-holder` checks the data of every event and command of every scenario
+  against the schema the model gives it, and the data of every event also against the schema `bc-holder` registers.
+  Read-model results and query parameters are not checked.
+- **What no test reads:** the loader refuses a feature scoped to neither an aggregate nor a read model, and
+  `every_invariant_is_covered_by_a_scenario` fails on an invariant no scenario expects. Policies, constraints,
+  actors and the descriptions of states and read models are prose that no test reads.
+- **Scenario comparison is exact:** `null` matches only `null`, an absent member only an absent one, and arrays in
+  order.
+- **Presentations in scenarios:** the test checks their signature with the holder's key and their structure (`typ`,
+  `kid`, holder, `nbf`, the credential they carry). `nbf` is the injected time for `bc-holder`, and 0 for `agent_holder`, which signs
+  every presentation as valid from 0 when built with `test_utils`.
+- **`std::any::type_name`:** the name inventory compares its output with `unicore.rust-type`; its format is not
+  guaranteed to be stable.
+- **Base branch:** `next` is a release branch of semantic-release, so this work is based on `foundation`.
+
+## 5. Event review (in progress, nothing decided)
+
+Not applied to any code. It is a list of questions, kept here until they are decided.
+
+Question: which of the 102 recorded events belong in the history, and which only record a step of a protocol
+exchange?
+
+Tests applied:
+
+1. **Business fact:** would someone outside engineering name it and care that it happened?
+2. **Lifetime:** does it still matter after the request or the next few minutes?
+3. **Self-contained:** does the event say what happened on its own?
+4. **Derived:** is it another representation of something already recorded?
+5. **Sensitive payload:** does it put a secret or personal data into a log that is never deleted?
+
+First pass, from the event definitions. Only authorization is checked against the code.
+
+| Context | Events | Keep | To discuss |
+| --- | --- | --- | --- |
+| Authorization | 8 | 3 | 5 |
+| Holder | 7 | 5 | 2 |
+| Identity | 26 | 25 | 1 |
+| Issuance | 30 | 22 | 8 |
+| Key management | 5 | 5 | 0 |
+| Library | 21 | 21 | 0 |
+| Verification | 5 | 3 | 2 |
+| Total | 102 | 84 | 18 |
+
+Events to discuss:
+
+| Context | Event | Reason |
+| --- | --- | --- |
+| Authorization | `OAuth2AuthorizationRequestCreated` | a session that matters only until consent or expiry |
+| Authorization | `OAuth2AuthorizationRequestExpired` | written only when someone acts on a request after its deadline; follows from `expires_at` |
+| Authorization | `AuthorizationCodeCreated`, `AuthorizationCodeRedeemed` | a single-use code valid for 10 minutes |
+| Authorization | `AccessTokenIssued` | the token is a signed JWT carrying the same data |
+| Holder | `TokenResponseReceived` | protocol step of the accept flow |
+| Holder | `CredentialResponseReceived` | carries the credential that `CredentialAdded` records again |
+| Identity | `ConnectionSynced` | result of a repeated sync; to check how often it is written |
+| Issuance | `NonceGenerated`, `NonceRedeemed` | a short-lived nonce |
+| Issuance | `FormUrlEncodedCredentialOfferCreated` | another representation of the offer |
+| Issuance | `CredentialRequestVerified` | protocol step before the credential response |
+| Issuance | `TxCodeGenerated` | a short-lived value for one offer |
+| Issuance | `StatusListCreated`, `IndexAdded`, `IndexUpdated` | each carries the whole status list, which follows from the credentials' status |
+| Verification | `FormUrlEncodedAuthorizationRequestCreated` | another representation of the request |
+| Verification | `AuthorizationRequestObjectSigned` | the signed form of the request |
+
+Also kept for a second pass: what the kept events carry. Several hold full snapshots, for example the whole DID
+document on every change. `ConsentGranted` and `ConsentRejected` carry only an ID and a status, so they say nothing
+without the request event before them.
+
+## 6. Decisions
+
+Decisions the modelling forced, and what was chosen. "Team" marks a decision of the maintainers; the others were
+made while writing the model and can be revisited.
+
+### Scope and rules
+
+| Question | Decision | Alternative not taken | By |
+| --- | --- | --- | --- |
+| Which context first? | `holder`: small, and it still has external systems, read models and a flow across aggregates. | `issuance`, the core, with 7 aggregates | Team |
+| Describe the code as it is, or as it should be? | As it is. Where model and code disagree, the model is changed. On this branch, the model describes `bc-holder`. | Model the intended behaviour | Team |
+| Fix findings while modelling? | Actual bugs are fixed in the new implementation and documented in `model/BEHAVIOUR-CHANGES.md`; the old implementation is unchanged. Other findings are recorded in section 3. | Record only; fix in both implementations | Team |
+| Which base branch? | `foundation`. | `next`, a release branch of semantic-release | Team |
+
+### Modelling
+
+| Question | Decision | Alternative not taken | Why |
+| --- | --- | --- | --- |
+| How are events named? | Kebab-case of the Rust name; the aggregate's name is dropped where the event would repeat it. The Rust name is an annotation. | Keep every name and accept the linter's warning | The linter cannot be configured. |
+| How are aggregates named? | By their persisted aggregate type (`received_offer`, `holder_credential`). | By the struct (`Offer`, `Credential`) | The struct names clash with those of `issuance`. |
+| How is an aggregate identified? | `generated`, `uuid`. | `state` with an ID field | `Offer` never stores its ID in its state. |
+| How is a refused command expressed? | As an invariant of the aggregate, with the error variant in its rule. | none | ESDM allows a rejection only by a named invariant. |
+| What about rules on a command's input? | Phrased as invariants over the kept state, for example "a kept credential is decodable". | Constraints without scenarios | They are the main rules of `holder-credential` and need scenarios. |
+| What about failures of external calls? | Constraints on the command, without scenarios. | Invariants such as "issuer reachable" | They are not rules over state. |
+| What about checks that cannot fail? | One constraint (`defensive-state-checks`), no invariant and no scenario. | An invariant each | A scenario for them cannot be reached through events. |
+| How is the accept flow in the HTTP handler modelled? | Two policies, described as "as is, not a subscriber", at most once. | Leave it out, or a process manager | The flow is real behaviour; it keeps no state of its own. |
+| One read model or two per aggregate? | One, with two queries. | One per view | ESDM describes what a read model exposes, not how it is stored. |
+| Which actors? | `api-client` for the management API, `credential-issuer` for the public offer endpoint. | Roles | `holder` allows every caller. To revisit with a context that checks permissions. |
+| How deep are payload schemas? | OpenID4VCI structures are open objects with the properties the model refers to. | Full schemas | The code's OpenAPI description leaves them open too. |
+| How do scenarios name signed values? | Placeholders in angle brackets; the test supplies real values and fails on an unknown placeholder. | Real tokens in the model | Tokens are long, expire, and depend on test keys. |
+
+### Checking the model against the code
+
+| Question | Decision | Alternative not taken | Why |
+| --- | --- | --- | --- |
+| Where does the loader live? | A crate of its own, `model-conformance`, without a dependency on the CQRS framework. | Inside each context | All contexts reuse it. |
+| Where do the holder tests live? | Unit tests in `agent_holder` (`conformance.rs`). | An integration test | They reuse the fake issuer and signed credentials of the existing tests. |
+| How is a rejection matched? | By the error variant the invariant's rule names. | A hand-written table from error to invariant | One place to maintain. |
+| How is event data compared? | Exactly: `null` only matches `null`, absent only absent, arrays in order. | Treat `null` and absent alike | The events serialize `None` as `null`; the OpenID4VCI types leave it out. |
+| May the tests change production code? | Only `strum::VariantNames` on the command and event enums. | none | Needed to list variants. |
+| May the tests change test helpers? | The fake issuer takes its answers as parameters and gained a `/token` route, and switches that make a step fail. It answers only a token request for its pre-authorized code and a credential request with its access token for a configuration it supports, as do the issuers of the API tests. | A second fake issuer | Existing tests are unchanged otherwise. |
+| What fails the lint job? | Errors. Warnings are reported. | `--warnings-as-errors` | Warnings of later contexts are meant to become a backlog. |
+| Which ESDM version? | 0.15.0, with its schemas in `model/schemas`. | Latest at run time | Reproducible runs. |
+
+## 7. Decisions of the `bc-holder` spike
+
+`bounded-contexts/bc-holder` implements the holder context a second time, on ArchitectureKit, next to `agent_holder`.
+It is a technical spike: the behaviour is the as-is behaviour, findings of section 3 included, but for the bugs it
+fixes (B-20 to B-22, B-28) and the size limit of its events (B-27). The 27 aggregate scenarios and 16 read-model
+scenarios are its acceptance test. The application runs the holder routes on it when the configuration has an
+`eventsourcingdb` section, and on `agent_holder` otherwise; the holder API tests run against both. None of these decisions is final. Where `bc-holder` behaves differently from
+`agent_holder`, `model/BEHAVIOUR-CHANGES.md` lists it.
+
+| Question | Decision | Alternative not taken | Why |
+| --- | --- | --- | --- |
+| Replace `agent_holder` or build next to it? | A new crate next to it; the behaviour of `agent_holder` is unchanged, and it stays the default of the application. | Port in place | Both implementations run the same scenarios and serve the same API tests. |
+| What is reused from `agent_holder`? | The services, `SignedCredential`, the verification helpers, `presentation_claims`, and the view types as response types. | Copies | One place for protocol logic; responses keep their shape. |
+| Which subjects? | `/holder/<aggregate>/<id>` with the aggregate names of the model, for example `/holder/received-offer/{id}`. | Plural or flat subjects | The whole context can be read as one tree. |
+| Which event types? | `com.impierce.unicore.holder.<aggregate>.<event>` in kebab-case, without a version suffix. | snake_case as in the integration events | The type follows from the model's names and stays distinct from integration events. |
+| Which source? | One per store, passed to `Holder::start`, meant to be the public URL of the instance. | A tag URI, which the EventSourcingDB documentation recommends | Not wired into the application yet; the URL already names the instance. |
+| Where do calls to the credential issuer happen? | Inside the decider. See "Workarounds and sacrifices". | Before the decider, in the facade | As is: the aggregate makes these calls today. |
+| How do deciders get what they call? | The function that creates a decider takes it as parameters: the services, an ID generator, a clock, the size limit of an event, and for presentations the preferred DID method and signing algorithm, which `Holder::start` reads from the configuration once. | One `Dependencies` struct for all deciders | The documented idiom; the signature shows what each decider depends on. |
+| When are the ID generator and the clock read? | Once per decision, before the decision, outside its future. The clock dates a presentation and is the time at which a credential's validity and status are checked (`verify_sd_jwt_credential_at`, `check_credential_status_at`). | Inside the decision | The documented idiom for a clock. |
+| May a command be retried after a conflict? | No. `Holder::start` builds its store without conflict retries. | Retries; a store passed in by the caller | A retry would repeat the token request, which redeems the pre-authorized code. Retries are set per store. |
+| Which precondition per command? | "State as read" for receive, accept, credential request and reject; none for add credential and create presentation. | "Subject must exist" for commands on a received offer | The latter two read no state. Receiving reads it since B-22. The existence check stays in the decider so the error is the one the model names. |
+| Which error types? | `bc-holder` owns `OfferError`, `CredentialError` and `PresentationError`, with the variant names and messages of `agent_holder`, new variants for the refusals only it makes (B-20, B-22, B-27), and implements `Categorized` on them. | A wrapper around the enums of `agent_holder` | The documented idiom; no wrapper type in every match. A test compares every message. |
+| Which category has a failed token or credential request? | None ("outcome unknown"). | Transient | The issuer may have acted already. |
+| What do events carry? | The same data as today, including the ID and status the subject and type already express. | Leaner events | The scenarios compare event data exactly. |
+| Which types are in the event data? | Types `bc-holder` owns. Owned structs derive their schema; the issuer's protocol objects and signed values sit in owned newtypes with private, boxed values and hand-written schemas. | Protocol types in the events; mirrors of the protocol types | The protocol types keep the exact as-is shape; mirrors would copy the protocol into the events. |
+| How are large event variants handled? | The protocol values are boxed inside their newtypes. | A lint exception for large enum variants | The `Events` derive takes one event per variant, not a `Box` of one. |
+| Which ID type do commands hold? | `Id`, a string checked against the rules for a subject segment and a length that keeps every subject within 1,024 characters, when it is built or deserialized. The ID generator of the credential request and the holder credential ID of a received credential in the event data are `Id`s too, so the accept flow adds every received credential. | A `Subject`, as the documentation's commands hold | The commands deserialize from the model's data (`received_offer_id`), and the events write the ID as a string. |
+| What are the read model items? | Types `bc-holder` owns, without `Serialize`. The answers turn them into the view types of `agent_holder`. | The view types of `agent_holder` as items | The documented idiom: an item describes what a view stores, an answer what a caller sees. |
+| How are queries answered? | One function per query of the model, over any `View` or `KeyedView` of the items. A list is ordered newest first by the ID of the event that added each item, which the item holds (`QueryExt::order_by_descending`), not by the order of the view. | Methods on the projections | The documented idiom; a view in a database fits the same functions. |
+| What does a command of the facade return? | The events it wrote. A caller waits for them on the view it reads (`Holder::wait_for`). Accepting an offer returns its events by view. | The view after the command | The documented idiom; a view that lags is not a failed command. |
+| Where is the accept flow? | In the facade, in one call, as the HTTP handler does it today. The credentials to add come from the written `credential-response-received` event. | Subscribers to events; reading them from the read model | As is (see the two policies in the model); the written event does not lag. |
+| How are the read models stored? | In memory, rebuilt from the events at start. `Holder::start` returns once they have caught up. | A database | Decided by the team for a start. |
+| How do the database tests start EventSourcingDB? | A helper in `bc-holder` starts the binary that `EVENTSOURCINGDB_BINARY` names as a child process, or else a container, one database per test. | ArchitectureKit's container support | Its container dependency conflicts with the workspace's, and it cannot run a binary. |
+| Which image tag do the database tests use? | `1.3.0`, unless `EVENTSOURCINGDB_IMAGE_TAG` names another. | `latest` | The EventSourcingDB documentation advises against `latest`. |
+| Which feature gates the database tests? | `docker-tests`, as in the other crates of the workspace. | A new name such as `eventsourcingdb-tests` | One gate name across the workspace; the binary is an opt-in. |
+| Where do the test fixtures live? | In `agent_holder::test_utils`, used by the conformance tests of both crates. | Copies in `bc-holder` | No second copy to keep in step. |
+| How is a second receipt refused (B-22)? | The decider refuses an offer that was received (`CredentialOfferAlreadyReceivedError`); the command declares "state as read", so a receipt racing another one fails with a conflict. | `on_pristine_subject` alone | Its refusal is a conflict, not a refusal by an invariant, so no scenario can express it. |
+| Which errors do the fixes use? | Two new variants of `OfferError`, `CredentialOfferNotAcceptableError` (B-20) and `CredentialOfferAlreadyReceivedError` (B-22), category `Domain`; B-21 keeps `BatchCredentialRequestError`, B-28 `MissingCredentialConfigurationError`, now category `Domain`. | Reuse `CredentialOfferStatusNotPendingError` | Its message speaks of rejecting an accepted offer. |
+| In which order does accepting check? | Offer received, then status, then number of configurations, then the calls to the issuer. | Status after the authorization server metadata | A refused offer causes no call to the issuer. |
+| One invariant or two for the number of configurations? | One, `single-credential-configuration`, for accepting and the credential request. | A second invariant for accepting | A rejection is matched by the error variant its invariant names, and both use the same. |
+| Where are the known differences listed? | In `agent_holder/src/conformance.rs`, with the entry ID and the outcome of `agent_holder`; the runner checks that outcome and fails if `agent_holder` behaves as the model says. | A second model for `agent_holder`; skipping the scenarios | The difference stays checked in both directions. |
+| How does an entry name its scenarios? | A bug-fix entry is a section `### B-<n>: ...` with a line `- **Scenarios:**`; a test compares them with the list. | A column of the tables | Each entry is read on its own; the tables stay narrow. |
+| Where do the differential tests live? | In `bc-holder`, which depends on both; the `cqrs-es` adapter moved to `agent_holder::test_utils`. | A crate of their own | No new crate; the adapters are those of the conformance tests. |
+| How are the read models compared? | Read-model features with a `result` per query; `agent_holder`'s views are fed through `GenericQuery` and `ListAllQuery` and read through the `HolderPort` of `CqrsHolder`, as the HTTP handlers read them; `bc-holder`'s projections are read through its queries and answers; an unknown ID answers `null`. | `then.readModel`; through the HTTP handlers | The answers are what a caller sees; the handlers add only authorization and status codes. |
+| How does the HTTP layer reach the holder context? | Through a port, `agent_holder::port::HolderPort`: the five commands and seven queries of the model, with two adapters, `CqrsHolder` (`agent_holder`) and `bc_holder::facade::Holder` (`bc-holder/src/port.rs`). | The handlers choose between two sets of calls; ArchitectureKit's `httpapi` | One HTTP layer, one set of tests, and the application logic out of the handlers. `httpapi` would answer with other status codes and problem types (B-2 to B-4 before). |
+| Where does the port live? | In `agent_holder`, next to the view types it answers with. | A crate of its own; `bc-holder`; `agent_api_http` | `bc-holder` depends on `agent_holder`, so both adapters can implement a trait there without a cycle. A crate of its own would still need the view and error types of `agent_holder`. |
+| What does `ApiState.holder_state` hold? | `HolderState`, still cloneable with a public `authorization_checker`, now with the port (`holder: Arc<dyn HolderPort>`) instead of the command handlers and view repositories, which moved to `CqrsHolder`. | A new state type next to `HolderState` | A deployment that replaces the checker after start by cloning the state keeps working unchanged. |
+| Who authorizes? | Each adapter, with the checker and caller it is handed (`Access`), at the same points and with the same operation names as the handlers before; shared helpers build the requests. | The HTTP handlers, before they call the port | The accept flow authorizes its internal steps between its commands, which a handler cannot do around one call. A test checks the requests of every route against both adapters. |
+| How are the internal steps of accepting authorized on `bc-holder`? | `Holder::accept_credential_offer_checked` asks a check before each step (`AcceptStep`); the adapter authorizes it as `Caller::Internal`. The read of the offer before accepting is authorized but not asked (B-5). | Splitting the facade's accept into steps that the adapter calls | The flow stays in one place in the facade. |
+| How are errors answered? | The port has one error type, `HolderError`. Its variants map to the status codes and problem types the handlers answered with; `bc-holder`'s refusals are mapped to the variants of `agent_holder` with their name. | The categories of `Categorized` | The categories would change status codes (B-3). |
+| Which code for cases only `bc-holder` has? | The code of the closest case of `cqrs-es`, with a problem type of its own: `409` for the two new refusals of an offer's status, `503` for a conflict (as `AggregateConflict`), `500` for an unknown outcome and a failed verification (as a failure of the event store). The size refusals of B-27 are decided below. | `503` for an unknown outcome | `503` invites a retry, which can carry a command out twice. |
+| Which code for a credential or presentation too large to be kept (B-27)? | `413` for a credential added through `POST /v0/holder/credentials`; `502` for the credential the issuer sent while an offer is accepted (`HolderError::ReceivedCredentialTooLarge`); `422` for a presentation whose credentials are too large together. Each keeps its problem type and title. | `501` for all three, as the other credentials UniCore does not keep (`holder#unsupported-credential-format`) | Decided by the team: each code names what cannot be kept. The added credential is the content of the request; the accept request is fine, but what the issuer sent cannot be kept, as when it does not verify (`502`); the presentation request is well-formed but cannot be carried out. |
+| What does a command answer with through the port? | What it wrote: adding a credential and creating a presentation answer from the written event, accepting from the offer's events, which the facade loads from the database (`Holder::load_received_offer`, with `State` implemented on the item of `received-offers`). A read model that lags behind is never answered as a failure (B-7). | The read model, and `500` if it lags | ArchitectureKit's documentation of `NotCaughtUp`: the write has succeeded, so it is answered as a success; a failure invites a retry that stores the command twice. |
+| Do commands wait for their read models? | Yes, every command, up to 5 seconds, also after an accept that failed halfway, so that a query after it sees it, as with `cqrs-es`. A wait that times out is logged at `warn`. | Answer at once and let a caller retry its read | The API tests read right after writing; clients do too. |
+| Who generates IDs? | The adapters, UUIDs as the handlers did. | The handlers | Application logic. |
+| How is the implementation chosen? | An optional `eventsourcingdb` section of the configuration: present, the holder runs on `bc-holder`; absent, on the event store. | A type of `event_store`; a feature flag | Only the holder moves; the other contexts keep `event_store`. A feature flag would need the section anyway. |
+| Which source by default? | `public_url`, unless the section names one. | A required setting | The decision above: the public URL names the instance. |
+| How do the application tests reach a local issuer? | `state_with_holder_services`, hidden from the documentation, takes the holder services. | A feature that allows plain `http` | The production wallet refuses issuers on `127.0.0.1` over plain `http`, and the test must not weaken it. |
+| How are the API tests run against both? | One body per test, generated twice by a macro: `cqrs_es::*`, and `eventsourcingdb::*` with `docker-tests`, each with a database of its own. Tests whose outcome differs say so per adapter (B-20, B-21). | Two copies; `rstest` cases | One body, so a difference cannot hide in a copy. |
+
+### Workarounds and sacrifices
+
+| What | Where | Why | What would remove it |
+| --- | --- | --- | --- |
+| Deciders call external systems: the credential issuer (receive, accept, credential request); the host of a status list, with an HTTP client built inside `agent_shared` (add credential); the issuer's DID, resolved over the network for a `did:web` issuer of a `vc+sd-jwt` credential (add credential, credential request); and the key manager, which signs (create presentation). This is the main sacrifice of the spike. | `received_offer.rs`, `holder_credential.rs`, `presentation.rs` | As is, the calls are part of the decision. Moving them out changes events and flow. | Pure deciders and a process manager: accepting records only the decision; a process manager reacts to it, requests the token once and records the response through a further command. The credential request and the status check follow the same pattern. |
+| No conflict retries for any command of the store. | `facade.rs` (`Holder::start`) | Two deciders must not decide twice. ArchitectureKit sets retries per store. | A retry setting per command or decider. |
+| Newtypes with hand-written schemas around values of other crates. | `data.rs` | The orphan rule forbids implementing `Schema` for them, and the derive cannot describe them. | A schema for a field at its use site, or `Schema` implemented by the protocol crates. |
+| Hand-written schemas for the status each event of a received offer sets, `{ "const": <status> }` as in the model, through a unit type per status (`AcceptedStatus`, `CredentialsReceivedStatus`, `RejectedStatus`). | `data.rs` | The `Schema` derive refuses enums and cannot express a constant. | A schema attribute on a field, or a derive for constants. |
+| Event data repeats the ID and the status. | `received_offer.rs`, `holder_credential.rs`, `presentation.rs` | The scenarios compare the as-is data exactly. | Leaner events in the model, with an upcaster for stored events. |
+| Commands hold an `Id`, not a `Subject`. | `id.rs` and every command | The commands take the model's data; the subject scheme cannot deserialize an ID into a subject. | Deserializing a subject through a `SubjectScheme`. |
+| The event type prefix is repeated in every event. | every `#[event(type = ...)]` | The `Event` derive takes the type as a string literal only. | A prefix on the `Events` enum, or a constant as the type. |
+| A caller waits on each view only for the events written to its subjects; accepting splits its events by view. | `facade.rs` (`Accepted`) | `wait_for_written` waits for the highest event ID, which may lie in a subject the view does not read. | A wait that takes only the events of the view's subjects. |
+| An own database helper for tests. | `test_database.rs` | ArchitectureKit's container support conflicts with the workspace's container tooling and cannot run a binary. | A `testing::Database` that runs a binary, or a compatible container dependency. |
+| A `vc+sd-jwt` credential whose issuer key cannot be resolved is refused as invalid, category `Domain`, also when resolving failed on the network, such as a `did:web` document that could not be fetched. | `error.rs` (`InvalidCredential`, `InvalidCredentialError`) | `verify_sd_jwt_credential` of `agent_holder` turns every validator error into a message; the validator of `identity_kit` reports a failed resolution as `ValidationError::KeyResolution` with an opaque cause (`KeyResolutionError::Failed`), which does not say whether the network failed. | A resolver error that tells a failed fetch apart, and a variant of the error for it with category `Transient`. |
+| The error enums repeat those of `agent_holder`. | `error.rs` | The model names the variants; the HTTP API answers with the messages. | Retiring `agent_holder`. |
+| Errors of `bc-holder` are mapped to those of `agent_holder` variant by variant, and two to variants of their own in `HolderError`. | `port.rs` | The HTTP layer maps the errors of `agent_holder`. | Mapping the errors of `bc-holder` in the HTTP layer once `agent_holder` is retired. |
+| The commands of `bc-holder` repeat the operation names of `agent_holder` (`OPERATION`), for authorization and the log; a test keeps them equal. | `received_offer.rs`, `holder_credential.rs`, `presentation.rs` | Authorization rules and log searches use the names `agent_holder` published. | Retiring `agent_holder`, or names both take from one place. |
+| The adapter on `bc-holder` asks the authorization checker about reads it does not make: the lookup of the offer before accepting (B-5), the read of the received credentials (`AcceptStep::ReadReceivedCredentials`) and the reads of the answers after a command, which come from what was written. | `port.rs` | Every route asks the same questions as before, so that a checker allows and refuses the same requests. | A checker that authorizes the operations of the model rather than the steps of `agent_holder`. |
+| The holder's events carry no caller (B-25). | `facade.rs` | The data of the events is fixed by the scenarios and the registered schemas; EventSourcingDB has no field for metadata. | A caller in the event data, with new event types, or a metadata field of EventSourcingDB. |
+| `/readyz` does not show the state of the holder's projections (B-19), and the application never calls `Holder::stop`; dropping the holder cancels its projections without waiting for them. | `agent_application` | `Holder::runs` and `Holder::stop` exist, but the application holds the holder as `dyn HolderPort`, and readiness is one flag set once at start. | Readiness that asks `Holder::runs`, and a shutdown that calls `Holder::stop`, with the holder kept as `Holder` next to the port. |
+| A credential or presentation whose event would exceed 64 KiB is refused (B-27); a credential the issuer sent is lost then. The size is estimated from the serialized data, with the escapes the database writes and 512 bytes for the fields it adds (348 measured). | `size.rs` | EventSourcingDB limits an event to 64 KiB, fixed, and its documentation advises keeping large content elsewhere. The holder keeps a credential twice (`credential-response-received` and `credential-added`, which adds its decoded content). | Payloads outside the event, with a reference in it; or not storing the credential twice, which changes the events. |
+| `Holder::start` registers the schemas of every event type, although the event shapes of the spike may still change; a database that registered an earlier shape refuses the start (B-13). | `facade.rs` | EventSourcingDB checks data only against registered schemas, and the kit registers them from the code. | Event types that are final, or a new type per changed shape with an upcaster. |
+| The event `created` of `presentation` has the generic type `com.impierce.unicore.holder.presentation.created`, which the EventSourcingDB guidance on naming event types advises against. | `presentation.rs` | The type follows from the model's name of the event, which drops the aggregate's name. | A more specific name in the model, such as `presentation-created`, under a new type. |
+| The feature `test_utils` of `agent_holder` pulls `model-conformance`, `axum` and `tokio` into a production crate, and `bc-holder` has its database helper as a feature-gated module of its library (`test_database`). | `agent_holder/Cargo.toml`, `test_database.rs` | The fixtures and helpers are shared by the tests of several crates. | A crate for test support of the holder context. |
+| A test process that is killed leaves the EventSourcingDB it started as a child process running. | `test_database.rs` | The database is stopped when its `Database` is dropped, which a killed process does not do. | Starting the database in a process group the test runner ends, or the container path. |
+| A test seam in the application, `state_with_holder_services`. | `agent_application` | The wallet of the application refuses local issuers. | A wallet whose HTTP client the configuration chooses. |
+
+### What is verified against a real EventSourcingDB
+
+The database tests (`docker-tests`) ran against EventSourcingDB 1.3.0, started from its Linux binary through
+`EVENTSOURCINGDB_BINARY`, with ArchitectureKit 1.0.2 and its client SDK 4.2.1 on the v2 API. Every test has a
+database of its own.
+
+| Test | Verified |
+| --- | --- |
+| `holds_credentials_of_accepted_offers` | Receive, accept with credential request and added credential, refused reject, refused accept and receipt of the completed offer, refused accept of an unknown offer, create presentation. Written events carry the subject, type and source. |
+| `registers_the_schema_of_every_event_type` | Every event type has the schema of the code registered; a second start registers the same schemas again; data that does not match is refused (`event-schema-violated`) as a permanent failure. |
+| `runs_on_a_database_that_requires_event_schemas` | With `--require-event-schemas`, the commands work, and an event type without a schema is refused (`event-schema-unregistered`). |
+| `a_decision_on_a_state_that_has_moved_on_fails_with_a_conflict` | A reject written while an accept waits for the token response makes the accept fail with `Transient::Conflict` (`precondition-violated` on `isSubjectOnEventId`); the offer stays rejected. The token request had been answered. |
+| `projections_read_the_subject_tree_of_their_aggregate` | A tree includes the subjects below the root and excludes a sibling whose name starts the same (`/holder/received-offer-archive`). The projection skips an event below an item and an event of an unknown type, and its view still reaches the revision of the latter. |
+| `reads_its_own_writes_by_waiting_for_the_written_events` | Waiting for the written events on the view of their subjects shows the write; waiting on another view times out. |
+| `a_credential_too_large_to_be_added_is_refused_before_anything_is_written`, `a_credential_too_large_for_its_response_is_refused_the_same_way`, `a_presentation_too_large_to_be_kept_is_refused` | The three cases of B-27: a credential of about 40 KiB, one of about 63 KiB and a presentation of about 48 KiB of credentials are refused by their deciders; nothing is written and an accepted offer stays `Accepted`. |
+| `keeps_integers_beyond_two_to_the_fifty_third` | 9007199254740993, 9223372036854775807 and 18446744073709551615 in event data are read back exactly, in a type with a registered schema and in one without. |
+| `the_size_check_keeps_what_the_database_takes` | Of ever larger credentials, each is kept or refused by the check, never by the database, and the largest kept comes within 64 bytes of the estimated limit; an event over 64 KiB is refused by the database with `event-too-large`. |
+| `a_receipt_racing_another_under_the_same_id_fails_with_a_conflict` | B-22: a receipt by reference, held while its offer is fetched, fails with `Transient::Conflict` once another receipt under the same ID has written; the offer that was written stays. |
+| `failures_of_the_store_map_to_errors_of_the_port` | Data the registered schema refuses is `Permanent::Other`, mapped to `StoreError::Unexpected`; a command on a stopped database is `Transient::Other`, mapped to `StoreError::Unavailable`. The race test maps its conflict to `StoreError::Conflict`. |
+| `commands_answer_without_waiting_for_a_read_model_that_lags` | With the projections stopped, every command through the port is carried out and answers from what it wrote; the read model still shows the state before. |
+| `rebuilds_the_read_models_on_a_new_start` | A new start rebuilds all three read models to equal items. |
+
+Through the HTTP API, with the same binary:
+
+| Test | Verified |
+| --- | --- |
+| `agent_api_http/tests/holder.rs`, `eventsourcingdb::*` (17 tests) | Every holder API test body passes on `bc-holder` as on `agent_holder`, but for the outcomes of B-5, B-20, B-21, B-27 and B-28, which differ as documented; the authorization requests of every route, made by an actor, are those of `agent_holder` and of the handlers before the port (also checked against the code before the port); a refused internal step of accepting answers `403` and leaves the same written; lists are newest first; IDs that are no subject segment or too long answer `404`. |
+| `eventsourcingdb_answers_a_conflict_with_503`, `eventsourcingdb_answers_a_stopped_database_with_500` | A real race answers `503` `persistence#aggregate-conflict`; a stopped database answers `500` `persistence#database-connection-error`. |
+| `signed_presentation_is_subject_to_authorization_on_eventsourcingdb` | A replaced checker is asked and its refusal answered with `403`. |
+| `publishes_signed_presentations_of_the_holder_on_eventsourcingdb` (`agent_application`, also on `cqrs-es`) | The identity context reads a signed presentation of the holder through the port, without the checker of the holder routes, and `None` for an unknown ID. |
+| `agent_application/tests/eventsourcingdb.rs` | The application's real router, with the holder on EventSourcingDB by configuration and the other contexts on the in-memory event store: receive an offer on the public endpoint, accept it, read the credential, create a presentation and read it back, signed too; a second start on the same database rebuilds the offer and the presentation. A database that cannot be reached stops the start, with its cause in the error. |
+
+The tests above ran from the EventSourcingDB binary (`EVENTSOURCINGDB_BINARY`) where the spike was written, and
+from the container `thenativeweb/eventsourcingdb:1.3.0` in the Docker-backed CI job.
+
+Not verified:
+
+- signature verification, recursive preconditions, `from_latest`, the state cache and upcasters, none of which
+  `bc-holder` uses;
+- a database restart while projections run, and large numbers of events;
+- an unknown outcome and a failed verification: the kit's failures cannot be built outside it, and no test makes the
+  database produce them; their mapping to `HolderError` is read, their answers over HTTP are tested from the port's
+  errors;
+- the `log` records of ArchitectureKit in UniCore's log (B-17);
+- the application on Postgres or MongoDB with the holder on EventSourcingDB, and several instances sharing one
+  database (B-11).

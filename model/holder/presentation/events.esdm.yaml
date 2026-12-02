@@ -1,0 +1,20 @@
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: created
+scope:
+  domain: unicore
+  boundedContext: holder
+  aggregate: presentation
+description: A presentation was signed.
+data:
+  type: object
+  properties:
+    presentation_id: { type: string }
+    signed_presentation: { type: string, description: The signed presentation JWT. }
+  required: [presentation_id, signed_presentation]
+metadata:
+  annotations:
+    cloudevents.type: com.impierce.unicore.holder.presentation.created
+    unicore.rust-type: agent_holder::presentation::event::PresentationEvent::PresentationCreated
+    unicore.event-type: PresentationCreated
+    unicore.event-version: "1"

@@ -21,6 +21,7 @@ agent_shared = { path = "../agent_shared" }
 agent_store = { path = "../agent_store" }
 agent_verification = { path = "../agent_verification" }
 bc-event-publishing.workspace = true
+bc-holder = { path = "../bounded-contexts/bc-holder" }
 kms-aws = { path = "../infrastructure/adapters/kms-aws" }
 kms-stackit = { path = "../infrastructure/adapters/kms-stackit" }
 shared-kernel.workspace = true
@@ -54,11 +55,13 @@ utoipa.workspace = true
 tikv-jemallocator = "0.7"
 
 [dev-dependencies]
+agent_holder = { path = "../agent_holder", features = ["test_utils"] }
 agent_kms = { path = "../agent_kms", features = ["test_utils"] }
 agent_secret_manager = { path = "../agent_secret_manager", features = [
     "test_utils",
 ] }
 agent_shared = { path = "../agent_shared", features = ["test_utils"] }
+bc-holder = { path = "../bounded-contexts/bc-holder", features = ["test_utils"] }
 
 jsonwebtoken.workspace = true
 reqwest.workspace = true
@@ -81,4 +84,8 @@ required-features = ["docker-tests"]
 
 [[test]]
 name = "telemetry"
+required-features = ["docker-tests"]
+
+[[test]]
+name = "eventsourcingdb"
 required-features = ["docker-tests"]

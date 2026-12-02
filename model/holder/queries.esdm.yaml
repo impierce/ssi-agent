@@ -1,0 +1,161 @@
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-all-holder-credential-offers
+scope:
+  domain: unicore
+  boundedContext: holder
+description: Lists every received offer.
+readModel: received-offers
+result:
+  type: array
+  description: The entries of the read model.
+  items:
+    type: object
+constraints:
+  - name: newest-first
+    rule: Entries are listed newest first.
+actors:
+  - api-client
+metadata:
+  annotations:
+    unicore.operation: holder.offers.list
+    unicore.openapi-operation-id: get_all_holder_credential_offers
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-holder-offer-by-id
+scope:
+  domain: unicore
+  boundedContext: holder
+description: Reads one received offer.
+readModel: received-offers
+parameters:
+  type: object
+  properties:
+    offer_id: { type: string }
+  required: [offer_id]
+result:
+  type: object
+  description: The entry of the read model with this ID, or `null` if there is none (`404` in the HTTP API).
+actors:
+  - api-client
+metadata:
+  annotations:
+    unicore.operation: holder.offers.get
+    unicore.openapi-operation-id: get_holder_offer_by_id
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-all-holder-credentials
+scope:
+  domain: unicore
+  boundedContext: holder
+description: Lists every holder credential.
+readModel: holder-credentials
+result:
+  type: array
+  description: The entries of the read model.
+  items:
+    type: object
+constraints:
+  - name: newest-first
+    rule: Entries are listed newest first.
+actors:
+  - api-client
+metadata:
+  annotations:
+    unicore.operation: holder.credentials.list
+    unicore.openapi-operation-id: get_all_holder_credentials
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-holder-credential-by-id
+scope:
+  domain: unicore
+  boundedContext: holder
+description: Reads one holder credential.
+readModel: holder-credentials
+parameters:
+  type: object
+  properties:
+    credential_id: { type: string }
+  required: [credential_id]
+result:
+  type: object
+  description: The entry of the read model with this ID, or `null` if there is none (`404` in the HTTP API).
+actors:
+  - api-client
+metadata:
+  annotations:
+    unicore.operation: holder.credentials.get
+    unicore.openapi-operation-id: get_holder_credential_by_id
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-all-holder-presentations
+scope:
+  domain: unicore
+  boundedContext: holder
+description: Lists every presentation.
+readModel: presentations
+result:
+  type: array
+  description: The entries of the read model.
+  items:
+    type: object
+constraints:
+  - name: newest-first
+    rule: Entries are listed newest first.
+actors:
+  - api-client
+metadata:
+  annotations:
+    unicore.operation: holder.presentations.list
+    unicore.openapi-operation-id: get_all_holder_presentations
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-holder-presentation-by-id
+scope:
+  domain: unicore
+  boundedContext: holder
+description: Reads one presentation.
+readModel: presentations
+parameters:
+  type: object
+  properties:
+    presentation_id: { type: string }
+  required: [presentation_id]
+result:
+  type: object
+  description: The entry of the read model with this ID, or `null` if there is none (`404` in the HTTP API).
+actors:
+  - api-client
+metadata:
+  annotations:
+    unicore.operation: holder.presentations.get
+    unicore.openapi-operation-id: get_holder_presentation_by_id
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-signed-holder-presentation
+scope:
+  domain: unicore
+  boundedContext: holder
+description: Reads the signed presentation JWT of one presentation.
+readModel: presentations
+parameters:
+  type: object
+  properties:
+    presentation_id: { type: string }
+  required: [presentation_id]
+result:
+  type: string
+  description: >-
+    The signed presentation JWT, or `null` if there is no presentation with this ID (`404` in the HTTP API).
+actors:
+  - api-client
+metadata:
+  annotations:
+    unicore.operation: holder.presentations.get
+    unicore.openapi-operation-id: get_signed_holder_presentation

@@ -1,0 +1,121 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: holder-credential
+scope:
+  domain: unicore
+  boundedContext: holder
+  aggregate: holder-credential
+description: >-
+  Behaviour of a holder credential. `<...>` stands for a signed credential with the named property.
+scenarios:
+  - name: add-credential-jwt
+    given: []
+    when:
+      command: add-credential
+      actor: api-client
+      data:
+        holder_credential_id: credential-1
+        received_offer_id: offer-1
+        credential: <credential JWT>
+    then:
+      events:
+        - event: credential-added
+          data:
+            holder_credential_id: credential-1
+            received_offer_id: offer-1
+            credential: <credential JWT>
+            data:
+              raw:
+                "@context": [https://www.w3.org/2018/credentials/v1]
+                type: [VerifiableCredential]
+
+  - name: add-credential-without-received-offer
+    given: []
+    when:
+      command: add-credential
+      actor: api-client
+      data:
+        holder_credential_id: credential-1
+        credential: <credential JWT>
+    then:
+      events:
+        - event: credential-added
+          data:
+            holder_credential_id: credential-1
+            received_offer_id: null
+            credential: <credential JWT>
+            data:
+              raw:
+                "@context": [https://www.w3.org/2018/credentials/v1]
+                type: [VerifiableCredential]
+
+  - name: add-vc-sd-jwt-credential
+    description: >-
+      The issuer signature and validity period of the `vc+sd-jwt` credential hold. It is kept with the credential it
+      carries, its disclosures applied, as `<decoded vc+sd-jwt credential>`.
+    given: []
+    when:
+      command: add-credential
+      actor: api-client
+      data:
+        holder_credential_id: credential-1
+        credential: <vc+sd-jwt credential>
+    then:
+      events:
+        - event: credential-added
+          data:
+            holder_credential_id: credential-1
+            received_offer_id: null
+            credential: <vc+sd-jwt credential>
+            data:
+              raw: <decoded vc+sd-jwt credential>
+
+  - name: add-sd-jwt-vc
+    description: An SD-JWT VC (`dc+sd-jwt`) is not a `vc+sd-jwt` credential.
+    given: []
+    when:
+      command: add-credential
+      actor: api-client
+      data:
+        holder_credential_id: credential-1
+        credential: <dc+sd-jwt credential>
+    then:
+      rejection:
+        invariant: credential-decodable
+
+  - name: add-vc-sd-jwt-credential-with-forged-signature
+    given: []
+    when:
+      command: add-credential
+      actor: api-client
+      data:
+        holder_credential_id: credential-1
+        credential: <vc+sd-jwt credential with a forged issuer signature>
+    then:
+      rejection:
+        invariant: sd-jwt-credential-verified
+
+  - name: add-expired-vc-sd-jwt-credential
+    given: []
+    when:
+      command: add-credential
+      actor: api-client
+      data:
+        holder_credential_id: credential-1
+        credential: <expired vc+sd-jwt credential>
+    then:
+      rejection:
+        invariant: sd-jwt-credential-verified
+
+  - name: add-revoked-credential
+    description: The status list token the credential refers to marks it as revoked.
+    given: []
+    when:
+      command: add-credential
+      actor: api-client
+      data:
+        holder_credential_id: credential-1
+        credential: <credential JWT with a status claim>
+    then:
+      rejection:
+        invariant: credential-status-valid
