@@ -73,6 +73,7 @@ dependencies = [
  "bc-identity",
  "bc-key-management",
  "bc-library",
+ "bc-verification",
  "chrono",
  "cqrs-es",
  "eventsourcingdb 0.1.0",

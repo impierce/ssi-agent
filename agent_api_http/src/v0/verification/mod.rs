@@ -4,6 +4,8 @@ pub mod openapi;
 pub mod relying_party;
 
 pub mod error;
+#[cfg(test)]
+mod protocol_responses;
 
 use agent_verification::state::VerificationState;
 use authorization_requests::all_authorization_requests;

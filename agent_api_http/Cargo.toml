@@ -75,6 +75,7 @@ bc-holder = { path = "../bounded-contexts/bc-holder", features = ["test_utils"] 
 bc-identity = { path = "../bounded-contexts/bc-identity", features = ["test_utils"] }
 bc-key-management = { path = "../bounded-contexts/bc-key-management", features = ["test_utils"] }
 bc-library = { path = "../bounded-contexts/bc-library", features = ["test_utils"] }
+bc-verification = { path = "../bounded-contexts/bc-verification", features = ["test_utils"] }
 issuance-authorization = { path = "../infrastructure/adapters/issuance-authorization" }
 model-conformance = { path = "../model-conformance" }
 shared-kernel = { workspace = true, features = ["test-utils"] }
