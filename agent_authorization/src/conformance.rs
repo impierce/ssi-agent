@@ -26,17 +26,29 @@ use std::sync::Arc;
 use strum::VariantNames as _;
 
 use ::agent_authorization::domain::client::{aggregate::Client, command::ClientCommand, event::ClientEvent};
+use ::agent_authorization::domain::oauth2_authorization_request::{
+    aggregate::OAuth2AuthorizationRequest, command::OAuth2AuthorizationRequestCommand,
+    event::OAuth2AuthorizationRequestEvent,
+};
 
 const AUTHORIZATION: &str = "authorization";
 const CLIENT: &str = "client";
+const OAUTH2_AUTHORIZATION_REQUEST: &str = "oauth2-authorization-request";
 
 /// The aggregates of the `authorization` bounded context, by their name in the model. Each has a name inventory test
 /// and a scenario test below.
-const AGGREGATES: [&str; 1] = [CLIENT];
+const AGGREGATES: [&str; 2] = [CLIENT, OAUTH2_AUTHORIZATION_REQUEST];
 
 /// The read models of the `authorization` bounded context, by their name in the model. Each has a scenario test
 /// below.
-const READ_MODELS: [&str; 1] = ["clients"];
+const READ_MODELS: [&str; 2] = ["clients", "oauth2-authorization-requests"];
+
+/// The code verifier of the scenarios, and its `S256` code challenge.
+const CODE_VERIFIER: &str = "example-code-verifier-of-the-conformance-scenarios-0123456789";
+
+fn code_challenge() -> String {
+    oid4vci::pkce::code_challenge(CODE_VERIFIER.as_bytes())
+}
 
 fn model() -> Model {
     Model::load().unwrap()
@@ -119,6 +131,30 @@ fn client_names_match() {
     assert_one_invariant_per_error(CLIENT, type_name::<ClientError>(), ClientError::VARIANTS);
 }
 
+#[test]
+fn oauth2_authorization_request_names_match() {
+    use ::agent_authorization::domain::oauth2_authorization_request::error::OAuth2AuthorizationRequestError;
+
+    assert_inventory(
+        &model(),
+        &Inventory {
+            bounded_context: AUTHORIZATION,
+            aggregate: OAUTH2_AUTHORIZATION_REQUEST,
+            aggregate_type: OAuth2AuthorizationRequest::TYPE,
+            aggregate_rust_type: type_name::<OAuth2AuthorizationRequest>(),
+            command_enum: type_name::<OAuth2AuthorizationRequestCommand>(),
+            command_variants: OAuth2AuthorizationRequestCommand::VARIANTS,
+            event_enum: type_name::<OAuth2AuthorizationRequestEvent>(),
+            event_variants: OAuth2AuthorizationRequestEvent::VARIANTS,
+        },
+    );
+    assert_one_invariant_per_error(
+        OAUTH2_AUTHORIZATION_REQUEST,
+        type_name::<OAuth2AuthorizationRequestError>(),
+        OAuth2AuthorizationRequestError::VARIANTS,
+    );
+}
+
 /// Builds the command `variant` of an enum whose variants are structs or units, from the data of a scenario, which
 /// must have exactly the fields of the variant. The enums deserialize untagged, which cannot tell variants apart.
 macro_rules! command_of {
@@ -178,6 +214,82 @@ async fn client_behaves_as_modelled() {
     run_features(&model, AUTHORIZATION, CLIENT, &Fixtures::new(), &[], &adapter)
         .await
         .assert_conforms();
+}
+
+/// The command `variant` of an OAuth2 authorization request, from the data of a scenario.
+fn oauth2_authorization_request_command(
+    variant: &str,
+    data: Value,
+) -> Result<OAuth2AuthorizationRequestCommand, String> {
+    use oid4vci::{authorization_request::AuthorizationRequest, InteractionType};
+
+    command_of!(variant, data, OAuth2AuthorizationRequestCommand {
+        CreateOAuth2AuthorizationRequest {
+            oauth2_authorization_request_id: String,
+            pushed_authorization_request: AuthorizationRequest,
+            expires_at: i64,
+            interaction_type: Option<InteractionType>,
+        },
+        GrantConsent,
+        RejectConsent,
+        SubmitOpenId4VpResponse { openid4vp_response: Value },
+    })
+}
+
+/// The issuer state for which [`FakeVerifier`] fails to create an OpenID4VP request.
+const STATE_WITHOUT_VERIFIER: &str = "offer-without-verifier";
+
+/// The `vp_token` of the only OpenID4VP response [`FakeVerifier`] verifies.
+const VERIFIED_PRESENTATION: &str = "example-verified-presentation";
+
+/// The OpenID4VP presentation service of the scenarios, in place of the verification context. It creates the request
+/// `{"response_mode": "iae_post", "state": <state>}` for any state but [`STATE_WITHOUT_VERIFIER`], and verifies a
+/// response only if its `vp_token` is [`VERIFIED_PRESENTATION`]. It checks nothing else: no signature, nonce, or tie of
+/// the response to the request.
+struct FakeVerifier;
+
+#[async_trait::async_trait]
+impl ::agent_authorization::services::OpenId4VpPresentationService for FakeVerifier {
+    async fn create_openid4vp_presentation_request(&self, state: String) -> anyhow::Result<Value> {
+        anyhow::ensure!(state != STATE_WITHOUT_VERIFIER, "the verifier is unavailable");
+        Ok(serde_json::json!({ "response_mode": "iae_post", "state": state }))
+    }
+
+    async fn verify_openid4vp_response(&self, openid4vp_response: Value) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            openid4vp_response["vp_token"] == VERIFIED_PRESENTATION,
+            "the presentation is not verified"
+        );
+        Ok(())
+    }
+}
+
+fn fake_verifier() -> ::agent_authorization::services::OAuth2AuthorizationRequestDomainServices {
+    ::agent_authorization::services::OAuth2AuthorizationRequestDomainServices::new(Box::new(FakeVerifier))
+}
+
+#[tokio::test]
+async fn oauth2_authorization_request_behaves_as_modelled() {
+    let model = model();
+    let adapter = CqrsAdapter::<OAuth2AuthorizationRequest>::with_services(
+        &model,
+        AUTHORIZATION,
+        OAUTH2_AUTHORIZATION_REQUEST,
+        fake_verifier,
+        oauth2_authorization_request_command,
+    );
+    let fixtures = Fixtures::new().value("<code challenge of the code verifier>", code_challenge());
+
+    run_features(
+        &model,
+        AUTHORIZATION,
+        OAUTH2_AUTHORIZATION_REQUEST,
+        &fixtures,
+        &[],
+        &adapter,
+    )
+    .await
+    .assert_conforms();
 }
 
 /// The view by ID of one aggregate, fed one event at a time through the query the application registers for it
@@ -243,13 +355,16 @@ async fn state_of(given: Vec<ScopedMessage>) -> Result<::agent_authorization::st
         &agent_store::in_memory::InMemory,
         AuthorizationServices::default().await,
         &Default::default(),
-        OAuth2AuthorizationRequestDomainServices::default(),
+        OAuth2AuthorizationRequestDomainServices::new(Box::new(FakeVerifier)),
     )
     .await;
     let mut clients = Views::<Client, Client>::new(CLIENT)?;
+    let mut requests =
+        Views::<OAuth2AuthorizationRequest, OAuth2AuthorizationRequest>::new(OAUTH2_AUTHORIZATION_REQUEST)?;
     for ScopedMessage { aggregate, event, .. } in given {
         match aggregate.as_deref() {
             Some(CLIENT) => clients.feed("client_id", event).await?,
+            Some(OAUTH2_AUTHORIZATION_REQUEST) => requests.feed("oauth2_authorization_request_id", event).await?,
             other => {
                 return Err(format!(
                     "event `{}` of `{other:?}` is no event of this context",
@@ -259,6 +374,7 @@ async fn state_of(given: Vec<ScopedMessage>) -> Result<::agent_authorization::st
         }
     }
     state.query.client = clients.one;
+    state.query.oauth2_authorization_request = requests.one;
     Ok(state)
 }
 
@@ -277,8 +393,68 @@ impl ReadModelAdapter for ViewsAdapter {
             "get-client-by-id" => {
                 answer(public_query_handler(&parameter(&query, "client_id")?, &state.query.client).await)
             }
+            "get-oauth2-authorization-request-by-id" => answer(
+                public_query_handler(
+                    &parameter(&query, "oauth2_authorization_request_id")?,
+                    &state.query.oauth2_authorization_request,
+                )
+                .await,
+            ),
+            "get-consent-page" => consent_page(state, &parameter(&query, "request_uri")?).await,
             other => Err(format!("no query `{other}`")),
         }
+    }
+}
+
+/// The consent page of `request_uri`: the data `ConsentQueryService` gives the template if `GET /auth/consent`
+/// answers `200`, its error body if it answers `400`.
+async fn consent_page(
+    state: ::agent_authorization::state::AuthorizationState,
+    request_uri: &str,
+) -> Result<Value, String> {
+    use ::agent_authorization::application::consent_query_service::ConsentQueryService;
+    use agent_secret_manager::service::Service as _;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt as _;
+
+    let state = Arc::new(state);
+    let issuance_state = Arc::new(
+        ::agent_issuance::issuance_state(
+            &agent_store::in_memory::InMemory,
+            ::agent_issuance::services::IssuanceServices::default().await,
+            &Default::default(),
+        )
+        .await,
+    );
+    let path = format!(
+        "/auth/consent?request_uri={}",
+        url::form_urlencoded::byte_serialize(request_uri.as_bytes()).collect::<String>()
+    );
+    let response = agent_api_http::v0::authorization::router((Arc::clone(&state), issuance_state))
+        .oneshot(
+            Request::get(&path)
+                .body(Body::empty())
+                .map_err(|error| error.to_string())?,
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .map_err(|error| error.to_string())?;
+    match status {
+        StatusCode::OK => {
+            let page = ConsentQueryService::prepare_consent_page_data(&state, request_uri.to_string())
+                .await
+                .map_err(|error| error.to_string())?;
+            serde_json::to_value(page).map_err(|error| error.to_string())
+        }
+        StatusCode::BAD_REQUEST => serde_json::from_slice(&body).map_err(|error| error.to_string()),
+        other => Err(format!(
+            "`GET {path}` answered {other}: {}",
+            String::from_utf8_lossy(&body)
+        )),
     }
 }
 
@@ -296,4 +472,9 @@ async fn read_model_answers_as_modelled(read_model: &str, fixtures: &Fixtures) {
 #[tokio::test]
 async fn clients_answer_as_modelled() {
     read_model_answers_as_modelled("clients", &Fixtures::new()).await;
+}
+
+#[tokio::test]
+async fn oauth2_authorization_requests_answer_as_modelled() {
+    read_model_answers_as_modelled("oauth2-authorization-requests", &Fixtures::new()).await;
 }

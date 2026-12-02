@@ -1,5 +1,35 @@
 apiVersion: schema.esdm.io/core/v1
 kind: actor
+name: wallet
+scope:
+  domain: unicore
+  boundedContext: authorization
+type: system
+description: >-
+  An OAuth 2.0 client, usually a wallet, calling the public routes of the authorization server: `/auth/par`,
+  `/auth/authorize` and `/auth/token`. The routes are not authorized; commands are sent as `Caller::Anonymous`.
+responsibilities:
+  - pushes authorization requests and interactive authorization requests
+  - answers an interactive authorization request with an OpenID4VP presentation
+  - follows the authorization request by reference to the consent page and back
+  - exchanges authorization codes and pre-authorized codes for access tokens
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: end-user
+scope:
+  domain: unicore
+  boundedContext: authorization
+type: human
+description: >-
+  The person in front of the user agent who sees the consent page at `GET /auth/consent` and grants or denies consent
+  with `POST /auth/consent`. Nothing authenticates the end-user.
+responsibilities:
+  - reads the consent page of a pushed authorization request
+  - grants or denies consent
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
 name: instance
 scope:
   domain: unicore

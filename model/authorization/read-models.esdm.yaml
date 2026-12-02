@@ -36,3 +36,54 @@ metadata:
     unicore.rust-views: >-
       agent_authorization::domain::client::views::ClientView,
       agent_authorization::domain::client::views::all_clients::AllClientsView
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: oauth2-authorization-requests
+scope:
+  domain: unicore
+  boundedContext: authorization
+description: >-
+  Every OAuth2 authorization request, by its ID, with every field of the request, `id` for its ID and its consent
+  status. Requests are never taken out. The view of all requests is written as well; nothing reads it.
+paradigm: document
+schema:
+  type: object
+  additionalProperties:
+    type: object
+    properties:
+      id: { type: string }
+      response_type: { type: string }
+      state: { type: string }
+      client_id: { type: string }
+      redirect_uri: { type: [string, "null"] }
+      scope: { type: [string, "null"] }
+      issuer_state: { type: [string, "null"] }
+      authorization_details: { type: [array, "null"] }
+      code_challenge: { type: [string, "null"] }
+      code_challenge_method: { enum: [S256, plain, null] }
+      expires_at: { type: integer }
+      consent_status: { enum: [Pending, Granted, Rejected, Expired] }
+      openid4vp_request: { type: [object, "null"] }
+projections:
+  - boundedContext: authorization
+    aggregate: oauth2-authorization-request
+    event: created
+    rule: Set every field of the request from the event; keep the consent status, `Pending` for a new request.
+  - boundedContext: authorization
+    aggregate: oauth2-authorization-request
+    event: expired
+    rule: Set the consent status from the event.
+  - boundedContext: authorization
+    aggregate: oauth2-authorization-request
+    event: consent-granted
+    rule: Set the consent status from the event.
+  - boundedContext: authorization
+    aggregate: oauth2-authorization-request
+    event: consent-rejected
+    rule: Set the consent status from the event.
+metadata:
+  annotations:
+    unicore.rust-views: >-
+      agent_authorization::domain::oauth2_authorization_request::views::OAuth2AuthorizationRequestView,
+      agent_authorization::domain::oauth2_authorization_request::views::all_oauth2_authorization_requests::AllOAuth2AuthorizationRequestsView

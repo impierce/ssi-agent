@@ -1,0 +1,212 @@
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: create-oauth2-authorization-request
+scope:
+  domain: unicore
+  boundedContext: authorization
+  aggregate: oauth2-authorization-request
+description: >-
+  Records a pushed or interactive authorization request; for an interactive one, with the OpenID4VP request the wallet
+  is to answer.
+data:
+  type: object
+  properties:
+    oauth2_authorization_request_id: { type: string }
+    pushed_authorization_request:
+      type: object
+      description: The authorization request of OpenID4VCI as the wallet sent it; absent parameters are left out.
+      properties:
+        response_type: { type: string }
+        client_id: { type: string }
+        redirect_uri: { type: string }
+        scope: { type: string }
+        state: { type: string }
+        authorization_details:
+          type: array
+          items:
+            type: object
+            properties:
+              type: { const: openid_credential }
+              credential_configuration_id: { type: string }
+            required: [type, credential_configuration_id]
+        issuer_state: { type: string }
+        code_challenge: { type: string }
+        code_challenge_method: { enum: [S256, plain] }
+      required: [response_type, client_id]
+      additionalProperties: false
+    expires_at: { type: integer, description: Unix time in seconds. }
+    interaction_type:
+      type: [string, "null"]
+      description: >-
+        `urn:openid:dcp:iae:openid4vp_presentation` for an interactive authorization request; any other value, or none,
+        creates no OpenID4VP request.
+  required: [oauth2_authorization_request_id, pushed_authorization_request, expires_at]
+  additionalProperties: false
+publishes:
+  - created
+actors:
+  - wallet
+constraints:
+  - name: pushed-at-par
+    rule: >-
+      `POST /auth/par` takes a form; nested values are JSON. A form with `interaction_types_supported` is an
+      interactive authorization request, one with `auth_session` a follow-up (`submit-openid4vp-response`), any other
+      a pushed authorization request. A pushed request is answered with `201` and `request_uri` and `expires_in`
+      3600; an interactive one with `200`, the status `require_interaction`, the interaction type, the request's ID as
+      `auth_session` and the OpenID4VP request read back from the `oauth2-authorization-requests` read model (`500` if
+      it is not there).
+  - name: interaction-type-openid4vp-only
+    rule: >-
+      An interactive request whose `interaction_types_supported` is not exactly
+      `urn:openid:dcp:iae:openid4vp_presentation` is refused with `400` `invalid_request`; a comma-separated list of
+      several types is refused too. A pushed request is created without interaction type, an interactive one with
+      that type.
+  - name: checked-for-unime-only
+    rule: >-
+      Only a request of the client `unime` is checked against its registration, read from the `clients` read model:
+      the client must be registered (`401` `invalid_client`), the redirect URI one of its redirect URIs, the response
+      type one of its response types, and, as it requires PKCE, a code challenge method among its supported ones (each
+      `400` `invalid_request`). The code challenge itself and the scope are not checked. A request of any other client
+      is taken as it is (a TODO marks it).
+  - name: id-and-expiry-of-the-service
+    rule: >-
+      The service generates the ID, `urn:uuid:` and a UUID, and sets the expiry an hour from now. A failure of the
+      command is a `500` `server_error`.
+  - name: openid4vp-request-of-the-verification-context
+    rule: >-
+      For an interactive request, the aggregate asks the OpenID4VP presentation service, inside the command and without
+      retry, for an OpenID4VP request with the request's issuer state as its `state`, or the empty string without one.
+      The application's adapter (`VerificationAuthorizationAdapter`) creates an authorization request of the
+      verification context under that state as its ID, with a fixed DCQL query for two SD-JWT credentials and the
+      response mode `iae_post`, and returns it. A failure refuses the command (`openid4vp-request-created`), and the API
+      answers `500`.
+  - name: state-defaults-to-empty
+    rule: >-
+      A request without `state` is recorded with the empty string.
+  - name: not-checked-to-be-new
+    rule: >-
+      The aggregate does not check that the request is new; created again, its fields are replaced and its consent
+      status kept. The service generates a new ID for every request.
+metadata:
+  annotations:
+    unicore.rust-type: agent_authorization::domain::oauth2_authorization_request::command::OAuth2AuthorizationRequestCommand::CreateOAuth2AuthorizationRequest
+    unicore.operation: authorization.oauth2_authorization_requests.create
+    unicore.openapi-operation-id: auth_par
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: grant-consent
+scope:
+  domain: unicore
+  boundedContext: authorization
+  aggregate: oauth2-authorization-request
+description: Records that the end-user granted consent to the request, or that it expired before.
+data:
+  type: object
+  properties: {}
+  additionalProperties: false
+publishes:
+  - consent-granted
+  - expired
+actors:
+  - end-user
+constraints:
+  - name: checked-by-the-consent-service
+    rule: >-
+      `POST /auth/consent` with `consent_given` `true` sends the command for `request_uri`, after `ConsentService` read
+      the request from the `oauth2-authorization-requests` read model (`400` `invalid_request` if there is none), found
+      the `client_id` of the form to be that of the request (`400` `invalid_request`), the client registered (`400`
+      `unauthorized_client`), and consent not decided (`400` `invalid_request`). It does not check the expiry.
+  - name: expiry-by-the-clock
+    rule: >-
+      The aggregate compares the expiry with the time now; a request whose expiry has passed publishes `expired`
+      instead of a decision.
+  - name: redirected-to-authorize
+    rule: >-
+      The API answers `302` to `/auth/authorize` with the client ID and the request URI, also when the request
+      expired. A refusal by the aggregate, or a conflict with a concurrent command, is a `400` `invalid_request`; any
+      other failure a `500`.
+metadata:
+  annotations:
+    unicore.rust-type: agent_authorization::domain::oauth2_authorization_request::command::OAuth2AuthorizationRequestCommand::GrantConsent
+    unicore.operation: authorization.oauth2_authorization_requests.consent.grant
+    unicore.openapi-operation-id: post_consent
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: reject-consent
+scope:
+  domain: unicore
+  boundedContext: authorization
+  aggregate: oauth2-authorization-request
+description: Records that the end-user denied consent to the request, or that it expired before.
+data:
+  type: object
+  properties: {}
+  additionalProperties: false
+publishes:
+  - consent-rejected
+  - expired
+actors:
+  - end-user
+constraints:
+  - name: checked-by-the-consent-service
+    rule: >-
+      `POST /auth/consent` with `consent_given` `false` sends the command after the same checks as for
+      `grant-consent`.
+  - name: expiry-by-the-clock
+    rule: >-
+      The aggregate compares the expiry with the time now; a request whose expiry has passed publishes `expired`
+      instead of a decision.
+  - name: redirected-to-authorize
+    rule: The API answers as for `grant-consent`.
+metadata:
+  annotations:
+    unicore.rust-type: agent_authorization::domain::oauth2_authorization_request::command::OAuth2AuthorizationRequestCommand::RejectConsent
+    unicore.operation: authorization.oauth2_authorization_requests.consent.reject
+    unicore.openapi-operation-id: post_consent
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: submit-openid4vp-response
+scope:
+  domain: unicore
+  boundedContext: authorization
+  aggregate: oauth2-authorization-request
+description: >-
+  Takes the wallet's OpenID4VP response to an interactive authorization request; a verified response grants consent,
+  unless the request expired.
+data:
+  type: object
+  properties:
+    openid4vp_response: { type: object, description: The OpenID4VP authorization response as the wallet sent it. }
+  required: [openid4vp_response]
+  additionalProperties: false
+publishes:
+  - consent-granted
+  - expired
+actors:
+  - wallet
+constraints:
+  - name: follow-up-at-par
+    rule: >-
+      A form at `POST /auth/par` with `auth_session` is the follow-up of an interactive authorization request.
+      Without `openid4vp_response` it is refused with `400` `invalid_request`; the request named by `auth_session`
+      must be in the `oauth2-authorization-requests` read model (`400` `invalid_request`). The `code_verifier` of the
+      follow-up is ignored. The service then sends the command; a refusal by the aggregate is a `400`
+      `invalid_request`, any other failure a `500`.
+  - name: verified-by-the-verification-context
+    rule: >-
+      Inside the command and without retry, the aggregate asks the OpenID4VP presentation service to verify the
+      response, before it looks at the expiry. The application's adapter reads the response as an authorization
+      response of OpenID4VP and sends `VerifyAuthorizationResponse` to the verification context's authorization
+      request named by the response's `state`. The aggregate does not check that the request is an interactive one.
+  - name: code-after-consent
+    rule: >-
+      After the command, the service reads the request again and refuses an expired one with `400` `invalid_request`;
+      otherwise it creates an authorization code (policy `create-authorization-code-after-openid4vp-response`).
+metadata:
+  annotations:
+    unicore.rust-type: agent_authorization::domain::oauth2_authorization_request::command::OAuth2AuthorizationRequestCommand::SubmitOpenId4VpResponse
+    unicore.operation: authorization.oauth2_authorization_requests.openid4vp_response.submit
+    unicore.openapi-operation-id: auth_par
