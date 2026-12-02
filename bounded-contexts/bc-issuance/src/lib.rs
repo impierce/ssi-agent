@@ -28,6 +28,7 @@ pub mod facade;
 pub mod flows;
 pub mod nonce;
 pub mod offer;
+pub mod openapi;
 pub mod projections;
 pub mod public_offer;
 pub mod queries;

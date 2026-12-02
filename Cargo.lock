@@ -1299,6 +1299,7 @@ dependencies = [
  "tracing-subscriber",
  "tracing-test",
  "url",
+ "utoipa",
  "uuid",
  "wiremock",
 ]

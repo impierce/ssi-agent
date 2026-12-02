@@ -61,7 +61,7 @@ impl Templates for InMemoryTemplates {
 }
 
 /// One violation of the template schema by a credential's claims.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 pub struct SchemaViolation {
     /// JSON pointer to the offending value within the claims; empty for the claims object itself.
     pub path: String,

@@ -44,7 +44,7 @@ use std::sync::Arc;
 use url::Url;
 
 /// Whether the instance has signed a credential.
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, utoipa::ToSchema)]
 pub enum Status {
     #[default]
     Pending,
@@ -52,13 +52,13 @@ pub enum Status {
 }
 
 /// The claims of a credential, as they will be signed, under `raw`.
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, utoipa::ToSchema)]
 pub struct Data {
     pub raw: Value,
 }
 
 /// When a credential expires: at a time, or never (`"never"`).
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, utoipa::ToSchema)]
 #[serde(untagged)]
 pub enum CredentialExpiry {
     Fixed(DateTime<Utc>),
@@ -90,9 +90,10 @@ mod never_as_str {
 }
 
 /// The status list entry of a credential and its status there; an empty URL before the instance signed it.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, utoipa::ToSchema)]
 pub struct CredentialStatus {
     pub index: usize,
+    #[schema(schema_with = crate::openapi::status_type)]
     pub status: StatusType,
     pub status_list_url: String,
 }
@@ -197,22 +198,28 @@ impl CredentialEvent {
 
 /// A credential as its events say, which is also what `get-credential` answers and the `credentials` read model keeps,
 /// in the shape the routes answered before.
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, utoipa::ToSchema)]
 pub struct Credential {
     #[serde(rename = "id")]
     pub credential_id: String,
     pub template_id: Option<String>,
     pub notification_id: Option<String>,
     pub data: Option<Data>,
+    #[schema(schema_with = crate::openapi::credential_configurations_supported)]
     pub credential_configuration: CredentialConfigurationsSupportedObject,
     pub signed: Option<Value>,
+    #[schema(inline)]
     pub status: Status,
+    #[schema(schema_with = crate::openapi::holder_notifications)]
     pub holder_notifications: Vec<NotificationRequest>,
     pub credential_status: CredentialStatus,
+    #[schema(value_type = Option<String>)]
     pub created_at: Option<DateTime<Utc>>,
+    #[schema(value_type = Option<String>)]
     pub expires_at: Option<DateTime<Utc>>,
     /// Whether the credential was created, unsigned or signed.
     #[serde(skip)]
+    #[schema(ignore)]
     pub created: bool,
 }
 

@@ -178,7 +178,8 @@ pub fn credential_offer(offer: &Offer, public_offer: &PublicOffer) -> Option<Cre
 
 /// The answer of `get-credential-reissuance`, and an item of the `reissuances` read model: the fields of a
 /// reissuance, its ID as `id`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+#[schema(as = Reissuance)]
 pub struct ReissuanceItem {
     pub id: String,
     pub original_credential_id: String,
