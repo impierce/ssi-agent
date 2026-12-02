@@ -25,10 +25,10 @@ use crate::connection::{
     SyncConnection,
 };
 use crate::document::{
-    add_public_key, add_service, create_document, deselect_signing_key, overwrite_previous_did_web, remove_public_key,
-    remove_service, select_signing_key, update_document_status, update_public_keys, AddPublicKey, AddService,
-    CreateDocument, DeselectSigningKey, DocumentDecider, DocumentEvent, OverwritePreviousDidWeb, RemovePublicKey,
-    RemoveService, SelectSigningKey, UpdateDocumentStatus, UpdatePublicKeys,
+    self as documents_of, add_public_key, add_service, create_document, deselect_signing_key,
+    overwrite_previous_did_web, remove_public_key, remove_service, select_signing_key, update_document_status,
+    update_public_keys, AddPublicKey, AddService, CreateDocument, DeselectSigningKey, DocumentDecider, DocumentEvent,
+    OverwritePreviousDidWeb, RemovePublicKey, RemoveService, SelectSigningKey, UpdateDocumentStatus, UpdatePublicKeys,
 };
 use crate::error::ServiceError;
 use crate::error::{ConnectionError, DocumentError, ProfileError};
@@ -47,13 +47,13 @@ use crate::service::{
     add_linked_domains, add_linked_verifiable_presentations, remove_linked_domains,
     remove_linked_verifiable_presentations, renew_linked_domains_credentials, AddLinkedDomains,
     AddLinkedVerifiablePresentations, RemoveLinkedDomains, RemoveLinkedVerifiablePresentations,
-    RenewLinkedDomainsCredentials, ServiceDecider, ServiceEvent,
+    RenewLinkedDomainsCredentials, ServiceDecider, ServiceEvent, ServiceState,
 };
 use crate::services::document_can_link;
 use crate::services::IdentityServices;
 use crate::subjects::{CONNECTIONS, DOCUMENTS, PROFILE, SERVICES};
 use crate::values::document::{Document, Status};
-use crate::values::service::linked_verifiable_presentation_service;
+use crate::values::service::{linked_verifiable_presentation_service, Service};
 use crate::verification::LinkedDomainsVerification;
 use crate::{Id, PROFILE_ID};
 use crate::{LINKED_DOMAINS_SERVICE_ID, LINKED_VERIFIABLE_PRESENTATION_SERVICE_ID};
@@ -1389,11 +1389,13 @@ impl Identity {
         self.inner.signing_cache.key_failures()
     }
 
-    /// Adds or replaces the service `service_id` of the document `id`, as the synchronization of services does.
+    /// Adds or replaces the service `service_id` of the document `id`, as the synchronization of services does. For
+    /// tests, which bring documents into states the use cases do not.
     ///
     /// # Errors
     ///
     /// If the command is refused or the store fails.
+    #[cfg(any(test, feature = "test_utils"))]
     pub async fn add_service_to_document(
         &self,
         id: &str,
@@ -1403,11 +1405,13 @@ impl Identity {
         self.inner.add_service(id, service_id, service).await
     }
 
-    /// Removes the service `service_id` of the document `id`, as the synchronization of services does.
+    /// Removes the service `service_id` of the document `id`, as the synchronization of services does. For tests,
+    /// which bring documents into states the use cases do not.
     ///
     /// # Errors
     ///
     /// If the command is refused or the store fails.
+    #[cfg(any(test, feature = "test_utils"))]
     pub async fn remove_service_of_document(&self, id: &str, service_id: &str) -> Result<(), IdentityError> {
         self.inner.remove_service(id, service_id).await
     }
@@ -1490,7 +1494,8 @@ impl Identity {
     }
 
     /// `POST /v0/add-linked-domains`: links `origins`, signing their credentials for every verification method of the
-    /// documents that can publish, then synchronizes the documents.
+    /// documents that can publish, then synchronizes the documents. A change after which a document could not take
+    /// the service entry is refused before anything is written (see [`with_fitting_documents`]).
     ///
     /// # Errors
     ///
@@ -1510,12 +1515,12 @@ impl Identity {
             verification_methods: inner.verification_methods().await,
             origins,
         };
-        inner
-            .execute_on_service(
-                &add_linked_domains(inner.size.clone(), Arc::clone(&inner.services)),
-                command,
-            )
-            .await?;
+        let decider = with_fitting_documents(
+            add_linked_domains(inner.size.clone(), Arc::clone(&inner.services)),
+            inner.all_documents().await,
+            inner.size.clone(),
+        );
+        inner.execute_on_service(&decider, command).await?;
         Ok(inner.synchronized().await)
     }
 
@@ -1545,7 +1550,8 @@ impl Identity {
     }
 
     /// `POST /v0/add-linked-verifiable-presentations`: publishes the presentations of the holder, then synchronizes
-    /// the documents.
+    /// the documents. A change after which a document could not take the service entry is refused before anything is
+    /// written (see [`with_fitting_documents`]).
     ///
     /// # Errors
     ///
@@ -1580,12 +1586,12 @@ impl Identity {
             signed_presentations,
             linkable_documents: inner.linkable_documents().await,
         };
-        inner
-            .execute_on_service(
-                &add_linked_verifiable_presentations(inner.size.clone(), inner.services.public_url.clone()),
-                command,
-            )
-            .await?;
+        let decider = with_fitting_documents(
+            add_linked_verifiable_presentations(inner.size.clone(), inner.services.public_url.clone()),
+            inner.all_documents().await,
+            inner.size.clone(),
+        );
+        inner.execute_on_service(&decider, command).await?;
         Ok(inner.synchronized().await)
     }
 
@@ -1732,67 +1738,180 @@ impl Inner {
     }
 
     /// Brings the service entries of every document that can be updated in line with the services, as
-    /// `synchronize_services` of the context before does, also after an interrupted removal.
+    /// `synchronize_services` of the context before does, also after an interrupted removal. A change of a document
+    /// that fails does not stop the others; the first failure is answered.
     async fn synchronize_services(&self) -> Result<(), IdentityError> {
         let Ok(services) = queries::all_services(&self.service_items.view).await;
         let documents = self.all_documents().await;
+        let mut failure = None;
         for service in services.values() {
-            for document in documents.values() {
-                let Some(did_document) = &document.document else {
-                    continue;
-                };
-                if !document.did_method.is_some_and(|method| method.supports_update()) {
+            let steps = match synchronization_steps(service, &documents) {
+                Ok(steps) => steps,
+                Err(error) => {
+                    failure.get_or_insert(IdentityError::Service(error));
                     continue;
                 }
-                let service_url = did_document
-                    .id
-                    .join(&format!("#{}", service.service_id))
-                    .map_err(|error| IdentityError::Service(ServiceError::InvalidDidError(error.to_string())))?;
-                let current = did_document.service(&service_url);
-                let desired = if service.service_id == LINKED_VERIFIABLE_PRESENTATION_SERVICE_ID {
-                    let presentations: Vec<_> = service
-                        .presentations
-                        .iter()
-                        .filter(|presentation| presentation.holder == did_document.id.as_str())
-                        .cloned()
-                        .collect();
-                    if service.is_active() && document_can_link(document) && !presentations.is_empty() {
-                        Some(
-                            linked_verifiable_presentation_service(
-                                &service.service_id,
-                                did_document.id.as_str(),
-                                &presentations,
-                            )
-                            .map_err(IdentityError::Service)?,
-                        )
-                    } else {
-                        None
-                    }
-                } else if service.is_active() && document_can_link(document) {
-                    let Some(mut entry) = service.service.clone() else {
-                        continue;
-                    };
-                    entry.id = service_url;
-                    Some(entry)
-                } else if service.is_active() {
-                    continue;
-                } else {
-                    None
+            };
+            for step in steps {
+                let done = match step {
+                    Step::Add {
+                        document_id,
+                        service_id,
+                        entry,
+                    } => self.add_service(&document_id, &service_id, *entry).await,
+                    Step::Remove {
+                        document_id,
+                        service_id,
+                    } => self.remove_service(&document_id, &service_id).await,
                 };
-                match desired {
-                    Some(entry) if current != Some(&entry) => {
-                        self.add_service(&document.document_id, &service.service_id, entry)
-                            .await?;
-                    }
-                    None if current.is_some() => {
-                        self.remove_service(&document.document_id, &service.service_id).await?;
-                    }
-                    _ => {}
+                if let Err(error) = done {
+                    failure.get_or_insert(error);
                 }
             }
         }
-        Ok(())
+        failure.map_or(Ok(()), Err)
     }
+}
+
+/// A change of a document that brings its entry of a service in line with the service.
+enum Step {
+    Add {
+        document_id: String,
+        service_id: String,
+        entry: Box<identity_kit::did::Service>,
+    },
+    Remove {
+        document_id: String,
+        service_id: String,
+    },
+}
+
+/// The changes of `documents` that bring their entries of `service` in line with it: in every document that can be
+/// updated, the entry of an active service where the document can publish it, none for a service that is not active.
+fn synchronization_steps(service: &Service, documents: &IndexMap<String, Document>) -> Result<Vec<Step>, ServiceError> {
+    let mut steps = Vec::new();
+    for document in documents.values() {
+        let Some(did_document) = &document.document else {
+            continue;
+        };
+        if !document.did_method.is_some_and(|method| method.supports_update()) {
+            continue;
+        }
+        let service_url = did_document
+            .id
+            .join(&format!("#{}", service.service_id))
+            .map_err(|error| ServiceError::InvalidDidError(error.to_string()))?;
+        let current = did_document.service(&service_url);
+        let desired = if service.service_id == LINKED_VERIFIABLE_PRESENTATION_SERVICE_ID {
+            let presentations: Vec<_> = service
+                .presentations
+                .iter()
+                .filter(|presentation| presentation.holder == did_document.id.as_str())
+                .cloned()
+                .collect();
+            if service.is_active() && document_can_link(document) && !presentations.is_empty() {
+                Some(linked_verifiable_presentation_service(
+                    &service.service_id,
+                    did_document.id.as_str(),
+                    &presentations,
+                )?)
+            } else {
+                None
+            }
+        } else if service.is_active() && document_can_link(document) {
+            let Some(mut entry) = service.service.clone() else {
+                continue;
+            };
+            entry.id = service_url;
+            Some(entry)
+        } else if service.is_active() {
+            continue;
+        } else {
+            None
+        };
+        match desired {
+            Some(entry) if current != Some(&entry) => steps.push(Step::Add {
+                document_id: document.document_id.clone(),
+                service_id: service.service_id.clone(),
+                entry: Box::new(entry),
+            }),
+            None if current.is_some() => steps.push(Step::Remove {
+                document_id: document.document_id.clone(),
+                service_id: service.service_id.clone(),
+            }),
+            _ => {}
+        }
+    }
+    Ok(steps)
+}
+
+/// `decider`, refusing with [`ServiceError::DocumentTooLarge`] a decision that writes events after which a document
+/// of `documents` could not take the entry of the service: the changes of the synchronization that would follow are
+/// decided on `documents` beforehand, and one too large for an event of its document refuses the command, so that
+/// nothing is written. A decision that writes nothing is not checked. `documents` are those of the read model, which
+/// the lock of the service lifecycle keeps from changing by the services.
+fn with_fitting_documents<C>(
+    decider: ServiceDecider<C>,
+    documents: IndexMap<String, Document>,
+    size: EventSize,
+) -> ServiceDecider<C>
+where
+    C: Send + 'static,
+{
+    let decider = Arc::new(decider);
+    let documents = Arc::new(documents);
+    architecturekit::Decider::new(move |command: C, state: ServiceState| {
+        let decider = Arc::clone(&decider);
+        let documents = Arc::clone(&documents);
+        let size = size.clone();
+        async move {
+            let events = decider.decide(command, state.clone()).await?;
+            if events.is_empty() {
+                return Ok(events);
+            }
+            let mut after = state;
+            for event in &events {
+                after.apply(event);
+            }
+            documents_take(&after.0, &documents, &size).await?;
+            Ok(events)
+        }
+    })
+}
+
+/// Whether every document of `documents` can take the changes that bring its entry of `service` in line with it,
+/// decided as the synchronization decides them.
+async fn documents_take(
+    service: &Service,
+    documents: &IndexMap<String, Document>,
+    size: &EventSize,
+) -> Result<(), ServiceError> {
+    for step in synchronization_steps(service, documents)? {
+        let Step::Add {
+            document_id,
+            service_id,
+            entry,
+        } = step
+        else {
+            continue;
+        };
+        let (Ok(id), Some(document)) = (Id::new(document_id.clone()), documents.get(&document_id)) else {
+            continue;
+        };
+        let state = documents_of::DocumentState {
+            created: true,
+            document: document.clone(),
+        };
+        let command = AddService {
+            document_id: id,
+            service_id,
+            service: entry,
+        };
+        if let Err(DocumentError::TooLarge) = add_service(size.clone()).decide(command, state).await {
+            return Err(ServiceError::DocumentTooLarge);
+        }
+    }
+    Ok(())
 }
 
 impl Drop for Identity {

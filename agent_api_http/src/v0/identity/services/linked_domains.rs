@@ -47,7 +47,7 @@ impl LinkedDomainsRequest {
         (status = 400, description = "No eligible signing DID, or an invalid origin"),
         (status = 401, description = "Authentication required"),
         (status = 403, description = "Operation forbidden"),
-        (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the Domain Linkage Credentials of the linked domains are too large to be kept: an event of them would exceed 64 KiB"),
+        (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the Domain Linkage Credentials of the linked domains, or a DID document with their service entry, are too large to be kept: an event of them would exceed 64 KiB"),
         (status = 422, description = "Request body does not match the expected schema"),
         (status = 500, description = "The domains were linked, but the DID documents could not be brought in line with them"),
     )

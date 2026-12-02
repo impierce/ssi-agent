@@ -241,7 +241,7 @@ paths:
         '403':
           description: Operation forbidden
         '413':
-          description: 'Request body larger than `max_request_body_bytes` (2 MiB by default), or the Domain Linkage Credentials of the linked domains are too large to be kept: an event of them would exceed 64 KiB'
+          description: 'Request body larger than `max_request_body_bytes` (2 MiB by default), or the Domain Linkage Credentials of the linked domains, or a DID document with their service entry, are too large to be kept: an event of them would exceed 64 KiB'
         '415':
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
@@ -274,7 +274,7 @@ paths:
         '403':
           description: Operation forbidden
         '413':
-          description: 'Request body larger than `max_request_body_bytes` (2 MiB by default), or the published presentations are too many to be kept: an event of them would exceed 64 KiB'
+          description: 'Request body larger than `max_request_body_bytes` (2 MiB by default), or the published presentations, or a DID document with their service entry, are too large to be kept: an event of them would exceed 64 KiB'
         '415':
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':

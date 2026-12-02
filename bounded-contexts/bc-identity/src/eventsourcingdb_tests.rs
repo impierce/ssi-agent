@@ -1285,11 +1285,14 @@ async fn refuses_a_service_too_large_for_an_event() {
     assert!(fitting > 10);
 }
 
-/// The documents cannot take the service entry after the service was written: the use case answers that its
-/// command was written and the documents were not synchronized.
+/// The documents cannot take the entry of the linked domains: the maintenance fails, a change that leads to a larger
+/// entry is refused before anything is written, and a removal, which is not checked, is written and answers that the
+/// documents were not synchronized.
 #[tokio::test]
 #[serial_test::serial]
 async fn a_failing_synchronization_answers_that_the_command_was_written() {
+    use crate::test_fakes::documents_that_cannot_take_the_linked_domains;
+
     let database = Database::start().await;
     let holder = Arc::new(RecordingHolder {
         presentation: None,
@@ -1297,36 +1300,26 @@ async fn a_failing_synchronization_answers_that_the_command_was_written() {
     });
     let (identity, _) = with_documents(&database, holder).await;
     let access = Access::internal();
-    let web = identity
-        .documents(&access, Some(SupportedDidMethod::Web))
-        .await
-        .unwrap()
-        .remove(0);
-    // Fill the `did:web` document with services of other organisations' origins up to the size of an event.
-    let mut index = 0;
-    let mut per_service = 20;
-    loop {
-        let origins: Vec<url::Url> = (0..per_service)
-            .map(|origin| format!("https://filler-{index}-{origin}.example").parse().unwrap())
-            .collect();
-        let service = identity_kit::domain_linkage::service(
-            format!("did:web:my-domain.example.org#filler-{index}").parse().unwrap(),
-            origins,
-        )
-        .unwrap();
-        match identity
-            .add_service_to_document(&web.document_id, &format!("filler-{index}"), service)
-            .await
-        {
-            Ok(()) => index += 1,
-            Err(IdentityError::Document(DocumentError::TooLarge)) if per_service > 1 => per_service = 1,
-            Err(IdentityError::Document(DocumentError::TooLarge)) => break,
-            Err(other) => panic!("{other:?}"),
-        }
-    }
+    documents_that_cannot_take_the_linked_domains(&identity).await;
+
+    let maintained = identity.maintain_services().await;
+    assert!(
+        matches!(maintained, Err(IdentityError::Document(DocumentError::TooLarge))),
+        "{maintained:?}"
+    );
+
     let before = written(&database).await.len();
+    let refused = identity
+        .add_linked_domains(&access, vec!["https://c.example".parse().unwrap()])
+        .await;
+    assert!(
+        matches!(refused, Err(IdentityError::Service(ServiceError::DocumentTooLarge))),
+        "{refused:?}"
+    );
+    assert_eq!(written(&database).await.len(), before, "nothing is written");
+
     let change = identity
-        .add_linked_domains(&access, vec!["https://a.example".parse().unwrap()])
+        .remove_linked_domains(&access, vec!["https://b.example".parse().unwrap()])
         .await
         .unwrap();
     assert!(

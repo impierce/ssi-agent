@@ -327,7 +327,8 @@ pub async fn state_with_holder_services(
         .clone()
         .map(|key_management| Arc::new(KmsKeySource(key_management)) as Arc<dyn KeySource>);
     let key_source = kms_keys.clone().unwrap_or_else(|| Arc::new(NoKeys));
-    identity::ensure(&identity, key_source.as_ref()).await?;
+    let configuration = config().clone();
+    identity::ensure(&identity, key_source.as_ref(), &configuration).await?;
     let identity_tasks = IdentityTasks::start(Arc::clone(&identity), key_source, event_bus.clone()).await;
     agent_issuance::state::initialize(&issuance_state).await.unwrap();
     // Issuance reacts to template events from here on; it first advertises the templates published under an earlier

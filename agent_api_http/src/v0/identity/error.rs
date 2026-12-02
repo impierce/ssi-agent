@@ -177,6 +177,11 @@ impl IntoApiErrorExt for ServiceError {
                 "presentation-invalid",
             ),
             ServiceError::TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "Service Too Large", "service-too-large"),
+            ServiceError::DocumentTooLarge => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Document Too Large",
+                "document-too-large",
+            ),
             // TODO: Implement appropriate Problem Details responses
             _ => (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -460,6 +465,11 @@ mod tests {
                 TooLarge,
                 StatusCode::PAYLOAD_TOO_LARGE,
                 Some("identity#service-too-large"),
+            ),
+            (
+                DocumentTooLarge,
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Some("identity#document-too-large"),
             ),
         ]);
 

@@ -37,8 +37,14 @@ constraints:
       the commands are sent without authorization, as the operation was authorized before.
   - name: no-retry
     rule: >-
-      A failed command leaves the service's event written, and the request answers so; the documents catch up at the
-      next service command, at start or at the hourly maintenance.
+      A failed command leaves the service's event written, and the request answers so; the commands for the other
+      pairs are still sent. The documents catch up at the next service command, at start or at the hourly maintenance.
+      A failure at start is logged and does not end the start.
+  - name: decided-before-the-service-command
+    rule: >-
+      Before `add-linked-domains` and `add-linked-verifiable-presentations` write their events, the facade decides the
+      `add-service` commands of this policy for the service as the events leave it; one too large for an event of its
+      document refuses the service command (`ServiceError::DocumentTooLarge`), so that nothing is written.
 metadata:
   annotations:
     unicore.rust-fn: bc_identity::facade::Identity::maintain_services

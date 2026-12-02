@@ -49,7 +49,7 @@ This error occurs when `add-key-to-document` names a key that can't be had right
 
 ## Documents Not Synchronized
 
-This error occurs when `add-linked-domains`, `remove-linked-domains`, `add-linked-verifiable-presentations` or `remove-linked-verifiable-presentations` was carried out, but the DID documents could not be brought in line with it afterwards. It is returned with status `500 Internal Server Error`, and the change is kept: repeating the request changes nothing. The DID documents are brought in line by the next change of the services or by the hourly maintenance.
+This error occurs when `add-linked-domains`, `remove-linked-domains`, `add-linked-verifiable-presentations` or `remove-linked-verifiable-presentations` was carried out, but the DID documents could not be brought in line with it afterwards, such as when the database failed meanwhile. It is returned with status `500 Internal Server Error`, and the change is kept: repeating the request changes nothing. The DID documents are brought in line by the next change of the services or by the hourly maintenance. A change after which a DID document would be too large is refused before it is carried out instead (see Document Too Large).
 
 ## Profile Not Found
 
@@ -81,7 +81,7 @@ This error occurs when a DID document is created a second time. UniCore creates 
 
 ## Document Too Large
 
-This error occurs when a change would make a DID document too large to be kept: every change of a document is stored as an event with the whole DID document, and an event takes at most 64 KiB. Very many added keys, linked domains or published presentations are the usual cause. Nothing is changed.
+This error occurs when a change would make a DID document too large to be kept: every change of a document is stored as an event with the whole DID document, and an event takes at most 64 KiB. Very many added keys, linked domains or published presentations are the usual cause. `add-key-to-document` answers it for the document itself; `add-linked-domains` and `add-linked-verifiable-presentations` answer it when a DID document could not take the service entry that the change leads to. Nothing is changed. Remove linked domains, published presentations or added keys to make room.
 
 ## Service Too Large
 
