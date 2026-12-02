@@ -41,10 +41,15 @@ Stop writing to the affected context and investigate the database. Do not retry 
 
 ## Outcome Unknown
 
-Only for the holder context, which runs on EventSourcingDB. The connection to the database failed while events were written,
+Only for the contexts that run on EventSourcingDB. The connection to the database failed while events were written,
 so it is not known whether they were stored.
+
+`create-key` reads the key's events when this happens, and answers from them; it fails with this error only when they
+cannot be read either. The key the provider created is then kept there, and the message names it by its ID in the
+provider.
 
 ### Resolution
 
 Read the resource the request was about before trying again: retrying a request that was carried out can carry it out
-twice.
+twice. After `create-key`, if `get-all-keys` does not list the key the message names, adopt it with `adopt-key` by its
+label, or, if it has none, delete it in the provider.

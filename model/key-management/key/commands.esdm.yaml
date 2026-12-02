@@ -80,8 +80,11 @@ constraints:
     rule: >-
       If the public key cannot be read or the command fails, the key is deleted from the provider again. If that fails
       too, the request fails with `KeyManagementError::Abandoned` (`500`), and the key stays in the provider
-      unrecorded, to be adopted. If the store cannot tell whether the event was written, the key is kept in the
-      provider and the request fails with `500`; adopting it then records it, or answers that it is recorded.
+      unrecorded, to be adopted. If the store cannot tell whether the event was written, the key's events are read:
+      if they record the key, it is answered as created; if not, it is deleted from the provider again as above; if
+      they cannot be read, the key is kept in the provider and the request fails with
+      `KeyManagementError::Unresolved` (`500`), which names the key in the provider. Once the event is written, the
+      key is never deleted from the provider, also when the request fails after it.
   - name: finished-when-dropped
     rule: >-
       Once the provider is asked, creating and recording run to the end, also when the caller gives up.

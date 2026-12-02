@@ -206,7 +206,7 @@ implementations pass the model is `abfb59c2`.
 
 | Use case | Steps | Left behind when a step after an external call fails | Compared with `agent_kms` |
 | --- | --- | --- | --- |
-| `create-key` | authorize; read providers (events); `check_spec`; `create_key`; `public_jwk`; record | `public_jwk` or the record fails (refusal, conflict, too large, store unavailable): the key is deleted from the provider; if that fails too, it is left there unrecorded, reported as `Abandoned` (`500`), and can be adopted. The store cannot tell whether it wrote: the key is kept in the provider and may be recorded; adopting it records it or answers that it is recorded (K-B-7). | The same, but `agent_kms` deleted the key also when the outcome was unknown, which could leave a record of a key the provider no longer has. |
+| `create-key` | authorize; read providers (events); `check_spec`; `create_key`; `public_jwk`; record | `public_jwk` or the record fails (refusal, conflict, too large, store unavailable): the key is deleted from the provider; if that fails too, it is left there unrecorded, reported as `Abandoned` (`500`), and can be adopted. The store cannot tell whether it wrote: the key's events are read; a key recorded is answered, one not recorded is deleted again; if the read fails too, the key is kept in the provider and named in the answer (`Unresolved`, K-B-7). A failure after the record was written never deletes the key. | The same, but `agent_kms` deleted the key also when the outcome was unknown or when only reading back what was written failed, which could leave a record of a key the provider no longer has. |
 | `adopt-key` | authorize; read providers; `find_key`; read the key's events; `public_jwk`; `check_spec`; record | Nothing: the key stays in the provider as it was, unrecorded. | The same. |
 | `delete-key` | authorize; read the key's events; ask `KeyUsage`; `delete` in the provider; record | The record fails: the key is gone from the provider (AWS KMS: scheduled) but still recorded and listed; deleting it again records it, since a key the provider no longer has counts as deleted there. | The same. |
 | `remove-key-provider`, `add-key-provider` | authorize; (read `keys`); record | No external call. | The same. |
@@ -256,7 +256,8 @@ Not verified:
 - the facade behind the HTTP routes and the identity context on it, verified at the cut-over (section 9);
 - a database restart while projections run, several instances on one database;
 - an unknown outcome of a write and a failed verification of an event, which no test can make the database produce;
-  the handling of an unknown outcome in `create_key` is read.
+  how `create_key` settles an unknown outcome, and that a written record never deletes the key, are tested on the
+  steps after the write (`settle_unrecorded`, `finish_creation`).
 
 ## 9. Cut-over
 

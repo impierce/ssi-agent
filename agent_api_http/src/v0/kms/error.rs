@@ -169,6 +169,13 @@ impl IntoApiErrorExt for KeyManagementError {
                 .message(self.to_string())
                 .source(self)
                 .finish(),
+            // The key is kept in the provider; the message names it, but neither failure, which the source holds.
+            KeyManagementError::Unresolved { .. } => ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
+                .title("Outcome Unknown")
+                .type_url(type_url("persistence#outcome-unknown"))
+                .message(self.to_string())
+                .source(self)
+                .finish(),
             KeyManagementError::Store(failure) => failure.into_api_error(),
         }
     }
@@ -372,6 +379,17 @@ mod tests {
                 },
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Some("unexpected#unexpected-error"),
+            ),
+            (
+                KeyManagementError::Unresolved {
+                    key: KeyId::new("issuer"),
+                    cause: Box::new(KeyManagementError::Store(StoreFailure::OutcomeUnknown(
+                        "failed".to_string(),
+                    ))),
+                    read: StoreFailure::OutcomeUnknown("failed".to_string()),
+                },
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Some("persistence#outcome-unknown"),
             ),
             (
                 KeyManagementError::Store(StoreFailure::Conflict),

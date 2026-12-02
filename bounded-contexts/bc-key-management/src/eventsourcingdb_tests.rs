@@ -5,7 +5,7 @@
 use crate::access::Access;
 use crate::adapter::test_utils::InMemoryFactory;
 use crate::error::{KeyError, KeyProviderError};
-use crate::facade::{KeyManagement, KeyManagementError, RecordedKey, Settings, SigningKeyError};
+use crate::facade::{KeyManagement, KeyManagementError, RecordFailure, RecordedKey, Settings, SigningKeyError};
 use crate::key::key_id;
 use crate::key_providers::RemoveKeyProvider;
 use crate::settings::tests::stackit;
@@ -13,6 +13,7 @@ use crate::test_database::Database;
 use crate::test_utils::{Failures, FakeProvider};
 use crate::usage::{KeyUsage, KeyUsageError, Unused};
 use crate::values::{KeyProviderAdapter, KeyProviderAdapters, KeyProviderType, KeyReference, KeyRefusal};
+use crate::Id;
 use architecturekit::eventsourcingdb::request_options::ReadEventsOptions;
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use async_trait::async_trait;
@@ -708,6 +709,102 @@ async fn a_creation_refused_by_the_decider_deletes_the_key_again() {
     );
     assert!(provider.key_ids().is_empty());
     assert_eq!(provider.calls().last(), Some(&"delete"));
+}
+
+/// A key `label` the provider holds, as it would be recorded in the in-memory provider, with its ID.
+async fn attempt(provider: &FakeProvider, label: &str) -> (Id, KeyReference) {
+    put(provider, label).await;
+    let reference = KeyReference {
+        provider_type: IN_MEMORY,
+        settings: None,
+        provider_key_id: label.into(),
+        label: Some(label.to_string()),
+        algorithm: JwsAlgorithm::ES256,
+        public_key: provider.store.public_jwk(&label.into()).await.unwrap(),
+    };
+    (key_id(IN_MEMORY, None, label), reference)
+}
+
+/// A creation whose store cannot tell whether it recorded the key reads the key's events: a key recorded is answered
+/// and kept, one not recorded is deleted from the provider again, and one whose events cannot be read either is kept
+/// in the provider and named.
+#[tokio::test]
+async fn a_creation_of_unknown_outcome_reads_whether_the_key_is_recorded() {
+    let database = Database::start().await;
+    let provider = Arc::new(FakeProvider::default());
+    let key_management = with_provider(&database, &provider).await;
+    let adapter: &dyn KeyProviderAdapter = provider.as_ref();
+    let unknown = || KeyManagementError::Store(StoreFailure::OutcomeUnknown("the connection was lost".to_string()));
+
+    let recorded = key_management
+        .create_key(internal(), IN_MEMORY, JwsAlgorithm::ES256, Some("recorded".to_string()))
+        .await
+        .unwrap();
+    let settled = key_management
+        .inner
+        .settle_unrecorded(
+            adapter,
+            "recorded".into(),
+            unknown(),
+            Some((Id::new(&recorded.id).unwrap(), recorded.reference.clone())),
+        )
+        .await;
+    assert_eq!(settled.unwrap(), recorded);
+    assert!(provider.store.exists(&"recorded".into()).await.unwrap());
+
+    let unrecorded = attempt(&provider, "unrecorded").await;
+    let settled = key_management
+        .inner
+        .settle_unrecorded(adapter, "unrecorded".into(), unknown(), Some(unrecorded))
+        .await;
+    assert!(
+        matches!(settled, Err(KeyManagementError::Store(StoreFailure::OutcomeUnknown(_)))),
+        "{settled:?}"
+    );
+    assert!(!provider.store.exists(&"unrecorded".into()).await.unwrap());
+
+    let unreadable = attempt(&provider, "unreadable").await;
+    drop(database);
+    let settled = key_management
+        .inner
+        .settle_unrecorded(adapter, "unreadable".into(), unknown(), Some(unreadable))
+        .await;
+    assert!(
+        matches!(
+            &settled,
+            Err(KeyManagementError::Unresolved { key, read: StoreFailure::Unavailable(_), .. })
+                if key.as_str() == "unreadable"
+        ),
+        "{settled:?}"
+    );
+    assert!(provider.store.exists(&"unreadable".into()).await.unwrap());
+}
+
+/// A key whose record was written stays in the provider, also when what was written cannot be read back.
+#[tokio::test]
+async fn a_creation_whose_record_was_written_keeps_the_key() {
+    let database = Database::start().await;
+    let provider = Arc::new(FakeProvider::default());
+    let key_management = with_provider(&database, &provider).await;
+    put(&provider, "issuer").await;
+    let failure = RecordFailure::Written(KeyManagementError::Store(StoreFailure::OutcomeUnknown(
+        "no key was written".to_string(),
+    )));
+
+    let answered = key_management
+        .inner
+        .finish_creation(provider.as_ref(), "issuer".into(), Err(failure))
+        .await;
+
+    assert!(
+        matches!(
+            answered,
+            Err(KeyManagementError::Store(StoreFailure::OutcomeUnknown(_)))
+        ),
+        "{answered:?}"
+    );
+    assert!(!provider.calls().contains(&"delete"));
+    assert!(provider.store.exists(&"issuer".into()).await.unwrap());
 }
 
 /// A creation during which the list of providers changes fails with a conflict when it records the key, and deletes
