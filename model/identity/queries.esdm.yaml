@@ -256,3 +256,50 @@ actors:
 metadata:
   annotations:
     unicore.openapi-operation-id: get_linked_verifiable_presentation_by_id
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-all-connections
+scope:
+  domain: unicore
+  boundedContext: identity
+description: Lists the connections that are not removed, as the management API shows them.
+readModel: connections
+parameters:
+  type: object
+  properties:
+    url: { type: string, description: Only connections whose URL is this one, once parsed as a URL. }
+    did: { type: string, description: Only connections that have this DID. }
+result:
+  type: array
+  description: The connections in the reverse order of their first event, with every field but `deleted`.
+  items: { type: object }
+actors:
+  - api-client
+metadata:
+  annotations:
+    unicore.operation: identity.connections.list
+    unicore.openapi-operation-id: get_all_connections
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-connection-by-id
+scope:
+  domain: unicore
+  boundedContext: identity
+description: Reads one connection, as the management API shows it.
+readModel: connections
+parameters:
+  type: object
+  properties:
+    connection_id: { type: string }
+  required: [connection_id]
+result:
+  type: [object, "null"]
+  description: The connection with every field but `deleted`; `null` if there is none or it is removed (`404`).
+actors:
+  - api-client
+metadata:
+  annotations:
+    unicore.operation: identity.connections.get
+    unicore.openapi-operation-id: get_connection_by_id

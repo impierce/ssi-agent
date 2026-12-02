@@ -1,0 +1,203 @@
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: added
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: connection
+description: >-
+  The connection was added with the display, DIDs and validations found at its URL.
+data:
+  type: object
+  properties:
+    connection_id: { type: string }
+    display:
+      type: [object, "null"]
+      description: >-
+        The first display of the issuer metadata: its `name`, `locale` and `logo`. `null` without a display or without
+        a name in it.
+      properties:
+        name: { type: [string, "null"] }
+        locale: { type: [string, "null"] }
+        logo:
+          type: [object, "null"]
+          properties:
+            uri: { type: [string, "null"] }
+            alt_text: { type: [string, "null"] }
+          required: [uri, alt_text]
+          additionalProperties: false
+      required: [name, locale, logo]
+      additionalProperties: false
+    url: { type: string }
+    dids: { type: array, items: { type: string } }
+    first_interacted_at: { type: [string, "null"], description: An RFC 3339 date and time. }
+    last_interacted_at: { type: [string, "null"], description: An RFC 3339 date and time. }
+    validations:
+      type: array
+      description: >-
+        The outcome of validating the linkage of the URL's domain to each DID its DID configuration names, or one outcome
+        for the domain without DID, followed by the outcome of each presentation those DIDs link.
+      items:
+        type: object
+        properties:
+          DomainLinkage:
+            type: object
+            properties:
+              domain: { type: string }
+              did: { type: [string, "null"] }
+              result: { type: object }
+            required: [domain, did, result]
+          LinkedVp:
+            type: object
+            properties:
+              url: { type: string }
+              did: { type: string }
+              domain_linkage_valid: { type: boolean }
+              result: { type: object }
+              credentials:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    credential: { description: The credential decoded from the JWT, left out if it cannot be. }
+                    credential_v2: { description: The credential of a VCDM 2.0 presentation, left out if none. }
+                    jwt: { type: string }
+                    result: { type: object }
+                  required: [jwt, result]
+            required: [url, did, domain_linkage_valid, result, credentials]
+        minProperties: 1
+        maxProperties: 1
+  required: [connection_id, display, url, dids, first_interacted_at, last_interacted_at, validations]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::connection::event::ConnectionEvent::ConnectionAdded
+    unicore.event-type: ConnectionAdded
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: synced
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: connection
+description: >-
+  The connection was synced: its validations replaced, and what differs kept as pending changes.
+data:
+  type: object
+  properties:
+    connection_id: { type: string }
+    validations:
+      type: array
+      description: >-
+        The outcome of validating the linkage of the URL's domain to each DID its DID configuration names, or one outcome
+        for the domain without DID, followed by the outcome of each presentation those DIDs link.
+      items:
+        type: object
+        properties:
+          DomainLinkage:
+            type: object
+            properties:
+              domain: { type: string }
+              did: { type: [string, "null"] }
+              result: { type: object }
+            required: [domain, did, result]
+          LinkedVp:
+            type: object
+            properties:
+              url: { type: string }
+              did: { type: string }
+              domain_linkage_valid: { type: boolean }
+              result: { type: object }
+              credentials:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    credential: { description: The credential decoded from the JWT, left out if it cannot be. }
+                    credential_v2: { description: The credential of a VCDM 2.0 presentation, left out if none. }
+                    jwt: { type: string }
+                    result: { type: object }
+                  required: [jwt, result]
+            required: [url, did, domain_linkage_valid, result, credentials]
+        minProperties: 1
+        maxProperties: 1
+    pending_changes:
+      type: [object, "null"]
+      description: The display and DIDs the sync found, when they differ from the connection's.
+      properties:
+        dids: { type: [array, "null"], items: { type: string } }
+        display: { type: [object, "null"] }
+      required: [dids, display]
+      additionalProperties: false
+    last_interacted_at: { type: [string, "null"], description: An RFC 3339 date and time. }
+  required: [connection_id, validations, pending_changes, last_interacted_at]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::connection::event::ConnectionEvent::ConnectionSynced
+    unicore.event-type: ConnectionSynced
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: changes-accepted
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: connection
+description: >-
+  The pending display and DIDs became those of the connection.
+data:
+  type: object
+  properties:
+    connection_id: { type: string }
+    display:
+      type: [object, "null"]
+      description: >-
+        The first display of the issuer metadata: its `name`, `locale` and `logo`. `null` without a display or without
+        a name in it.
+      properties:
+        name: { type: [string, "null"] }
+        locale: { type: [string, "null"] }
+        logo:
+          type: [object, "null"]
+          properties:
+            uri: { type: [string, "null"] }
+            alt_text: { type: [string, "null"] }
+          required: [uri, alt_text]
+          additionalProperties: false
+      required: [name, locale, logo]
+      additionalProperties: false
+    dids: { type: array, items: { type: string } }
+    last_interacted_at: { type: [string, "null"], description: An RFC 3339 date and time. }
+    pending_changes: { type: "null" }
+  required: [connection_id, display, dids, last_interacted_at, pending_changes]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::connection::event::ConnectionEvent::ConnectionChangesAccepted
+    unicore.event-type: ConnectionChangesAccepted
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: removed
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: connection
+description: >-
+  The connection was removed.
+data:
+  type: object
+  properties:
+    connection_id: { type: string }
+  required: [connection_id]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::connection::event::ConnectionEvent::ConnectionRemoved
+    unicore.event-type: ConnectionRemoved
+    unicore.event-version: "1"

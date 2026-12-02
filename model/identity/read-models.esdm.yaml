@@ -170,3 +170,54 @@ projections:
 metadata:
   annotations:
     unicore.rust-views: agent_identity::service::views::ServiceView, agent_identity::service::views::all_services::AllServicesView
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: connections
+scope:
+  domain: unicore
+  boundedContext: identity
+description: >-
+  Every connection, by its ID, in the order the connections first had an event, with the fields of its events. The
+  view by ID keeps a removed connection, flagged `deleted`, which its query treats as missing; the view of all drops
+  the entry of the connection ID the `removed` event carries.
+paradigm: document
+schema:
+  type: object
+  additionalProperties:
+    type: object
+    properties:
+      id: { type: string }
+      url: { type: string, description: Empty for a connection without `added`. }
+      dids: { type: array, items: { type: string } }
+      validations: { type: array, items: { type: object } }
+      display: { type: [object, "null"] }
+      pending_changes: { type: [object, "null"] }
+      first_interacted_at: { type: [string, "null"] }
+      last_interacted_at: { type: [string, "null"] }
+      deleted: { type: boolean, description: Left out unless set. }
+    required: [id, url, dids, validations, display, pending_changes, first_interacted_at, last_interacted_at]
+projections:
+  - boundedContext: identity
+    aggregate: connection
+    event: added
+    rule: >-
+      Set every field of the event. `deleted` stays as it is, so a connection added again after its removal stays
+      deleted in the view by ID, while the view of all lists it again.
+  - boundedContext: identity
+    aggregate: connection
+    event: synced
+    rule: Set `pending_changes`, `last_interacted_at` and `validations`.
+  - boundedContext: identity
+    aggregate: connection
+    event: changes-accepted
+    rule: Set `display`, `dids`, `last_interacted_at` and `pending_changes`.
+  - boundedContext: identity
+    aggregate: connection
+    event: removed
+    rule: >-
+      Set `deleted` in the view by ID; take the entry of the event's connection ID out of the view of all, keeping the
+      order of the others.
+metadata:
+  annotations:
+    unicore.rust-views: agent_identity::connection::views::ConnectionView, agent_identity::connection::views::all_connections::AllConnectionsView

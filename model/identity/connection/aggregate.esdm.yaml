@@ -1,0 +1,42 @@
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: connection
+scope:
+  domain: unicore
+  boundedContext: identity
+description: >-
+  Another organisation, known by the URL of its credential issuer, from its addition through syncs, whose changes wait
+  for acceptance, to its removal.
+identifiedBy:
+  source: generated
+  generator: uuid
+state:
+  type: object
+  description: >-
+    What the decisions on a connection need. A connection exists while its ID is set: from `added`, or any later event,
+    to `removed`, which clears it. `pending_changes` holds the display and DIDs of the last sync that differed.
+  properties:
+    connection_id: { type: string, default: "" }
+    url: { type: [string, "null"], default: null }
+    dids: { type: array, items: { type: string }, default: [] }
+    display: { type: [object, "null"], default: null }
+    pending_changes: { type: [object, "null"], default: null }
+  required: [connection_id, url, dids, display, pending_changes]
+invariants:
+  - name: connection-exists
+    rule: >-
+      A connection is synced, its changes accepted or removed only while it exists: added and not removed
+      (`ConnectionError::ConnectionNotFound`).
+  - name: connection-has-url
+    rule: >-
+      A connection is synced only if it has the URL it was added with (`ConnectionError::MissingDomain`). Only a
+      history without `added`, which no command writes, lacks one.
+  - name: issuer-metadata-served
+    rule: >-
+      A connection is added or synced only if its URL serves credential issuer metadata: a successful answer to
+      `GET /.well-known/openid-credential-issuer<path>` that reads as metadata
+      (`ConnectionError::CredentialIssuerMetadataFetchFailed`).
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::connection::aggregate::Connection
+    unicore.aggregate-type: connection

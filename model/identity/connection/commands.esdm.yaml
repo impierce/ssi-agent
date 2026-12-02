@@ -1,0 +1,189 @@
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: add-connection
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: connection
+description: >-
+  Adds a connection for the URL of a credential issuer, with what its metadata, DID configuration and linked
+  presentations say now.
+data:
+  type: object
+  properties:
+    connection_id: { type: string }
+    url: { type: string, description: The URL of the credential issuer. }
+  required: [connection_id, url]
+  additionalProperties: false
+publishes:
+  - added
+actors:
+  - api-client
+constraints:
+  - name: id-generated-by-the-api
+    rule: >-
+      `POST /v0/connections` generates the ID, a UUID, so the connection is new. The aggregate does not check it:
+      added again under its ID, the connection is replaced, its pending changes kept.
+  - name: url-normalized-by-the-api
+    rule: >-
+      The API trims the URL of the request and makes it `https`: `http://` is replaced, a URL without scheme gets one,
+      and a host without a dot is refused with `400`. With `allow-localhost`, `http` stays and `localhost` gets
+      `http://`.
+  - name: fetches-the-issuer
+    rule: >-
+      The aggregate fetches, inside the command and without retry: the credential issuer metadata of the URL with the
+      HTTP client of the services (no redirects, no outbound policy, no limit on size or time); the DID configuration
+      of its origin under the outbound policy (`https`, or `http` on the local network with `allow-localhost`; public
+      addresses only; no redirects; at most 1 MiB; 30 seconds); the DID document of each DID linked there, with the
+      resolver of the secret manager; and each linked verifiable presentation those documents advertise, under the
+      outbound policy, at most 5 MiB.
+  - name: did-configuration-outcomes
+    rule: >-
+      A DID configuration that cannot be had does not refuse the command; it is recorded as one invalid domain linkage
+      of the domain, without DID: a `404` or `410` (missing), any other failure of fetching, reading or parsing it, or
+      one without entries (unavailable). One whose entries name no DID is recorded so too. Otherwise each DID its
+      entries name is recorded with the outcome of validating its linkage to the URL. A DID whose document cannot be
+      resolved is skipped for linked presentations; every presentation of a resolved document is fetched and
+      validated, also for a DID whose linkage failed, and recorded with each credential it embeds.
+  - name: time-of-the-services
+    rule: >-
+      The times of interaction and validation are those of the services (`IdentityServices::now`), fixed to
+      2026-03-04T12:00:00Z when the crate is built with `test_utils`.
+  - name: answered-with-the-read-model
+    rule: >-
+      The API answers `201` with the connection read from the `connections` read model, or `500` if it is not there.
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::connection::command::ConnectionCommand::AddConnection
+    unicore.operation: identity.connections.add
+    unicore.openapi-operation-id: add_connection
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: sync-connection
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: connection
+description: >-
+  Fetches the metadata, DID configuration and linked presentations of a connection again; a display or DIDs that
+  differ wait as pending changes.
+data:
+  type: object
+  properties:
+    connection_id: { type: string }
+  required: [connection_id]
+  additionalProperties: false
+publishes:
+  - synced
+actors:
+  - api-client
+constraints:
+  - name: id-from-the-request
+    rule: >-
+      `POST /v0/connections/sync-connection` sends the command to the ID of the request, which the aggregate takes as
+      it comes.
+  - name: fetches-the-issuer
+    rule: >-
+      The aggregate fetches, inside the command and without retry: the credential issuer metadata of the URL with the
+      HTTP client of the services (no redirects, no outbound policy, no limit on size or time); the DID configuration
+      of its origin under the outbound policy (`https`, or `http` on the local network with `allow-localhost`; public
+      addresses only; no redirects; at most 1 MiB; 30 seconds); the DID document of each DID linked there, with the
+      resolver of the secret manager; and each linked verifiable presentation those documents advertise, under the
+      outbound policy, at most 5 MiB.
+  - name: did-configuration-outcomes
+    rule: >-
+      A DID configuration that cannot be had does not refuse the command; it is recorded as one invalid domain linkage
+      of the domain, without DID: a `404` or `410` (missing), any other failure of fetching, reading or parsing it, or
+      one without entries (unavailable). One whose entries name no DID is recorded so too. Otherwise each DID its
+      entries name is recorded with the outcome of validating its linkage to the URL. A DID whose document cannot be
+      resolved is skipped for linked presentations; every presentation of a resolved document is fetched and
+      validated, also for a DID whose linkage failed, and recorded with each credential it embeds.
+  - name: time-of-the-services
+    rule: >-
+      The times of interaction and validation are those of the services (`IdentityServices::now`), fixed to
+      2026-03-04T12:00:00Z when the crate is built with `test_utils`.
+  - name: dids-kept-when-unavailable
+    rule: >-
+      An unavailable DID configuration proposes the stored DIDs; a missing one proposes none.
+  - name: pending-only-if-different
+    rule: >-
+      The pending changes are the found display and DIDs if they differ from the connection's, else `null`, which also
+      clears earlier pending changes. The validations are replaced either way.
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::connection::command::ConnectionCommand::SyncConnection
+    unicore.operation: identity.connections.sync
+    unicore.openapi-operation-id: sync_connection_by_id
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: accept-connection-changes
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: connection
+description: >-
+  Takes the pending display and DIDs of a connection over.
+data:
+  type: object
+  properties:
+    connection_id: { type: string }
+  required: [connection_id]
+  additionalProperties: false
+publishes:
+  - changes-accepted
+actors:
+  - api-client
+constraints:
+  - name: id-from-the-request
+    rule: >-
+      `POST /v0/connections/accept-pending-changes` sends the command to the ID of the request.
+  - name: nothing-without-pending-changes
+    rule: >-
+      Nothing is published if the connection has no pending changes.
+  - name: pending-dids-always-set
+    rule: >-
+      Pending changes written by a sync always carry DIDs; pending changes without them would make the command panic.
+  - name: time-of-the-services
+    rule: >-
+      The times of interaction and validation are those of the services (`IdentityServices::now`), fixed to
+      2026-03-04T12:00:00Z when the crate is built with `test_utils`.
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::connection::command::ConnectionCommand::AcceptConnectionChanges
+    unicore.operation: identity.connections.changes.accept
+    unicore.openapi-operation-id: accept_connection_changes
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: remove-connection
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: connection
+description: >-
+  Removes a connection.
+data:
+  type: object
+  properties:
+    connection_id: { type: string }
+  required: [connection_id]
+  additionalProperties: false
+publishes:
+  - removed
+actors:
+  - api-client
+constraints:
+  - name: id-from-the-request
+    rule: >-
+      `POST /v0/connections/remove-connection` sends the command to the ID of the request. The event carries the ID of
+      the command, which the aggregate does not compare with its own.
+  - name: added-again-after-removal
+    rule: >-
+      A removed connection can be added again under its ID.
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::connection::command::ConnectionCommand::RemoveConnection
+    unicore.operation: identity.connections.remove
+    unicore.openapi-operation-id: remove_connection

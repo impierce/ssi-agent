@@ -1,0 +1,479 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: connections
+scope:
+  domain: unicore
+  boundedContext: identity
+  readModel: connections
+description: What the queries of connections answer, as the HTTP API answers them. A query without an answer is `null`,
+  which the HTTP API answers with `404`.
+scenarios:
+- name: list-connections-newest-first
+  description: A connection is listed by its first event; a later sync does not move it.
+  given:
+  - boundedContext: identity
+    aggregate: connection
+    event: added
+    data:
+      connection_id: connection-1
+      display: &display-of-the-issuer
+        name: Example Issuer
+        locale: en
+        logo: null
+      url: https://issuer.example/
+      dids:
+      - did:key:z6MkoTHsgNNrby8JzCNQ1iRLyW5QQ6R8Xuu6AA8igGrMVPUM
+      first_interacted_at: '2026-03-04T12:00:00Z'
+      last_interacted_at: '2026-03-04T12:00:00Z'
+      validations: &validation
+      - DomainLinkage:
+          domain: https://issuer.example/
+          did: did:key:z6MkoTHsgNNrby8JzCNQ1iRLyW5QQ6R8Xuu6AA8igGrMVPUM
+          result:
+            valid: false
+            error: Domain linkage verification failed
+            last_validated_at: '2026-03-04T12:00:00Z'
+  - boundedContext: identity
+    aggregate: connection
+    event: added
+    data:
+      connection_id: connection-2
+      display: &display-of-the-other-issuer
+        name: Other Issuer
+        locale: null
+        logo: null
+      url: https://other-issuer.example/
+      dids: []
+      first_interacted_at: '2026-03-05T12:00:00Z'
+      last_interacted_at: '2026-03-05T12:00:00Z'
+      validations: []
+  - boundedContext: identity
+    aggregate: connection
+    event: synced
+    data:
+      connection_id: connection-1
+      validations: []
+      pending_changes: &pending-changes
+        dids:
+        - did:key:z6MkoTHsgNNrby8JzCNQ1iRLyW5QQ6R8Xuu6AA8igGrMVPUM
+        - did:web:issuer.example
+        display:
+          name: Renamed Issuer
+          locale: en
+          logo: null
+      last_interacted_at: '2026-03-06T12:00:00Z'
+  when:
+    query: get-all-connections
+    parameters: {}
+  then:
+    result:
+    - &connection-2
+      id: connection-2
+      url: https://other-issuer.example/
+      dids: []
+      validations: []
+      display: *display-of-the-other-issuer
+      pending_changes: null
+      first_interacted_at: '2026-03-05T12:00:00Z'
+      last_interacted_at: '2026-03-05T12:00:00Z'
+    - id: connection-1
+      url: https://issuer.example/
+      dids:
+      - did:key:z6MkoTHsgNNrby8JzCNQ1iRLyW5QQ6R8Xuu6AA8igGrMVPUM
+      validations: []
+      display: *display-of-the-issuer
+      pending_changes: *pending-changes
+      first_interacted_at: '2026-03-04T12:00:00Z'
+      last_interacted_at: '2026-03-06T12:00:00Z'
+- name: list-connections-of-url
+  given:
+  - boundedContext: identity
+    aggregate: connection
+    event: added
+    data:
+      connection_id: connection-1
+      display: *display-of-the-issuer
+      url: https://issuer.example/
+      dids:
+      - did:key:z6MkoTHsgNNrby8JzCNQ1iRLyW5QQ6R8Xuu6AA8igGrMVPUM
+      first_interacted_at: '2026-03-04T12:00:00Z'
+      last_interacted_at: '2026-03-04T12:00:00Z'
+      validations: *validation
+  - boundedContext: identity
+    aggregate: connection
+    event: added
+    data:
+      connection_id: connection-2
+      display: *display-of-the-other-issuer
+      url: https://other-issuer.example/
+      dids: []
+      first_interacted_at: '2026-03-05T12:00:00Z'
+      last_interacted_at: '2026-03-05T12:00:00Z'
+      validations: []
+  when:
+    query: get-all-connections
+    parameters:
+      url: https://other-issuer.example/
+  then:
+    result:
+    - *connection-2
+- name: list-connections-of-url-written-otherwise
+  description: The filter is parsed as a URL first, which gives it the path `/` the read model writes.
+  given:
+  - boundedContext: identity
+    aggregate: connection
+    event: added
+    data:
+      connection_id: connection-1
+      display: *display-of-the-issuer
+      url: https://issuer.example/
+      dids:
+      - did:key:z6MkoTHsgNNrby8JzCNQ1iRLyW5QQ6R8Xuu6AA8igGrMVPUM
+      first_interacted_at: '2026-03-04T12:00:00Z'
+      last_interacted_at: '2026-03-04T12:00:00Z'
+      validations: *validation
+  - boundedContext: identity
+    aggregate: connection
+    event: added
+    data:
+      connection_id: connection-2
+      display: *display-of-the-other-issuer
+      url: https://other-issuer.example/
+      dids: []
+      first_interacted_at: '2026-03-05T12:00:00Z'
+      last_interacted_at: '2026-03-05T12:00:00Z'
+      validations: []
+  when:
+    query: get-all-connections
+    parameters:
+      url: https://other-issuer.example
+  then:
+    result:
+    - *connection-2
+- name: list-connections-of-did
+  given:
+  - boundedContext: identity
+    aggregate: connection
+    event: added
+    data:
+      connection_id: connection-1
+      display: *display-of-the-issuer
+      url: https://issuer.example/
+      dids:
+      - did:key:z6MkoTHsgNNrby8JzCNQ1iRLyW5QQ6R8Xuu6AA8igGrMVPUM
+      first_interacted_at: '2026-03-04T12:00:00Z'
+      last_interacted_at: '2026-03-04T12:00:00Z'
+      validations: *validation
+  - boundedContext: identity
+    aggregate: connection
+    event: added
+    data:
+      connection_id: connection-2
+      display: *display-of-the-other-issuer
+      url: https://other-issuer.example/
+      dids: []
+      first_interacted_at: '2026-03-05T12:00:00Z'
+      last_interacted_at: '2026-03-05T12:00:00Z'
+      validations: []
+  when:
+    query: get-all-connections
+    parameters:
+      did: did:key:z6MkoTHsgNNrby8JzCNQ1iRLyW5QQ6R8Xuu6AA8igGrMVPUM
+  then:
+    result:
+    - &connection-1
+      id: connection-1
+      url: https://issuer.example/
+      dids:
+      - did:key:z6MkoTHsgNNrby8JzCNQ1iRLyW5QQ6R8Xuu6AA8igGrMVPUM
+      validations: *validation
+      display: *display-of-the-issuer
+      pending_changes: null
+      first_interacted_at: '2026-03-04T12:00:00Z'
+      last_interacted_at: '2026-03-04T12:00:00Z'
+- name: list-without-connections
+  given: []
+  when:
+    query: get-all-connections
+    parameters: {}
+  then:
+    result: []
+- name: list-leaves-out-removed-connections
+  given:
+  - boundedContext: identity
+    aggregate: connection
+    event: added
+    data:
+      connection_id: connection-1
+      display: *display-of-the-issuer
+      url: https://issuer.example/
+      dids:
+      - did:key:z6MkoTHsgNNrby8JzCNQ1iRLyW5QQ6R8Xuu6AA8igGrMVPUM
+      first_interacted_at: '2026-03-04T12:00:00Z'
+      last_interacted_at: '2026-03-04T12:00:00Z'
+      validations: *validation
+  - boundedContext: identity
+    aggregate: connection
+    event: added
+    data:
+      connection_id: connection-2
+      display: *display-of-the-other-issuer
+      url: https://other-issuer.example/
+      dids: []
+      first_interacted_at: '2026-03-05T12:00:00Z'
+      last_interacted_at: '2026-03-05T12:00:00Z'
+      validations: []
+  - boundedContext: identity
+    aggregate: connection
+    event: removed
+    data:
+      connection_id: connection-1
+  when:
+    query: get-all-connections
+    parameters: {}
+  then:
+    result:
+    - *connection-2
+- name: list-connection-added-again-after-removal
+  given:
+  - boundedContext: identity
+    aggregate: connection
+    event: added
+    data:
+      connection_id: connection-1
+      display: *display-of-the-issuer
+      url: https://issuer.example/
+      dids:
+      - did:key:z6MkoTHsgNNrby8JzCNQ1iRLyW5QQ6R8Xuu6AA8igGrMVPUM
+      first_interacted_at: '2026-03-04T12:00:00Z'
+      last_interacted_at: '2026-03-04T12:00:00Z'
+      validations: *validation
+  - boundedContext: identity
+    aggregate: connection
+    event: removed
+    data:
+      connection_id: connection-1
+  - boundedContext: identity
+    aggregate: connection
+    event: added
+    data:
+      connection_id: connection-1
+      display: *display-of-the-issuer
+      url: https://issuer.example/
+      dids:
+      - did:key:z6MkoTHsgNNrby8JzCNQ1iRLyW5QQ6R8Xuu6AA8igGrMVPUM
+      first_interacted_at: '2026-03-04T12:00:00Z'
+      last_interacted_at: '2026-03-04T12:00:00Z'
+      validations: *validation
+  when:
+    query: get-all-connections
+    parameters: {}
+  then:
+    result:
+    - *connection-1
+- name: read-connection
+  given:
+  - boundedContext: identity
+    aggregate: connection
+    event: added
+    data:
+      connection_id: connection-1
+      display: *display-of-the-issuer
+      url: https://issuer.example/
+      dids:
+      - did:key:z6MkoTHsgNNrby8JzCNQ1iRLyW5QQ6R8Xuu6AA8igGrMVPUM
+      first_interacted_at: '2026-03-04T12:00:00Z'
+      last_interacted_at: '2026-03-04T12:00:00Z'
+      validations: *validation
+  - boundedContext: identity
+    aggregate: connection
+    event: added
+    data:
+      connection_id: connection-2
+      display: *display-of-the-other-issuer
+      url: https://other-issuer.example/
+      dids: []
+      first_interacted_at: '2026-03-05T12:00:00Z'
+      last_interacted_at: '2026-03-05T12:00:00Z'
+      validations: []
+  when:
+    query: get-connection-by-id
+    parameters:
+      connection_id: connection-1
+  then:
+    result: *connection-1
+- name: read-connection-with-pending-changes
+  given:
+  - boundedContext: identity
+    aggregate: connection
+    event: added
+    data:
+      connection_id: connection-1
+      display: *display-of-the-issuer
+      url: https://issuer.example/
+      dids:
+      - did:key:z6MkoTHsgNNrby8JzCNQ1iRLyW5QQ6R8Xuu6AA8igGrMVPUM
+      first_interacted_at: '2026-03-04T12:00:00Z'
+      last_interacted_at: '2026-03-04T12:00:00Z'
+      validations: *validation
+  - boundedContext: identity
+    aggregate: connection
+    event: synced
+    data:
+      connection_id: connection-1
+      validations: []
+      pending_changes: *pending-changes
+      last_interacted_at: '2026-03-06T12:00:00Z'
+  when:
+    query: get-connection-by-id
+    parameters:
+      connection_id: connection-1
+  then:
+    result:
+      id: connection-1
+      url: https://issuer.example/
+      dids:
+      - did:key:z6MkoTHsgNNrby8JzCNQ1iRLyW5QQ6R8Xuu6AA8igGrMVPUM
+      validations: []
+      display: *display-of-the-issuer
+      pending_changes: *pending-changes
+      first_interacted_at: '2026-03-04T12:00:00Z'
+      last_interacted_at: '2026-03-06T12:00:00Z'
+- name: read-connection-after-acceptance
+  given:
+  - boundedContext: identity
+    aggregate: connection
+    event: added
+    data:
+      connection_id: connection-1
+      display: *display-of-the-issuer
+      url: https://issuer.example/
+      dids:
+      - did:key:z6MkoTHsgNNrby8JzCNQ1iRLyW5QQ6R8Xuu6AA8igGrMVPUM
+      first_interacted_at: '2026-03-04T12:00:00Z'
+      last_interacted_at: '2026-03-04T12:00:00Z'
+      validations: *validation
+  - boundedContext: identity
+    aggregate: connection
+    event: synced
+    data:
+      connection_id: connection-1
+      validations: []
+      pending_changes: *pending-changes
+      last_interacted_at: '2026-03-06T12:00:00Z'
+  - boundedContext: identity
+    aggregate: connection
+    event: changes-accepted
+    data:
+      connection_id: connection-1
+      display:
+        name: Renamed Issuer
+        locale: en
+        logo: null
+      dids:
+      - did:key:z6MkoTHsgNNrby8JzCNQ1iRLyW5QQ6R8Xuu6AA8igGrMVPUM
+      - did:web:issuer.example
+      last_interacted_at: '2026-03-06T12:00:00Z'
+      pending_changes: null
+  when:
+    query: get-connection-by-id
+    parameters:
+      connection_id: connection-1
+  then:
+    result:
+      id: connection-1
+      url: https://issuer.example/
+      dids:
+      - did:key:z6MkoTHsgNNrby8JzCNQ1iRLyW5QQ6R8Xuu6AA8igGrMVPUM
+      - did:web:issuer.example
+      validations: []
+      display:
+        name: Renamed Issuer
+        locale: en
+        logo: null
+      pending_changes: null
+      first_interacted_at: '2026-03-04T12:00:00Z'
+      last_interacted_at: '2026-03-06T12:00:00Z'
+- name: read-removed-connection
+  given:
+  - boundedContext: identity
+    aggregate: connection
+    event: added
+    data:
+      connection_id: connection-1
+      display: *display-of-the-issuer
+      url: https://issuer.example/
+      dids:
+      - did:key:z6MkoTHsgNNrby8JzCNQ1iRLyW5QQ6R8Xuu6AA8igGrMVPUM
+      first_interacted_at: '2026-03-04T12:00:00Z'
+      last_interacted_at: '2026-03-04T12:00:00Z'
+      validations: *validation
+  - boundedContext: identity
+    aggregate: connection
+    event: removed
+    data:
+      connection_id: connection-1
+  when:
+    query: get-connection-by-id
+    parameters:
+      connection_id: connection-1
+  then:
+    result: null
+- name: read-connection-added-again-after-removal
+  description: The view by ID keeps the flag of the removal; the connection is listed, but cannot be read.
+  given:
+  - boundedContext: identity
+    aggregate: connection
+    event: added
+    data:
+      connection_id: connection-1
+      display: *display-of-the-issuer
+      url: https://issuer.example/
+      dids:
+      - did:key:z6MkoTHsgNNrby8JzCNQ1iRLyW5QQ6R8Xuu6AA8igGrMVPUM
+      first_interacted_at: '2026-03-04T12:00:00Z'
+      last_interacted_at: '2026-03-04T12:00:00Z'
+      validations: *validation
+  - boundedContext: identity
+    aggregate: connection
+    event: removed
+    data:
+      connection_id: connection-1
+  - boundedContext: identity
+    aggregate: connection
+    event: added
+    data:
+      connection_id: connection-1
+      display: *display-of-the-issuer
+      url: https://issuer.example/
+      dids:
+      - did:key:z6MkoTHsgNNrby8JzCNQ1iRLyW5QQ6R8Xuu6AA8igGrMVPUM
+      first_interacted_at: '2026-03-04T12:00:00Z'
+      last_interacted_at: '2026-03-04T12:00:00Z'
+      validations: *validation
+  when:
+    query: get-connection-by-id
+    parameters:
+      connection_id: connection-1
+  then:
+    result: null
+- name: read-unknown-connection
+  given:
+  - boundedContext: identity
+    aggregate: connection
+    event: added
+    data:
+      connection_id: connection-1
+      display: *display-of-the-issuer
+      url: https://issuer.example/
+      dids:
+      - did:key:z6MkoTHsgNNrby8JzCNQ1iRLyW5QQ6R8Xuu6AA8igGrMVPUM
+      first_interacted_at: '2026-03-04T12:00:00Z'
+      last_interacted_at: '2026-03-04T12:00:00Z'
+      validations: *validation
+  when:
+    query: get-connection-by-id
+    parameters:
+      connection_id: connection-2
+  then:
+    result: null

@@ -1,0 +1,29 @@
+apiVersion: schema.esdm.io/core/v1
+kind: event-handler
+name: publish-connection-integration-events
+scope:
+  domain: unicore
+description: >-
+  Turns connection events into public integration events (`ConnectionIntegrationEvent`, source `/services/connection`)
+  and publishes them on the in-process event bus, from which server-sent events and event publishing read. `added`
+  becomes `com.impierce.unicore.connection.invitation.created`, with the connection ID as subject and the URL;
+  `synced` and `changes-accepted` become `com.impierce.unicore.connection.established`, with the connection ID. The
+  events of documents, the profile and the services have no integration events.
+deliveryGuarantee: at-most-once
+handles:
+  - { boundedContext: identity, aggregate: connection, event: added }
+  - { boundedContext: identity, aggregate: connection, event: synced }
+  - { boundedContext: identity, aggregate: connection, event: changes-accepted }
+sideEffects:
+  - type: other
+    rule: >-
+      Publishes an integration event whose ID is `connection:<connection ID>:<sequence>`. A sync publishes
+      `established` whether or not it found changes, and an acceptance again. `removed` publishes nothing.
+constraints:
+  - name: after-commit-in-process
+    rule: >-
+      Runs as a query of the `cqrs-es` framework after the events are committed, in the same process. Events
+      committed by a process that stops before the query runs are not published by it.
+metadata:
+  annotations:
+    unicore.rust-fn: shared_kernel::event_bus::EventBusHandle::dispatch, agent_identity::integration_events::ConnectionIntegrationEvent
