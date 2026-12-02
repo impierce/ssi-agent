@@ -16,7 +16,9 @@ data:
       type: object
       properties:
         raw:
-          description: The decoded credential, the `vc` claim of a credential JWT.
+          description: >-
+            The decoded credential: the `vc` claim of a credential JWT, or the credential of a `vc+sd-jwt`
+            credential with the disclosures it carries applied.
       required: [raw]
   required: [holder_credential_id, received_offer_id, credential, data]
 metadata:

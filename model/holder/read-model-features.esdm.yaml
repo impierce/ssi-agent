@@ -140,8 +140,9 @@ scenarios:
 
   - name: read-offer-received-again
     description: >-
-      A second receipt under the same ID is refused now (`received-once`); events written before may hold one. It
-      replaces the offer and keeps the status and the token response.
+      As `agent_holder` reads a second receipt under the same ID, which it writes: it replaces the offer and keeps
+      the status and the token response. `bc-holder` refuses a second receipt (`received-once`) and carries no events
+      over from `agent_holder`, so its read model never sees one; its projection answers the same.
     given:
       - boundedContext: holder
         aggregate: received-offer

@@ -82,7 +82,7 @@ projections:
     event: credential-added
     rule: >-
       Add the credential under `holder_credential_id`, with `received_offer_id`, `credential` as `signed`, and
-      `data`.
+      `data`. A credential added again under the same ID replaces the earlier one, with all its fields.
 metadata:
   annotations:
     unicore.rust-views: agent_holder::credential::queries::HolderCredentialView, agent_holder::credential::queries::all_credentials::AllHolderCredentialsView
@@ -107,7 +107,9 @@ projections:
   - boundedContext: holder
     aggregate: presentation
     event: created
-    rule: Add the presentation under `presentation_id`, with `signed_presentation` as `signed`.
+    rule: >-
+      Add the presentation under `presentation_id`, with `signed_presentation` as `signed`. A presentation created
+      again under the same ID replaces the earlier one.
 metadata:
   annotations:
     unicore.rust-views: agent_holder::presentation::views::PresentationView, agent_holder::presentation::views::all_presentations::AllPresentationsView

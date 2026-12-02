@@ -63,7 +63,8 @@ Each entry is fixed in `bc-holder` only. `agent_holder` keeps the behaviour unde
   fetched and the token request redeems the pre-authorized code. Its credential request is then refused with
   `OfferError::BatchCredentialRequestError`, and the offer stays `Accepted`.
 - **After:** accepting it is refused with `OfferError::BatchCredentialRequestError`, before the issuer is called.
-  Nothing is written. The credential request still refuses such an offer, for one accepted before.
+  Nothing is written. The credential request keeps its check, which no offer accepted by `bc-holder` reaches, since
+  nothing is carried over from `agent_holder` (B-24).
 - **Why it is a bug:** the offer can never obtain its credentials, yet accepting it uses up the pre-authorized code
   and leaves an accepted offer behind.
 - **Over HTTP:** both answer `501` with the problem type `holder#unsupported-batch-credential-request`; the offer is
@@ -147,8 +148,8 @@ No difference found in what the queries answer. The 16 read-model scenarios
 and `ListAllQuery` and read through the holder port of `CqrsHolder`, as the HTTP handlers read them, and against the
 projections and queries of `bc-holder`.
 They cover every query: the shape of the answers, the newest-first order of the lists, an empty list, and `null` for
-an unknown ID. A second receipt of an offer, which `bc-holder` no longer writes (B-22) but may find in stored events,
-replaces the offer and keeps status and token response in both (`read-offer-received-again`).
+an unknown ID. A second receipt of an offer, which `agent_holder` writes and `bc-holder` does not (B-22, and nothing is
+carried over, B-24), replaces the offer and keeps status and token response in both (`read-offer-received-again`).
 
 ## Stored events and operations
 

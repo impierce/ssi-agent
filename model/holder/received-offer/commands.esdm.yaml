@@ -108,7 +108,8 @@ constraints:
       (`OfferError::CredentialIssuerMetadataRetrievalError`) or the authorization server metadata
       (`OfferError::AuthorizationServerMetadataRetrievalError`) cannot be fetched, or the credential request fails
       (`OfferError::CredentialResponseError`). A nonce is requested first if the issuer has a nonce endpoint; a
-      failed nonce request is ignored.
+      failed nonce request is ignored. The credential is requested without client authentication when the
+      authorization server metadata says `pre-authorized_grant_anonymous_access_supported`.
   - name: immediate-response-only
     rule: >-
       Nothing is published for a deferred credential response

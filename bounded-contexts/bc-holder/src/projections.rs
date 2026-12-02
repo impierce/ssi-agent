@@ -82,8 +82,9 @@ impl Projection for ReceivedOffers {
             return Ok(());
         };
         match &event.data {
-            // An offer received again, which only stored events can hold (B-22), keeps its status and its
-            // credentials, and replaces the offer, as in `agent_holder`.
+            // No event of `bc-holder` receives an offer twice (B-22), and none of `agent_holder` is carried over
+            // (B-24). Were one read, it would replace the offer and keep its status and credentials, as in
+            // `agent_holder`.
             ReceivedOfferEvent::CredentialOfferReceived(_) => self.view.upsert(id, &event, |offer| {
                 id.clone_into(&mut offer.received_offer_id);
                 offer.apply(&event.data);
@@ -335,7 +336,7 @@ pub(crate) mod tests {
         )
         .await;
 
-        // As is, an offer received again keeps its status and replaces the offer.
+        // An offer received again, which `bc-holder` does not write, keeps its status and replaces the offer.
         project(
             &offers,
             stored_events_at(&offer_subject("offer-2"), 7, chrono::Utc::now(), [received("offer-2")]),

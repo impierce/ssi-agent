@@ -293,9 +293,9 @@ scenarios:
 
   - name: request-credentials-for-several-configurations
     description: >-
-      Such an offer is no longer accepted; this state comes from events written before. The issuer serves its
-      credential issuer and authorization server metadata, which are fetched before the number of offered credential
-      configurations is checked.
+      `bc-holder` does not accept such an offer and carries no events over from `agent_holder`, so it never reaches
+      this state; the check costs nothing and stays. The issuer serves its credential issuer and authorization server
+      metadata, which are fetched before the number of offered credential configurations is checked.
     given:
       - event: credential-offer-received
         data: *several
