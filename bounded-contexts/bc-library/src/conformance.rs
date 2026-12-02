@@ -178,7 +178,7 @@ impl ScenarioAdapter for Adapter {
                             .collect();
                         decide_command(&add_template_ids(size()), history, command).await
                     }
-                    "remove-template-ids" => decide(&remove_template_ids(), history, data).await,
+                    "remove-template-ids" => decide(&remove_template_ids(size()), history, data).await,
                     "delete-catalog" => decide(&delete_catalog(), history, data).await,
                     other => Err(format!("no command `{other}` of `catalog`")),
                 }

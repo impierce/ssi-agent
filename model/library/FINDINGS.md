@@ -136,6 +136,7 @@ of up to 2 MiB (`max_request_body_bytes`), and no field below is limited in leng
 | `catalog` `created`, `appearance-changed` | `display.icon` | an icon embedded as a `data:` URI |
 | `template` `created`, `description-updated` | `description` | a long text pasted in; unlikely |
 | `catalog` `template-ids-added` | `template_ids` | about 1,700 template IDs in one request; each must name an existing template, so unlikely |
+| `catalog` `template-ids-removed` | `template_ids` | an ID the catalog lists, repeated some thousands of times in one request: each repetition is kept. Refused by `bc-library` (L-B-11), stored by `agent_library` |
 
 ## 6. Decisions
 

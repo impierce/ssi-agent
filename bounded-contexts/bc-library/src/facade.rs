@@ -239,7 +239,7 @@ impl Library {
                 make_catalog_public: make_catalog_public(),
                 make_catalog_private: make_catalog_private(),
                 add_template_ids: add_template_ids(size.clone()),
-                remove_template_ids: remove_template_ids(),
+                remove_template_ids: remove_template_ids(size.clone()),
                 delete_catalog: delete_catalog(),
                 create_new_template: create_new_template(size.clone()),
                 update_template: update_template(size),
