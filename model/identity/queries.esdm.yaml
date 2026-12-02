@@ -250,7 +250,8 @@ constraints:
   - name: from-the-holder
     rule: >-
       Whether the presentation is published is read from `linked-verifiable-presentation-service`; the presentation
-      itself is asked from the holder context each time (`LinkedVerifiablePresentationSource`).
+      itself is asked from the holder context each time (`LinkedVerifiablePresentationSource`, the holder's query
+      `get-signed-holder-presentation`).
 actors:
   - public-resolver
 metadata:

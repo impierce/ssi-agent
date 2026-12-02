@@ -42,7 +42,8 @@ code, as in the other models.
 | Annotation | On | Names | Checked by |
 | --- | --- | --- | --- |
 | `unicore.rust-type` | aggregates, commands, events | the types and enum variants of `agent_identity` | the name inventory |
-| `unicore.event-type`, `unicore.event-version`, `unicore.aggregate-type` | events, aggregates | the names `agent_identity` stores its events under | the name inventory |
+| `unicore.event-type`, `unicore.aggregate-type` | events, aggregates | the names `agent_identity` stores its events under | the name inventory |
+| `unicore.event-version` | events | the version `"1"` of each event | none |
 | `unicore.rust-views`, `unicore.crate`, `unicore.rust-fn` | read models, the bounded context, the policy, the event handler, a query | views, crate and functions of the code | none |
 | `unicore.operation`, `unicore.openapi-operation-id` | commands, queries | the operation name of authorization and the `operation_id` of the HTTP API | none |
 
@@ -192,16 +193,18 @@ scenarios) and the key IDs of the Key Management System in `added_keys`.
 
 ## 7. Relations to other contexts
 
-None of the other sides is modelled as a context mapping yet.
+No context mapping: `esdm lint` warns about a mapping that no policy, event handler or read model crosses
+(`orphan-context-mapping`), and these relations are calls, ports and reads of views. The model names them in constraints
+and actors, as below. The one context mapping is `issuance-conforms-to-library-templates`.
 
 What other contexts use of identity:
 
 | Context | Use of identity | Where | Kind |
 | --- | --- | --- | --- |
-| key management | Before it deletes a key, it asks whether a document has the key as a verification method (`DocumentKeyUsage`). | `agent_application::document_keys`, query `get-verification-method-of-key` | port of key management, implemented with this context's read model |
+| key management | Before it deletes a key, it asks whether a document has the key as a verification method (`DocumentKeyUsage`). The model has it as the query `get-verification-method-of-key`, with the actor `key-management`. | `agent_application::document_keys`, query `get-verification-method-of-key` | port of key management, implemented with this context's read model |
 | issuance, verification, authorization, holder | They sign through the same `Subject`, whose signing cache this context points at the signing key of each algorithm and DID method. | `agent_application::state_with_holder_services`, `keys::synchronize_subject` | shared secret manager |
 | issuance, verification | They read the display of the global configuration, into which this context copies the profile. | `state::query_profile` | shared mutable configuration |
-| event publishing | Connection integration events reach event publishing and server-sent events through the event bus. | `publish-connection-integration-events` | integration events |
+| event publishing | Connection integration events reach event publishing and server-sent events through the event bus. | event handlers `publish-connection-integration-events` and `forward-identity-integration-events` | integration events |
 | application | Starts the context, spawns maintenance and the retry of unavailable keys, and checks that the stored events of the four aggregates deserialize. | `agent_application::lib`, `event_verification` | wiring, start-up check |
 
 What identity uses of other contexts:
@@ -209,6 +212,6 @@ What identity uses of other contexts:
 | Context | Use by identity | Where | Kind |
 | --- | --- | --- | --- |
 | key management | The keys of the Key Management System to add to the `did:web` document and to sign with (`KmsKeySource`, `signing_key`). | `document::key_source`, `agent_application::document_keys` | port of this context, implemented by key management |
-| holder | The signed presentations to publish and serve (`HolderPresentations`, `signed_presentation`). | `services::LinkedVerifiablePresentationSource` | port of this context, implemented by holder |
+| holder | The signed presentations to publish and serve (`HolderPresentations`, `signed_presentation`). The model names the holder's query `get-signed-holder-presentation` in the constraint `presentations-from-the-holder` of `add-linked-verifiable-presentations` and in the query `get-linked-verifiable-presentation`. | `services::LinkedVerifiablePresentationSource` | port of this context, implemented by holder |
 | secret manager | The configured issuer keys, signing for verification methods, and DID resolution. | `agent_secret_manager::subject::Subject` | shared code |
 | configuration | Public URL, DID methods, signing algorithms, displays, `overwrite_previous_did_web`. | `agent_shared::config` | configuration |

@@ -76,9 +76,9 @@ constraints:
     rule: >-
       For an interactive request, the aggregate asks the OpenID4VP presentation service, inside the command and without
       retry, for an OpenID4VP request with the request's issuer state as its `state`, or the empty string without one.
-      The application's adapter (`VerificationAuthorizationAdapter`) creates an authorization request of the
-      verification context under that state as its ID, with a fixed DCQL query for two SD-JWT credentials and the
-      response mode `iae_post`, and returns it. A failure refuses the command (`openid4vp-request-created`), and the API
+      The application's adapter (`VerificationAuthorizationAdapter`) sends `create-authorization-request` of the
+      verification context's `authorization-request` under that state as its ID, with a fixed DCQL query for two SD-JWT
+      credentials and the response mode `iae_post`, and returns it. A failure refuses the command (`openid4vp-request-created`), and the API
       answers `500`.
   - name: state-defaults-to-empty
     rule: >-
@@ -199,8 +199,8 @@ constraints:
     rule: >-
       Inside the command and without retry, the aggregate asks the OpenID4VP presentation service to verify the
       response, before it looks at the expiry. The application's adapter reads the response as an authorization
-      response of OpenID4VP and sends `VerifyAuthorizationResponse` to the verification context's authorization
-      request named by the response's `state`. The aggregate does not check that the request is an interactive one.
+      response of OpenID4VP and sends `verify-authorization-response` to the verification context's
+      `authorization-request` named by the response's `state`. The aggregate does not check that the request is an interactive one.
   - name: code-after-consent
     rule: >-
       After the command, the service reads the request again and refuses an expired one with `400` `invalid_request`;

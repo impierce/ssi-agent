@@ -40,7 +40,8 @@ code, as in the other models.
 | Annotation | On | Names | Checked by |
 | --- | --- | --- | --- |
 | `unicore.rust-type` | the aggregate, commands, events | the types and enum variants of `agent_verification` | the name inventory |
-| `unicore.event-type`, `unicore.event-version`, `unicore.aggregate-type` | events, the aggregate | the names `agent_verification` stores its events under | the name inventory |
+| `unicore.event-type`, `unicore.aggregate-type` | events, the aggregate | the names `agent_verification` stores its events under | the name inventory |
+| `unicore.event-version` | events | the version `"1"` of each event | none |
 | `unicore.rust-views`, `unicore.crate`, `unicore.rust-fn` | the read model, the bounded context, the event handler and the policy | views, crate and functions of the code | none |
 | `unicore.operation`, `unicore.openapi-operation-id` | commands, queries | the operation name of authorization and the `operation_id` of the route | none |
 
@@ -169,14 +170,16 @@ Events that nothing depends on later, as candidates to leave out of the history 
 
 ## 7. Relations to other contexts
 
-None of the other sides is modelled as a context mapping yet.
+No context mapping: `esdm lint` warns about a mapping that no policy, event handler or read model crosses
+(`orphan-context-mapping`), and these relations are calls, ports and reads of views. The model names them in constraints
+and actors, as below. The one context mapping is `issuance-conforms-to-library-templates`.
 
 What other contexts use of verification:
 
 | Context | Use of verification | Where | Kind |
 | --- | --- | --- | --- |
-| authorization | Creates the OpenID4VP request of an interactive authorization, reads it back from the view by ID, and verifies the wallet's response, as `Caller::Internal`; implements the port `OpenId4VpPresentationService` of the authorization context. | `VerificationAuthorizationAdapter` (`infrastructure/adapters/verification-authorization`) | commands and a read of this context's view, through an adapter |
-| event publishing, server-sent events | Receive the integration events `presentation.requested` and `presentation.verified` from the event bus. | `VerificationIntegrationEvent`, `agent_application::integration_projector` | integration events |
+| authorization | Creates the OpenID4VP request of an interactive authorization (`create-authorization-request`), reads it back from the view by ID (`get-authorization-request`), and verifies the wallet's response (`verify-authorization-response`), as `Caller::Internal` and the actor `authorization-server`; implements the port `OpenId4VpPresentationService` of the authorization context. The authorization model names the calls in the constraints `openid4vp-request-of-the-verification-context` and `verified-by-the-verification-context`. | `VerificationAuthorizationAdapter` (`infrastructure/adapters/verification-authorization`) | commands and a read of this context's view, through an adapter |
+| event publishing, server-sent events | Receive the integration events `presentation.requested` and `presentation.verified` from the event bus. | event handlers `publish-verification-integration-events` and `forward-verification-integration-events`; `VerificationIntegrationEvent`, `agent_application::integration_projector` | integration events |
 | application | Wires the context, registers its integration event projector for the MongoDB change stream and history, and checks that its stored events deserialize. | `agent_application::lib`, `integration_projector`, `event_verification` | wiring, start-up check |
 | API | Serves `/v0/authorization_requests`, `/request/<request_id>` and `/redirect`. | `agent_api_http::v0::verification` | routes |
 

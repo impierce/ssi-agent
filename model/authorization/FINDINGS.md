@@ -40,14 +40,15 @@ code, as in the other models.
 | Annotation | On | Names | Checked by |
 | --- | --- | --- | --- |
 | `unicore.rust-type` | aggregates, commands, events | the types and enum variants of `agent_authorization` | the name inventory |
-| `unicore.event-type`, `unicore.event-version`, `unicore.aggregate-type` | events, aggregates | the names `agent_authorization` stores its events under | the name inventory |
+| `unicore.event-type`, `unicore.aggregate-type` | events, aggregates | the names `agent_authorization` stores its events under | the name inventory |
+| `unicore.event-version` | events | the version `"1"` of each event | none |
 | `unicore.rust-views`, `unicore.crate`, `unicore.rust-fn` | read models, the bounded context, policies, queries | views, crate and functions of the code | none |
 | `unicore.operation`, `unicore.openapi-operation-id` | commands, queries | the operation name of authorization and the `operation_id` of the route | none |
 
 Not in the model:
 
 - the requests and responses of the routes beyond their `operation_id` and what the constraints say;
-- the authorization server metadata, which the issuance context records and serves;
+- the authorization server metadata, which the issuance context records and serves (query `get-authorization-server-metadata` of issuance);
 - result shapes of the internal queries, which are outlined; the read-model features state them by example.
 
 ## 2. Where the first draft of the model was wrong
@@ -186,7 +187,9 @@ Events that nothing depends on later, as candidates to leave out of the history 
 
 ## 7. Relations to other contexts
 
-None of the other sides is modelled as a context mapping yet.
+No context mapping: `esdm lint` warns about a mapping that no policy, event handler or read model crosses
+(`orphan-context-mapping`), and these relations are calls, ports and reads of views. The model names them in constraints
+and actors, as below. The one context mapping is `issuance-conforms-to-library-templates`.
 
 What other contexts use of authorization:
 
@@ -202,7 +205,7 @@ What authorization uses of other contexts:
 
 | Context | Use by authorization | Where | Kind |
 | --- | --- | --- | --- |
-| issuance | The offer of a pre-authorized code and its transaction code, from the view `all_offers`; whether a public offer is active, from the view of public offers; the type `AccessTokenClaims`. | `TokenIssuanceService` | direct reads of another context's views, shared type |
-| verification | Creates the OpenID4VP request of an interactive authorization and verifies the response, as commands on the verification context's authorization request. | `VerificationAuthorizationAdapter` (`infrastructure/adapters/verification-authorization`) | port of this context, implemented by verification |
+| issuance | The offer of a pre-authorized code and its transaction code, from the view `all_offers`; whether a public offer is active, from the view of public offers; the type `AccessTokenClaims`. The issuance model names the first two as its queries `list-offers` and `get-public-offer`, with the actor `authorization-server`. | `TokenIssuanceService` | direct reads of another context's views, shared type |
+| verification | Creates the OpenID4VP request of an interactive authorization and verifies the response, as commands on the verification context's authorization request: `create-authorization-request` and `verify-authorization-response`, whose actor is `authorization-server`. | `VerificationAuthorizationAdapter` (`infrastructure/adapters/verification-authorization`) | port of this context, implemented by verification |
 | secret manager | Signs access tokens with the preferred algorithm and DID method. | `AuthorizationServices::signer` | shared code |
 | configuration | Public URL, preferred signing algorithm and DID method. | `agent_shared::config` | configuration |

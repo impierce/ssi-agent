@@ -8,8 +8,9 @@ by observing EventSourcingDB.
 
 - **Covered:** the aggregate `event-publisher`, the read model `event-publishers` and its two queries, and how the
   context reacts to events: the workers of the publishers (`supervise-event-publisher-workers`), the delivery of the
-  integration events of the library, identity and verification contexts (`forward-<context>-integration-events`) and
-  the server-sent events of `GET /v0/events` (`stream-integration-events-as-server-sent-events`), all in
+  integration events of the library, identity, verification and issuance contexts
+  (`forward-<context>-integration-events`) and the server-sent events of `GET /v0/events`
+  (`stream-integration-events-as-server-sent-events`), all in
   `model/integration/event-publishing-event-handlers.esdm.yaml`. The webhook receiver and the NATS server are external
   systems in `model/event-publishing/external-systems.esdm.yaml`.
 - **How the model is checked:** `bounded-contexts/bc-event-publishing/src/conformance.rs` compares names with the
@@ -21,7 +22,7 @@ by observing EventSourcingDB.
 - **Rule:** the model describes `bc-event-publishing` as it is. There is no second implementation yet, so there are no
   known differences. A finding listed here is not fixed by changing the model.
 - **Size:** 1 aggregate, 5 commands, 5 events, 14 invariants, 42 aggregate scenarios, 1 read model, 2 queries, 9
-  read-model scenarios, 4 event handlers, no policy.
+  read-model scenarios, 6 event handlers, no policy.
 
 ## 1. Where the model differs from the code
 
@@ -45,15 +46,17 @@ code, as in the other models.
 | Annotation | On | Names | Checked by |
 | --- | --- | --- | --- |
 | `unicore.rust-type` | the aggregate, commands, events | the types and enum variants of `bc-event-publishing` | the name inventory |
-| `unicore.event-type`, `unicore.event-version`, `unicore.aggregate-type` | events, the aggregate | the names the events are stored under | the name inventory, with the kebab-case mapping |
+| `unicore.event-type`, `unicore.aggregate-type` | events, the aggregate | the names the events are stored under | the name inventory, with the kebab-case mapping |
+| `unicore.event-version` | events | the version `"1"` of each event | none |
 | `unicore.rust-views`, `unicore.crate`, `unicore.rust-fn` | the read model, the bounded context, the event handlers | views, crate and functions of the code | none |
 | `unicore.operation`, `unicore.openapi-operation-id` | commands, queries | the operation name of authorization and the `operation_id` of the route | none |
 
 Not in the model:
 
 - the integration events themselves, which are CloudEvents and not events of an aggregate; `docs/integration-events.md`
-  lists them. The event handlers name the domain events of the modelled contexts they come from; those of the issuance
-  context are not modelled yet;
+  lists them. The event handlers name the domain events of the contexts they come from, which the handlers
+  `publish-<context>-integration-events` of the library, identity, verification and issuance contexts turn into
+  integration events;
 - the HTTP layer beyond the `operation_id` of each command and query and what the constraints say.
 
 ## 2. Where the first draft of the model was wrong
@@ -175,6 +178,9 @@ Events that nothing depends on later, as candidates to leave out of the history 
 
 ## 7. Relations to other contexts
 
+No context mapping: each event handler names the events of one source context, so none crosses two contexts, and
+`esdm lint` warns about a mapping that no policy, event handler or read model crosses (`orphan-context-mapping`).
+
 What other contexts use of event publishing:
 
 | Context | Use of event publishing | Where | Kind |
@@ -187,7 +193,7 @@ What event publishing uses of other contexts:
 
 | Context | Use by event publishing | Where | Kind |
 | --- | --- | --- | --- |
-| issuance, verification, identity, library | Their integration events, from the event bus, delivered to publishers and server-sent events; their event types, to validate filters. | `EventBusHandle`, `KnownEventTypes::from_projectors` | integration events, published language |
+| issuance, verification, identity, library | Their integration events, from the event bus, delivered to publishers and server-sent events; their event types, to validate filters. In the model, the handlers `forward-issuance-integration-events`, `forward-verification-integration-events`, `forward-identity-integration-events` and `forward-library-integration-events`. | `EventBusHandle`, `KnownEventTypes::from_projectors` | integration events, published language |
 | shared kernel | The event bus, `CloudEvent`, `EventFilter`, the command handler and view repositories. | `shared_kernel` | shared code |
 | event stores | The MongoDB change stream and history reader feed the bus and the catch-up of server-sent events. | `agent_store::MongoEventSource` | infrastructure |
 

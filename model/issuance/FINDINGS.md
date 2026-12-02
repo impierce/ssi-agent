@@ -9,9 +9,11 @@ out to be. The layout follows `model/authorization/FINDINGS.md`.
 
 - **Covered:** the aggregates above, the read models `nonces`, `status-lists`, `public-offers`, `reissuances`,
   `server-configs`, `credentials` and `offers`, their seventeen queries, the integration events of offers, credentials
-  and reissuances (event handlers in `model/integration/issuance-event-handlers.esdm.yaml`), the reaction to the
-  library's template events and the flows of the routes (policies in `model/integration/issuance-policies.esdm.yaml`),
-  and the relation to the library (`model/integration/issuance-context-mappings.esdm.yaml`).
+  and reissuances (`publish-issuance-integration-events` in `model/integration/issuance-event-handlers.esdm.yaml`,
+  `forward-issuance-integration-events` in `model/integration/event-publishing-event-handlers.esdm.yaml`), the
+  reaction to the library's template events and the flows of the routes (policies in
+  `model/integration/issuance-policies.esdm.yaml`), and the relation to the library
+  (`model/integration/issuance-context-mappings.esdm.yaml`).
 - **How the model is checked:** `agent_issuance/src/conformance/`, one module per aggregate, compares names with the
   code, checks that each error variant a command returns is named by exactly one invariant, runs every scenario of
   the aggregates with the `cqrs-es` test framework, answers every read-model scenario through the routes of
@@ -55,7 +57,8 @@ code, as in the other models.
 | Annotation | On | Names | Checked by |
 | --- | --- | --- | --- |
 | `unicore.rust-type` | aggregates, commands, events | the types and enum variants of `agent_issuance` | the name inventory |
-| `unicore.event-type`, `unicore.event-version`, `unicore.aggregate-type` | events, aggregates | the names the events are stored under | the name inventory |
+| `unicore.event-type`, `unicore.aggregate-type` | events, aggregates | the names the events are stored under | the name inventory |
+| `unicore.event-version` | events | the version `"1"` of each event | none |
 | `unicore.rust-views`, `unicore.crate`, `unicore.rust-fn` | read models, the bounded context, policies, event handlers | views, crate and functions of the code | none |
 | `unicore.operation`, `unicore.openapi-operation-id` | commands, queries | the operation name of authorization and the `operation_id` of the route (for the public offer routes, which declare none, the handler name utoipa uses) | none |
 
@@ -285,23 +288,26 @@ Events that nothing depends on later, as candidates to leave out of the history 
 
 ## 7. Relations to other contexts
 
-None of the other sides is modelled as a context mapping yet, except the library's (conformist).
+The library's side is the policy `derive-credential-configurations-from-templates` and the context mapping
+`issuance-conforms-to-library-templates` (conformist). The other relations have no context mapping: `esdm lint` warns
+about a mapping that no policy, event handler or read model crosses (`orphan-context-mapping`), and these relations
+are calls, ports and reads of views. The model names them in constraints and actors, as below.
 
 What other contexts use of issuance:
 
 | Context | Use of issuance | Where | Kind |
 | --- | --- | --- | --- |
-| authorization | The token endpoint finds the offer of a pre-authorized code in the view of all offers and compares its transaction code; it reads the public offer of an offer ID; it builds access tokens with `AccessTokenClaims` of this crate. | `TokenIssuanceService` | direct reads of this context's views, shared type |
+| authorization | The token endpoint finds the offer of a pre-authorized code in the view of all offers (query `list-offers`) and compares its transaction code; it reads the public offer of an offer ID (query `get-public-offer`); both name the actor `authorization-server`. It builds access tokens with `AccessTokenClaims` of this crate. | `TokenIssuanceService` | direct reads of this context's views, shared type |
 | holder (tests) | Its tests run this context as the credential issuer of a fake issuer. | `agent_holder::offer::aggregate` tests | tests |
 | application | Wires the context, registers the credential configuration projection on the library, initializes the server config and resyncs the configurations at start, registers the integration event projectors, checks that the stored events deserialize. | `agent_application::lib`, `integration_projector`, `event_verification` | wiring, start-up |
-| event publishing, server-sent events | Receive the integration events of offers, credentials and reissuances. | `IssuanceIntegrationEvent` | integration events |
+| event publishing, server-sent events | Receive the integration events of offers, credentials and reissuances. | event handlers `publish-issuance-integration-events` and `forward-issuance-integration-events`; `IssuanceIntegrationEvent` | integration events |
 | API | Serves `/v0` issuance routes, the OpenID4VCI routes, the metadata, the status lists and `/vct`. | `agent_api_http::v0::issuance` | routes |
 
 What issuance uses of other contexts:
 
 | Context | Use by issuance | Where | Kind |
 | --- | --- | --- | --- |
-| library | Template events, the `templates` read model, `get_template` and the JSON schema validation of claims; the template's holder authorization, expiry, status and schema. | `CredentialConfigurationProjection`, `template_issuance`, routes | events, queries, shared code |
+| library | Template events, the `templates` read model, `get_template` and the JSON schema validation of claims; the template's holder authorization, expiry, status and schema. The model has the events in the policy `derive-credential-configurations-from-templates` and the relation in the context mapping `issuance-conforms-to-library-templates`. | `CredentialConfigurationProjection`, `template_issuance`, routes | events, queries, shared code |
 | authorization | The access tokens it signs, at the credential and notification endpoints; the authorization server's routes, which the metadata advertise. | `AccessTokenValidationService`, `load_server_metadata` | token format, configuration |
 | secret manager | Signs credentials and status list tokens, resolves the keys of proofs and tokens. | `IssuanceServices`, `SubjectSigner` | shared code |
 | configuration | Public URL, display, DID methods, signing algorithms, status list and credential offer URIs, offers by value, the polling timeout. | `agent_shared::config` | configuration |

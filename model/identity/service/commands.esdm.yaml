@@ -215,8 +215,8 @@ constraints:
   - name: presentations-from-the-holder
     rule: >-
       The lifecycle asks the holder context for the signed presentation of each ID
-      (`LinkedVerifiablePresentationSource::signed_presentation`); a failure of the holder fails the request with
-      `500`.
+      (`LinkedVerifiablePresentationSource::signed_presentation`, the holder's query `get-signed-holder-presentation`);
+      a failure of the holder fails the request with `500`.
   - name: nothing-for-published-presentations
     rule: >-
       IDs published already and IDs given twice are skipped; nothing is published if none is left. The others keep the

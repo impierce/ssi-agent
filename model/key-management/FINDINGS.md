@@ -40,7 +40,8 @@ code, as in the holder and library models.
 | Annotation | On | Names | Checked by |
 | --- | --- | --- | --- |
 | `unicore.rust-type` | aggregates, commands, events | the types and enum variants of `agent_kms` | the name inventory |
-| `unicore.event-type`, `unicore.event-version`, `unicore.aggregate-type` | events, aggregates | the names `agent_kms` stores its events under | the name inventory |
+| `unicore.event-type`, `unicore.aggregate-type` | events, aggregates | the names `agent_kms` stores its events under | the name inventory |
+| `unicore.event-version` | events | the version `"1"` of each event | none |
 | `unicore.rust-views`, `unicore.crate` | read models, the bounded context | views and crate of the code | none |
 | `unicore.operation`, `unicore.openapi-operation-id` | commands, queries | the operation name of authorization and the `operation_id` of the HTTP API | none |
 
@@ -156,12 +157,14 @@ are tiny.
 
 ## 7. Relations to other contexts
 
-None of the other sides is modelled yet, so there is no context mapping.
+No context mapping: `esdm lint` warns about a mapping that no policy, event handler or read model crosses
+(`orphan-context-mapping`), and these relations are calls, ports and reads of views. The model names them in constraints
+and actors, as below. The one context mapping is `issuance-conforms-to-library-templates`.
 
 | Context | Use of key management | Where | Kind |
 | --- | --- | --- | --- |
-| identity | The `did:web` document signs with KMS keys: `KmsKeySource` calls `signing_key` for each added key, at start, when a key is added, and again for a key that is not available. | `agent_application::document_keys`, `agent_identity::document::key_source` | function call (`signing-key`) |
-| identity | Before a key is deleted, the KMS asks the identity's documents whether a verification method uses it (`DocumentKeyUsage`, reading the identity's view of all documents). | `agent_application::document_keys`, `agent_identity::document::keys::verification_method_of_key` | port of this context, implemented by identity |
+| identity | The `did:web` document signs with KMS keys: `KmsKeySource` calls `signing_key` for each added key, at start, when a key is added, and again for a key that is not available. The identity command `add-public-key` names it in its constraint `key-from-the-key-management-system`. | `agent_application::document_keys`, `agent_identity::document::key_source` | function call (`signing-key`) |
+| identity | Before a key is deleted, the KMS asks the identity's documents whether a verification method uses it (`DocumentKeyUsage`, reading the identity's view of all documents). In the model it is the identity query `get-verification-method-of-key` (actor `key-management`) and the constraint `not-in-use` of `delete-key`. | `agent_application::document_keys`, `agent_identity::document::keys::verification_method_of_key` | port of this context, implemented by identity |
 | application | Builds the KMS only with the `kms` feature flag, with the in-memory and AWS KMS adapters, the STACKIT KMS factory, and the profile; refuses a deployment alias AWS KMS cannot scope keys under. | `agent_application::kms_state_if_enabled` | wiring |
 | application | The stored events of both aggregates are checked to deserialize at start. | `agent_application::event_verification` | start-up check |
 | HTTP API | Nine routes under `/v0`, mounted only with a `KmsState`. | `agent_api_http::v0::kms` | API |

@@ -38,14 +38,14 @@ constraints:
   - name: pre-authorized-code-grant
     rule: >-
       For `grant_type` `urn:ietf:params:oauth:grant-type:pre-authorized_code`, the token endpoint searches the
-      `all_offers` view of the issuance context for the offer whose pre-authorized code is the request's (`400`
-      `invalid_grant` if there is none). A transaction code is required if and only if the offer has one (`400`
+      issuance context's read model of all offers (query `list-offers`) for the offer whose pre-authorized code is the
+      request's (`400` `invalid_grant` if there is none). A transaction code is required if and only if the offer has one (`400`
       `invalid_request` if missing or not requested) and must equal it (`400` `invalid_grant`). The command is sent
       with the client ID `client_id`, a placeholder, and the offer's ID as issuer state. Nothing is recorded for the
       offer or the code in this context.
   - name: offer-redeemable
     rule: >-
-      With an issuer state, the issuance context's view of public offers is read under `public_offer:<issuer state>`:
+      With an issuer state, the issuance context's query `get-public-offer` is read under `public_offer:<issuer state>`:
       a public offer that is inactive or deleted is refused with `400` `invalid_grant`; an issuer state without such a
       record counts as a normal offer.
   - name: fixed-values
