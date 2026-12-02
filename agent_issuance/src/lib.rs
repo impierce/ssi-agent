@@ -16,5 +16,8 @@ pub mod integration_events;
 pub mod services;
 pub mod state;
 
+#[cfg(test)]
+mod conformance;
+
 pub use integration_events::IssuanceIntegrationEvent;
 pub use state::issuance_state;

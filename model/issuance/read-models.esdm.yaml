@@ -1,0 +1,29 @@
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: nonces
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  Every nonce, by its ID, with whether it was redeemed. Nonces are never taken out. The code registers a second view
+  of the same type that nothing reads.
+paradigm: document
+schema:
+  type: object
+  additionalProperties:
+    type: object
+    properties:
+      c_nonce: { type: string }
+      is_redeemed: { type: boolean }
+projections:
+  - boundedContext: issuance
+    aggregate: nonce
+    event: generated
+    rule: Set the nonce and `is_redeemed` `false`.
+  - boundedContext: issuance
+    aggregate: nonce
+    event: redeemed
+    rule: Set `is_redeemed` `true`; the nonce stays that of `generated`.
+metadata:
+  annotations:
+    unicore.rust-views: agent_issuance::nonce::views::NonceView

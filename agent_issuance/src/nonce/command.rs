@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use shared_kernel::authorization::CommandOperation;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, strum::VariantNames)]
 pub enum NonceCommand {
     GenerateNonce { c_nonce: String },
     RedeemNonce { c_nonce: String },

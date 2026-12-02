@@ -1,0 +1,23 @@
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-nonce
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  Reads one nonce, as `NonceValidationService` does for the credential endpoint before it redeems the nonce. No route
+  reads it.
+readModel: nonces
+parameters:
+  type: object
+  properties:
+    c_nonce: { type: string }
+  required: [c_nonce]
+result:
+  type: [object, "null"]
+  description: The nonce and whether it was redeemed; `null` for a nonce never generated or redeemed; a nonce only redeemed has an empty `c_nonce`.
+actors:
+  - instance
+metadata:
+  annotations:
+    unicore.operation: issuance.nonces.get

@@ -1,0 +1,60 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: nonces
+scope:
+  domain: unicore
+  boundedContext: issuance
+  readModel: nonces
+description: >-
+  What the credential endpoint reads of a nonce. The events of a scenario belong to the nonce their `c_nonce` names.
+scenarios:
+  - name: read-generated-nonce
+    given:
+      - boundedContext: issuance
+        aggregate: nonce
+        event: generated
+        data: { c_nonce: example-nonce, is_redeemed: false }
+    when:
+      query: get-nonce
+      parameters: { c_nonce: example-nonce }
+    then:
+      result: { c_nonce: example-nonce, is_redeemed: false }
+
+  - name: read-redeemed-nonce
+    given:
+      - boundedContext: issuance
+        aggregate: nonce
+        event: generated
+        data: { c_nonce: example-nonce, is_redeemed: false }
+      - boundedContext: issuance
+        aggregate: nonce
+        event: redeemed
+        data: { c_nonce: example-nonce, is_redeemed: true }
+    when:
+      query: get-nonce
+      parameters: { c_nonce: example-nonce }
+    then:
+      result: { c_nonce: example-nonce, is_redeemed: true }
+
+  - name: read-unknown-nonce
+    given: []
+    when:
+      query: get-nonce
+      parameters: { c_nonce: example-nonce }
+    then:
+      result: null
+
+  - name: read-nonce-redeemed-without-generation
+    description: >-
+      A nonce redeemed without being generated is in the read model with an empty nonce; the credential endpoint
+      then refuses it as redeemed.
+    given:
+      - boundedContext: issuance
+        aggregate: nonce
+        event: redeemed
+        data: { c_nonce: example-nonce, is_redeemed: true }
+    when:
+      query: get-nonce
+      parameters: { c_nonce: example-nonce }
+    then:
+      result: { c_nonce: "", is_redeemed: true }

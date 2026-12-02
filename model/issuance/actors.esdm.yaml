@@ -1,0 +1,34 @@
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: wallet
+scope:
+  domain: unicore
+  boundedContext: issuance
+type: system
+description: >-
+  A wallet calling the public OpenID4VCI routes: the metadata, a credential offer by reference, the nonce, credential
+  and notification endpoints. The routes are not authorized; the credential and notification endpoints take an access
+  token of the authorization context. Commands are sent as `Caller::Anonymous`.
+responsibilities:
+  - reads the credential issuer and authorization server metadata
+  - fetches a credential offer by reference
+  - fetches nonces
+  - requests credentials with key proofs
+  - notifies the outcome of an issuance
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: instance
+scope:
+  domain: unicore
+  boundedContext: issuance
+type: system
+description: >-
+  The instance itself, as `Caller::Internal` or through the services of the routes: the start initializes the server
+  config, the credential configuration projection follows the library's templates, the index allocation creates
+  status lists and adds indices, the services read the read models before they send commands.
+responsibilities:
+  - initializes and updates the server config at start
+  - keeps the credential configurations in line with published templates
+  - creates status lists and adds and updates their indices
+  - redeems nonces and signs credentials for the credential endpoint

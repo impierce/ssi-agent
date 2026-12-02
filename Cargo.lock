@@ -307,6 +307,7 @@ dependencies = [
 name = "agent_issuance"
 version = "0.1.0"
 dependencies = [
+ "agent_api_http",
  "agent_holder",
  "agent_issuance",
  "agent_library",
@@ -315,6 +316,7 @@ dependencies = [
  "agent_store",
  "anyhow",
  "async-trait",
+ "axum",
  "base64 0.22.1",
  "chrono",
  "cqrs-es",
@@ -323,6 +325,7 @@ dependencies = [
  "iso8601",
  "jsonwebtoken",
  "lazy_static",
+ "model-conformance",
  "oid4vc-core",
  "oid4vci",
  "once_cell",
@@ -338,11 +341,13 @@ dependencies = [
  "strum_macros 0.26.4",
  "thiserror 1.0.69",
  "tokio",
+ "tower 0.4.13",
  "tracing",
  "tracing-test",
  "url",
  "utoipa",
  "uuid",
+ "wiremock",
 ]
 
 [[package]]
