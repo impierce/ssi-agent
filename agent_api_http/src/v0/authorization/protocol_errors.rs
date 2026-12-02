@@ -14,6 +14,9 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use tower::ServiceExt as _;
 
+/// A request of a case, and the status and body it is answered with.
+type Case = (&'static str, http::Method, String, Option<String>, StatusCode, Value);
+
 const CODE_VERIFIER: &str = "example-code-verifier-of-the-protocol-error-tests-0123456789abcdef";
 
 /// A request to `app`, answered by its status, its `Location` and its body as JSON (`null` if it is none).
@@ -142,7 +145,7 @@ async fn the_protocol_routes_answer_their_errors_as_before() {
         form(&request)
     };
     let invalid_request = json!({ "error": "invalid_request" });
-    let cases: Vec<(&str, Method, String, Option<String>, StatusCode, Value)> = vec![
+    let cases: Vec<Case> = vec![
         (
             "par: redirect URI not registered",
             Method::POST,
