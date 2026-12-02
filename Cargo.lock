@@ -146,6 +146,8 @@ dependencies = [
  "jsonwebtoken",
  "kms-aws",
  "kms-stackit",
+ "oid4vc-core",
+ "oid4vci",
  "opentelemetry",
  "opentelemetry-appender-tracing",
  "opentelemetry-otlp",
@@ -167,6 +169,7 @@ dependencies = [
  "tracing-opentelemetry",
  "tracing-subscriber",
  "tracing-test",
+ "url",
  "utoipa",
  "verification-authorization",
 ]

@@ -9,6 +9,8 @@ pub mod public_offers;
 pub mod reissuance;
 
 pub mod error;
+#[cfg(test)]
+mod protocol_responses;
 
 use crate::v0::issuance::{
     credential_issuer::{
