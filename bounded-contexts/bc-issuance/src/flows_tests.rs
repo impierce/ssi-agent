@@ -828,7 +828,7 @@ async fn the_flows_log_no_secret_and_no_personal_data() {
     let offer_id = "example-secret-offer-id";
     let claim = "Example Secret Claim";
     let email = "holder-secret@example.org";
-    let (logs, (nonce, token, response, offer)) = lines_of(async {
+    let (logs, (nonce, token, response, offer)) = lines_of(Box::pin(async {
         let (_, nonce) = offered(&issuance, TEMPLATE, offer_id, json!({ "name": claim })).await;
         issuance
             .send_offer(
@@ -860,7 +860,7 @@ async fn the_flows_log_no_secret_and_no_personal_data() {
             .unwrap();
         let offer = issuance.offer(&Access::internal(), offer_id).await.unwrap().unwrap();
         (nonce, token, response, offer)
-    })
+    }))
     .await;
 
     let signed = response["credentials"][0]["credential"].as_str().unwrap().to_string();
