@@ -37,13 +37,13 @@ impl ReceivedOfferItem {
                 self.credential_offer = Some(received.credential_offer.clone());
                 self.credential_configurations = Some(received.credential_configurations.clone());
             }
-            E::CredentialOfferAccepted(accepted) => self.status = accepted.status,
+            E::CredentialOfferAccepted(accepted) => self.status = accepted.status.into(),
             E::TokenResponseReceived(received) => self.token_response = Some(received.token_response.clone()),
             E::CredentialResponseReceived(received) => {
-                self.status = received.status;
+                self.status = received.status.into();
                 self.credentials.clone_from(&received.credentials);
             }
-            E::CredentialOfferRejected(rejected) => self.status = rejected.status,
+            E::CredentialOfferRejected(rejected) => self.status = rejected.status.into(),
         }
     }
 }
@@ -272,7 +272,7 @@ pub(crate) mod tests {
             received("offer-1"),
             ReceivedOfferEvent::CredentialOfferAccepted(CredentialOfferAccepted {
                 received_offer_id: "offer-1".to_string(),
-                status: OfferStatus::Accepted,
+                status: crate::data::AcceptedStatus,
             }),
             ReceivedOfferEvent::TokenResponseReceived(TokenResponseReceived {
                 received_offer_id: "offer-1".to_string(),
@@ -280,7 +280,7 @@ pub(crate) mod tests {
             }),
             ReceivedOfferEvent::CredentialResponseReceived(CredentialResponseReceived {
                 received_offer_id: "offer-1".to_string(),
-                status: OfferStatus::CredentialsReceived,
+                status: crate::data::CredentialsReceivedStatus,
                 credentials: vec![ReceivedCredential {
                     holder_credential_id: crate::Id::new("credential-1").unwrap(),
                     credential: credential(),
@@ -291,7 +291,7 @@ pub(crate) mod tests {
             received("offer-2"),
             ReceivedOfferEvent::CredentialOfferRejected(CredentialOfferRejected {
                 received_offer_id: "offer-2".to_string(),
-                status: OfferStatus::Rejected,
+                status: crate::data::RejectedStatus,
             }),
         ];
         let mut history = stored_events_at(&offer_subject("offer-1"), 0, chrono::Utc::now(), accepted);

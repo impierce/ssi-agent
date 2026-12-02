@@ -2,7 +2,10 @@
 //! it or its rejection. Subject `/holder/received-offer/{received_offer_id}`.
 
 use crate::data::CredentialData;
-use crate::data::{CredentialConfiguration, CredentialOffer, OfferStatus, ReceivedCredential, TokenResponse};
+use crate::data::{
+    AcceptedStatus, CredentialConfiguration, CredentialOffer, CredentialsReceivedStatus, OfferStatus,
+    ReceivedCredential, RejectedStatus, TokenResponse,
+};
 use crate::error::OfferError::{
     self, AuthorizationServerMetadataRetrievalError, BatchCredentialRequestError,
     CredentialIssuerMetadataRetrievalError, CredentialOfferAlreadyReceivedError,
@@ -44,7 +47,7 @@ pub struct CredentialOfferReceived {
 #[event(type = "com.impierce.unicore.holder.received-offer.credential-offer-accepted")]
 pub struct CredentialOfferAccepted {
     pub received_offer_id: String,
-    pub status: OfferStatus,
+    pub status: AcceptedStatus,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Event)]
@@ -58,7 +61,7 @@ pub struct TokenResponseReceived {
 #[event(type = "com.impierce.unicore.holder.received-offer.credential-response-received")]
 pub struct CredentialResponseReceived {
     pub received_offer_id: String,
-    pub status: OfferStatus,
+    pub status: CredentialsReceivedStatus,
     pub credentials: Vec<ReceivedCredential>,
 }
 
@@ -66,7 +69,7 @@ pub struct CredentialResponseReceived {
 #[event(type = "com.impierce.unicore.holder.received-offer.credential-offer-rejected")]
 pub struct CredentialOfferRejected {
     pub received_offer_id: String,
-    pub status: OfferStatus,
+    pub status: RejectedStatus,
 }
 
 #[derive(Clone, Debug, Events)]
@@ -99,10 +102,16 @@ impl State for ReceivedOffer {
                 credential_configurations: Some(received.credential_configurations.clone()),
                 ..self
             },
-            E::CredentialOfferAccepted(CredentialOfferAccepted { status, .. })
-            | E::CredentialResponseReceived(CredentialResponseReceived { status, .. })
-            | E::CredentialOfferRejected(CredentialOfferRejected { status, .. }) => Self {
-                status: *status,
+            E::CredentialOfferAccepted(_) => Self {
+                status: OfferStatus::Accepted,
+                ..self
+            },
+            E::CredentialResponseReceived(_) => Self {
+                status: OfferStatus::CredentialsReceived,
+                ..self
+            },
+            E::CredentialOfferRejected(_) => Self {
+                status: OfferStatus::Rejected,
                 ..self
             },
             E::TokenResponseReceived(received) => Self {
@@ -226,7 +235,7 @@ pub fn accept_credential_offer(services: Arc<HolderServices>) -> ReceivedOfferDe
             match offer.status {
                 OfferStatus::Pending => {}
                 OfferStatus::Accepted => {
-                    warn!(status = ?offer.status, "Accepting a received offer that is not pending");
+                    warn!("Accepting a received offer that is not pending");
                 }
                 OfferStatus::CredentialsReceived | OfferStatus::Rejected => {
                     return Err(CredentialOfferNotAcceptableError);
@@ -272,7 +281,7 @@ pub fn accept_credential_offer(services: Arc<HolderServices>) -> ReceivedOfferDe
             Ok(vec![
                 ReceivedOfferEvent::CredentialOfferAccepted(CredentialOfferAccepted {
                     received_offer_id: received_offer_id.clone(),
-                    status: OfferStatus::Accepted,
+                    status: AcceptedStatus,
                 }),
                 ReceivedOfferEvent::TokenResponseReceived(TokenResponseReceived {
                     received_offer_id,
@@ -387,7 +396,7 @@ pub fn send_credential_request(
 
             let received = CredentialResponseReceived {
                 received_offer_id: command.received_offer_id.to_string(),
-                status: OfferStatus::CredentialsReceived,
+                status: CredentialsReceivedStatus,
                 credentials,
             };
             if !size.fits(&command.subject(), &received) {
@@ -458,7 +467,7 @@ pub fn reject_credential_offer() -> ReceivedOfferDecider<RejectCredentialOffer> 
         Ok(vec![ReceivedOfferEvent::CredentialOfferRejected(
             CredentialOfferRejected {
                 received_offer_id: command.received_offer_id.into(),
-                status: OfferStatus::Rejected,
+                status: RejectedStatus,
             },
         )])
     })

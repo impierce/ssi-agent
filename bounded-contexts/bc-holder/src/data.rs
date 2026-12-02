@@ -140,11 +140,52 @@ pub enum OfferStatus {
     Rejected,
 }
 
-impl Schema for OfferStatus {
-    fn schema() -> Value {
-        json!({ "type": "string", "enum": ["Pending", "Accepted", "CredentialsReceived", "Rejected"] })
-    }
+/// The status an event of a received offer sets, which is the same for every event of its type: written as that
+/// status, with the schema `{ "const": <status> }`, as the model says.
+macro_rules! status_set_by_event {
+    ($(#[$meta:meta])* $name:ident => $status:ident) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(into = "OfferStatus", try_from = "OfferStatus")]
+        pub struct $name;
+
+        impl From<$name> for OfferStatus {
+            fn from(_: $name) -> Self {
+                Self::$status
+            }
+        }
+
+        impl TryFrom<OfferStatus> for $name {
+            type Error = String;
+
+            fn try_from(status: OfferStatus) -> Result<Self, String> {
+                match status {
+                    OfferStatus::$status => Ok(Self),
+                    other => Err(format!("expected the status `{}`, not `{other:?}`", stringify!($status))),
+                }
+            }
+        }
+
+        impl Schema for $name {
+            fn schema() -> Value {
+                json!({ "const": stringify!($status) })
+            }
+        }
+    };
 }
+
+status_set_by_event!(
+    /// The status of `credential-offer-accepted`.
+    AcceptedStatus => Accepted
+);
+status_set_by_event!(
+    /// The status of `credential-response-received`.
+    CredentialsReceivedStatus => CredentialsReceived
+);
+status_set_by_event!(
+    /// The status of `credential-offer-rejected`.
+    RejectedStatus => Rejected
+);
 
 /// A credential the credential issuer sent for a received offer, with the ID it is kept under as a holder credential.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Schema)]
@@ -199,6 +240,14 @@ mod tests {
             serde_json::to_value(CredentialData { raw: raw.clone() }).unwrap(),
             serde_json::to_value(agent_holder::credential::aggregate::Data { raw }).unwrap()
         );
+    }
+
+    #[test]
+    fn the_status_of_an_event_is_a_constant() {
+        assert_eq!(AcceptedStatus::schema(), json!({ "const": "Accepted" }));
+        assert_eq!(serde_json::to_value(RejectedStatus).unwrap(), json!("Rejected"));
+        assert!(serde_json::from_value::<CredentialsReceivedStatus>(json!("CredentialsReceived")).is_ok());
+        assert!(serde_json::from_value::<CredentialsReceivedStatus>(json!("Accepted")).is_err());
     }
 
     #[test]
