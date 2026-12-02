@@ -25,10 +25,10 @@ use crate::connection::{
     SyncConnection,
 };
 use crate::document::{
-    self as documents_of, add_public_key, add_service, create_document, deselect_signing_key,
-    overwrite_previous_did_web, remove_public_key, remove_service, select_signing_key, update_document_status,
-    update_public_keys, AddPublicKey, AddService, CreateDocument, DeselectSigningKey, DocumentDecider, DocumentEvent,
-    OverwritePreviousDidWeb, RemovePublicKey, RemoveService, SelectSigningKey, UpdateDocumentStatus, UpdatePublicKeys,
+    add_public_key, add_service, create_document, deselect_signing_key, overwrite_previous_did_web, remove_public_key,
+    remove_service, select_signing_key, update_document_status, update_public_keys, AddPublicKey, AddService,
+    CreateDocument, DeselectSigningKey, DocumentDecider, DocumentEvent, DocumentState, OverwritePreviousDidWeb,
+    RemovePublicKey, RemoveService, SelectSigningKey, UpdateDocumentStatus, UpdatePublicKeys,
 };
 use crate::error::ServiceError;
 use crate::error::{ConnectionError, DocumentError, ProfileError};
@@ -184,6 +184,8 @@ pub struct Settings {
     pub profile_observer: Arc<dyn ProfileObserver>,
     /// The signing cache of the secret manager, kept in step with the documents: [`SubjectSigningCache`].
     pub signing_cache: Arc<dyn SigningCache>,
+    /// How long a command waits for its read model to show what it wrote: [`READ_YOUR_WRITES`]. Positive.
+    pub read_your_writes: std::time::Duration,
 }
 
 impl Settings {
@@ -197,6 +199,7 @@ impl Settings {
             services,
             clock: Arc::new(Utc::now),
             profile_observer: Arc::new(ConfigurationDisplay),
+            read_your_writes: READ_YOUR_WRITES,
         }
     }
 
@@ -211,6 +214,7 @@ impl Settings {
             clock: Arc::new(Utc::now),
             profile_observer: Arc::new(crate::configuration::NoProfileObserver),
             signing_cache: Arc::new(crate::configuration::NoSigningCache),
+            read_your_writes: READ_YOUR_WRITES,
         }
     }
 }
@@ -235,10 +239,15 @@ fn log_reconnect(reconnect: &Reconnect) {
     );
 }
 
-/// Waits until `view` shows `written`, so that a query after the command sees it. A view that does not show it in
-/// time is no failure: the command was carried out, and its answer does not come from the view.
-async fn read_your_writes<V: Revisioned<Error = Infallible>>(view: &V, written: &[StoredEvent], read_model: &str) {
-    if let Err(error) = eventsourcingdb::read_your_writes::wait_for(view, written).await {
+/// Waits until `view` shows `written`, up to `timeout`, so that a query after the command sees it. A view that does
+/// not show it in time is no failure: the command was carried out, and its answer does not come from the view.
+async fn read_your_writes<V: Revisioned<Error = Infallible>>(
+    view: &V,
+    written: &[StoredEvent],
+    timeout: std::time::Duration,
+    read_model: &str,
+) {
+    if let Err(error) = architecturekit::wait_for_written(view, written, timeout).await {
         warn!(read_model, error = %error, "Identity read model behind a command");
     }
 }
@@ -272,18 +281,20 @@ pub(crate) struct Inner {
     deciders: Deciders,
     profiles: Arc<projections::Profiles>,
     connections: Arc<projections::Connections>,
-    documents: Arc<projections::Documents>,
+    pub(crate) documents: Arc<projections::Documents>,
     service_items: Arc<projections::Services>,
     /// Held while a use case on services runs, from filling in its command to synchronizing the documents, as
     /// the context before holds its service lifecycle lock.
     service_lifecycle: tokio::sync::Mutex<()>,
-    /// Held while the signing cache changes with the documents' keys, so that no load or retry of keys undoes a change
-    /// of another use case, as `document_keys_lock` of the context before.
+    /// The lock of the documents' keys: held by a use case on keys from its check of a key through its command until
+    /// the signing cache is told, and by the start and the retry of keys while they tell the cache, so that none undoes
+    /// the change of another.
     document_keys: tokio::sync::Mutex<()>,
     services: Arc<IdentityServices>,
     clock: Clock,
     profile_observer: Arc<dyn ProfileObserver>,
     signing_cache: Arc<dyn SigningCache>,
+    read_your_writes: std::time::Duration,
 }
 
 impl Inner {
@@ -323,7 +334,7 @@ impl Inner {
             .execute(decider, command)
             .await
             .map_err(|error| IdentityError::store(error, IdentityError::Profile))?;
-        read_your_writes(&self.profiles.view, &written, "profiles").await;
+        read_your_writes(&self.profiles.view, &written, self.read_your_writes, "profiles").await;
         Ok(())
     }
 
@@ -398,7 +409,7 @@ impl Inner {
             .execute(decider, command)
             .await
             .map_err(|error| IdentityError::store(error, IdentityError::Connection))?;
-        read_your_writes(&self.connections.view, &written, "connections").await;
+        read_your_writes(&self.connections.view, &written, self.read_your_writes, "connections").await;
         Ok(written)
     }
 
@@ -415,7 +426,7 @@ impl Inner {
             .execute(decider, command)
             .await
             .map_err(|error| IdentityError::store(error, IdentityError::Document))?;
-        read_your_writes(&self.documents.view, &written, "documents").await;
+        read_your_writes(&self.documents.view, &written, self.read_your_writes, "documents").await;
         Ok(written)
     }
 
@@ -432,7 +443,7 @@ impl Inner {
             .execute(decider, command)
             .await
             .map_err(|error| IdentityError::store(error, IdentityError::Service))?;
-        read_your_writes(&self.service_items.view, &written, "services").await;
+        read_your_writes(&self.service_items.view, &written, self.read_your_writes, "services").await;
         Ok(written)
     }
 
@@ -461,18 +472,56 @@ impl Inner {
         })
     }
 
-    /// Tells the signing cache every document, holding the lock of the documents' keys.
-    async fn tell_documents(&self) {
-        let _guard = self.document_keys.lock().await;
-        self.signing_cache.documents_changed(&self.all_documents().await).await;
+    /// Every document, by ID, as its events say, which do not lag as the read model may. If they cannot be read, as
+    /// the read model shows them, which is logged.
+    async fn documents_as_written(&self) -> IndexMap<String, Document> {
+        match self.read_documents().await {
+            Ok(documents) => documents,
+            Err(error) => {
+                warn!(
+                    error = error_chain(&error),
+                    "Documents not read for the signing cache; it follows the read model"
+                );
+                self.all_documents().await
+            }
+        }
     }
 
-    /// Gives the signing cache `keys` as a key source gave them, then every document, holding the lock of the
-    /// documents' keys.
-    async fn tell_keys_and_documents(&self, keys: Vec<(DidUrl, agent_secret_manager::subject::MethodKey)>) {
-        let _guard = self.document_keys.lock().await;
+    /// Every document, by ID, folded from the events below the root of the documents, in the order of their first
+    /// events.
+    async fn read_documents(&self) -> Result<IndexMap<String, Document>, StoreFailure> {
+        let subjects = Subjects::tree(DOCUMENTS.root());
+        let options = ReadOptions::default();
+        let events = self.store.read(&subjects, &options).await.map_err(read_failure)?;
+        let mut events = std::pin::pin!(events);
+        let mut states: IndexMap<String, DocumentState> = IndexMap::new();
+        while let Some(stored) = events.next().await {
+            let stored = stored.map_err(read_failure)?;
+            let state = states.entry(stored.subject().to_string()).or_default();
+            *state = step_stored(state, &stored).map_err(|error| read_failure(error.into()))?;
+        }
+        Ok(states
+            .into_values()
+            .map(|state| (state.document.document_id.clone(), state.document))
+            .collect())
+    }
+
+    /// Tells the signing cache every document as its events say. The caller holds the lock of the documents' keys.
+    async fn tell_documents(&self, _keys_locked: &tokio::sync::MutexGuard<'_, ()>) {
+        self.signing_cache
+            .documents_changed(&self.documents_as_written().await)
+            .await;
+    }
+
+    /// Gives the signing cache `keys` as a key source gave them, then every document as its events say. The caller
+    /// holds the lock of the documents' keys.
+    async fn tell_keys_and_documents(
+        &self,
+        keys_locked: &tokio::sync::MutexGuard<'_, ()>,
+        keys: Vec<(DidUrl, agent_secret_manager::subject::MethodKey)>,
+    ) {
         self.signing_cache.keys_loaded(keys).await;
-        self.signing_cache.documents_changed(&self.all_documents().await).await;
+        self.tell_documents(keys_locked).await;
     }
 
     /// The added verification methods of the enabled `did:web` document, with the ID of their key.
@@ -575,6 +624,7 @@ impl Identity {
             clock,
             profile_observer,
             signing_cache,
+            read_your_writes,
         } = settings;
         let identity = Self {
             inner: Arc::new(Inner {
@@ -591,6 +641,7 @@ impl Identity {
                 clock,
                 profile_observer,
                 signing_cache,
+                read_your_writes,
             }),
             token,
             supervision: Supervision::start("identity", runs),
@@ -1202,6 +1253,7 @@ impl Identity {
             .added_verification_method(public_key.clone())
             .map_err(IdentityError::Document)?
             .id;
+        let keys_locked = inner.document_keys.lock().await;
         inner
             .execute_on_document(
                 &add_public_key(inner.size.clone()),
@@ -1213,10 +1265,13 @@ impl Identity {
             )
             .await?;
         inner
-            .tell_keys_and_documents(vec![(
-                method.clone(),
-                agent_secret_manager::subject::MethodKey::Available(Box::new(signer)),
-            )])
+            .tell_keys_and_documents(
+                &keys_locked,
+                vec![(
+                    method.clone(),
+                    agent_secret_manager::subject::MethodKey::Available(Box::new(signer)),
+                )],
+            )
             .await;
         Ok(method)
     }
@@ -1237,10 +1292,11 @@ impl Identity {
             document_id: document_id(&document.document_id)?,
             verification_method_id: method.clone(),
         };
+        let keys_locked = inner.document_keys.lock().await;
         inner
             .execute_on_document(&remove_public_key(inner.size.clone()), command)
             .await?;
-        inner.tell_documents().await;
+        inner.tell_documents(&keys_locked).await;
         Ok(())
     }
 
@@ -1260,8 +1316,9 @@ impl Identity {
             document_id: document_id(&document.document_id)?,
             algorithm,
         };
+        let keys_locked = inner.document_keys.lock().await;
         inner.execute_on_document(&deselect_signing_key(), command).await?;
-        inner.tell_documents().await;
+        inner.tell_documents(&keys_locked).await;
         Ok(())
     }
 
@@ -1289,6 +1346,7 @@ impl Identity {
         access
             .authorize_command(&document.document_id, SelectSigningKey::OPERATION)
             .await?;
+        let keys_locked = inner.document_keys.lock().await;
         if document.added_keys.contains_key(method) {
             if let Some(reason) = inner.signing_cache.unavailability(method).await {
                 return Err(IdentityError::KeyNotAvailable {
@@ -1302,7 +1360,7 @@ impl Identity {
             verification_method_id: method.clone(),
         };
         inner.execute_on_document(&select_signing_key(), command).await?;
-        inner.tell_documents().await;
+        inner.tell_documents(&keys_locked).await;
         Ok(())
     }
 
@@ -1358,7 +1416,8 @@ impl Identity {
                 .map(|(method, key_id)| async move { (method, load_key(keys, &key_id).await) }),
         )
         .await;
-        inner.tell_keys_and_documents(loaded).await;
+        let keys_locked = inner.document_keys.lock().await;
+        inner.tell_keys_and_documents(&keys_locked, loaded).await;
     }
 
     /// Asks `keys` again for every key of the enabled `did:web` document that cannot sign now but may again (see
@@ -1368,7 +1427,7 @@ impl Identity {
     /// key added or removed meanwhile keeps that change.
     pub async fn retry_unavailable_keys(&self, keys: &dyn KeySource) -> bool {
         let inner = &self.inner;
-        inner.tell_documents().await;
+        inner.tell_documents(&inner.document_keys.lock().await).await;
         let unavailable = inner.unavailable_keys().await;
         if unavailable.is_empty() {
             return false;
@@ -1379,7 +1438,9 @@ impl Identity {
                 .map(|(method, key_id)| async move { (method, signing_key(keys, &key_id).await) }),
         )
         .await;
-        inner.tell_keys_and_documents(retried).await;
+        let keys_locked = inner.document_keys.lock().await;
+        inner.tell_keys_and_documents(&keys_locked, retried).await;
+        drop(keys_locked);
         !inner.unavailable_keys().await.is_empty()
     }
 
@@ -1898,7 +1959,7 @@ async fn documents_take(
         let (Ok(id), Some(document)) = (Id::new(document_id.clone()), documents.get(&document_id)) else {
             continue;
         };
-        let state = documents_of::DocumentState {
+        let state = DocumentState {
             created: true,
             document: document.clone(),
         };

@@ -631,3 +631,68 @@ async fn linked_domains_due_for_renewal_with_a_key_that_cannot_sign_do_not_fail_
         serde_json::to_value(published).unwrap()
     );
 }
+
+/// A deselected and then a removed key no longer sign once the requests have answered, while the `documents` read
+/// model has not caught up: the signing cache is told the documents as their events say.
+#[serial_test::serial]
+#[tokio::test]
+async fn a_deselected_or_removed_key_no_longer_signs_while_the_read_model_lags() {
+    let database = Database::start().await;
+    let services = IdentityServices::default();
+    let settings = Settings {
+        signing_cache: Arc::new(SubjectSigningCache(Arc::clone(&services.subject))),
+        read_your_writes: std::time::Duration::from_millis(1),
+        ..Settings::isolated(Arc::clone(&services))
+    };
+    let identity = Arc::new(
+        Identity::start(database.client(), "https://unicore.test", settings)
+            .await
+            .unwrap(),
+    );
+    identity.ensure_documents(&did_web_only(), &NoKeys).await.unwrap();
+    let fixture = Fixture {
+        _database: database,
+        identity,
+        services,
+        keys: Arc::default(),
+    };
+    let key_id = fixture.create_key().await;
+    let method = fixture.add(&key_id).await;
+    fixture.select(&method).await;
+    let signing = || {
+        fixture
+            .services
+            .subject
+            .get_verification_method_id(StorageKey::new(SupportedDidMethod::Web, Algorithm::ES256))
+    };
+    assert_eq!(signing().await, Some(method.clone()));
+    // The commands waited for the read model only briefly; it catches up with the selection before it is held.
+    while !fixture
+        .identity
+        .documents(&Access::internal(), Some(SupportedDidMethod::Web))
+        .await
+        .unwrap()
+        .iter()
+        .any(|document| document.signing_methods.get(&Algorithm::ES256) == Some(&method))
+    {
+        tokio::task::yield_now().await;
+    }
+
+    let held = fixture.identity.inner.documents.hold.lock().await;
+    fixture
+        .identity
+        .deselect_signing_key(&Access::internal(), Algorithm::ES256)
+        .await
+        .unwrap();
+    assert_ne!(signing().await, Some(method.clone()), "the configured key signs");
+    fixture
+        .identity
+        .remove_key_from_document(&Access::internal(), &method)
+        .await
+        .unwrap();
+    assert!(
+        fixture.services.subject.method_key(&method).await.is_none(),
+        "the key of the removed method is forgotten"
+    );
+    drop(held);
+}

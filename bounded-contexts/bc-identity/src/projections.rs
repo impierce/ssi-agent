@@ -157,12 +157,17 @@ pub struct DocumentItem {
 #[derive(Debug)]
 pub struct Documents {
     pub(crate) view: InMemoryView<String, DocumentItem>,
+    /// Held by a test to keep the read model from catching up: an event waits for it before it is applied.
+    #[cfg(test)]
+    pub(crate) hold: tokio::sync::Mutex<()>,
 }
 
 impl Default for Documents {
     fn default() -> Self {
         Self {
             view: InMemoryView::new(|item: &DocumentItem| item.id.clone()),
+            #[cfg(test)]
+            hold: tokio::sync::Mutex::default(),
         }
     }
 }
@@ -172,6 +177,8 @@ impl Projection for Documents {
     type Error = ViewError;
 
     async fn apply(&self, event: Envelope<DocumentEvent>) -> Result<(), ViewError> {
+        #[cfg(test)]
+        let _held = self.hold.lock().await;
         let Some(id) = DOCUMENTS.value(&event.subject, "document_id") else {
             return Ok(());
         };
