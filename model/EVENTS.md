@@ -62,7 +62,8 @@ Listed only in the first pass of `model/FINDINGS.md` section 5, which went over 
 - **Over 64 KiB:** whether the payload can exceed the limit of an event in EventSourcingDB, from the section "Event
   sizes" of the findings. `not listed`: the context's section does not list the event. `not stated`: the context's
   findings have no such section for this event (`holder` names only the credential and presentation events, B-27 in
-  `model/BEHAVIOUR-CHANGES.md`).
+  `model/BEHAVIOUR-CHANGES.md`). `bc-holder` and `bc-library` refuse an event over the limit (B-27, and L-B-11 in
+  `model/library/BEHAVIOUR-CHANGES.md`).
 
 ## Events
 
@@ -75,23 +76,23 @@ Listed only in the first pass of `model/FINDINGS.md` section 5, which went over 
 | holder | `received-offer` | `token-response-received` | decisions: token response; read models: `received-offers` | first pass only | not stated |
 | holder | `received-offer` | `credential-response-received` | decisions: status; read models: `received-offers`; reactions: `keep-received-credentials` | first pass only | yes: the credential the issuer sent (refused over the limit, B-27) |
 | holder | `received-offer` | `credential-offer-rejected` | decisions: status; read models: `received-offers` | no (first pass) | not stated |
-| library | `catalog` | `created` | decisions: template IDs; read models: `catalogs` | no (first pass) | yes: `display.icon` |
-| library | `catalog` | `appearance-changed` | decisions: none; read models: `catalogs` | no (first pass) | yes: `display.icon` |
+| library | `catalog` | `created` | decisions: created flag, template IDs; read models: `catalogs` | no (first pass) | yes: `display.icon` (refused over the limit, L-B-11) |
+| library | `catalog` | `appearance-changed` | decisions: none; read models: `catalogs` | no (first pass) | yes: `display.icon` (refused over the limit, L-B-11) |
 | library | `catalog` | `made-public` | decisions: none; read models: `catalogs` | no (first pass) | not listed |
 | library | `catalog` | `made-private` | decisions: none; read models: `catalogs` | no (first pass) | not listed |
-| library | `catalog` | `template-ids-added` | decisions: template IDs; read models: `catalogs` | no (first pass) | yes: `template_ids` (about 1,700 IDs; unlikely) |
-| library | `catalog` | `template-ids-removed` | decisions: template IDs; read models: `catalogs` | no (first pass) | not listed |
+| library | `catalog` | `template-ids-added` | decisions: template IDs; read models: `catalogs` | no (first pass) | yes: `template_ids` (about 1,700 IDs; unlikely; refused over the limit, L-B-11) |
+| library | `catalog` | `template-ids-removed` | decisions: template IDs; read models: `catalogs` | no (first pass) | yes: `template_ids`, an ID repeated some thousands of times (refused over the limit, L-B-11) |
 | library | `catalog` | `deleted` | decisions: deleted flag; read models: `catalogs` | no (first pass) | not listed |
-| library | `template` | `created` | decisions: all fields; read models: `templates`; reactions: `derive-credential-configurations-from-templates`; integration event: `template.created` | no (first pass) | yes: `display.logo.uri`, `schema`, `schema_properties_attributes`, `description` (unlikely) |
+| library | `template` | `created` | decisions: all fields; read models: `templates`; reactions: `derive-credential-configurations-from-templates`; integration event: `template.created` | no (first pass) | yes: `display.logo.uri`, `schema`, `schema_properties_attributes`, `description` (unlikely; refused over the limit, L-B-11) |
 | library | `template` | `title-updated` | decisions: title; read models: `templates`; reactions: `derive-credential-configurations-from-templates`; integration event: `template.title_updated` | no (first pass) | not listed |
-| library | `template` | `display-updated` | decisions: display; read models: `templates`; reactions: `derive-credential-configurations-from-templates`; integration event: `template.display_updated` | no (first pass) | yes: `display.logo.uri` |
+| library | `template` | `display-updated` | decisions: display; read models: `templates`; reactions: `derive-credential-configurations-from-templates`; integration event: `template.display_updated` | no (first pass) | yes: `display.logo.uri` (refused over the limit, L-B-11) |
 | library | `template` | `tags-updated` | decisions: tags; read models: `templates`; integration event: `template.tags_updated` | no (first pass) | not listed |
 | library | `template` | `status-updated` | decisions: status; read models: `templates`; reactions: `derive-credential-configurations-from-templates`; integration event: `template.status_updated` | no (first pass) | not listed |
 | library | `template` | `visibility-updated` | decisions: visibility; read models: `templates`; integration event: `template.visibility_updated` | no (first pass) | not listed |
-| library | `template` | `description-updated` | decisions: description; read models: `templates`; integration event: `template.description_updated` | no (first pass) | yes: `description` (unlikely) |
+| library | `template` | `description-updated` | decisions: description; read models: `templates`; integration event: `template.description_updated` | no (first pass) | yes: `description` (unlikely; refused over the limit, L-B-11) |
 | library | `template` | `type-updated` | decisions: type; read models: `templates`; reactions: `derive-credential-configurations-from-templates`; integration event: `template.type_updated` | no (first pass) | not listed |
-| library | `template` | `schema-updated` | decisions: schema; read models: `templates`; reactions: `derive-credential-configurations-from-templates`; integration event: `template.schema_updated` | no (first pass) | yes: `schema` |
-| library | `template` | `schema-properties-attributes-updated` | decisions: schema properties attributes; read models: `templates`; reactions: `derive-credential-configurations-from-templates`; integration event: `template.schema_properties_attributes_updated` | no (first pass) | yes: `schema_properties_attributes` |
+| library | `template` | `schema-updated` | decisions: schema; read models: `templates`; reactions: `derive-credential-configurations-from-templates`; integration event: `template.schema_updated` | no (first pass) | yes: `schema` (refused over the limit, L-B-11) |
+| library | `template` | `schema-properties-attributes-updated` | decisions: schema properties attributes; read models: `templates`; reactions: `derive-credential-configurations-from-templates`; integration event: `template.schema_properties_attributes_updated` | no (first pass) | yes: `schema_properties_attributes` (refused over the limit, L-B-11) |
 | library | `template` | `credential-expiration-updated` | decisions: credential expiration; read models: `templates`; integration event: `template.credential_expiration_updated` | no (first pass) | not listed |
 | library | `template` | `holder-authorization-updated` | decisions: holder authorization; read models: `templates`; reactions: `derive-credential-configurations-from-templates`; integration event: `template.holder_authorization_updated` | no (first pass) | not listed |
 | library | `template` | `origin-updated` | decisions: origin; read models: `templates`; integration event: `template.origin_updated` | no (first pass) | not listed |
