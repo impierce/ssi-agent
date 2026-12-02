@@ -28,7 +28,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::lookup_host;
-use tracing::{info, warn};
+use tracing::{debug, warn};
 use url::{Host, Url};
 
 const OUTBOUND_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -298,7 +298,7 @@ impl IdentityServices {
         let linked_dids = extract_linked_dids(&config);
 
         if linked_dids.is_empty() {
-            info!("No linked DIDs found in configuration");
+            debug!(host = url.host_str(), "No linked DIDs found in the DID configuration");
             return Ok(vec![]);
         }
 
@@ -312,7 +312,7 @@ impl IdentityServices {
         for did in linked_dids {
             let result = match validator.validate_linkage(&config, &did, url, &options).await {
                 Ok(_) => {
-                    info!("Domain linkage verified for DID: {did}");
+                    debug!(%did, "Domain linkage verified");
                     LinkedDid {
                         did,
                         domain_linkage_valid: true,
@@ -320,7 +320,7 @@ impl IdentityServices {
                     }
                 }
                 Err(error) => {
-                    info!("Domain linkage verification failed for DID {did}: {error}");
+                    debug!(%did, error = %error, "Domain linkage verification failed");
                     LinkedDid::unverified(did, format!("Domain linkage verification failed: {error}"))
                 }
             };
@@ -647,7 +647,7 @@ impl IdentityServices {
         let mut url = url.clone();
         url.set_path("/.well-known/did-configuration.json");
 
-        info!("Fetching DID configuration from: {url}");
+        debug!(host = url.host_str(), "Fetching DID configuration");
 
         let addresses = resolve_outbound_url(&url, self.allow_local_network_outbound)
             .await
