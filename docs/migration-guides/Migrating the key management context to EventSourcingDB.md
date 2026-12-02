@@ -8,9 +8,11 @@ the releases that moved the holder and library contexts there; if you skipped th
 first. Without the `kms` feature flag, nothing in this guide applies. The other contexts, identity among them, stay on
 the event store (`event_store`).
 
-There is no way back: once keys are recorded in EventSourcingDB, an earlier release neither reads nor lists them, and
-the keys and DID document changes made after the update are not in the event store. Keep a backup of the event store
-from before the update if you may need to return to the earlier release.
+There is no way back: key providers and keys recorded after the update are in EventSourcingDB only, which an earlier
+release neither reads nor lists. The identity context stays in the event store, so the changes to the DID document made
+after the update are there too, and an earlier release reads them; but they name keys by the IDs of this release, which
+an earlier release does not know. Keep a backup of the event store from before the update if you may need to return to
+the earlier release.
 
 ## 1. Run and configure EventSourcingDB
 
