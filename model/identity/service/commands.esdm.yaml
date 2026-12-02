@@ -190,7 +190,7 @@ data:
     signed_presentations:
       type: object
       description: Filled in by the service lifecycle, from the holder context, by presentation ID.
-      additionalProperties: { type: string, description: The signed presentation, a JWT. }
+      additionalProperties: { type: string, description: "The signed presentation, a JWT." }
     linkable_documents:
       type: array
       description: Filled in by the service lifecycle, the DID documents of the documents that can publish services.

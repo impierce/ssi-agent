@@ -59,8 +59,8 @@ data:
                 items:
                   type: object
                   properties:
-                    credential: { description: The credential decoded from the JWT, left out if it cannot be. }
-                    credential_v2: { description: The credential of a VCDM 2.0 presentation, left out if none. }
+                    credential: { description: "The credential decoded from the JWT, left out if it cannot be." }
+                    credential_v2: { description: "The credential of a VCDM 2.0 presentation, left out if none." }
                     jwt: { type: string }
                     result: { type: object }
                   required: [jwt, result]
@@ -115,8 +115,8 @@ data:
                 items:
                   type: object
                   properties:
-                    credential: { description: The credential decoded from the JWT, left out if it cannot be. }
-                    credential_v2: { description: The credential of a VCDM 2.0 presentation, left out if none. }
+                    credential: { description: "The credential decoded from the JWT, left out if it cannot be." }
+                    credential_v2: { description: "The credential of a VCDM 2.0 presentation, left out if none." }
                     jwt: { type: string }
                     result: { type: object }
                   required: [jwt, result]

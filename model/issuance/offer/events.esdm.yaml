@@ -14,7 +14,7 @@ data:
     credential_offer:
       type: object
       description: The credential offer by value, under `credential_offer`.
-    credential_offer_uri: { type: object, description: The `credential_offer_uri` of the offer, as an object. }
+    credential_offer_uri: { type: object, description: "The `credential_offer_uri` of the offer, as an object." }
     pre_authorized_code: { type: string, description: 64 random hexadecimal characters; a placeholder in scenarios. }
     status: { const: Created }
     tx_code: { type: [string, "null"], description: A random transaction code; a placeholder in scenarios. }

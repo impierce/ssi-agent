@@ -69,7 +69,7 @@ result:
       description: The data of the page, as `ConsentQueryService` gives them to the template.
       properties:
         client_id: { type: string }
-        client_name: { type: string, description: The client's name, or its client ID without one. }
+        client_name: { type: string, description: "The client's name, or its client ID without one." }
         authorization_details: { type: [array, "null"] }
         request_uri: { type: string }
       required: [client_id, client_name, authorization_details, request_uri]

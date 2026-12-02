@@ -30,7 +30,7 @@ description: A nonce was redeemed by a credential request.
 data:
   type: object
   properties:
-    c_nonce: { type: string, description: The nonce of the command, which need not be the aggregate's. }
+    c_nonce: { type: string, description: "The nonce of the command, which need not be the aggregate's." }
     is_redeemed: { const: true, description: Always `true`. }
   required: [c_nonce, is_redeemed]
   additionalProperties: false

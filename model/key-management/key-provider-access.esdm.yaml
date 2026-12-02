@@ -22,7 +22,7 @@ functions:
       type: object
       properties:
         reachable: { type: boolean }
-        message: { type: string, description: The provider's reason, left out when it is reachable. }
+        message: { type: string, description: "The provider's reason, left out when it is reachable." }
       required: [reachable]
     rules:
       - name: added-provider-only
