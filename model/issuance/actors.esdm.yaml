@@ -47,3 +47,35 @@ description: >-
 responsibilities:
   - fetches status list tokens
   - fetches SD-JWT VC type metadata
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: api-client
+scope:
+  domain: unicore
+  boundedContext: issuance
+type: system
+description: >-
+  A caller of the management API under `/v0`. The context allows every caller (`AllowAllAuthorizationChecker`); the
+  application may replace the checker.
+responsibilities:
+  - creates credentials, batches of credentials and credential offers
+  - sends credential offers to a URL or requests an email
+  - changes the status of credentials
+  - reissues credentials
+  - creates public offers and takes them offline, online or deletes them
+  - reads credentials, offers, public offers and reissuances
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: authorization-server
+scope:
+  domain: unicore
+  boundedContext: issuance
+type: system
+description: >-
+  The authorization context, whose token endpoint reads the views of this context directly: the offer of a
+  pre-authorized code and its transaction code, and whether a public offer may be redeemed.
+responsibilities:
+  - reads every offer to find the one of a pre-authorized code
+  - reads a public offer by its ID

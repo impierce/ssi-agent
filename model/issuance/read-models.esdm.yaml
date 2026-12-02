@@ -64,3 +64,46 @@ metadata:
     unicore.rust-views: >-
       agent_issuance::status_list::views::StatusListView,
       agent_issuance::status_list::views::all_status_lists::AllStatusListsView
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: public-offers
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  Every public offer, by the ID of its aggregate, with its template and whether it is online and deleted. The view of
+  all public offers holds the same per ID, in the order of their first event, without deleted ones: `deleted` takes a
+  public offer out of it, and a later event puts an entry back that has only what that event sets.
+paradigm: document
+schema:
+  type: object
+  additionalProperties:
+    type: object
+    properties:
+      id: { type: string }
+      template_id: { type: string }
+      active: { type: boolean }
+      deleted: { type: boolean }
+      created_at: { type: [string, "null"] }
+projections:
+  - boundedContext: issuance
+    aggregate: public-offer
+    event: created
+    rule: Set the offer's ID, the template, online and not deleted, and the time.
+  - boundedContext: issuance
+    aggregate: public-offer
+    event: taken-offline
+    rule: Set offline.
+  - boundedContext: issuance
+    aggregate: public-offer
+    event: taken-online
+    rule: Set online.
+  - boundedContext: issuance
+    aggregate: public-offer
+    event: deleted
+    rule: Set deleted; take it out of the view of all.
+metadata:
+  annotations:
+    unicore.rust-views: >-
+      agent_issuance::public_offer::views::PublicOfferView, agent_issuance::public_offer::views::AllPublicOffersView

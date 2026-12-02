@@ -1,0 +1,119 @@
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: create-public-offer
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: public-offer
+description: Makes a credential offer a public offer for a template.
+data:
+  type: object
+  properties:
+    offer_id: { type: string }
+    template_id: { type: string }
+  required: [offer_id, template_id]
+  additionalProperties: false
+publishes:
+  - created
+actors:
+  - api-client
+constraints:
+  - name: checked-by-the-route
+    rule: >-
+      `POST /v0/create-public-offer` takes `offerId` and `templateId`. An offer that the `offers` read model does not
+      hold is a `404`; a template the library does not hold, or a failure to read it, a `404`; a template whose schema
+      has a leaf without `const` (an array counts as a leaf) a `400`, a template without schema passes. The template's
+      status is not checked, nor that it is a template of the offer. The command goes to `public_offer:<offerId>`;
+      success is `201` without body, `created-once-unless-deleted` a `409`.
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::public_offer::command::PublicOfferCommand::Create
+    unicore.operation: issuance.public_offers.create
+    unicore.openapi-operation-id: create_public_offer
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: take-public-offer-offline
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: public-offer
+description: Takes a public offer offline; nothing happens if it is offline.
+data:
+  type: object
+  properties:
+    offer_id: { type: string }
+  required: [offer_id]
+  additionalProperties: false
+publishes:
+  - taken-offline
+actors:
+  - api-client
+constraints:
+  - name: route
+    rule: >-
+      `POST /v0/take-public-offer-offline` with `offerId` sends the command to `public_offer:<offerId>`; success is
+      `204`, also when nothing happened, `public-offer-created` a `404`.
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::public_offer::command::PublicOfferCommand::TakeOffline
+    unicore.operation: issuance.public_offers.take_offline
+    unicore.openapi-operation-id: take_public_offer_offline
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: take-public-offer-online
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: public-offer
+description: Takes a public offer online; nothing happens if it is online.
+data:
+  type: object
+  properties:
+    offer_id: { type: string }
+  required: [offer_id]
+  additionalProperties: false
+publishes:
+  - taken-online
+actors:
+  - api-client
+constraints:
+  - name: route
+    rule: >-
+      `POST /v0/take-public-offer-online` with `offerId` sends the command to `public_offer:<offerId>`; success is
+      `204`, also when nothing happened, `public-offer-created` a `404`.
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::public_offer::command::PublicOfferCommand::TakeOnline
+    unicore.operation: issuance.public_offers.take_online
+    unicore.openapi-operation-id: take_public_offer_online
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: delete-public-offer
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: public-offer
+description: Deletes a public offer; its credential offer can no longer be resolved or redeemed.
+data:
+  type: object
+  properties:
+    offer_id: { type: string }
+  required: [offer_id]
+  additionalProperties: false
+publishes:
+  - deleted
+actors:
+  - api-client
+constraints:
+  - name: route
+    rule: >-
+      `POST /v0/delete-public-offer` with `offerId` sends the command to `public_offer:<offerId>`; success is `204`,
+      `public-offer-created` a `404`. A deleted public offer is deleted again on every call.
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::public_offer::command::PublicOfferCommand::Delete
+    unicore.operation: issuance.public_offers.delete
+    unicore.openapi-operation-id: delete_public_offer

@@ -95,3 +95,55 @@ actors:
 metadata:
   annotations:
     unicore.openapi-operation-id: token_status_list
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-public-offer
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  Reads the public offer of a credential offer, by the ID `public_offer:<offer_id>`. No route returns it: the credential
+  endpoint reads it to tell whether an offer is a public offer, deleted and offline ones included; the credential offer
+  route to tell whether a public offer may be resolved (online and not deleted); the token endpoint of the
+  authorization context to refuse a pre-authorized code or issuer state of a public offer that is offline or deleted.
+readModel: public-offers
+parameters:
+  type: object
+  properties:
+    offer_id: { type: string }
+  required: [offer_id]
+result:
+  type: [object, "null"]
+  description: The public offer; `null` if the offer is no public offer.
+actors:
+  - instance
+  - authorization-server
+metadata:
+  annotations:
+    unicore.operation: issuance.public_offers.get
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-public-offers
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: "Reads every public offer that is not deleted: `GET /v0/get-all-public-offers`."
+readModel: public-offers
+parameters:
+  type: object
+  additionalProperties: false
+result:
+  type: array
+  description: >-
+    Newest first by their first event: `id`, the offer's ID, `templateId`, `status` `Active` (online and not deleted)
+    or `Inactive`, and `amountIssued`, the number of credential responses of the offer in the `offers` read model, 0
+    without the offer.
+  items: { type: object }
+actors:
+  - api-client
+metadata:
+  annotations:
+    unicore.operation: issuance.public_offers.list
+    unicore.openapi-operation-id: all_public_offers

@@ -1,0 +1,35 @@
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: public-offer
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  Marks a credential offer as a public offer, redeemable by any number of wallets, for a template, and whether it is
+  online. Its ID is `public_offer:` and the ID of the offer, which the API client chooses; every route builds it so.
+identifiedBy:
+  source: generated
+  generator: public-offer-prefix-and-offer-id
+state:
+  type: object
+  description: >-
+    The offer's ID (empty before `created`), the template's ID, whether it is online and whether it was deleted.
+    `created` sets it online and not deleted; a deleted public offer can still be taken offline or online.
+  properties:
+    id: { type: string, default: "" }
+    template_id: { type: string, default: "" }
+    active: { type: boolean, default: false }
+    deleted: { type: boolean, default: false }
+    created_at: { type: [string, "null"], default: null }
+  required: [id, template_id, active, deleted, created_at]
+invariants:
+  - name: created-once-unless-deleted
+    rule: >-
+      A public offer is created only if it was never created or was deleted (`PublicOfferError::AlreadyExists`).
+  - name: public-offer-created
+    rule: >-
+      A public offer is taken offline, online or deleted only if it was created (`PublicOfferError::NotFound`).
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::public_offer::aggregate::PublicOffer
+    unicore.aggregate-type: public_offer

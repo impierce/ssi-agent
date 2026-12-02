@@ -1,6 +1,6 @@
 # Findings from modelling the issuance context
 
-**State:** in progress. Done: `nonce`, `status_list`. Open, in this order: `public_offer`, `reissuance`,
+**State:** in progress. Done: `nonce`, `status_list`, `public_offer`. Open, in this order: `reissuance`,
 `server_config`, `credential`, `offer`, then the integration events and the policy on the library's template events.
 
 What came up while the `issuance` bounded context (`agent_issuance`) was written down as an ESDM model: where the model
@@ -40,3 +40,16 @@ out to be. The layout follows `model/authorization/FINDINGS.md`.
 | The 70% limit is checked when a list is chosen, not when an index is added: concurrent signings can fill a list beyond it, to every entry. | `status_list_with_room`, `add_index` | reading |
 | `JwtEncodeError`, `StatusListEncodingError`, `StatusListNotFound`, `StatusListQueryError` and `StatusListUrlParsingError` are never returned by a command; the token service returns the first, third, fourth and fifth. | `status_list/error.rs` | reading; `status_list_names_match` checks that no invariant names them |
 | The credentials' `credentialStatus` has `type` `statuslist+jwt`, the media type of the token, not a type of the W3C data model; ELM credentials have `CredentialStatus`. | `build_signed_w3c_credential_data` | reading |
+
+### Public offers
+
+| Finding | Where | Verified |
+| --- | --- | --- |
+| A deleted public offer is taken offline and online, and deleted again on every call. | `PublicOffer::handle` | test: `take-deleted-public-offer-offline`, `delete-deleted-public-offer` |
+| `deleted` takes a public offer out of the view of all; an event after it puts an entry back that has only what that event sets, which `GET /v0/get-all-public-offers` lists with an empty ID and template. | `AllPublicOffersView` | test: `list-deleted-public-offer-taken-offline` |
+| The events record the `offer_id` of the command, which is not compared with the aggregate's; the routes derive the ID from it, so the two agree. | `PublicOffer::handle` | test: `take-public-offer-offline-under-other-offer-id` |
+| `POST /v0/create-public-offer` does not check that the template is published, nor that it is a template of the offer; it only requires an offer of that ID and a template whose schema fixes every leaf with `const`. A template that cannot be read is answered `404` like a missing one. | `create_public_offer` | reading |
+| The routes are documented without `operation_id`; utoipa uses the handler names, `all_public_offers`, `create_public_offer`, ... | `public_offers.rs` | reading |
+| `amountIssued` of the list counts the credential responses of the offer, read from the `offers` read model per public offer. | `all_public_offers` | test: `list-public-offers` (0 without offer events) |
+| The prefix `public_offer:` is built in two places, the routes and the token endpoint of the authorization context, which a TODO there names. | `public_offer_aggregate_id`, `TokenIssuanceService::can_redeem_offer` | reading |
+| `TemplateNotFound` and `TemplateNotEligible` are errors of the route, never of a command. | `public_offer/error.rs` | reading; `public_offer_names_match` |

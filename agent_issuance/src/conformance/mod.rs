@@ -11,6 +11,7 @@
 //! accept what this build produces. One module per aggregate.
 
 mod nonce;
+mod public_offer;
 mod status_list;
 
 use agent_shared::conformance::from_data;
@@ -26,10 +27,10 @@ use std::sync::Arc;
 const ISSUANCE: &str = "issuance";
 
 /// The aggregates of the `issuance` bounded context, by their name in the model. Each has a module below.
-const AGGREGATES: [&str; 2] = [nonce::NONCE, status_list::STATUS_LIST];
+const AGGREGATES: [&str; 3] = [nonce::NONCE, status_list::STATUS_LIST, public_offer::PUBLIC_OFFER];
 
 /// The read models of the `issuance` bounded context, by their name in the model.
-const READ_MODELS: [&str; 2] = [nonce::NONCES, status_list::STATUS_LISTS];
+const READ_MODELS: [&str; 3] = [nonce::NONCES, status_list::STATUS_LISTS, public_offer::PUBLIC_OFFERS];
 
 fn model() -> Model {
     Model::load().unwrap()
@@ -233,5 +234,21 @@ async fn get(state: Arc<::agent_issuance::state::IssuanceState>, path: &str) -> 
             "`GET {path}` answered {other}: {}",
             String::from_utf8_lossy(&body)
         )),
+    }
+}
+
+/// Checks that a value is an RFC 3339 time between the time the matcher was made, before the scenarios run, and the
+/// time it is called, after the command.
+fn time_of_the_command() -> impl Fn(&serde_json::Value) -> Result<(), String> {
+    let earliest = chrono::Utc::now();
+    move |value| {
+        let text = value.as_str().ok_or_else(|| format!("{value} is no string"))?;
+        let time = chrono::DateTime::parse_from_rfc3339(text).map_err(|error| format!("`{text}`: {error}"))?;
+        let latest = chrono::Utc::now();
+        if (earliest..=latest).contains(&time.to_utc()) {
+            Ok(())
+        } else {
+            Err(format!("`{text}` is not between {earliest} and {latest}"))
+        }
     }
 }
