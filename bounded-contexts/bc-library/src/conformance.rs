@@ -396,7 +396,13 @@ fn scenario_data_match_the_schemas() {
         .collect();
     let mut mismatches = check_scenario_data(&model, LIBRARY);
     for datum in scenario_data(&model, LIBRARY) {
-        let DataOf::Event { aggregate, event } = datum.of else {
+        // An event of another bounded context has no schema registered by this crate.
+        let DataOf::Event {
+            bounded_context: LIBRARY,
+            aggregate,
+            event,
+        } = datum.of
+        else {
             continue;
         };
         let what = datum.describe();
