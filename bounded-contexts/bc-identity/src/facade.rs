@@ -544,13 +544,13 @@ impl Inner {
         unavailable
     }
 
-    /// Tells the observer the profile as its events say. A profile that cannot be read is logged and not told: the
-    /// commands before were carried out.
-    async fn tell_profile(&self) {
-        match self.load::<Profile>(&PROFILE).await {
-            Ok(profile) => self.profile_observer.profile_changed(&profile),
-            Err(error) => warn!(error = error_chain(&error), "Profile not told after a change"),
-        }
+    /// Tells the observer the profile as its events say. A profile that cannot be read is not told, and fails the use
+    /// case, although its commands were carried out, as the copy of the context before failed the request; the next
+    /// change of the profile or the next start tells it.
+    async fn tell_profile(&self) -> Result<(), IdentityError> {
+        let profile = self.load::<Profile>(&PROFILE).await.map_err(IdentityError::Store)?;
+        self.profile_observer.profile_changed(&profile);
+        Ok(())
     }
 }
 
@@ -737,7 +737,8 @@ impl Identity {
     ///
     /// # Errors
     ///
-    /// If the caller may not, a command is refused, or the store fails.
+    /// If the caller may not, a command is refused, or the store fails, also when the profile cannot be read to be
+    /// told after its commands were written.
     pub async fn update_profile(&self, access: &Access, changes: ProfileChanges) -> Result<(), IdentityError> {
         let ProfileChanges {
             display_name,
@@ -781,8 +782,7 @@ impl Identity {
                 .execute_on_profile(&inner.deciders.update_country, UpdateCountry { country, source })
                 .await?;
         }
-        inner.tell_profile().await;
-        Ok(())
+        inner.tell_profile().await
     }
 
     /// The start of the application: brings the profile in line with the first display of the configuration,
@@ -853,8 +853,7 @@ impl Identity {
                     .await?;
             }
         }
-        inner.tell_profile().await;
-        Ok(())
+        inner.tell_profile().await
     }
 }
 
