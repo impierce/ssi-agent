@@ -2,6 +2,7 @@ use agent_secret_manager::{service::Service, subject::Subject};
 use agent_shared::{
     config::{
         config, get_all_enabled_did_methods, get_all_enabled_signing_algorithms_supported, get_preferred_did_method,
+        SupportedDidMethod,
     },
     credential_status_checker::CredentialStatusChecker,
 };
@@ -21,6 +22,21 @@ pub struct VerificationServices {
 
 impl Service for VerificationServices {
     fn new(verifier: Arc<Subject>) -> Self {
+        Self::for_did_method(&verifier, get_preferred_did_method())
+    }
+}
+
+impl VerificationServices {
+    /// The services of `verifier` as relying party on `did_method`, which gives the client ID and the key of the
+    /// request objects, instead of the preferred DID method of the configuration; the rest comes from the
+    /// configuration.
+    ///
+    /// # Panics
+    ///
+    /// If an enabled DID method of the configuration is no subject syntax type, or the relying party cannot be built
+    /// with the enabled signing algorithms, as before.
+    #[must_use]
+    pub fn for_did_method(verifier: &Arc<Subject>, did_method: SupportedDidMethod) -> Self {
         let client_name = config().display.first().as_ref().map(|display| display.name.clone());
 
         let logo_uri = config()
@@ -60,7 +76,7 @@ impl Service for VerificationServices {
             )]),
         };
 
-        let default_subject_syntax_type = get_preferred_did_method();
+        let default_subject_syntax_type = did_method;
 
         Self {
             verifier: verifier.clone(),
