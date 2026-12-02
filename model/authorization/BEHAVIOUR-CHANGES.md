@@ -2,23 +2,25 @@
 
 Where the authorization context on `bounded-contexts/bc-authorization` behaves differently from the context before, on
 `agent_authorization` and `cqrs-es`, as a wallet, a client or an operator would observe it. The decisions behind them
-are in `FINDINGS.md`, section 8.
+are in `FINDINGS.md`, sections 8 and 9.
 
-- **State:** step 2 of `model/MIGRATION.md`: `bc-authorization` exists next to `agent_authorization`, which the
-  application still runs. The routes, the start of the application and the issuance context use `agent_authorization`
-  until the cut-over. The last commit at which both implementations pass the model, `agent_authorization` with the
-  known differences of the entries A-B-1 to A-B-6, is `cb1b85b8` (branch `claude/foundation-authorization`).
-- **Scope:** the commands, events, read models and queries of the context, and the facade
-  (`bc-authorization/src/facade.rs`) with what it asks of the verification and issuance contexts and of the signer.
+- **Cut over:** `agent_authorization` was removed at the cut-over (step 3 of `model/MIGRATION.md`). The last commit at
+  which both implementations passed the model, `agent_authorization` with the known differences of the entries A-B-1
+  to A-B-6, is `cb1b85b8` (branch `claude/foundation-authorization`). The `beta` branch is the reference for the
+  behaviour before.
+- **Scope:** the commands, events, read models and queries of the context, the facade
+  (`bc-authorization/src/facade.rs`) with what it asks of the verification and issuance contexts and of the signer,
+  and, since the cut-over, the routes under `/auth` and the start of the application (section "Cut-over").
 - **Type of an entry:** "bug fix" where `bc-authorization` fixes a bug of `agent_authorization`; "foundation
   (ArchitectureKit)" or "foundation (EventSourcingDB)" where the change follows from the new stack; "choice" where it
   was decided while building `bc-authorization`.
 - **What the model describes:** the behaviour of `bc-authorization`. Its aggregate and read-model scenarios pass
-  against `bc-authorization`.
+  against `bc-authorization`, the read-model scenarios also through the context behind the routes
+  (`agent_api_http/tests/authorization.rs`).
 - **Kept in step by a test:** an entry with a heading of its own names the scenarios that show it, and each is a
   scenario of the model (`behaviour_changes_with_a_heading_name_scenarios_of_the_model` in
-  `bc-authorization/src/conformance.rs`). `agent_authorization` lists exactly those scenarios as known differences
-  (`known_differences_are_documented` in `agent_authorization/src/conformance.rs`).
+  `bc-authorization/src/conformance.rs`). Until the cut-over, `agent_authorization` listed exactly those scenarios as
+  known differences.
 - **Unchanged as-is behaviour:** the findings of section 3 of `FINDINGS.md` hold, unless an entry here says otherwise.
   The design questions and protocol matters among them are kept, not decided.
 
@@ -104,5 +106,25 @@ are in `FINDINGS.md`, section 8.
 | --- | --- | --- | --- | --- |
 | A-B-13 | The views by ID and of all are kept by the event store's view repository; a command answers after its view is updated. | The read models by ID are in memory, rebuilt from all events at every start; `Authorization::start` returns once they have caught up. The views of all, which nothing read, are gone. A command answers from the events it wrote and then waits up to 5 seconds for its read model. Each instance has read models of its own (test `rebuilds_the_read_models_on_a_new_start`). | `facade.rs`, `projections.rs` | foundation (ArchitectureKit) |
 
-No difference was found in what the queries answer: the 20 read-model scenarios pass against the projections and
-queries of `bc-authorization` and against the views of `agent_authorization`.
+Until the cut-over, no difference was found in what the queries answer: the 20 read-model scenarios passed against the
+projections and queries of `bc-authorization` and against the views of `agent_authorization`. Since the cut-over they
+run on `bc-authorization` behind the routes.
+
+## Cut-over
+
+What a wallet, a client or an operator observes differently since the routes under `/auth`, the start of the
+application and the token endpoint's reads of the issuance context use `bc-authorization`, and `agent_authorization` is
+gone. The routes keep their paths, requests, answers and error responses: the `error` codes and status codes of every
+refusal they made before are pinned by `the_protocol_routes_answer_their_errors_as_before`
+(`agent_api_http/src/v0/authorization/protocol_errors.rs`), written against `agent_authorization` and passing
+unchanged on `bc-authorization`.
+
+| ID | Before (`agent_authorization`) | After (`bc-authorization`) | Where | Type |
+| --- | --- | --- | --- | --- |
+| A-B-17 | Requests of any size are recorded. | A pushed or interactive request too large to be kept (A-B-9) is answered `400` `invalid_request` at `POST /auth/par`, as the other refusals of a request there; the OpenAPI documents say so in the description of its `400`. A code too large to be kept, which a request that fits cannot cause, sends the user agent to the client with `error=server_error` at `GET /auth/authorize`, as any failure to create a code there, and is a `500` at the follow-up of `POST /auth/par`; a token too large is a `500` at `POST /auth/token`. | `agent_api_http/src/v0/authorization/error.rs` | choice |
+| A-B-18 | A command that loses a race fails with `AggregateConflict`, with the event stores Postgres and MongoDB; the in-memory store detects none. A failure of the event store is answered as the route answers any failure there. | With every configuration (A-B-10): a decision on consent that conflicts is `400` `invalid_request`, as a decided request; a redemption that conflicts, or fails in any other way, is `400` `invalid_grant`, as before; a follow-up of `POST /auth/par` that conflicts is a `500`, as any failure there other than a refusal. A failure of EventSourcingDB is a `500` on every route, a code that cannot be created at `GET /auth/authorize` the redirect with `error=server_error`. | `error.rs`, `facade.rs` | foundation (EventSourcingDB) |
+| A-B-19 | Clients, requests, codes and tokens are events of the aggregate types `client`, `oauth2_authorization_request`, `authorization_code` and `access_token` in the event store. | They are events of EventSourcingDB. Those recorded before the update are not carried over: the client `unime` is registered again at the first start; a `request_uri`, `auth_session` or code handed out before the update and not used is unknown afterwards (`400` `invalid_request` at `/auth/authorize`, `/auth/consent` and the follow-up at `/auth/par`; `400` `invalid_grant` at `/auth/token`), so a flow in progress during the update starts again; an access token handed out before stays valid until it expires, since the issuance context checks tokens by their signature and never read their records. The earlier events stay in the event store, unread; the verification of persisted events accepts them unread (test `retired_authorization_events_are_accepted_unread`). There is no way back: an earlier release reads none of what is recorded after the update. | `agent_application/src/event_verification.rs` | choice |
+| A-B-20 | The context is built with the other contexts on the event store; the start registers `unime` unless the `clients` view has it. | UniCore starts the authorization context on EventSourcingDB after the holder context, and does not start without it (`Failed to start the authorization context ...`). It logs `Authorization context runs on EventSourcingDB` at `info`, and registers `unime` unless the client's events hold a registration (A-B-5). `/readyz` answers `503` while a projection of its read models (`authorization-clients`, `authorization-oauth2-authorization-requests`, `authorization-authorization-codes`, `authorization-access-tokens`) has not caught up or has stopped; one that stops with a failure is logged once at `error` with `context` `authorization`. | `agent_application/src/authorization.rs`, `lib.rs` | foundation (EventSourcingDB) |
+| A-B-21 | `POST /auth/par` logs the `state` of a pushed request at `debug`, as a field of `Received pushed authorization request`. | The field is gone; the request is still logged in full only through `dev.log_sensitive_values`. | `agent_api_http/src/v0/authorization/authorization_server/par.rs` | choice |
+| A-B-22 | The token endpoint reads the offers of a pre-authorized code and the public offers from the views of the issuance context, and builds the claims with the issuance context's type. | It reads them through the port `Offers`, which `issuance-authorization` implements over the same views, and builds the claims with a type of its own of the same form. What it answers is unchanged. | `infrastructure/adapters/issuance-authorization` | choice |
+

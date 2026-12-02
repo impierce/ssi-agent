@@ -86,7 +86,7 @@ constraints:
     rule: The facade generates a new ID for every request.
 metadata:
   annotations:
-    unicore.rust-type: agent_authorization::domain::oauth2_authorization_request::command::OAuth2AuthorizationRequestCommand::CreateOAuth2AuthorizationRequest
+    unicore.rust-type: bc_authorization::request::CreateRequest
     unicore.operation: authorization.oauth2_authorization_requests.create
     unicore.openapi-operation-id: auth_par
 ---
@@ -126,7 +126,7 @@ constraints:
       other failure a `500`.
 metadata:
   annotations:
-    unicore.rust-type: agent_authorization::domain::oauth2_authorization_request::command::OAuth2AuthorizationRequestCommand::GrantConsent
+    unicore.rust-type: bc_authorization::request::GrantConsent
     unicore.operation: authorization.oauth2_authorization_requests.consent.grant
     unicore.openapi-operation-id: post_consent
 ---
@@ -160,7 +160,7 @@ constraints:
     rule: The API answers as for `grant-consent`.
 metadata:
   annotations:
-    unicore.rust-type: agent_authorization::domain::oauth2_authorization_request::command::OAuth2AuthorizationRequestCommand::RejectConsent
+    unicore.rust-type: bc_authorization::request::RejectConsent
     unicore.operation: authorization.oauth2_authorization_requests.consent.reject
     unicore.openapi-operation-id: post_consent
 ---
@@ -206,6 +206,6 @@ constraints:
       `create-authorization-code-after-openid4vp-response`).
 metadata:
   annotations:
-    unicore.rust-type: agent_authorization::domain::oauth2_authorization_request::command::OAuth2AuthorizationRequestCommand::SubmitOpenId4VpResponse
+    unicore.rust-type: bc_authorization::request::SubmitOpenId4VpResponse
     unicore.operation: authorization.oauth2_authorization_requests.openid4vp_response.submit
     unicore.openapi-operation-id: auth_par

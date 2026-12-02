@@ -61,5 +61,5 @@ constraints:
       authentication method and `require_pushed_authorization_request` are recorded and read by nothing.
 metadata:
   annotations:
-    unicore.rust-type: agent_authorization::domain::client::command::ClientCommand::RegisterClient
+    unicore.rust-type: bc_authorization::client::RegisterClient
     unicore.operation: authorization.clients.register

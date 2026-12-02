@@ -33,9 +33,7 @@ projections:
     rule: Set every field from the event, replacing an earlier registration.
 metadata:
   annotations:
-    unicore.rust-views: >-
-      agent_authorization::domain::client::views::ClientView,
-      agent_authorization::domain::client::views::all_clients::AllClientsView
+    unicore.rust-views: bc_authorization::projections::Clients
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: read-model
@@ -84,9 +82,7 @@ projections:
     rule: Set the consent status from the event.
 metadata:
   annotations:
-    unicore.rust-views: >-
-      agent_authorization::domain::oauth2_authorization_request::views::OAuth2AuthorizationRequestView,
-      agent_authorization::domain::oauth2_authorization_request::views::all_oauth2_authorization_requests::AllOAuth2AuthorizationRequestsView
+    unicore.rust-views: bc_authorization::projections::Requests
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: read-model
@@ -122,9 +118,7 @@ projections:
     rule: Set `is_redeemed` from the event.
 metadata:
   annotations:
-    unicore.rust-views: >-
-      agent_authorization::domain::authorization_code::views::AuthorizationCodeView,
-      agent_authorization::domain::authorization_code::views::all_authorization_codes::AllAuthorizationCodesView
+    unicore.rust-views: bc_authorization::projections::Codes
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: read-model
@@ -156,6 +150,4 @@ projections:
     rule: Set every field from the event, replacing an earlier one.
 metadata:
   annotations:
-    unicore.rust-views: >-
-      agent_authorization::domain::access_token::views::AccessTokenView,
-      agent_authorization::domain::access_token::views::all_tokens::AllAccessTokensView
+    unicore.rust-views: bc_authorization::projections::Tokens

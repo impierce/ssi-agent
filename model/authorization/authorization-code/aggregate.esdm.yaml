@@ -57,5 +57,5 @@ invariants:
       whatever the code challenge method (`AuthorizationCodeError::InvalidCodeVerifierError`).
 metadata:
   annotations:
-    unicore.rust-type: agent_authorization::domain::authorization_code::aggregate::AuthorizationCode
+    unicore.rust-type: bc_authorization::code::Code
     unicore.aggregate-type: authorization_code

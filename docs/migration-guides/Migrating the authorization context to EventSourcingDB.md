@@ -1,0 +1,57 @@
+# Migrating the authorization context to EventSourcingDB
+
+This guide is for operators and developers updating to the first release in which the authorization context, the
+OAuth 2.0 authorization server under `/auth`, runs on [EventSourcingDB](https://www.eventsourcingdb.io). It follows the
+releases that moved the holder, library, key management and identity contexts there; if you skipped them, read their
+guides in this directory first. The issuance and verification contexts stay on the event store (`event_store`).
+
+There is no way back: the clients, authorization requests, authorization codes and access tokens recorded after the
+update are in EventSourcingDB only, which an earlier release neither reads nor lists.
+
+## 1. Run and configure EventSourcingDB
+
+Nothing changes if the other contexts run on EventSourcingDB already: the authorization context uses the same
+`eventsourcingdb` section and the same database. UniCore does not start without it (`Failed to start the authorization
+context ...`). Its events count towards the 25,000 events of the evaluation licence: every pushed or interactive
+request, every consent decision, every code and its redemption, and every access token is an event.
+
+## 2. What is not carried over
+
+The events the context recorded before the update, in the aggregate types `client`, `oauth2_authorization_request`,
+`authorization_code` and `access_token` of the event store, are **not carried over**. They stay in the event store,
+unread; the check of persisted events at start accepts them without reading them.
+
+- **The client `unime`** is registered again at the first start, as at the first start of any instance.
+- **Authorization requests in progress** at the update are unknown afterwards: a `request_uri` or `auth_session` handed
+  out before the update is refused as unknown (`400` `invalid_request`) at `/auth/authorize`, `/auth/consent` and the
+  follow-up at `/auth/par`. The wallet starts the flow again with a new pushed or interactive request. Requests are
+  valid for an hour.
+- **Authorization codes** handed out before the update and not yet redeemed are unknown afterwards: `/auth/token`
+  answers `400` `invalid_grant`. The wallet starts the flow again. Codes are valid for ten minutes.
+- **Access tokens** handed out before the update stay valid until they expire, an hour after they were issued: the
+  issuance context checks them by their signature, issuer, audience and expiry, and never read the record the
+  authorization context kept of them. Their records are not carried over.
+- **Pre-authorized codes** belong to the offers of the issuance context, which stay in the event store; they are
+  exchanged for tokens after the update as before.
+
+To keep the number of flows interrupted small, update when few wallets are in a flow.
+
+## 3. What changes for wallets and clients
+
+The routes, their requests, their answers and their error responses (`error` codes and status codes) are unchanged,
+but for these, listed with their entries in `model/authorization/BEHAVIOUR-CHANGES.md`:
+
+- A pushed or interactive authorization request whose event would exceed 64 KiB, by the size of the parameters the
+  wallet sends, is refused with `400` `invalid_request` (A-B-9, A-B-17).
+- Of two requests that decide on one authorization request at the same time, or redeem one code, one fails as the
+  route answers such a refusal today (A-B-10, A-B-18).
+- An access token whose signing fails is not recorded (A-B-7).
+
+## 4. What changes for operators
+
+- `/readyz` answers `503` while a read model of the context has not caught up or has stopped (`authorization-clients`,
+  `authorization-oauth2-authorization-requests`, `authorization-authorization-codes`, `authorization-access-tokens`).
+- The context logs `Authorization context runs on EventSourcingDB` at `info` at start. The log lines of its commands
+  name an instance by the segment of its subject, not by its ID.
+- Each instance keeps the read models in memory and rebuilds them from all events at start, so the start takes longer
+  the more requests, codes and tokens were recorded.

@@ -66,6 +66,6 @@ constraints:
       `authorization_details` of the token request as they came.
 metadata:
   annotations:
-    unicore.rust-type: agent_authorization::domain::access_token::command::AccessTokenCommand::IssueAccessToken
+    unicore.rust-type: bc_authorization::token::IssueToken
     unicore.operation: authorization.access_tokens.issue
     unicore.openapi-operation-id: auth_token

@@ -48,5 +48,5 @@ invariants:
       has expired (`OAuth2AuthorizationRequestError::OpenID4VpVerificationError`).
 metadata:
   annotations:
-    unicore.rust-type: agent_authorization::domain::oauth2_authorization_request::aggregate::OAuth2AuthorizationRequest
+    unicore.rust-type: bc_authorization::request::Request
     unicore.aggregate-type: oauth2_authorization_request

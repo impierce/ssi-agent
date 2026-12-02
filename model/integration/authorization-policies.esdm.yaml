@@ -5,7 +5,7 @@ scope:
   domain: unicore
 description: >-
   As is: not a subscriber to the event. When the user agent comes back to `GET /auth/authorize` with the client ID and
-  request URI of a pushed authorization request whose consent was granted, `OAuth2AuthorizationService` sends
+  request URI of a pushed authorization request whose consent was granted, the facade (`Authorization::authorize`) sends
   `create-authorization-code` and redirects to the client with the code, within the same request.
 deliveryGuarantee: at-most-once
 handles:
@@ -36,7 +36,7 @@ constraints:
       the request's `state` unless it is empty, and keeps the redirect URI's query.
 metadata:
   annotations:
-    unicore.rust-fn: agent_authorization::application::oauth2_authorization_service::OAuth2AuthorizationService::handle_authorization_request
+    unicore.rust-fn: bc_authorization::facade::Authorization::authorize
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: policy
@@ -45,7 +45,7 @@ scope:
   domain: unicore
 description: >-
   As is: not a subscriber to the event. After `submit-openid4vp-response` succeeded in the follow-up of an interactive
-  authorization request at `POST /auth/par`, `InteractiveAuthorizationService` reads the request again and sends
+  authorization request at `POST /auth/par`, the facade checks the expiry and sends
   `create-authorization-code`, within the same request, answering `200` with the status `ok`, the code and
   `expires_in` 600.
 deliveryGuarantee: at-most-once
@@ -72,7 +72,7 @@ constraints:
       (`consent-decided-once`).
 metadata:
   annotations:
-    unicore.rust-fn: agent_authorization::application::interactive_authorization_service::InteractiveAuthorizationService::handle_interactive_authorization_request_follow_up
+    unicore.rust-fn: bc_authorization::facade::Authorization::interactive_authorization_follow_up
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: policy
@@ -81,7 +81,7 @@ scope:
   domain: unicore
 description: >-
   As is: not a subscriber to the event. After `redeem-authorization-code` succeeded at `POST /auth/token`,
-  `TokenIssuanceService` reads the code's issuer state from the code's events, signs the token and sends
+  the facade reads the code's issuer state from the code's events, signs the token and sends
   `issue-access-token`, within the same request.
 deliveryGuarantee: at-most-once
 handles:
@@ -104,4 +104,4 @@ constraints:
       writes no token.
 metadata:
   annotations:
-    unicore.rust-fn: agent_authorization::application::token_issuance_service::TokenIssuanceService::issue_token
+    unicore.rust-fn: bc_authorization::facade::Authorization::issue_token

@@ -28,5 +28,5 @@ invariants:
     rule: A client is registered once; a second registration is refused (`ClientError::AlreadyRegistered`).
 metadata:
   annotations:
-    unicore.rust-type: agent_authorization::domain::client::aggregate::Client
+    unicore.rust-type: bc_authorization::client::Client
     unicore.aggregate-type: client

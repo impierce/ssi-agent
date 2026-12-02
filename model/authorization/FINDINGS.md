@@ -214,8 +214,8 @@ What authorization uses of other contexts:
 ## 8. The new implementation: `bc-authorization`
 
 `bounded-contexts/bc-authorization` implements the authorization context a second time, on ArchitectureKit 1.0.2 and
-EventSourcingDB 1.3.0, next to `agent_authorization`, which the application keeps running until the cut-over (step 2
-of `model/MIGRATION.md`). The model describes it. Its behaviour is the as-is behaviour, findings of section 3 included,
+EventSourcingDB 1.3.0, next to `agent_authorization`, which the application kept running until the cut-over (step 2
+of `model/MIGRATION.md`; section 9 says how the cut-over went). The model describes it. Its behaviour is the as-is behaviour, findings of section 3 included,
 but for what `BEHAVIOUR-CHANGES.md` lists; `agent_authorization` passes the model with the known differences listed
 there. Both pass at commit `cb1b85b8`. What it shares with the other contexts is in the crate `eventsourcingdb`
 (`infrastructure/stores/eventsourcingdb`).
@@ -319,3 +319,83 @@ the expiry or the consent status; the interaction type compared as a whole strin
 the issuer state as its `state`; the fixed user ID, the placeholder client ID of pre-authorized codes, no scopes and no
 refresh tokens; the `authorization_details` of the token request passed on; `MissingRedirectUriError` never returned;
 any failure of a redemption answered as `invalid_grant`; the log line `Using placeholder client_id` at `warn`.
+
+## 9. Cut-over
+
+Step 3 of `model/MIGRATION.md`: the routes under `/auth` and the consent page in `agent_api_http` call
+`bc_authorization::facade::Authorization` through `AuthorizationState` (`agent_api_http/src/v0/authorization/state.rs`);
+the application starts the context on EventSourcingDB and registers `unime` (`agent_application/src/authorization.rs`);
+the token endpoint reads the issuance context through the port `Offers`, implemented by the new adapter crate
+`issuance-authorization` over issuance's views; the verification context is reached through the port
+`OpenId4VpPresentationService`, implemented by `verification-authorization` as before; `agent_authorization` (the
+`cqrs-es` aggregates, command handlers, views, services and its conformance tests) is deleted. The last commit at which
+both implementations passed is `cb1b85b8`; the `beta` branch is the reference for the behaviour before. What a wallet,
+client or operator observes differently is in `BEHAVIOUR-CHANGES.md`, section "Cut-over".
+
+### Decisions
+
+| Question | Decision | Alternative not taken | Why |
+| --- | --- | --- | --- |
+| Were the error responses of the routes kept? | Yes: a test written against `agent_authorization` before the handlers changed pins the status code and body of every refusal the routes can be brought to make (`protocol_errors.rs`, 22 cases), and passes unchanged; the error enums of the facade carry the variants and messages of the services, so `error.rs` maps them as before. | Map anew | The responses are part of the protocol. |
+| How do the new failures map? | A request too large: `400` `invalid_request` at `POST /auth/par` (A-B-17); a store failure: `500` (`Internal`/`Store`), or the redirect with `error=server_error` where the route answers so today; a conflict: as the route answers a refusal of the same command (A-B-18). | `413` | The routes are protocol routes: a wallet expects the error codes of OAuth 2.0, and `invalid_request` is the code for a malformed request. |
+| Where do the routes' types go? | `AuthorizationState` in `agent_api_http`, holding the facade; the router takes it alone, since the token endpoint no longer needs the issuance state. `GetConsentQuery`, `ConsentPageViewModel`, `AuthorizationRedirect` and the constants of `unime` are in `bc-authorization`. | Keep the issuance state in the router | The facade holds the port of the offers. |
+| How does the token endpoint read issuance? | Through `Offers`, implemented by `issuance-authorization::IssuanceOffers` over the views `all_offers` and the public offers, as the token endpoint read them. The claims type is the context's own; issuance keeps validating with `AccessTokenClaims` of its own, unchanged. | A dependency of `bc-authorization` on `agent_issuance` | Issuance stays on `cqrs-es`; the dependency would carry it into the new crate. |
+| How are tokens signed? | `signing::ConfiguredSigner` over the subject of the instance, with the preferred algorithm, DID method and public URL of the configuration, read when a token is signed, as before. | Read the configuration at start | Tests and deployments that change the configuration keep their behaviour. |
+| What becomes of the stored events of `agent_authorization`? | They stay in the event store, unread; the verification of persisted events accepts `client`, `oauth2_authorization_request`, `authorization_code` and `access_token` unread (`retired`). | Carry them over | By decision of the team for every context; requests and codes live an hour and ten minutes, tokens are checked by their signature (A-B-19). |
+| When does the context start? | After the holder context and before the identity context, on the configured EventSourcingDB, once the issuance and verification states it reads exist. | With the contexts on the event store | It needs no event store any more. |
+| What do the model's annotations name? | `unicore.rust-type`, `unicore.rust-views`, `unicore.rust-fn` and `unicore.crate` name `bc-authorization`; `unicore.event-type` and `unicore.event-version` are removed; `unicore.aggregate-type` stays, as the retired aggregate types. | Keep the names of `agent_authorization` | As for the other contexts. |
+| Which tests need a database? | All database tests of `bc-authorization`, the routes in `agent_api_http` (one database per test, `authorization::tests::authorization_app`), the read-model scenarios through the context behind the routes (`agent_api_http/tests/authorization.rs`) and the application tests run in every test run; `docker-tests` of `bc-authorization` keeps `runs_on_a_database_in_a_container`. | Behind `docker-tests` | As decided for the other contexts. |
+
+### Workarounds and findings
+
+| What | Where | Why | What would remove it |
+| --- | --- | --- | --- |
+| The queries by ID of requests, codes and tokens have no route and no production caller; the facade answers them under the feature `test_utils` only, for the read-model scenarios. | `facade.rs` | The use cases read requests and codes from their events. | Routes for them, if one is wanted. |
+| The tests of the routes of other contexts that need an access token (credential, notification, token status list, reissuance) get it from the routes of the authorization context on a database of their own, signed by the test subject the issuance context checks it against. | `agent_api_http` | They need a real token, as before. | None needed. |
+| `agent_shared::conformance` is used by no crate of the contexts on EventSourcingDB. | `agent_shared` | The contexts still on `cqrs-es` use it. | Their cut-overs. |
+| `CONTEXT.md` named the context "OAuth2, SIOP v2" with one aggregate (finding of section 3). Resolved: it names `bc-authorization` with its four aggregates. | `CONTEXT.md` | The crate moved. | Done. |
+| The TODOs `Move this to agent_authorization` in `agent_issuance` (`state.rs`, `server_config/command.rs`) name the removed crate. | `agent_issuance` | Kept unchanged. | A decision of the team. |
+
+### Ported tests
+
+The tests of `agent_authorization` that the cut-over deleted, gone through one by one, and those of the other crates
+that used it. Each is (a) covered by a scenario of the model or a test of `bc-authorization`, (b) ported, or (c) no
+longer applicable.
+
+| Group of tests | Tests | (a) covered | (b) ported | (c) not applicable | Covered by, ported to, or why not applicable |
+| --- | --- | --- | --- | --- | --- |
+| `client/aggregate.rs` | 1 | 1 | 0 | 0 | `register-client`, `register-confidential-client` |
+| `access_token/aggregate.rs` | 1 | 1 | 0 | 0 | `issue-token-with-scopes-and-refresh-token` |
+| `authorization_code/aggregate.rs` | 8 | 8 | 0 | 0 | `create-code`, `redeem-code`, `redeem-code-twice`, `redeem-expired-code`, `redeem-code-of-other-client`, `redeem-code-with-other-redirect-uri`, `redeem-code-without-code-verifier`, `redeem-code-with-other-code-verifier` |
+| `oauth2_authorization_request/aggregate.rs` | 7 | 7 | 0 | 0 | `create-pushed-request`, `grant-consent`, `reject-consent`, the decided ones (`grant-consent-twice`, `grant-consent-after-rejection`, `reject-consent-after-grant`, `reject-consent-twice`, `submit-response-after-consent`, `submit-response-after-rejection`), `grant-consent-of-expired-request` and `reject-consent-of-expired-request`, `submit-verified-response` and `submit-verified-response-after-expiry`, `submit-unverified-response` |
+| `application/oauth2_authorization_service.rs` | 1 | 0 | 1 | 0 | `redirect_parameters_are_encoded_and_keep_the_query` in `facade.rs`, unchanged |
+| `conformance.rs` | 15 | 10 | 4 | 1 | the tests of `bc-authorization/src/conformance.rs` (coverage, scenario data, the four name inventories as `names_are_those_of_the_model` and `every_refusal_is_named_by_one_invariant`, the four aggregates' features); the four read-model tests through the context behind the routes in `agent_api_http/tests/authorization.rs`, the consent page through `GET /auth/consent`. (c): `known_differences_are_documented` compared `agent_authorization` with the model. |
+| **`agent_authorization`, all** | **33** | **27** | **5** | **1** | |
+| `agent_api_http` `v0/authorization/mod.rs` | 1 (5 cases) | 0 | 1 | 0 | the same requests, on the facade with a database of its own |
+| `agent_api_http` `v0/authorization/error.rs` | 4 | 0 | 4 | 0 | the same mappings, on the error enums of `bc-authorization`, with `TooLarge` and `Store`; `MissingAccessTokenError` is gone (A-B-14) |
+| `agent_api_http` `par.rs`, `authorize.rs`, `token.rs` | 6 + 4 + 3 | 0 | 13 | 0 | the same requests and assertions, on the facade with a database per test; the interactive tests with the adapter of the verification context; `test_interactive_authorization_request_flow` stays ignored, as before |
+| `agent_api_http` issuance tests that get a token (`credential.rs`, `notification.rs`, `token_status_list.rs`, `reissuance.rs`) | 6 | 0 | 6 | 0 | their tokens from the routes on `bc-authorization` (`authorization_app`) |
+| `agent_application` `event_verification.rs` | 1 | 0 | 1 | 0 | the authorization types retired (`retired_authorization_events_are_accepted_unread`, new) |
+
+The four `README.md` files of the aggregates of `agent_authorization`, which listed the fields of each, are not moved:
+the model describes them.
+
+Unrecorded differences found by the ported tests: none.
+
+New tests at the cut-over: `the_protocol_routes_answer_their_errors_as_before` (written against `agent_authorization`
+first), `retired_authorization_events_are_accepted_unread`, the read-model scenarios through the context behind the
+routes.
+
+Verified: `cargo test --workspace` with the binary of EventSourcingDB 1.3.0; clippy of the workspace; the OpenAPI
+documents regenerated (one change: the description of the `400` of `POST /auth/par` names a request too large to be
+kept); the authorization code flow with consent, the pre-authorized code flow and the interactive flow through the
+routes, and credentials issued with the tokens of the new context.
+
+Not verified:
+
+- the container path of the database tests, and the restart flow of the application with the event stores Postgres and
+  MongoDB (Docker only, not available where this was written);
+- several instances on one EventSourcingDB behind one load balancer, where a request is pushed on one instance and
+  followed on another: requests and codes are read from their events, so this is expected to work, but the clients
+  come from each instance's read model, which is filled at its start;
+- a wallet in a flow at the moment of an update; it follows from A-B-19.

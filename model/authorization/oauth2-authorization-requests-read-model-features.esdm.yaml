@@ -6,8 +6,8 @@ scope:
   boundedContext: authorization
   readModel: oauth2-authorization-requests
 description: >-
-  What the services of the routes read of an OAuth2 authorization request, and what the consent page shows. The
-  consent page is answered with the data `ConsentQueryService` gives the template when `GET /auth/consent` answers
+  What the use cases of the routes read of an OAuth2 authorization request, and what the consent page shows. The
+  consent page is answered with the data the facade gives the template when `GET /auth/consent` answers
   `200`, and with the error body when it answers `400`.
 scenarios:
   - name: read-pushed-request

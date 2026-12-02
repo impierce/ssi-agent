@@ -25,5 +25,5 @@ invariants:
     rule: A token is issued once; a second record under its ID is refused (`AccessTokenError::AlreadyIssued`).
 metadata:
   annotations:
-    unicore.rust-type: agent_authorization::domain::access_token::aggregate::AccessToken
+    unicore.rust-type: bc_authorization::token::Token
     unicore.aggregate-type: access_token

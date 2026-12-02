@@ -36,9 +36,8 @@ scope:
   boundedContext: authorization
 type: system
 description: >-
-  The instance itself, as `Caller::Internal`: at start, `initialize` registers the client `unime` unless the
-  `clients` read model has it already. The services of the routes read the read models directly, without
-  authorization.
+  The instance itself, as `Caller::Internal`: at start, the application registers the client `unime` unless its
+  events hold a registration. The use cases of the routes read the read models directly, without authorization.
 responsibilities:
   - registers the client `unime`
-  - reads clients, authorization requests, authorization codes and access tokens for the services of the routes
+  - reads clients, authorization requests, authorization codes and access tokens for the use cases of the routes

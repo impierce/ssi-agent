@@ -44,4 +44,4 @@ ubiquitousLanguage:
       pre-authorized code; it is carried from the request to the code and the access token.
 metadata:
   annotations:
-    unicore.crate: agent_authorization
+    unicore.crate: bc-authorization

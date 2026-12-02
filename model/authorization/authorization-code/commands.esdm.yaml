@@ -45,7 +45,7 @@ constraints:
       The facade takes the time now and passes it with the command; the aggregate adds `expires_in` to it.
 metadata:
   annotations:
-    unicore.rust-type: agent_authorization::domain::authorization_code::command::AuthorizationCodeCommand::CreateAuthorizationCode
+    unicore.rust-type: bc_authorization::code::CreateCode
     unicore.operation: authorization.authorization_codes.create
     unicore.openapi-operation-id: auth_authorize
 ---
@@ -89,6 +89,6 @@ constraints:
       `issue-access-token-after-redemption`).
 metadata:
   annotations:
-    unicore.rust-type: agent_authorization::domain::authorization_code::command::AuthorizationCodeCommand::RedeemAuthorizationCode
+    unicore.rust-type: bc_authorization::code::RedeemCode
     unicore.operation: authorization.authorization_codes.redeem
     unicore.openapi-operation-id: auth_token
