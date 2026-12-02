@@ -7,17 +7,20 @@ scope:
 description: >-
   A SIOPv2 or OpenID4VP authorization request of the instance as relying party, from its creation to the verified
   authorization response of a wallet. Its ID is the request's `state` parameter: 64 random hexadecimal characters, a
-  `state` the API client chooses, or the issuer state of an interactive authorization of the authorization context.
+  `state` the API client chooses, or the issuer state of an interactive authorization of the authorization context,
+  the empty string without one. A creation under a `state` that has a request starts that request over. Every command
+  is refused with `AuthorizationRequestError::TooLarge` if one of its events would exceed the size limit of an event
+  of 64 KiB, which a DCQL query or `state` the API client chooses, or the decoded VP token of a response with many or
+  large credentials, can cause.
 identifiedBy:
   source: generated
   generator: state-parameter
 state:
   type: object
   description: >-
-    What the decisions need: the request, whose kind, DCQL query, nonce and client ID the verification of an OpenID4VP
-    response reads, and whether a response was verified. The aggregate keeps the request by reference, the signed
-    request object, the ID token or decoded VP token and the response's `state` besides; no decision reads them.
-    `created` replaces the request and keeps everything else, `validated` included.
+    What the decisions need: the request since its last creation, whose kind, DCQL query, nonce and client ID the
+    verification of a response reads, and whether a response to it was verified. `created` replaces the request and
+    sets `validated` to `false`: the request starts over.
   properties:
     authorization_request: { type: [object, "null"], default: null }
     validated: { type: boolean, default: false }
@@ -25,20 +28,21 @@ state:
 invariants:
   - name: request-created
     rule: >-
-      A request object is signed, and an OpenID4VP response verified, only for a request that was created
-      (`AuthorizationRequestError::MissingAuthorizationRequest`).
+      A request object is signed, and a response of either kind verified, only for a request that was created
+      (`AuthorizationRequestError::MissingAuthorizationRequest`). This is checked first.
   - name: request-object-signed
     rule: >-
       The request object is signed only if the instance's key for the signing algorithm signs it
       (`AuthorizationRequestError::AuthorizationRequestSigningError`).
-  - name: id-token-signature-valid
+  - name: siopv2-request-and-id-token-signature-valid
     rule: >-
-      A SIOPv2 response is taken only if its ID token is a JWT whose signature verifies with the public key of the
-      verification method its `kid` names (`AuthorizationRequestError::InvalidSIOPv2AuthorizationResponse`).
+      A SIOPv2 response is taken only for a SIOPv2 request, and only if its ID token is a JWT whose signature verifies
+      with the public key of the verification method its `kid` names
+      (`AuthorizationRequestError::InvalidSIOPv2AuthorizationResponse`).
   - name: verified-once-and-vp-token-valid
     rule: >-
-      A response is taken only while none was verified, whatever its kind; an OpenID4VP response only for an
-      OpenID4VP request, and only if its VP token answers the request's DCQL query with presentations bound to the
+      A response is taken only while none was verified since the request was created, whatever its kind, which is
+      checked before its kind; an OpenID4VP response only for an OpenID4VP request, and only if its VP token answers the request's DCQL query with presentations bound to the
       request's nonce and client ID, of credentials that are valid
       (`AuthorizationRequestError::InvalidOID4VPAuthorizationResponse`).
 metadata:

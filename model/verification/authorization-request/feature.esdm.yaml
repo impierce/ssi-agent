@@ -175,8 +175,8 @@ scenarios:
 
   - name: create-request-again
     description: >-
-      A request created, signed and verified is created again under its ID: the request and the request by reference
-      are replaced.
+      A request created, signed and verified is created again under its ID: it starts over with the new request and
+      its request by reference.
     given:
       - event: created
         data:
@@ -303,6 +303,37 @@ scenarios:
             state: state-1
             validated: true
 
+  - name: verify-siopv2-response-to-oid4vp-request
+    description: A SIOPv2 response is taken only for a SIOPv2 request.
+    given:
+      - event: created
+        data:
+          authorization_request: *oid4vp-request
+    when:
+      command: verify-authorization-response
+      actor: authorization-server
+      data:
+        authorization_response:
+          id_token: <ID token of the holder for state-1>
+          state: state-1
+    then:
+      rejection:
+        invariant: siopv2-request-and-id-token-signature-valid
+
+  - name: verify-siopv2-response-of-unknown-request
+    description: A SIOPv2 response is taken only for a request that was created.
+    given: []
+    when:
+      command: verify-authorization-response
+      actor: authorization-server
+      data:
+        authorization_response:
+          id_token: <ID token of the holder for state-1>
+          state: state-1
+    then:
+      rejection:
+        invariant: request-created
+
   - name: verify-siopv2-response-with-invalid-signature
     given:
       - event: created
@@ -317,7 +348,7 @@ scenarios:
           state: state-1
     then:
       rejection:
-        invariant: id-token-signature-valid
+        invariant: siopv2-request-and-id-token-signature-valid
 
   - name: verify-siopv2-response-again
     description: A second response is refused, with the error of an invalid OpenID4VP response also for SIOPv2.
@@ -342,7 +373,9 @@ scenarios:
         invariant: verified-once-and-vp-token-valid
 
   - name: verify-response-of-request-created-again-after-verification
-    description: Creating a verified request again keeps it verified, so no response to the new request is taken.
+    description: >-
+      A verified request created again starts over, so a response to the new request is taken, as for the second
+      interactive authorization with the same issuer state.
     given:
       - event: created
         data:
@@ -363,8 +396,12 @@ scenarios:
           id_token: <ID token of the holder for state-1>
           state: state-1
     then:
-      rejection:
-        invariant: verified-once-and-vp-token-valid
+      events:
+        - event: siopv2-authorization-response-verified
+          data:
+            id_token: <ID token of the holder for state-1>
+            state: state-1
+            validated: true
 
   - name: verify-oid4vp-response
     description: The event carries the decoded credentials of the presentation, with all their claims.

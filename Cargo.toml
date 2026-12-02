@@ -20,6 +20,7 @@ members = [
     "bounded-contexts/bc-identity",
     "bounded-contexts/bc-key-management",
     "bounded-contexts/bc-library",
+    "bounded-contexts/bc-verification",
 
     "infrastructure/stores/eventsourcingdb",
     "infrastructure/stores/mongodb",

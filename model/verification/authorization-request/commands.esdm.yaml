@@ -53,10 +53,15 @@ constraints:
       carry the name, logo and description of the first `display` entry of the configuration, the enabled DID methods,
       and for SIOPv2 the first enabled signing algorithm as `id_token_signed_response_alg` and all as
       `id_token_signing_alg_values_supported`, for OpenID4VP `vp_formats_supported` of the configuration.
-  - name: not-checked-to-be-new
+  - name: starts-over
     rule: >-
-      The command is not checked to be new; for an existing ID, the request and the request by reference are replaced,
-      and the signed request object and a verified response are kept.
+      The command is not checked to be new: for an existing ID, the request starts over. The request and the request by
+      reference are replaced, and an earlier signed request object and verified response no longer count, so a
+      response to the new request can be verified.
+  - name: built-before-the-decision
+    rule: >-
+      The request is built before the decision, with the DID of the instance and the configuration; a failure to build
+      it is no refusal of the command and writes nothing.
 metadata:
   annotations:
     unicore.rust-type: agent_verification::authorization_request::command::AuthorizationRequestCommand::CreateAuthorizationRequest

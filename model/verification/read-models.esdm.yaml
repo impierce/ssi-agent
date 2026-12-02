@@ -7,8 +7,8 @@ scope:
 description: >-
   Every authorization request, by its ID, with the fields of the aggregate: the request, the request by reference, the
   signed request object, the ID token or decoded VP token of the verified response, its `state` and whether it was
-  verified. Requests are never taken out. The view of all requests holds the same per ID, in the order of their first
-  event.
+  verified, since the request was last created. Requests are never taken out; they are listed in the order of their
+  first event.
 paradigm: document
 schema:
   type: object
@@ -26,7 +26,9 @@ projections:
   - boundedContext: verification
     aggregate: authorization-request
     event: created
-    rule: Set the request, replacing an earlier one; keep everything else.
+    rule: >-
+      Start the request over: set the request, and clear the request by reference, the signed request object, the ID
+      token or decoded VP token, `state` and `validated`.
   - boundedContext: verification
     aggregate: authorization-request
     event: form-url-encoded-created

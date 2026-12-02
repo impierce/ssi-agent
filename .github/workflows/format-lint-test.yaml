@@ -89,7 +89,7 @@ jobs:
         uses: ./.github/actions/install-eventsourcingdb
 
       # The other database tests run on the binary; `bc-authorization/docker-tests`, `bc-holder/docker-tests`,
-      # `bc-identity/docker-tests`, `bc-key-management/docker-tests` and `bc-library/docker-tests` add those of the
-      # container path.
+      # `bc-identity/docker-tests`, `bc-key-management/docker-tests`, `bc-library/docker-tests` and
+      # `bc-verification/docker-tests` add those of the container path.
       - name: Test (Docker-backed)
-        run: cargo test -p agent_application -p bc-authorization -p bc-event-publishing -p bc-holder -p bc-identity -p bc-key-management -p bc-library --features agent_application/docker-tests,bc-authorization/docker-tests,bc-event-publishing/docker-tests,bc-holder/docker-tests,bc-identity/docker-tests,bc-key-management/docker-tests,bc-library/docker-tests
+        run: cargo test -p agent_application -p bc-authorization -p bc-event-publishing -p bc-holder -p bc-identity -p bc-key-management -p bc-library -p bc-verification --features agent_application/docker-tests,bc-authorization/docker-tests,bc-event-publishing/docker-tests,bc-holder/docker-tests,bc-identity/docker-tests,bc-key-management/docker-tests,bc-library/docker-tests,bc-verification/docker-tests

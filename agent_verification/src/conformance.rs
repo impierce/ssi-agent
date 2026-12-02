@@ -3,7 +3,8 @@
 //! run with the `cqrs-es` test framework, and those of the read model's features (layer 3), answered by the HTTP API
 //! of `agent_api_http`.
 //!
-//! The model describes this crate as it is, so there are no known differences.
+//! The model describes `bc-verification`. Where this crate behaves differently, the scenario is listed as a known
+//! difference ([`known_differences`]), documented in `model/verification/BEHAVIOUR-CHANGES.md`.
 //!
 //! The scenarios run against `::agent_verification`, the build of this crate that `agent_api_http` uses. The instance
 //! is the test subject of the secret manager; the wallet is played by keys of an in-memory key store. The tests are
@@ -25,8 +26,8 @@ use jsonwebtoken::{Algorithm, Header};
 use model_conformance::model::Names;
 use model_conformance::scenario::from_tagged;
 use model_conformance::{
-    assert_coverage, assert_inventory, assert_scenario_data, run_features, run_read_model_features, Fixtures,
-    Inventory, Message, Model, ReadModelAdapter, ScopedMessage, Tested,
+    assert_coverage, assert_documented, assert_inventory, assert_scenario_data, run_features, run_read_model_features,
+    Fixtures, Inventory, KnownDifference, Message, Model, ReadModelAdapter, ScopedMessage, Tested,
 };
 use oid4vc_core::Subject as _;
 use oid4vc_manager::methods::key_method::KeySubject;
@@ -445,9 +446,21 @@ async fn authorization_request_behaves_as_modelled(
         services,
         authorization_request_command,
     );
-    run_features(&model, VERIFICATION, AUTHORIZATION_REQUEST, &fixtures, &[], &adapter)
-        .await
-        .assert_conforms();
+    run_features(
+        &model,
+        VERIFICATION,
+        AUTHORIZATION_REQUEST,
+        &fixtures,
+        // The known differences are scenarios of the feature `authorization-request`.
+        &if feature == "authorization-request" {
+            known_differences()
+        } else {
+            Vec::new()
+        },
+        &adapter,
+    )
+    .await
+    .assert_conforms();
 }
 
 #[tokio::test]
@@ -636,9 +649,77 @@ async fn authorization_requests_answer_as_modelled() {
         VERIFICATION,
         "authorization-requests",
         &Fixtures::new(),
-        &[],
+        &known_differences(),
         &HttpAdapter,
     )
     .await
     .assert_conforms();
+}
+
+/// The scenarios on which this crate does not behave as the model, which describes `bc-verification`, says, with what
+/// it does instead.
+fn known_differences() -> Vec<KnownDifference> {
+    let verified = || {
+        [(
+            "siopv2-authorization-response-verified",
+            json!({ "id_token": "<ID token of the holder for state-1>", "state": STATE, "validated": true }),
+        )]
+    };
+    vec![
+        KnownDifference::rejected(
+            AUTHORIZATION_REQUEST,
+            "verify-response-of-request-created-again-after-verification",
+            "V-B-1",
+            "AuthorizationRequestError::InvalidOID4VPAuthorizationResponse",
+        ),
+        KnownDifference::result(
+            "authorization-requests",
+            "read-request-created-again-after-verification",
+            "V-B-1",
+            json!({
+                "authorization_request": {
+                    "client_id": "did:example:verifier",
+                    "redirect_uri": "https://my-domain.example.org/redirect",
+                    "state": STATE,
+                    "response_type": "id_token",
+                    "scope": "openid",
+                    "response_mode": "direct_post",
+                    "nonce": "example-other-nonce",
+                    "client_metadata": { "client_name": "UniCore", "subject_syntax_types_supported": ["did:key"] }
+                },
+                "form_url_encoded_authorization_request": null,
+                "signed_authorization_request_object": null,
+                "id_token": "example-id-token",
+                "vp_token": null,
+                "state": STATE,
+                "validated": true
+            }),
+        ),
+        KnownDifference::events(
+            AUTHORIZATION_REQUEST,
+            "verify-siopv2-response-of-unknown-request",
+            "V-B-2",
+            verified(),
+        ),
+        KnownDifference::events(
+            AUTHORIZATION_REQUEST,
+            "verify-siopv2-response-to-oid4vp-request",
+            "V-B-3",
+            verified(),
+        ),
+    ]
+}
+
+/// The known differences are those `model/verification/BEHAVIOUR-CHANGES.md` names.
+#[test]
+fn known_differences_are_documented() {
+    let path = Model::default_directory().join("verification/BEHAVIOUR-CHANGES.md");
+    let markdown = std::fs::read_to_string(&path).unwrap();
+    assert_documented(
+        &markdown,
+        "model/verification/BEHAVIOUR-CHANGES.md",
+        &model(),
+        VERIFICATION,
+        &known_differences(),
+    );
 }

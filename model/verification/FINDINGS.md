@@ -8,16 +8,18 @@ behaviour turned out to be. The layout follows `model/authorization/FINDINGS.md`
   integration events of the context (event handler in `model/integration/verification-event-handlers.esdm.yaml`) and
   the flow of the route that signs a request right after creating it (policy in
   `model/integration/verification-policies.esdm.yaml`).
-- **How the model is checked:** `agent_verification/src/conformance.rs` compares names with the code, checks that
-  each error variant a command returns is named by exactly one invariant, runs every scenario of the aggregate with
-  the `cqrs-es` test framework, with the test subject of the secret manager as the instance and keys of an in-memory
-  key store as wallet and credential issuer, answers every read-model scenario through the routes of
-  `agent_api_http`, validates the scenario data against the model's schemas, and fails on an aggregate, read model,
-  invariant, command, event or query that no test runs.
-- **Rule:** the model describes `agent_verification` as it is. There is no second implementation yet, so there are no
-  known differences. A finding listed here is not fixed by changing the model.
-- **Size:** 1 aggregate, 3 commands, 5 events, 4 invariants, 20 aggregate scenarios, 1 read model, 3 queries, 10
-  read-model scenarios, 1 event handler, 1 policy.
+- **How the model is checked:** `bounded-contexts/bc-verification/src/conformance.rs` runs every scenario against the
+  deciders, projection and queries of `bc-verification` (section 8); `agent_verification/src/conformance.rs` compares
+  names with the code, checks that each error variant a command returns is named by exactly one invariant, runs every
+  scenario of the aggregate with the `cqrs-es` test framework, with the test subject of the secret manager as the
+  instance and keys of an in-memory key store as wallet and credential issuer, answers every read-model scenario
+  through the routes of `agent_api_http`, validates the scenario data against the model's schemas, and fails on an
+  aggregate, read model, invariant, command, event or query that no test runs.
+- **Rule:** since step 2, the model describes `bc-verification`; `agent_verification` passes it with the known
+  differences of `BEHAVIOUR-CHANGES.md`. Sections 1 to 7 record the model as it was written for `agent_verification`;
+  a finding listed there is not fixed by changing the model.
+- **Size:** 1 aggregate, 3 commands, 5 events, 4 invariants, 22 aggregate scenarios (20 of step 1, two added in step
+  2), 1 read model, 3 queries, 10 read-model scenarios, 1 event handler, 1 policy.
 
 ## 1. Where the model differs from the code
 
@@ -190,3 +192,112 @@ What verification uses of other contexts:
 | secret manager | The instance's DIDs and keys: signs request objects, resolves the keys of ID tokens, presentations and credentials. | `VerificationServices::verifier`, `RelyingPartyManager` | shared code |
 | shared | Checks the status of presented credentials by fetching their status list tokens. | `CredentialStatusChecker` | shared code, outbound HTTP |
 | configuration | Request and redirect URIs, display, enabled DID methods and signing algorithms, `vp_formats_supported`. | `agent_shared::config` | configuration |
+
+## 8. The new implementation: `bc-verification`
+
+`bounded-contexts/bc-verification` implements the verification context a second time, on ArchitectureKit 1.0.2 and
+EventSourcingDB 1.3.0, next to `agent_verification`, which the application keeps running until the cut-over (step 2 of
+`model/MIGRATION.md`). The model describes it. Its behaviour is the as-is behaviour, findings of section 3 included,
+but for what `BEHAVIOUR-CHANGES.md` lists; `agent_verification` passes the model with the known differences listed
+there (`known_differences` in `agent_verification/src/conformance.rs`). What it shares with the other contexts is in the
+crate `eventsourcingdb` (`infrastructure/stores/eventsourcingdb`). Until the cut-over it takes the protocol types
+(`generic_oid4vc`) and the services of the instance (`VerificationServices`) from `agent_verification`.
+
+- **Size:** 1 aggregate, 3 commands, 5 events, 4 invariants, 22 aggregate scenarios (two added:
+  `verify-siopv2-response-of-unknown-request`, `verify-siopv2-response-to-oid4vp-request`; one changed:
+  `verify-response-of-request-created-again-after-verification`), 1 read model, 3 queries, 10 read-model scenarios
+  (one changed: `read-request-created-again-after-verification`).
+
+### Decisions
+
+| Question | Decision | Alternative not taken | Why |
+| --- | --- | --- | --- |
+| Which subject and event types? | One subject per request, `/verification/authorization-request/<segment>`; `com.impierce.unicore.verification.authorization-request.<event>`, annotated as `cloudevents.type` on the events of the model. | One subject per caller | Each decision is on one request only. |
+| How does a `state` become a segment of a subject? | `subjects::segment`: `eventsourcingdb::hashed_segment` of the namespace `unicore/verification/subject-segment/v1`, the aggregate name `authorization-request` and the `state`: a name-based UUID (version 8, from SHA-256, as RFC 9562 describes it), each part hashed after its length in bytes. Every string has a segment of 36 characters, the empty one and one longer than a subject may be included. The construction moved from `bc-authorization` into the shared crate (`segment.rs`), and `bc-authorization` uses it under its own namespace, with its golden values unchanged. Golden values: `a_segment_is_fixed_per_id` (`state-1` → `ddbbdb4e-b3f2-8abd-9aa8-9d496d66c064`, the empty `state` → `0caaae57-abc7-8033-8379-eb244c4d3866`, `offer-1` → `e902adb1-5cc4-8c37-9b92-4fba12fd7860`, 64 hexadecimal characters → `8fa16ef0-68a9-867c-8a32-071fd108dbe6`). | (b) The `state` as the segment where it is one, escaped otherwise: the empty `state` and a long one have no subject. (c) A random segment with a record from `state` to segment: a second write and a lookup before every command. | Total for every string, fixed length, no lookup; the same construction as the authorization context. Changing it needs a new namespace. |
+| What does a creation under a `state` that has a request do? | It starts the request over (V-B-1): `created` replaces the request, and the state and the read model drop the request by reference, the signed request object, the verified response and `validated` of before. | (a) Created once, as in the other contexts: the authorization context creates one request per issuer state, and the empty `state` for every interactive authorization without one, so every second such authorization would fail. (b) Keep replacing the request and keeping the result. | Callers reuse a `state`; a request created again must be answerable. |
+| Which response is taken? | One for a created request (V-B-2), of the request's kind (V-B-3), while none was verified since the request was created; checked in this order before the relying party is asked. A response of the other kind is refused with the error of its own kind; a request never created with `MissingAuthorizationRequest`. | A new error variant for the kind | The invariants name the existing errors; the routes map them as before. |
+| Where are the calls outside? | Building a request (the DID of the instance, the configuration) is gathered by the facade before the decision; signing a request object and verifying a response happen inside their decisions, through the port `ports::RelyingParty` (real: `relying_party::ServicesRelyingParty` over `VerificationServices`). See the table per command. | Every call in the facade | The refusals come in the order existence, verified once, kind, validation; signing must sign the request the decision reads. |
+| Is there a clock in the settings? | No. No decision of this context compares or records a time; the token validator checks the times of presentations and credentials against the machine's clock itself. | A clock in `Settings`, as `bc-authorization` has | It would reach nothing; the validator takes no time. |
+| Which error types? | The refusals of the deciders in `error.rs`, with the variants and messages of `agent_verification`, `TooLarge` added and `AuthorizationRequestBuilderError` moved to the facade's `VerificationError` (a failure to build, before the decision). The detail of a refused response is a field, not part of the message (V-B-8). | Keep the detail in the message | The detail can carry the nonce of the request and values of the response, and the message is logged. |
+| In which order are the questions asked? | Every question of a use case first (V-B-9): the route's creation asks create (caller), sign and get (`Caller::Internal`) before anything is built or written. | The order of the route | Nothing is left behind by a refused question. |
+| How do the use cases answer? | From the events they wrote (V-B-11): the request by reference, the OpenID4VP request of the authorization context; then each command waits up to 5 seconds for its read model. | The read model | As in the other contexts. |
+| How is the read model keyed? | By the segment of the subject; a query hashes the `state` it is asked for. | Each event carrying the `state` | The events keep the payloads of the model; only `created` carries the `state`, inside the request. |
+| How do the integration events get the request's ID? | `integration_events::IntegrationEvents` learns it from `created` of each subject and numbers every event of a request from its first, as the event store of `cqrs-es` did; same types, payloads and IDs (`authorization_request:<state>:<sequence>`). | The `state` field of the verified events | It is the response's `state`; the ID of the request is that of its `created`. |
+| How are the event schemas written? | `schemas.json`, the data schemas of the model's events; a test compares them. | The `Event` derive | The values belong to `oid4vp` and `siopv2`. |
+| May a command be retried after a conflict? | No. | Retries | A retried verification could decide on a request created again meanwhile. |
+
+### Per command
+
+| Command | Decision | Gathered before, or called inside | Why |
+| --- | --- | --- | --- |
+| `create-authorization-request` | pure, on what was gathered | the facade asks the relying party to build the request (the DID of the instance for the preferred DID method and signing algorithm, the configuration, a new nonce) | No refusal of the decision but `TooLarge` depends on anything; nothing of the build depends on the state. |
+| `sign-authorization-request-object` | call inside | the decider asks the relying party to sign the request it read, after checking that it exists | The request object must be that of the request the decision reads; existence is refused first. |
+| `verify-authorization-response` | call inside | the decider asks the relying party to verify the response after checking existence, that none was verified and the kind: the ID token's signature, or the VP token against the request's DCQL query, nonce and client ID, with the keys of the presented DIDs and, for credentials with a status, their status lists over the network | The order of the refusals depends on it, and the check reads the request's nonce and query. |
+
+### What a failing step leaves behind
+
+| Use case | Steps | Left behind when a step fails |
+| --- | --- | --- |
+| `create_authorization_request` (route) | ask create, sign, get; build; decide and write the request; decide, sign and write the request object | A refused question or a failure to build writes nothing; a request too large writes nothing; a failure to sign, or a request object too large, leaves the request created without request object, as before (`404` at `GET /request/<state>`). |
+| `create_openid4vp_request` (authorization context) | ask create, get; build; decide and write | Nothing on any failure. |
+| `verify_authorization_response` | ask verify; decide, verifying inside; write | A refused response writes nothing; the relying party may have fetched status lists. |
+
+### Event sizes
+
+Every event is checked against 64 KiB before it is written, with `AuthorizationRequestError::TooLarge` (V-B-5). The
+events that can be large are `oid4vp-authorization-response-verified` (the decoded claims of every presented
+credential), `created` (a DCQL query or `state` of the API client), `object-signed` (the request of `created`, signed)
+and `form-url-encoded-created` (the `state`, percent-encoded). Measured with the wallet of the tests and the real token
+validator, for a `state` of 64 hexadecimal characters (`size_tests::measured_thresholds_of_a_verified_response`; the
+database test `a_response_too_large_to_be_kept_is_refused_at_the_measured_threshold` writes the longest claim that fits
+and refuses one character more):
+
+| Presented | Bytes of the event | Fits |
+| --- | --- | --- |
+| one `jwt_vc_json` credential with one claim | 1,180 with an empty claim | a claim of up to 64,356 characters |
+| further credentials, one per credential query | 376 more per credential with an empty claim | 171 credentials with an empty claim, 46 with a claim of 1 KiB, 14 of 4 KiB, 3 of 16 KiB |
+
+A credential with an embedded image of a few dozen KiB does not fit. Payload changes that would raise the threshold
+most, not made: (1) keeping only the claims the DCQL query asked for instead of the whole decoded credential; (2)
+keeping the presentations as presented, or a digest of them, instead of the decoded credentials; (3) leaving out what
+every decoded credential repeats (`@context`, `type`, `issuer`, `credentialSubject.id`, the dates), about 360 bytes of
+the 376 per credential; (4) leaving out `state` and `validated`, which follow from the subject and are always `true`.
+
+### Workarounds and wishes
+
+| What | Where | Why | What would remove it |
+| --- | --- | --- | --- |
+| Hand-written `Event` and `Schema` implementations, the event type prefix repeated. | `schemas.rs`, `schemas.json` | As in the other contexts. | An event type prefix on the `Events` enum and a schema for a foreign type at its use site. |
+| The log lines of executing a command take the last segment of the subject as aggregate ID. | `eventsourcingdb::execute` | It has no other ID; here that is the segment, not the `state`. | None needed. |
+| The token validator logs the client ID of a request at `info` (`Validating VP token against DCQL query`). | `oid4vp` | Outside this repository; the client ID is the DID of the instance. | A `debug` line in `oid4vp`. |
+| `bc-verification` depends on `agent_verification` for the protocol types and the services of the instance until the cut-over. | `Cargo.toml` | They move with the cut-over. | The cut-over. |
+
+### What is verified
+
+| Test | Verified |
+| --- | --- |
+| `bc-verification` conformance (no database) | The 22 aggregate scenarios against the deciders, with the real relying party over the test subject, a wallet and a credential issuer on keys of an in-memory key store and the real token validator, one feature with a subject whose keys cannot sign; the 10 read-model scenarios against the projection and queries; event types and commands against the model; `schemas.json` and the registered schemas equal to the model's; the scenario data against both; no stray keys in the schemas of the model; each error variant named by one invariant (`TooLarge` by the description of the aggregate); coverage; the entries with scenarios of `BEHAVIOUR-CHANGES.md`. |
+| `agent_verification` conformance | The same scenarios against `agent_verification`, with the 4 known differences of V-B-1 to V-B-3, and that list against the file. |
+| Unit tests of `bc-verification` and `eventsourcingdb` | The segment of a subject: golden values, every string a subject, `state` values told apart, a namespace of its own; the shared construction; the measured thresholds. |
+| Database tests (EventSourcingDB 1.3.0 binary), `eventsourcingdb_tests.rs` | A request created and signed on the subject of its segment, with no `state` in a subject; a random `state` without one; every question asked before anything is built or written; a response to a request never created and one of the other kind refused before the relying party is asked; a creation under a used `state` starting over, and the new request verified; two responses verified at the same time written once (held at a gate of the relying party); a creation racing a response wins and the response is not written; a response and a request too large refused, the response at the measured threshold; the read model rebuilt on a new start; odd and empty `state` values naming requests of their own; the request events as the source of the integration events, with types, payloads and IDs; no `state`, nonce or request object in a log line of the crate. |
+
+The fakes (`test_utils`): `RecordingRelyingParty` passes every call on to the real relying party, records it and holds a
+verification at a gate; it checks what the context asks outside and in which order. `Wallet` (holder and issuer keys of
+`agent_verification`'s conformance tests) signs ID tokens and a VCDM 1.1 `jwt_vc_json` credential and presentation;
+the real `VpTokenValidator` verifies them, so signatures, nonce, audience and the DCQL query are checked as in
+production. The credentials have no status, so no status list is fetched and the status check is not exercised.
+
+Not verified: several instances on one database; a database restart while the projection runs; an unknown outcome of a
+write; the status check of credentials with a status.
+
+### Kept as it was
+
+The findings of section 3 that are protocol matters or design questions are kept, not decided: what is checked inside a
+response of the right kind (the ID token by the relying party of `oid4vc-manager`, the VP token by the token
+validator); how responses are told apart when parsed (`GenericAuthorizationResponse`, untagged, an
+`id_token` first); which key signs the request object (the first enabled signing algorithm) and that it is signed again
+on every command; the client ID (the DID for the preferred DID method, prefixed with `decentralized_identifier:` for
+OpenID4VP) and the client metadata from the configuration; `alternative_response_mode` sent by no caller; the response's
+`state` recorded in the verified events and `validated` always `true`; the request URI of the empty `state`; the
+request object answered after a response was verified; the second response refused with the error of an OpenID4VP
+response whatever its kind; the management routes answering requests without their IDs.
