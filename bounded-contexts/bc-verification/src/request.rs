@@ -112,6 +112,12 @@ impl State for AuthorizationRequest {
         }
         self
     }
+
+    /// The state is read from the latest `created` on: `created` starts a request over and keeps nothing of before, so
+    /// a command on a `state` used many times does not read the requests of before.
+    fn from_latest() -> Option<&'static str> {
+        Some(<AuthorizationRequestCreated as architecturekit::Event>::EVENT_TYPE)
+    }
 }
 
 /// The subject of the request `state`.

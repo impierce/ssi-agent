@@ -15,6 +15,7 @@ use crate::subjects;
 use crate::test_database::Database;
 use crate::test_utils::{dcql_query, Gate, RecordingRelyingParty, Wallet};
 use agent_secret_manager::service::Service as _;
+use architecturekit::eventsourcingdb::event::EventCandidate;
 use architecturekit::eventsourcingdb::request_options::ReadEventsOptions;
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use architecturekit::{Envelope, Projection};
@@ -188,6 +189,58 @@ async fn creates_and_signs_a_request_on_the_subject_of_its_segment() {
             .unwrap()
             .len(),
         1
+    );
+}
+
+/// A command reads the state of a request from its latest `created` on. Before it, on the subject of the request, is
+/// an event of a type the request has no rule for, which reading from the first event would fail on; the response is
+/// verified all the same.
+#[tokio::test]
+async fn a_command_reads_the_request_from_its_latest_creation() {
+    let database = Database::start().await;
+    let context = start(&database).await;
+    let wallet = Wallet::new().await;
+    let state = "state-1";
+    context.create(state, true).await;
+    let written = stored(&database).await;
+    let candidate = |ty: &str, data: Value| {
+        EventCandidate::builder()
+            .source(SOURCE.to_string())
+            .subject(subjects::of(state).as_str().to_string())
+            .ty(ty.to_string())
+            .data(data)
+            .build()
+    };
+    let mut candidates = vec![candidate(
+        "com.impierce.unicore.verification.authorization-request.unknown-to-the-request",
+        json!({}),
+    )];
+    candidates.extend(
+        written[..2]
+            .iter()
+            .map(|event| candidate(event.ty(), event.data().clone())),
+    );
+    database.client().write_events(candidates, vec![]).await.unwrap();
+
+    let response = context
+        .oid4vp_response(&wallet, state, &[("example-credential", "value")])
+        .await;
+    context
+        .verification
+        .verify_authorization_response(&Access::public(), response)
+        .await
+        .unwrap();
+    assert_eq!(
+        stored_types(&database).await,
+        [
+            "created",
+            "form-url-encoded-created",
+            "object-signed",
+            "unknown-to-the-request",
+            "created",
+            "form-url-encoded-created",
+            "oid4vp-authorization-response-verified"
+        ]
     );
 }
 
