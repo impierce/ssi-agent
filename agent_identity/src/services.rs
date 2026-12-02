@@ -86,7 +86,7 @@ impl LinkedDid {
     }
 }
 
-pub(crate) fn document_can_link(document: &Document) -> bool {
+pub fn document_can_link(document: &Document) -> bool {
     document.document.is_some()
         && document.status != Status::Disabled
         && document.did_method.is_some_and(|method| method.supports_update())
@@ -96,7 +96,7 @@ pub(crate) fn document_can_link(document: &Document) -> bool {
 /// holder DID. The holder must own one of the `linkable_documents`, have signed the presentation,
 /// and be the subject of every credential in it; a presentation without credentials is rejected.
 #[allow(deprecated, reason = "VCDM 1.1 JWT profile")]
-pub(crate) async fn validate_linked_verifiable_presentation(
+pub async fn validate_linked_verifiable_presentation(
     presentation_id: &str,
     presentation: Option<&Jwt>,
     linkable_documents: &[DidDocument],
@@ -703,7 +703,7 @@ pub(crate) fn extract_linked_dids(config: &DomainLinkageConfiguration) -> Vec<Di
 ///
 /// Each Domain Linkage Credential claims exactly one origin, so this is what says which DIDs UniCore
 /// published *for a given origin* — the unit a verifier of that origin actually checks.
-pub(crate) fn linked_dids_by_origin(config: &DomainLinkageConfiguration) -> HashMap<Url, BTreeSet<Did>> {
+pub fn linked_dids_by_origin(config: &DomainLinkageConfiguration) -> HashMap<Url, BTreeSet<Did>> {
     let mut by_origin: HashMap<Url, BTreeSet<Did>> = HashMap::new();
     for (_, linkage) in config.entries() {
         let Ok(linkage) = linkage else { continue };

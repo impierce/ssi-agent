@@ -4,7 +4,8 @@
 use crate::connection::ConnectionEvent;
 use crate::document::{DocumentEvent, DocumentState};
 use crate::profile::{Profile, ProfileEvent};
-use crate::subjects::{CONNECTIONS, DOCUMENTS, PROFILE};
+use crate::service::{ServiceEvent, ServiceState};
+use crate::subjects::{CONNECTIONS, DOCUMENTS, PROFILE, SERVICES};
 use crate::PROFILE_ID;
 use agent_identity::connection::aggregate::{ConnectionDisplayProperties, PendingChanges, Validation};
 use architecturekit::{Envelope, InMemoryView, Projection, Revision, ViewError};
@@ -172,6 +173,51 @@ impl Projection for Documents {
 
     async fn apply(&self, event: Envelope<DocumentEvent>) -> Result<(), ViewError> {
         let Some(id) = DOCUMENTS.value(&event.subject, "document_id") else {
+            return Ok(());
+        };
+        let event_id = event.id;
+        self.view.upsert(id, &event, |item| {
+            item.id = id.to_string();
+            item.first_event.get_or_insert(event_id);
+            item.state.apply(&event.data);
+        })?;
+        Ok(())
+    }
+
+    fn seen(&self, event_id: Revision) {
+        self.view.seen(event_id);
+    }
+}
+
+/// An item of `services`: a service as `agent_identity` keeps it, deleted ones included, since a later event revives
+/// them, with the event that created its item, by which they are ordered.
+#[derive(Clone, Debug, Default)]
+pub struct ServiceItem {
+    pub id: String,
+    pub state: ServiceState,
+    pub first_event: Option<Revision>,
+}
+
+/// `services`: every service that has an event, by the ID of its subject.
+#[derive(Debug)]
+pub struct Services {
+    pub(crate) view: InMemoryView<String, ServiceItem>,
+}
+
+impl Default for Services {
+    fn default() -> Self {
+        Self {
+            view: InMemoryView::new(|item: &ServiceItem| item.id.clone()),
+        }
+    }
+}
+
+impl Projection for Services {
+    type Event = ServiceEvent;
+    type Error = ViewError;
+
+    async fn apply(&self, event: Envelope<ServiceEvent>) -> Result<(), ViewError> {
+        let Some(id) = SERVICES.value(&event.subject, "service_id") else {
             return Ok(());
         };
         let event_id = event.id;

@@ -11,7 +11,9 @@ use crate::document::{aggregate::Document, command::DocumentCommand, event::Docu
 use crate::profile::{aggregate::Profile, command::ProfileCommand, event::ProfileEvent};
 use crate::service::{aggregate::Service, command::ServiceCommand, event::ServiceEvent};
 use crate::services::IdentityServices;
-use crate::test_fakes::fake_issuers;
+use crate::test_fakes::{
+    fake_issuers, service_fixtures, unsigned_credential, HOLDER_PRESENTATION, ORIGINS, UNAVAILABLE_METHOD,
+};
 use agent_shared::conformance::{from_data, CqrsAdapter};
 use agent_shared::custom_queries::ListAllQuery;
 use agent_shared::generic_query::generic_query;
@@ -329,184 +331,6 @@ fn service_command(variant: &str, data: Value) -> Result<ServiceCommand, String>
     })
 }
 
-/// The test services' `did:web` and the fragments of the verification methods of its configured issuer keys.
-const DID_WEB: &str = "did:web:my-domain.example.org";
-const ES256_METHOD: &str = "did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg";
-const EDDSA_METHOD: &str = "did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0";
-
-/// The verification method whose key the secret manager of the service scenarios holds as unavailable.
-const UNAVAILABLE_METHOD: &str = "did:web:my-domain.example.org#unavailable-key";
-
-/// The origins the service scenarios link.
-const ORIGINS: [&str; 2] = ["https://a.example", "https://b.example"];
-
-/// A Domain Linkage Credential claiming `origin` for the test `did:web`, valid from `from` to `until`, with a
-/// signature that verifies nothing.
-fn unsigned_credential(
-    origin: &str,
-    from: chrono::DateTime<chrono::Utc>,
-    until: chrono::DateTime<chrono::Utc>,
-) -> Value {
-    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-    use identity_kit::domain_linkage::DomainLinkageCredentialBuilder;
-
-    let claims = DomainLinkageCredentialBuilder::new(DID_WEB.parse().unwrap(), &origin.parse().unwrap(), from, until)
-        .unwrap()
-        .jwt_claims();
-    Value::String(format!(
-        "eyJhbGciOiJFUzI1NiJ9.{}.c2lnbmF0dXJl",
-        URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap())
-    ))
-}
-
-/// Checks that `value` is a Domain Linkage Credential of the test `did:web` for `origin`, valid from the linkage clock
-/// of the test services (the Unix epoch) for 365 days, signed under the `kid` `method` with the key of `public_key`.
-fn signed_credential(
-    origin: &'static str,
-    method: &'static str,
-    public_key: identity_kit::jose::Jwk,
-) -> impl Fn(&Value) -> Result<(), String> {
-    use identity_kit::domain_linkage::UnverifiedLinkage;
-    use identity_kit::jose::{CompactJws, DefaultVerifier};
-
-    move |value| {
-        let text = value.as_str().ok_or_else(|| format!("{value} is no string"))?;
-        let jws = CompactJws::decode(text).map_err(|error| format!("no JWS: {error}"))?;
-        if jws.kid() != Some(method) {
-            return Err(format!("signed under the `kid` {:?}, not `{method}`", jws.kid()));
-        }
-        jws.verify(&DefaultVerifier, &public_key)
-            .map_err(|error| format!("the signature does not verify with the key of `{method}`: {error}"))?;
-        let jwt = text.parse().map_err(|error| format!("no JWT: {error}"))?;
-        let linkage = UnverifiedLinkage::from_jwt(&jwt).map_err(|error| format!("no linkage: {error}"))?;
-        let expected_expiry = chrono::DateTime::UNIX_EPOCH + chrono::TimeDelta::days(365);
-        match (linkage.origin.as_str(), linkage.did.as_str(), linkage.expires) {
-            (claimed, DID_WEB, Some(expires)) if claimed == origin && expires == expected_expiry => Ok(()),
-            other => Err(format!(
-                "claims {other:?}, not `{origin}` for `{DID_WEB}` until {expected_expiry}"
-            )),
-        }
-    }
-}
-
-/// The signed presentations of the service scenarios, each by its placeholder. The organisation presents, as the
-/// holder `did:web:my-domain.example.org`, credentials it issued, signed with its configured ES256 issuer key.
-#[allow(deprecated, reason = "VCDM 1.1 JWT profile")]
-async fn presentations(services: &IdentityServices) -> Vec<(&'static str, Value)> {
-    use identity_kit::jose::{JwsAlgorithm, JwsHeader, KeyType};
-    use identity_kit::keys::{InMemoryKeyStore, KeySigner, KeySpec, KeyStore};
-    use identity_kit::linked_vp::LinkedPresentationBuilder;
-    use identity_kit::vc::{Credential, Jwt, Subject as CredentialSubject};
-
-    let holder: identity_kit::did::Did = DID_WEB.parse().unwrap();
-    let method: identity_kit::did::DidUrl = ES256_METHOD.parse().unwrap();
-    let signer = services
-        .subject
-        .issuer_signer(jsonwebtoken::Algorithm::ES256)
-        .await
-        .unwrap();
-    let credential = |subject: &str| {
-        Credential::new(
-            holder.clone(),
-            "2026-03-04T12:00:00Z".parse().unwrap(),
-            CredentialSubject::new(subject.parse::<identity_kit::did::Did>().unwrap())
-                .with_property("name", "Example Organisation"),
-        )
-        .with_type("OrganizationCredential")
-    };
-    let header = JwsHeader::new(JwsAlgorithm::ES256)
-        .with_typ("JWT")
-        .with_kid(method.as_str());
-    let own = Jwt::sign(&header, &credential(DID_WEB).to_jwt_claims().unwrap(), &signer)
-        .await
-        .unwrap();
-    let other = Jwt::sign(
-        &header,
-        &credential("did:web:other.example").to_jwt_claims().unwrap(),
-        &signer,
-    )
-    .await
-    .unwrap();
-    let store: Arc<dyn KeyStore> = Arc::new(InMemoryKeyStore::new());
-    let key = store
-        .generate(KeySpec::new(KeyType::P256, JwsAlgorithm::ES256))
-        .await
-        .unwrap();
-    let stranger = KeySigner::new(store, key, JwsAlgorithm::ES256).await.unwrap();
-
-    let presentation = |credentials: Vec<Jwt>| {
-        credentials.into_iter().fold(
-            LinkedPresentationBuilder::new(holder.clone()),
-            LinkedPresentationBuilder::with_credential,
-        )
-    };
-    let text = |jwt: Jwt| Value::String(jwt.as_str().to_string());
-    vec![
-        (
-            "<presentation of the organisation>",
-            text(presentation(vec![own.clone()]).sign(&method, &signer).await.unwrap()),
-        ),
-        (
-            "<presentation of a credential about another subject>",
-            text(presentation(vec![other]).sign(&method, &signer).await.unwrap()),
-        ),
-        (
-            "<presentation without credentials>",
-            text(presentation(vec![]).sign(&method, &signer).await.unwrap()),
-        ),
-        (
-            "<presentation signed by a key not in the document>",
-            text(presentation(vec![own]).sign(&method, &stranger).await.unwrap()),
-        ),
-    ]
-}
-
-/// The fixtures of the service scenarios, for `services`.
-async fn service_fixtures(services: &IdentityServices) -> Fixtures {
-    use agent_shared::config::config;
-
-    let epoch = chrono::DateTime::UNIX_EPOCH;
-    let year = chrono::TimeDelta::days(365);
-    let (es256_key, eddsa_key) = {
-        let secret_manager = &config().secret_manager;
-        (
-            secret_manager.issuer_es256_key_id.clone(),
-            secret_manager.issuer_eddsa_key_id.clone(),
-        )
-    };
-    let es256 = services.subject.get_public_key(es256_key).await.unwrap();
-    let eddsa = services.subject.get_public_key(eddsa_key).await.unwrap();
-    let mut fixtures = Fixtures::new()
-        .value(
-            "<unsigned credential for https://a.example expiring in 20 days>",
-            unsigned_credential(
-                ORIGINS[0],
-                epoch + chrono::TimeDelta::days(20) - year,
-                epoch + chrono::TimeDelta::days(20),
-            ),
-        )
-        .value("<JWT without claims>", "eyJhbGciOiJFUzI1NiJ9.e30.c2lnbmF0dXJl");
-    for origin in ORIGINS {
-        fixtures = fixtures
-            .value(
-                &format!("<unsigned credential for {origin}>"),
-                unsigned_credential(origin, epoch, epoch + year),
-            )
-            .matcher(
-                &format!("<credential for {origin} signed by the ES256 issuer key>"),
-                signed_credential(origin, ES256_METHOD, es256.clone()),
-            )
-            .matcher(
-                &format!("<credential for {origin} signed by the EdDSA issuer key>"),
-                signed_credential(origin, EDDSA_METHOD, eddsa.clone()),
-            );
-    }
-    for (placeholder, presentation) in presentations(services).await {
-        fixtures = fixtures.value(placeholder, presentation);
-    }
-    fixtures
-}
-
 /// With the test services, whose secret manager holds the key of [`UNAVAILABLE_METHOD`] as unavailable.
 #[tokio::test]
 #[serial_test::serial]
@@ -775,7 +599,7 @@ impl ReadModelAdapter for HttpAdapter {
             cname_resolver: Arc::clone(&defaults.cname_resolver),
             client: defaults.client.clone(),
             allow_local_network_outbound: defaults.allow_local_network_outbound,
-            linked_verifiable_presentations: Arc::new(HolderPresentations),
+            linked_verifiable_presentations: Arc::new(::agent_identity::test_fakes::HolderPresentations),
         });
         let mut state = ::agent_identity::identity_state(
             &agent_store::in_memory::InMemory,
@@ -886,23 +710,6 @@ impl ReadModelAdapter for HttpAdapter {
             }
             other => Err(format!("no query `{other}`")),
         }
-    }
-}
-
-/// The signed presentation the holder of the read-model scenarios has for `presentation-1` and `presentation-3`.
-const HOLDER_PRESENTATION: &str = "eyJhbGciOiJFUzI1NiJ9.eyJ2cCI6e319.c2lnbmF0dXJl";
-
-/// The holder of the read-model scenarios: it has [`HOLDER_PRESENTATION`] for `presentation-1` and `presentation-3`,
-/// and nothing else.
-struct HolderPresentations;
-
-#[async_trait::async_trait]
-impl ::agent_identity::services::LinkedVerifiablePresentationSource for HolderPresentations {
-    async fn signed_presentation(&self, presentation_id: &str) -> anyhow::Result<Option<identity_kit::vc::Jwt>> {
-        Ok(
-            matches!(presentation_id, "presentation-1" | "presentation-3")
-                .then(|| HOLDER_PRESENTATION.parse().unwrap()),
-        )
     }
 }
 

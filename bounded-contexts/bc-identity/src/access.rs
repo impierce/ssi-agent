@@ -37,6 +37,20 @@ pub mod queries {
         const OPERATION_NAME: &'static str = "identity.documents.list";
     }
 
+    /// `get-identity-service`.
+    pub struct ServiceQuery;
+
+    impl QueryOperation for ServiceQuery {
+        const OPERATION_NAME: &'static str = "identity.services.get";
+    }
+
+    /// `list-identity-services`.
+    pub struct ServicesQuery;
+
+    impl QueryOperation for ServicesQuery {
+        const OPERATION_NAME: &'static str = "identity.services.list";
+    }
+
     /// `get-all-connections`.
     pub struct ConnectionsQuery;
 
@@ -90,6 +104,32 @@ impl Access {
         )
         .await
         .map_err(IdentityError::Authorization)
+    }
+
+    /// Checks whether the caller may execute the operation `operation_name` on the resource `aggregate_id`, as the
+    /// service lifecycle of `agent_identity` asked, for the whole operation with the documents it changes.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not.
+    pub async fn authorize_command_on_resource(
+        &self,
+        aggregate_id: &str,
+        operation_name: &'static str,
+    ) -> Result<(), IdentityError> {
+        use shared_kernel::authorization::{AuthorizationOperation, AuthorizationRequest};
+
+        self.authorization_checker
+            .is_authorized(&AuthorizationRequest {
+                caller: self.caller.clone(),
+                operation: AuthorizationOperation::Command {
+                    aggregate_id: aggregate_id.to_owned(),
+                    resource_id: Some(aggregate_id.to_owned()),
+                    operation_name,
+                },
+            })
+            .await
+            .map_err(IdentityError::Authorization)
     }
 
     /// Checks whether the instance itself may ask the query `Q` of `resource_id`, as the continuation of a use case

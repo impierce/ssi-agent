@@ -12,9 +12,10 @@ out to be. The layout follows `model/library/FINDINGS.md`.
   answers every read-model scenario through the HTTP API of `agent_api_http` on the views of this crate (or, for
   `get-verification-method-of-key`, as the key-management context asks it), validates the scenario data against the
   model's schemas, and fails on an aggregate, read model, invariant, command, event or query that no test runs.
-- **Rule:** the model describes `agent_identity` as it is. There is no second implementation yet, so there are no
-  known differences. A finding listed here is not fixed by changing the model.
-- **Size:** 4 aggregates, 25 commands, 25 events (26 variants in the code), 30 invariants, 167 aggregate scenarios, 4
+- **Rule:** the model described `agent_identity` as it is when it was written (sections 1 to 7); since step 2 it
+  describes `bc-identity` (section 8), and `agent_identity` passes it with the known differences of
+  `BEHAVIOUR-CHANGES.md`. A finding listed here is not fixed by changing the model.
+- **Size:** 4 aggregates, 25 commands, 25 events (26 variants in the code), 34 invariants, 167 aggregate scenarios, 4
   read models, 12 queries, 49 read-model scenarios, 1 event handler, 1 policy, 1 domain service.
 
 ## 1. Where the model differs from the code
@@ -218,8 +219,9 @@ What identity uses of other contexts:
 
 ## 8. The new implementation: `bc-identity`
 
-**State:** `profile`, `connection` and `document` done (deciders, scenarios, read models, facade, database tests);
-`service` open.
+**State:** all four aggregates done: `profile`, `connection`, `document` and `service` (deciders, scenarios, read
+models, facade, database tests). Not wired: the application runs `agent_identity`; the list for the cut-over is at
+the end of this section.
 
 `bounded-contexts/bc-identity` implements the identity context a second time, on ArchitectureKit 1.0.2 and
 EventSourcingDB 1.3.0, next to `agent_identity`, which the application keeps running (step 2 of `model/MIGRATION.md`).
@@ -243,6 +245,9 @@ The model describes it. Its behaviour is the as-is behaviour, findings of sectio
 | Where do the reads of the secret manager of a document happen? | Inside the deciders of `create-document` and `update-public-keys`, which hold the services, as `bc-holder` keeps its calls inside. | Read the issuer keys in the facade before | Which keys are read depends on the state (the fixed algorithm of the document) and on the configuration, and the refusals (missing document, missing DID method, unsupported algorithm, missing key) interleave with the reads in the order the scenarios pin down. The reads change nothing outside. |
 | How is the signing cache of the shared `Subject` kept? | The deciders write no cache. After every use case that changes the documents' keys or selections, and at start, the facade tells a `SigningCache` every document, and the keys it loaded; `SubjectSigningCache` does what `agent_identity::document::keys` does, through the functions that module now exposes (`synchronize_subject_with`, `set_loaded_keys`, `unavailability`, `signing_keys_of`, `load_key`, `signing_key`). | A projection | The cache must follow before the request answers, and a selection is refused while its key cannot sign, which a projection cannot tell. |
 | Where does the code of the documents' keys live? | The decisions are ported into `bc-identity` (`document.rs`); the keys' bookkeeping in the `Subject` stays in `agent_identity::document::keys`, whose functions over an `IndexMap` of documents became public (no change of behaviour: `agent_identity` calls the same code). The state of a document is `agent_identity`'s `Document`, wrapped, so that its read model has the shape of the HTTP API and the cache functions take it. | Port all of `keys.rs` now | The functions are shared until the cut-over moves them. |
+| Where does signing for linked domains happen? | Inside the deciders of `add-linked-domains` and `renew-linked-domains-credentials`, which hold the services and sign through the secret manager (`issue_linked_domains` of `agent_identity`). | Sign in the facade | The origins signed for are those of the state and the command, canonical and merged, and "nothing to do" (all linked already, nothing expiring) is decided before signing; signing outside would decide twice. A signature has no effect outside. |
+| How does a use case on services answer when the documents cannot be synchronized? | `Ok(ServiceChange)`, with the failure in `documents_not_synchronized`, logged at `warn` (I-B-20). | A process manager; failing as before | The event is written; the answer must say so. The next use case or maintenance synchronizes, as before. |
+| How are the IDs of services checked? | The two IDs are constants; commands take an `Id`, a segment of a subject. The scenario of a service ID that makes no DID URL was removed (I-B-19). | Keep any string and encode it into the subject | A string that makes no DID URL fragment is not a segment either; the facade never sends one. |
 | How are the integration events of connections made? | `integration_events::cloud_event` turns a stored connection event into the `ConnectionIntegrationEvent` of `agent_identity` with the ID `connection:<id>:<sequence>`; `ConnectionIntegrationEvents` is a projection that counts the events of each connection and hands each integration event to an `IntegrationEventSink`; `Identity::start_connection_integration_events` starts it from the first event. Not wired. | Events with a caller | The events of `bc-identity` record no caller (I-B-12). |
 
 ### Per command: pure decision or call inside
@@ -256,6 +261,9 @@ The model describes it. Its behaviour is the as-is behaviour, findings of sectio
 | `remove-connection` | pure | none | |
 | `create-document` | call inside | the decider reads the public key of the configured issuer key of the fixed algorithm from the secret manager (`did:key`, `did:jwk`) | The read depends on the command and the configuration and is interleaved with three refusals. |
 | `update-public-keys` | call inside | the decider reads the public key of each algorithm from the secret manager; the signing cache follows after the write (I-B-16) | The algorithms depend on the state; the refusals interleave with the reads. |
+| `add-linked-domains`, `renew-linked-domains-credentials` | call inside | the decider signs a Domain Linkage Credential per origin and verification method through the secret manager; the facade fills in the verification methods from the `documents` read model before, and synchronizes the documents after | The origins to sign for are decided from the state. |
+| `remove-linked-domains`, `remove-linked-verifiable-presentations` | pure | none; the facade synchronizes the documents after | |
+| `add-linked-verifiable-presentations` | pure | the facade asks the holder for the signed presentations and reads the documents that can publish before; the decider validates the presentations against those documents, which reaches nothing outside | The holder's answers are input of one decision. |
 | `overwrite-previous-did-web`, `update-document-status`, `add-service`, `remove-service`, `add-public-key`, `remove-public-key`, `select-signing-key`, `deselect-signing-key` | pure | the facade asks the `KeySource` for the key of `add-public-key` and the signing cache whether a selected key can sign before the decision, and tells the cache after | The key and its availability are input of one decision. |
 
 ### Event sizes, measured
@@ -264,6 +272,7 @@ The model describes it. Its behaviour is the as-is behaviour, findings of sectio
 | --- | --- | --- |
 | `profile` `logo-updated` | a `data:` URI of about 65,000 bytes | database test `refuses_events_too_large_before_anything_is_written` |
 | `document` `public-key-added` | 85 added P-256 keys besides the two issuer keys of a `did:web` document (about 750 bytes per method: the JWK and its ID in the method and in five relationships) | database test `refuses_a_document_too_large_for_an_event`; every document event carries the whole DID document, so services, origins and presentation URLs share the same 64 KiB |
+| `service` `linked-domains-added` | 35 linked origins with the two issuer keys of a `did:web` document (70 Domain Linkage Credentials of about 0.9 KiB each); with three keys about 23 | database test `refuses_a_service_too_large_for_an_event`; `linked-domains-credentials-renewed` and `-removed` carry the same resource |
 | `connection` `added` | 56 linked presentations of one small credential each (the presentation of the linked issuer of the fakes: an `OrganizationCredential` of a few claims, as JWT and decoded, about 1.1 KiB per validation) | database test `refuses_a_connection_too_large_for_an_event`; `synced` carries the same validations |
 
 A credential with an embedded image, as Open Badges carry them, takes its size twice (JWT and decoded), so one badge of
@@ -278,4 +287,73 @@ presentations without the credentials (the credentials can be fetched again), or
 | profile events | no | nothing |
 | document events: the DID document | Served at `/.well-known/did.json` and in `GET /v0/documents`: the members of its objects (`publicKeyJwk`, services) come back in lexicographic order. Nothing hashes or signs the DID document, and the thumbprint of a key, its method ID, is computed from the JWK when it is added, not from what is read back. Arrays (methods, relationships, origins) keep their order. | Recorded; nothing to do |
 | `added_keys`, `signing_methods` of a document | Their order is that of the events, not of an object in an event. | nothing |
+| service events: the DID configuration resource (`/.well-known/did-configuration.json`) and the service entries | The Domain Linkage Credentials are JWT strings in an array, so their bytes and signatures stay; the members of the resource and of the entries come back in lexicographic order, which no verifier depends on. | Recorded; nothing to do |
 | `connection` `added`, `synced`: the decoded credentials of linked presentations | No decision reads them; the HTTP API shows them. A client sees their members in lexicographic order, not in the order of the credential. The JWT of each credential, a string, keeps its bytes and signature. | Recorded; nothing to do |
+
+### What a failing step leaves behind
+
+| Use case | Steps | Left behind when a step fails |
+| --- | --- | --- |
+| `add_connection`, `sync_connection` | authorize (command, and the read of the answer); read the connection's events; fetch metadata, DID configuration, DID documents, presentations; decide; write | A refused question, a connection that refuses the command, or metadata that cannot be had: nothing fetched further, nothing written. A DID configuration or presentation that cannot be had is recorded in the event, as before. |
+| `add_key_to_document` | find the `did:web` document; authorize; ask the `KeySource`; decide; write; load the key into the signing cache; tell the cache | The key source failing or the command refused: nothing written, the cache unchanged. |
+| `add_linked_domains`, `renew` | authorize; lock; fill in the verification methods; sign inside the decision; write; synchronize the documents | A key that cannot sign: refused, nothing written. Synchronization failing: the service event stays written, the answer says so (I-B-20). |
+| `add_linked_verifiable_presentations` | authorize; lock; ask the holder; read the documents; validate; write; synchronize | The holder failing: nothing written; an invalid presentation refuses all. |
+| `ensure_profile`, `ensure_documents` | read the events; send what differs | A command that fails ends the start; the commands before it stay written, and the next start continues from them. |
+
+### Workarounds and sacrifices
+
+| What | Where | Why | What would remove it |
+| --- | --- | --- | --- |
+| `bc-identity` depends on `agent_identity` for the code that reaches outside and the value types of its events: `IdentityServices` (fetching issuers, DID resolution, validation of presentations), the signing of Domain Linkage Credentials, the keys' bookkeeping in the `Subject`, `Document`, `Service`, `Validation` and their parts. Some of their functions became public for it. | `Cargo.toml`, `agent_identity` | Moving them now would change the crate the application runs beyond what step 2 needs. | The cut-over moves them into `bc-identity` and removes the dependency, and with it `cqrs-es` from `bc-identity`. |
+| The facade folds the events of a subject itself (`Inner::load`). | `facade.rs` | `Store::load` hands out no state outside a command. | A load of a state, as the key management context wishes too. |
+| The signing cache and the service lifecycle read the read models after the commands waited for them. | `facade.rs` | The documents of all subjects are needed; no event read spans them cheaply. | A read of the latest state of every subject below a root. |
+| Hand-written `Event` and `Schema` implementations, the event type prefix repeated. | `schemas.rs`, `schemas.json` | As in the other contexts. | As the key management context wishes. |
+
+### Wishes for ArchitectureKit and EventSourcingDB
+
+- A load of the state of a subject outside a command, with the ID of its last event.
+- A larger event, or events that hold a large value by reference within the database: credentials of linked
+  presentations, DID documents and Domain Linkage Credentials outgrow 64 KiB with realistic data.
+- An event type prefix on the `Events` enum and a schema for a foreign type at its use site.
+
+### What is verified
+
+| Test | Verified |
+| --- | --- |
+| `bc-identity` conformance (no database) | The 167 aggregate scenarios of the four aggregates against the deciders (the three features of `document` with their services; connections against the fake issuers; services against the fake presentations and a secret manager with an unavailable key), the 49 read-model scenarios against the projections and queries in the shapes of the HTTP API, the event types and commands against the model, `schemas.json` and the registered schemas equal to the model's, the scenario data against both, coverage, the entries with scenarios of `BEHAVIOUR-CHANGES.md`. |
+| `agent_identity` conformance | The same scenarios against `agent_identity`, with the known differences of I-B-1 to I-B-6, and that list against the file. |
+| Database tests (EventSourcingDB 1.3.0 binary), `eventsourcingdb_tests.rs` | Every use case of the facade with subject and type of the written events; the profile observer told; creation once under concurrency (profile, connection); the idempotent starts (profile twice; documents twice, with an added key and a service, disabled and enabled again, a drifted public URL refused); size refusals at measured thresholds with nothing written; authorization before every external call (issuer, holder, key source, signer) with nothing written; a failing signer and a failing holder; a failing synchronization answered honestly; the integration events of connections from the first event; the signing cache following selection and deselection; the read models rebuilt on a new start. |
+
+Not verified: the facade behind the HTTP routes and the application (the cut-over); several instances on one database;
+a database restart while projections run; the hourly maintenance as a task and the retry of unavailable keys
+(`spawn_maintenance`, `spawn_key_retry`), which are not ported; `verify_linked_domains` (`lifecycle::verify`), a
+domain service without events, not ported.
+
+### For the cut-over
+
+- Route the identity handlers of `agent_api_http` to `Identity`; keep request and response bodies (the DTOs of
+  `responses.rs` are the shapes of today). `POST /v0/connections` keeps generating the ID and normalizing the URL.
+- Start the context in `agent_application` with `SubjectSigningCache` on the shared `Subject` and
+  `ConfigurationDisplay`, replacing `initialize`: `ensure_profile` (first display, provisioned or not),
+  `ensure_documents` (refusing to start as before), `renew_existing_linked_domains_credentials` after an overwrite,
+  `maintain_services`; spawn the hourly maintenance and the retry of unavailable keys again (port `spawn_key_retry`,
+  for which `agent_identity::document::keys::signing_key` is public).
+- Adapt `Identity::verification_method_of_key` to `bc_key_management::usage::KeyUsage`, the holder's presentations to
+  `LinkedVerifiablePresentationSource`, and key management's signing keys to `KeySource`, as today.
+- Start `start_connection_integration_events` with a sink into the event bus, replacing the `cqrs-es` query of
+  connections; port `lifecycle::verify` for `GET /v0/verify-linked-domains`.
+- Add the projections to `/readyz` through `supervision()`; register the identity schemas.
+- Move what `bc-identity` uses of `agent_identity` into it and remove `agent_identity`, its event verification at
+  start and its tables or collections.
+- Answer `ServiceChange::documents_not_synchronized` in the routes of services (today: an error after the write).
+- What breaks for existing deployments when identity's old events are not carried over: the profile set at runtime is
+  replaced by the configured display; the documents are created anew, so a `did:key` or `did:jwk` DID stays the same
+  only if the issuer keys are, while the `did:web` is the same DID but loses its added keys of the Key Management
+  System, its selected signing keys and its services until they are added again; linked domains and published
+  presentations are gone (`/.well-known/did-configuration.json` answers `404`) until linked and published again, and
+  the published Domain Linkage Credentials are no longer served; connections are gone. Carrying the events over (an
+  import of the old events into the new subjects, with the data of the model, which are the same) would avoid all of
+  it; it is a decision of the team.
+- What breaks for other contexts: none while `agent_identity` runs; after the cut-over, key management asks the new
+  context which key a method uses (keys added before are gone if the events are not carried over, K-B-15), and
+  issuance, verification and holder sign through the cache that `SubjectSigningCache` keeps.

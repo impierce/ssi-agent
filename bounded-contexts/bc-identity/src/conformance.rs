@@ -18,10 +18,14 @@ use crate::event_types;
 use crate::profile::{
     create_profile, update_country, update_description, update_display_name, update_logo, update_source, ProfileEvent,
 };
-use crate::projections::{Connections, Documents, Profiles};
+use crate::projections::{Connections, Documents, Profiles, Services};
 use crate::queries;
 use crate::responses::{ConnectionDto, ProfileDto};
-use crate::subjects::{CONNECTIONS, DOCUMENTS, PROFILE};
+use crate::service::{
+    add_linked_domains, add_linked_verifiable_presentations, remove_linked_domains,
+    remove_linked_verifiable_presentations, renew_linked_domains_credentials, ServiceEvent,
+};
+use crate::subjects::{CONNECTIONS, DOCUMENTS, PROFILE, SERVICES};
 use crate::Id;
 use agent_identity::services::IdentityServices;
 use agent_identity::test_fakes::fake_issuers;
@@ -31,8 +35,8 @@ use eventsourcingdb::EventSize;
 use model_conformance::scenario::error_variant;
 use model_conformance::scenario_data::{scenario_data, validate, DataOf};
 use model_conformance::{
-    check_coverage, check_scenario_data, run_features, run_read_model_features, Fixtures, Message, Model, Outcome,
-    ReadModelAdapter, ScenarioAdapter, ScopedMessage, Tested,
+    check_scenario_data, run_features, run_read_model_features, Fixtures, Message, Model, Outcome, ReadModelAdapter,
+    ScenarioAdapter, ScopedMessage, Tested,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -44,14 +48,17 @@ pub(crate) const IDENTITY: &str = "identity";
 /// The annotation of an event of the model with its `CloudEvents` type in `EventSourcingDB`.
 const CLOUDEVENTS_TYPE: &str = "cloudevents.type";
 pub(crate) const PROFILE_AGGREGATE: &str = "profile";
-const ALL_AGGREGATES: [&str; 4] = [PROFILE_AGGREGATE, "connection", "document", "service"];
 /// The aggregates this crate implements so far.
 pub(crate) const CONNECTION_AGGREGATE: &str = "connection";
 pub(crate) const DOCUMENT_AGGREGATE: &str = "document";
-const AGGREGATES: [&str; 3] = [PROFILE_AGGREGATE, CONNECTION_AGGREGATE, DOCUMENT_AGGREGATE];
-const READ_MODELS: [&str; 3] = ["profiles", "connections", "documents"];
-/// The aggregates and read models of the model that this crate does not implement yet.
-const PENDING: [&str; 2] = ["service", "services"];
+pub(crate) const SERVICE_AGGREGATE: &str = "service";
+const AGGREGATES: [&str; 4] = [
+    PROFILE_AGGREGATE,
+    CONNECTION_AGGREGATE,
+    DOCUMENT_AGGREGATE,
+    SERVICE_AGGREGATE,
+];
+const READ_MODELS: [&str; 4] = ["profiles", "connections", "documents", "services"];
 /// The features of the aggregate `document`, by name. Each is run with the services its name gives.
 const DOCUMENT_FEATURES: [&str; 3] = ["document", "document-of-ip-public-url", "document-without-issuer-keys"];
 /// The ID of the document of an aggregate scenario, which the given events carry; the commands but
@@ -70,6 +77,13 @@ const DOCUMENT_COMMANDS: [&str; 10] = [
     "remove-public-key",
     "select-signing-key",
     "deselect-signing-key",
+];
+const SERVICE_COMMANDS: [&str; 5] = [
+    "add-linked-domains",
+    "renew-linked-domains-credentials",
+    "remove-linked-domains",
+    "add-linked-verifiable-presentations",
+    "remove-linked-verifiable-presentations",
 ];
 const CONNECTION_COMMANDS: [&str; 4] = [
     "add-connection",
@@ -369,6 +383,39 @@ impl ScenarioAdapter for DocumentAdapter {
     }
 }
 
+/// Runs the scenarios of a service with `services`.
+struct ServiceAdapter {
+    services: Arc<IdentityServices>,
+}
+
+impl ScenarioAdapter for ServiceAdapter {
+    async fn run(&self, history: Vec<Message>, when: Message) -> Result<Outcome, String> {
+        let Message { name, data: when } = when;
+        let history = typed_events::<ServiceEvent>(SERVICE_AGGREGATE, history)?;
+        let services = Arc::clone(&self.services);
+        match name.as_str() {
+            "add-linked-domains" => decide(&add_linked_domains(size(), services), history, data(when)?).await,
+            "renew-linked-domains-credentials" => {
+                decide(
+                    &renew_linked_domains_credentials(size(), services),
+                    history,
+                    data(when)?,
+                )
+                .await
+            }
+            "remove-linked-domains" => decide(&remove_linked_domains(size()), history, data(when)?).await,
+            "add-linked-verifiable-presentations" => {
+                let decider = add_linked_verifiable_presentations(size(), services.public_url.clone());
+                decide(&decider, history, data(when)?).await
+            }
+            "remove-linked-verifiable-presentations" => {
+                decide(&remove_linked_verifiable_presentations(size()), history, data(when)?).await
+            }
+            other => Err(format!("no command `{other}` of `service`")),
+        }
+    }
+}
+
 /// `services` changed by `change`.
 fn with_services(
     services: &Arc<IdentityServices>,
@@ -418,6 +465,7 @@ impl ReadModelAdapter for ProjectionsAdapter {
         let profiles = Profiles::default();
         let connections = Connections::default();
         let documents = Documents::default();
+        let services = Services::default();
         for (index, ScopedMessage { aggregate, event, .. }) in given.into_iter().enumerate() {
             let event_id = u32::try_from(index).map_err(|error| error.to_string())?;
             match aggregate.as_deref() {
@@ -449,10 +497,49 @@ impl ReadModelAdapter for ProjectionsAdapter {
                     .await
                     .map_err(|error| format!("{error:?}"))?;
                 }
+                Some(SERVICE_AGGREGATE) => {
+                    let id = field(&event.data, "service_id", &event.name)?;
+                    let subject = SERVICES.build(&[&id]);
+                    let events = typed_events::<ServiceEvent>(SERVICE_AGGREGATE, vec![event])?;
+                    project(&services, stored_events_at(&subject, event_id, time_of_event(), events))
+                        .await
+                        .map_err(|error| format!("{error:?}"))?;
+                }
                 other => return Err(format!("event of `{other:?}` is no event of this context")),
             }
         }
         match query.name.as_str() {
+            "list-identity-services" => {
+                let Ok(all) = queries::services(&services.view).await;
+                to_json(
+                    all.into_iter()
+                        .map(crate::responses::ServiceDto::from)
+                        .collect::<Vec<_>>(),
+                )
+            }
+            "get-identity-service" => {
+                let id = field(&query.data, "service_id", &query.name)?;
+                let Ok(service) = queries::service(&services.view, &id).await;
+                to_json(service.map(crate::responses::ServiceDto::from))
+            }
+            "get-did-configuration" => {
+                let Ok(configuration) = queries::did_configuration(&services.view).await;
+                to_json(configuration)
+            }
+            "get-linked-verifiable-presentation" => {
+                use agent_identity::services::LinkedVerifiablePresentationSource as _;
+
+                let id = field(&query.data, "presentation_id", &query.name)?;
+                let Ok(published) = queries::is_published(&services.view, &id).await;
+                if !published {
+                    return Ok(Value::Null);
+                }
+                let presentation = agent_identity::test_fakes::HolderPresentations
+                    .signed_presentation(&id)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                Ok(presentation.map_or(Value::Null, |jwt| Value::String(jwt.as_str().to_string())))
+            }
             "get-all-documents" => {
                 let did_method = match query.data.get("did_method") {
                     Some(did_method) => {
@@ -544,23 +631,18 @@ fn field(data: &Value, name: &str, of: &str) -> Result<String, String> {
         .ok_or_else(|| format!("`{of}` has no `{name}`"))
 }
 
-/// Every aggregate and read model of the model that this crate implements is tested here, and every invariant,
-/// command, event and query of the model is exercised by a scenario.
+/// Every aggregate and read model of the model is tested here, and every invariant, command, event and query of the
+/// model is exercised by a scenario.
 #[test]
 fn every_identity_aggregate_and_read_model_is_tested() {
-    let pending: Vec<String> = PENDING.iter().map(|name| format!("`{name}`")).collect();
-    let problems: Vec<String> = check_coverage(
+    model_conformance::assert_coverage(
         &model(),
         &Tested {
             bounded_context: IDENTITY,
             aggregates: &AGGREGATES,
             read_models: &READ_MODELS,
         },
-    )
-    .into_iter()
-    .filter(|problem| !pending.iter().any(|name| problem.contains(name.as_str())))
-    .collect();
-    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    );
 }
 
 /// The name inventory: the event types of each `Events` enum are those of the events of its aggregate in the model,
@@ -588,6 +670,7 @@ fn names_are_those_of_the_model() {
     check_events(PROFILE_AGGREGATE, ProfileEvent::EVENT_TYPES);
     check_events(CONNECTION_AGGREGATE, ConnectionEvent::EVENT_TYPES);
     check_events(DOCUMENT_AGGREGATE, DocumentEvent::EVENT_TYPES);
+    check_events(SERVICE_AGGREGATE, ServiceEvent::EVENT_TYPES);
 
     let check_commands = |aggregate: &str, commands: &[&str]| {
         let modelled: BTreeSet<&str> = model
@@ -600,6 +683,7 @@ fn names_are_those_of_the_model() {
     check_commands(PROFILE_AGGREGATE, &PROFILE_COMMANDS);
     check_commands(CONNECTION_AGGREGATE, &CONNECTION_COMMANDS);
     check_commands(DOCUMENT_AGGREGATE, &DOCUMENT_COMMANDS);
+    check_commands(SERVICE_AGGREGATE, &SERVICE_COMMANDS);
 }
 
 /// The data schemas of the events of the model, by event type, for `aggregates`.
@@ -622,7 +706,7 @@ fn modelled_schemas(model: &Model, aggregates: &[&str]) -> HashMap<String, Value
 #[test]
 fn registered_schemas_are_those_of_the_model() {
     let model = model();
-    let all = modelled_schemas(&model, &ALL_AGGREGATES);
+    let all = modelled_schemas(&model, &AGGREGATES);
     let written: HashMap<String, Value> = crate::schemas::all().clone().into_iter().collect();
     assert_eq!(
         written,
@@ -634,7 +718,7 @@ fn registered_schemas_are_those_of_the_model() {
         .into_iter()
         .map(|schema| (schema.event_type().to_string(), schema.schema().clone()))
         .collect();
-    assert_eq!(registered, modelled_schemas(&model, &AGGREGATES));
+    assert_eq!(registered, all);
 }
 
 /// The data of every event and command in the scenarios of the model matches the schema the model gives it, and the
@@ -740,6 +824,53 @@ async fn documents_answer_as_modelled() {
     )
     .await
     .assert_conforms();
+}
+
+/// With the test services, whose secret manager holds the key of the unavailable method of the fixtures as
+/// unavailable.
+#[tokio::test]
+#[serial_test::serial]
+async fn service_behaves_as_modelled() {
+    use agent_identity::test_fakes::{service_fixtures, UNAVAILABLE_METHOD};
+    use agent_secret_manager::subject::MethodKey;
+
+    let services = IdentityServices::default();
+    services
+        .subject
+        .set_method_key(
+            UNAVAILABLE_METHOD.parse().unwrap(),
+            MethodKey::Unavailable("its key provider does not answer".to_string()),
+        )
+        .await;
+    let fixtures = service_fixtures(&services).await;
+    run_features(
+        &model(),
+        IDENTITY,
+        SERVICE_AGGREGATE,
+        &fixtures,
+        &[],
+        &ServiceAdapter { services },
+    )
+    .await
+    .assert_conforms();
+}
+
+#[tokio::test]
+async fn services_answer_as_modelled() {
+    use agent_identity::test_fakes::{unsigned_credential, HOLDER_PRESENTATION, ORIGINS};
+
+    let epoch = chrono::DateTime::UNIX_EPOCH;
+    let year = chrono::TimeDelta::days(365);
+    let mut fixtures = Fixtures::new().value("<signed presentation of presentation-1>", HOLDER_PRESENTATION);
+    for origin in ORIGINS {
+        fixtures = fixtures.value(
+            &format!("<unsigned credential for {origin}>"),
+            unsigned_credential(origin, epoch, epoch + year),
+        );
+    }
+    run_read_model_features(&model(), IDENTITY, "services", &fixtures, &[], &ProjectionsAdapter)
+        .await
+        .assert_conforms();
 }
 
 #[tokio::test]

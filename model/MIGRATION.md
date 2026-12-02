@@ -73,7 +73,7 @@ around pure deciders, and `agent_kms` is removed (`model/key-management/FINDINGS
 | 1 | holder | `bc-holder` (was `agent_holder`) | 3 | 6 | cut over: `bc-holder` only, `agent_holder` removed; step 4: review of the cut-over worked off |
 | 2 | library | `bc-library` (was `agent_library`) | 2 | 23 | cut over: `bc-library` only, `agent_library` removed; step 4: review of the cut-over worked off |
 | 3 | key management | `bc-key-management` (was `agent_kms`) | 2 | 5 | cut over: `bc-key-management` only, `agent_kms` removed; step 4 open |
-| 4 | identity | `agent_identity`; `bc-identity` being built | 4 | 25 | step 2 in progress: `bc-identity` has `profile`, `connection` and `document` (`model/identity/FINDINGS.md`, section 8) |
+| 4 | identity | `agent_identity`; `bc-identity` built next to it | 4 | 25 | step 2 done: `bc-identity` with all four aggregates, not wired (`model/identity/FINDINGS.md`, section 8) |
 | 5 | authorization | `agent_authorization` | 4 | 8 | step 1 done |
 | 6 | verification | `agent_verification` | 1 | 3 | step 1 done |
 | 7 | issuance | `agent_issuance` | 7 | 27 | step 1 done |
@@ -125,6 +125,8 @@ event publishing shares.
   cut-over and ported them afterwards (`model/library/FINDINGS.md`, section 9, "Ported tests of the aggregates").
 - Each context on EventSourcingDB has an authorization helper of its own (`bc_holder::access::Access`, `Access` of
   `bc-library` and of `bc-key-management`), as long as their errors differ.
+- `bc-identity` depends on `agent_identity` until its cut-over moves the code that reaches outside and the value types
+  of its events (`model/identity/FINDINGS.md`, section 8).
 - The identity context, still on the event store, names keys of the key management context by ID in its events
   (`PublicKeyAdded`). The keys recorded before the key management context moved are not carried over, so those IDs name
   no key after the update, and an operator re-adds the keys to the `did:web` document

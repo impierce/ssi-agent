@@ -30,6 +30,7 @@ pub mod projections;
 pub mod queries;
 pub mod responses;
 mod schemas;
+pub mod service;
 
 /// A real `EventSourcingDB` for tests, shared by every bounded context on it.
 #[cfg(feature = "test_utils")]

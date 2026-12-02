@@ -58,7 +58,8 @@ constraints:
       its algorithm. The time of issuance is the linkage clock of the services.
   - name: defensive-state-checks
     rule: >-
-      Failures that the canonical origins and the clock rule out have no scenario: a credential that cannot be built
+      A service ID that makes no DID URL as a fragment (`ServiceError::InvalidDidError`) cannot be given: the ID of a
+      service is a segment of its subject. Failures that the canonical origins and the clock rule out have no scenario: a credential that cannot be built
       for an origin (`ServiceError::DomainLinkageCredentialBuilderError`), a service entry that cannot be built
       (`ServiceError::ServiceBuilderError`) and an expiry out of range (`ServiceError::InvalidTimestampError`).
 metadata:

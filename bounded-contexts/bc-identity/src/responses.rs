@@ -102,3 +102,26 @@ impl From<agent_identity::document::keys::SigningKey> for SigningKeyDto {
         }
     }
 }
+
+/// A service as `GET /v0/services` and `GET /v0/services/{id}` answer it.
+#[derive(Clone, Debug, Serialize)]
+pub struct ServiceDto {
+    #[serde(rename = "id")]
+    pub service_id: String,
+    pub service: Option<identity_kit::did::Service>,
+    pub presentations: Vec<agent_identity::service::aggregate::LinkedVerifiablePresentation>,
+    pub resource: Option<agent_identity::service::aggregate::ServiceResource>,
+    pub origins: Vec<url::Url>,
+}
+
+impl From<agent_identity::service::aggregate::Service> for ServiceDto {
+    fn from(service: agent_identity::service::aggregate::Service) -> Self {
+        Self {
+            service_id: service.service_id,
+            service: service.service,
+            presentations: service.presentations,
+            resource: service.resource,
+            origins: service.origins,
+        }
+    }
+}

@@ -1336,6 +1336,7 @@ dependencies = [
  "agent_identity",
  "agent_secret_manager",
  "agent_shared",
+ "anyhow",
  "architecturekit",
  "async-trait",
  "bc-identity",

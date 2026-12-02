@@ -6,7 +6,7 @@ use crate::configuration::ProfileObserver;
 use crate::configuration::SubjectSigningCache;
 use crate::connection::{add_connection, AddConnection, ConnectionEvent, Fetched};
 use crate::document::{add_public_key, AddPublicKey};
-use crate::error::{ConnectionError, DocumentError, ProfileError};
+use crate::error::{ConnectionError, DocumentError, ProfileError, ServiceError};
 use crate::facade::{Identity, IdentityError, ProfileChanges, Settings};
 use crate::integration_events::IntegrationEventSink;
 use crate::profile::{Profile, Source};
@@ -14,6 +14,7 @@ use crate::test_database::Database;
 use crate::Id;
 use agent_identity::document::key_source::{KeySource, KeySourceError};
 use agent_identity::services::IdentityServices;
+use agent_identity::services::LinkedVerifiablePresentationSource;
 use agent_identity::test_fakes::FakeIssuer;
 use agent_secret_manager::subject::StorageKey;
 use agent_shared::config::{ApplicationConfiguration, SupportedDidMethod, ToggleOptions};
@@ -25,6 +26,7 @@ use eventsourcingdb::StoreFailure;
 use futures::TryStreamExt as _;
 use identity_kit::jose::{JwsAlgorithm, KeyType};
 use identity_kit::keys::{InMemoryKeyStore, KeyId, KeySigner, KeySpec, KeyStore};
+use identity_kit::vc::Jwt;
 use jsonwebtoken::Algorithm;
 use shared_kernel::authorization::{
     AuthorizationChecker, AuthorizationError, AuthorizationOperation, AuthorizationRequest, Caller,
@@ -338,22 +340,52 @@ async fn asks_every_question_before_the_first_write() {
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn rebuilds_the_read_models_on_a_new_start() {
     let database = Database::start().await;
     let access = Access::internal();
-    let profile = {
-        let identity = start(&database).await;
+    let issuer = issuer("Example Issuer").await;
+    let snapshot = |identity: Arc<Identity>| async move {
+        (
+            identity.profile(&access_internal()).await.unwrap(),
+            identity.connections(&access_internal(), None, None).await.unwrap(),
+            serde_json::to_value(identity.documents(&access_internal(), None).await.unwrap()).unwrap(),
+            serde_json::to_value(identity.services(&access_internal()).await.unwrap()).unwrap(),
+        )
+    };
+    let before = {
+        let holder = Arc::new(RecordingHolder {
+            presentation: None,
+            asked: Mutex::default(),
+        });
+        let (identity, _) = with_documents(&database, holder).await;
         identity
             .ensure_profile(Some(&display("Example Organisation")), true)
             .await
             .unwrap();
-        let profile = identity.profile(&access).await.unwrap();
+        identity
+            .add_connection(&access, Id::generate(), issuer.url().parse().unwrap())
+            .await
+            .unwrap();
+        identity
+            .add_linked_domains(&access, vec!["https://a.example".parse().unwrap()])
+            .await
+            .unwrap();
+        let identity = Arc::new(identity);
+        let before = snapshot(Arc::clone(&identity)).await;
         identity.stop().await;
-        profile
+        before
     };
-    let identity = start(&database).await;
-    assert_eq!(identity.profile(&access).await.unwrap(), profile);
+    let identity = Arc::new(start(&database).await);
     assert!(identity.supervision().is_ready());
+    let after = snapshot(Arc::clone(&identity)).await;
+    assert_eq!(after, before);
+    assert_eq!(after.1.len(), 1);
+    assert_eq!(after.3.as_array().map(Vec::len), Some(1));
+}
+
+fn access_internal() -> Access {
+    Access::internal()
 }
 
 /// The container path of the test database (feature `docker-tests`): the context starts on a database in a Docker
@@ -874,4 +906,285 @@ async fn refuses_a_document_too_large_for_an_event() {
     }
     eprintln!("{fitting} added keys fit into the `did:web` document of one event, besides its issuer keys");
     assert!(fitting > 10);
+}
+
+// Services.
+
+/// A holder that has the presentation `presentation-1` and records every presentation it is asked for, or fails.
+struct RecordingHolder {
+    presentation: Option<Jwt>,
+    asked: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl LinkedVerifiablePresentationSource for RecordingHolder {
+    async fn signed_presentation(&self, presentation_id: &str) -> anyhow::Result<Option<Jwt>> {
+        self.asked.lock().unwrap().push(presentation_id.to_string());
+        match &self.presentation {
+            Some(presentation) => Ok((presentation_id == "presentation-1").then(|| presentation.clone())),
+            None => anyhow::bail!("the holder does not answer"),
+        }
+    }
+}
+
+/// The context with the `did:web` and `did:key` documents of the test configuration, the signing cache of its
+/// services, and `holder` as the source of presentations.
+async fn with_documents(database: &Database, holder: Arc<RecordingHolder>) -> (Identity, Arc<IdentityServices>) {
+    let defaults = IdentityServices::default();
+    let services = Arc::new(IdentityServices {
+        subject: Arc::clone(&defaults.subject),
+        public_url: defaults.public_url.clone(),
+        linkage_clock: Arc::clone(&defaults.linkage_clock),
+        cname_resolver: Arc::clone(&defaults.cname_resolver),
+        client: defaults.client.clone(),
+        allow_local_network_outbound: defaults.allow_local_network_outbound,
+        linked_verifiable_presentations: holder,
+    });
+    let settings = Settings {
+        signing_cache: Arc::new(SubjectSigningCache(Arc::clone(&services.subject))),
+        ..Settings::new(Arc::clone(&services))
+    };
+    let identity = start_with(database, settings).await;
+    identity
+        .ensure_documents(
+            &document_configuration(&services),
+            &InMemoryKeys(Arc::new(InMemoryKeyStore::new())),
+        )
+        .await
+        .unwrap();
+    (identity, services)
+}
+
+/// The presentation of the organisation of the fakes, signed with its configured ES256 issuer key.
+async fn presentation_of_the_organisation(services: &IdentityServices) -> Jwt {
+    let presentations = agent_identity::test_fakes::presentations(services).await;
+    let (_, presentation) = presentations
+        .into_iter()
+        .find(|(placeholder, _)| *placeholder == "<presentation of the organisation>")
+        .unwrap();
+    presentation.as_str().unwrap().parse().unwrap()
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn serves_the_use_cases_of_services() {
+    let database = Database::start().await;
+    let holder = Arc::new(RecordingHolder {
+        presentation: None,
+        asked: Mutex::default(),
+    });
+    let (identity, services) = with_documents(&database, Arc::clone(&holder)).await;
+    let access = Access::internal();
+    let origins = vec![
+        "https://a.example".parse().unwrap(),
+        "https://b.example/path".parse().unwrap(),
+    ];
+
+    let change = identity.add_linked_domains(&access, origins.clone()).await.unwrap();
+    assert!(change.documents_not_synchronized.is_none());
+    let configuration = identity.did_configuration().await.unwrap();
+    assert_eq!(configuration.linked_dids.len(), 4, "two origins, two issuer keys");
+    let did_web = identity.did_web_document().await.unwrap();
+    assert_eq!(did_web.service.len(), 1, "the linked domains in the `did:web` document");
+    let listed = identity.services(&access).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].origins.len(), 2);
+
+    identity.remove_linked_domains(&access, origins).await.unwrap();
+    assert_eq!(identity.did_configuration().await, None);
+    assert!(identity.did_web_document().await.unwrap().service.is_empty());
+    assert!(identity
+        .service(&access, "linked-domains-service")
+        .await
+        .unwrap()
+        .is_none());
+
+    // The presentations of the holder.
+    let refused = identity
+        .add_linked_verifiable_presentations(&access, vec!["presentation-1".to_string()])
+        .await;
+    assert!(matches!(refused, Err(IdentityError::Holder(_))), "{refused:?}");
+    drop(identity);
+    let holder = Arc::new(RecordingHolder {
+        presentation: Some(presentation_of_the_organisation(&services).await),
+        asked: Mutex::default(),
+    });
+    let (identity, _) = with_documents(&database, Arc::clone(&holder)).await;
+    identity
+        .add_linked_verifiable_presentations(&access, vec!["presentation-1".to_string()])
+        .await
+        .unwrap();
+    assert!(identity
+        .published_linked_verifiable_presentation("presentation-1")
+        .await
+        .unwrap()
+        .is_some());
+    assert_eq!(identity.did_web_document().await.unwrap().service.len(), 1);
+    identity
+        .remove_linked_verifiable_presentations(&access, vec!["presentation-1".to_string()])
+        .await
+        .unwrap();
+    assert!(identity
+        .published_linked_verifiable_presentation("presentation-1")
+        .await
+        .unwrap()
+        .is_none());
+    assert!(identity.did_web_document().await.unwrap().service.is_empty());
+    let types: Vec<String> = written(&database)
+        .await
+        .into_iter()
+        .filter(|(subject, _)| subject.starts_with("/identity/service/"))
+        .map(|(_, ty)| ty)
+        .collect();
+    assert_eq!(
+        types,
+        [
+            "com.impierce.unicore.identity.service.linked-domains-added",
+            "com.impierce.unicore.identity.service.linked-domains-removed",
+            "com.impierce.unicore.identity.service.linked-verifiable-presentations-added",
+            "com.impierce.unicore.identity.service.linked-verifiable-presentations-removed",
+        ]
+    );
+}
+
+/// A refused question asks the holder nothing and writes nothing; a signing key that cannot sign refuses the linking
+/// before anything is written.
+#[tokio::test]
+#[serial_test::serial]
+async fn asks_every_question_before_the_holder_or_the_signer() {
+    let database = Database::start().await;
+    let holder = Arc::new(RecordingHolder {
+        presentation: None,
+        asked: Mutex::default(),
+    });
+    let (identity, services) = with_documents(&database, Arc::clone(&holder)).await;
+    let before = written(&database).await.len();
+    let checker = Arc::new(Refusing(
+        "identity.services.linked_verifiable_presentations.add",
+        Mutex::default(),
+    ));
+    let access = Access::new(checker, Caller::Anonymous);
+    let refused = identity
+        .add_linked_verifiable_presentations(&access, vec!["presentation-1".to_string()])
+        .await;
+    assert!(matches!(refused, Err(IdentityError::Authorization(_))), "{refused:?}");
+    assert!(holder.asked.lock().unwrap().is_empty());
+
+    let web = identity
+        .documents(&Access::internal(), Some(SupportedDidMethod::Web))
+        .await
+        .unwrap()
+        .remove(0);
+    let es256 = web
+        .document
+        .unwrap()
+        .methods(None)
+        .find(|method| method.public_key_jwk().and_then(|jwk| jwk.alg()) == Some("ES256"))
+        .unwrap()
+        .id
+        .clone();
+    services
+        .subject
+        .set_method_key(
+            es256.clone(),
+            agent_secret_manager::subject::MethodKey::Unavailable("its provider does not answer".to_string()),
+        )
+        .await;
+    let refused = identity
+        .add_linked_domains(&Access::internal(), vec!["https://a.example".parse().unwrap()])
+        .await;
+    services.subject.retain_method_keys(|method| *method != es256).await;
+    assert!(
+        matches!(refused, Err(IdentityError::Service(ServiceError::SigningError(_)))),
+        "{refused:?}"
+    );
+    assert_eq!(written(&database).await.len(), before, "nothing is written");
+}
+
+/// The most origins one `linked-domains-added` holds with the two issuer keys, measured through the facade; one more
+/// is refused before anything is written. A command whose documents cannot be synchronized after it was written
+/// answers that it was written.
+#[tokio::test]
+#[serial_test::serial]
+async fn refuses_a_service_too_large_for_an_event() {
+    let database = Database::start().await;
+    let holder = Arc::new(RecordingHolder {
+        presentation: None,
+        asked: Mutex::default(),
+    });
+    let (identity, _) = with_documents(&database, holder).await;
+    let access = Access::internal();
+    let mut fitting = 0;
+    loop {
+        let origin: url::Url = format!("https://origin-{fitting}.example").parse().unwrap();
+        let before = written(&database).await.len();
+        match identity.add_linked_domains(&access, vec![origin]).await {
+            Ok(change) => {
+                assert!(change.documents_not_synchronized.is_none());
+                fitting += 1;
+            }
+            Err(IdentityError::Service(ServiceError::TooLarge)) => {
+                assert_eq!(written(&database).await.len(), before, "nothing is written");
+                break;
+            }
+            Err(other) => panic!("{other:?}"),
+        }
+    }
+    eprintln!("{fitting} linked origins fit into one `linked-domains-added` with two verification methods");
+    assert!(fitting > 10);
+}
+
+/// The documents cannot take the service entry after the service was written: the use case answers that its
+/// command was written and the documents were not synchronized.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_failing_synchronization_answers_that_the_command_was_written() {
+    let database = Database::start().await;
+    let holder = Arc::new(RecordingHolder {
+        presentation: None,
+        asked: Mutex::default(),
+    });
+    let (identity, _) = with_documents(&database, holder).await;
+    let access = Access::internal();
+    let web = identity
+        .documents(&access, Some(SupportedDidMethod::Web))
+        .await
+        .unwrap()
+        .remove(0);
+    // Fill the `did:web` document with services of other organisations' origins up to the size of an event.
+    let mut index = 0;
+    let mut per_service = 20;
+    loop {
+        let origins: Vec<url::Url> = (0..per_service)
+            .map(|origin| format!("https://filler-{index}-{origin}.example").parse().unwrap())
+            .collect();
+        let service = identity_kit::domain_linkage::service(
+            format!("did:web:my-domain.example.org#filler-{index}").parse().unwrap(),
+            origins,
+        )
+        .unwrap();
+        match identity
+            .add_service_to_document(&web.document_id, &format!("filler-{index}"), service)
+            .await
+        {
+            Ok(()) => index += 1,
+            Err(IdentityError::Document(DocumentError::TooLarge)) if per_service > 1 => per_service = 1,
+            Err(IdentityError::Document(DocumentError::TooLarge)) => break,
+            Err(other) => panic!("{other:?}"),
+        }
+    }
+    let before = written(&database).await.len();
+    let change = identity
+        .add_linked_domains(&access, vec!["https://a.example".parse().unwrap()])
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            change.documents_not_synchronized,
+            Some(IdentityError::Document(DocumentError::TooLarge))
+        ),
+        "{change:?}"
+    );
+    assert_eq!(written(&database).await.len(), before + 1, "the service was written");
+    assert!(identity.did_configuration().await.is_some());
 }

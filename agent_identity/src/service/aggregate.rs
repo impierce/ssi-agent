@@ -77,7 +77,7 @@ impl Service {
     }
 
     /// Shared by the aggregate and its projection, so both replay the delta identically.
-    pub(crate) fn apply_linked_verifiable_presentations_added(
+    pub fn apply_linked_verifiable_presentations_added(
         &mut self,
         service_id: String,
         presentations: Vec<LinkedVerifiablePresentation>,
@@ -92,11 +92,7 @@ impl Service {
     }
 
     /// Shared by the aggregate and its projection, so both replay the delta identically.
-    pub(crate) fn apply_linked_verifiable_presentations_removed(
-        &mut self,
-        service_id: String,
-        presentation_ids: &[String],
-    ) {
+    pub fn apply_linked_verifiable_presentations_removed(&mut self, service_id: String, presentation_ids: &[String]) {
         self.service_id = service_id;
         self.presentations
             .retain(|presentation| !presentation_ids.contains(&presentation.presentation_id));
@@ -104,7 +100,7 @@ impl Service {
     }
 }
 
-fn linked_verifiable_presentation_url(public_url: &Url, presentation_id: &str) -> Result<Url, ServiceError> {
+pub fn linked_verifiable_presentation_url(public_url: &Url, presentation_id: &str) -> Result<Url, ServiceError> {
     let mut url = public_url.clone();
     url.path_segments_mut()
         .map_err(|_| ServiceError::InvalidUrlError(public_url.to_string()))?
@@ -114,7 +110,7 @@ fn linked_verifiable_presentation_url(public_url: &Url, presentation_id: &str) -
     Ok(url)
 }
 
-pub(crate) fn linked_verifiable_presentation_service(
+pub fn linked_verifiable_presentation_service(
     service_id: &str,
     document_did: &str,
     presentations: &[LinkedVerifiablePresentation],
@@ -145,7 +141,7 @@ fn canonical_origin(url: &Url) -> Result<Url, ServiceError> {
 
 /// Canonicalizes, sorts and deduplicates origins so that a given set always produces byte-identical
 /// output, regardless of the order or spelling the caller used.
-fn normalized(origins: Vec<Url>) -> Result<Vec<Url>, ServiceError> {
+pub fn normalized(origins: Vec<Url>) -> Result<Vec<Url>, ServiceError> {
     let mut origins = origins.iter().map(canonical_origin).collect::<Result<Vec<_>, _>>()?;
     origins.sort_unstable();
     origins.dedup();
@@ -157,7 +153,7 @@ fn normalized(origins: Vec<Url>) -> Result<Vec<Url>, ServiceError> {
 /// The DID Configuration specification allows a `serviceEndpoint` to be *either* a bare origin string
 /// or an object with an `origins` array, so a single linked domain is written in the simpler string
 /// form and only multiple domains use the array.
-fn linked_domains_service(service_id: &str, origins: &[Url]) -> Result<DocumentService, ServiceError> {
+pub fn linked_domains_service(service_id: &str, origins: &[Url]) -> Result<DocumentService, ServiceError> {
     if origins.is_empty() {
         return Err(ServiceError::EmptyOriginsError);
     }
@@ -176,7 +172,7 @@ fn linked_domains_service(service_id: &str, origins: &[Url]) -> Result<DocumentS
 ///
 /// Emitted in `(origin, verification method)` order so that a given set of inputs always produces a
 /// byte-identical `did-configuration.json`.
-async fn issue_linked_domains(
+pub async fn issue_linked_domains(
     services: &Arc<IdentityServices>,
     service_id: &str,
     verification_methods: Vec<VerificationMethod>,

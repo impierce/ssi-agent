@@ -7,7 +7,10 @@ scope:
 description: >-
   One of the two services the organisation publishes in its DID documents: the linked domains, under the ID
   `linked-domains-service`, with their Domain Linkage Credentials, and the linked verifiable presentations, under the
-  ID `linked-verifiable-presentation-service`. Each command names the service it is for.
+  ID `linked-verifiable-presentation-service`. Each command names the service it is for; the ID of the service is a
+  segment of its subject (`A-Za-z0-9_-`), so it always makes a DID URL as a fragment. An event of more than 64 KiB,
+  such as one with the Domain Linkage Credentials of very many linked origins and verification methods, is refused
+  before anything is written (`ServiceError::TooLarge`), which no scenario shows.
 identifiedBy:
   source: state
   field: service_id
@@ -53,9 +56,6 @@ invariants:
       The key of every verification method signs: a method with a key of its own, such as one of the Key Management
       System, signs only while that key is available and signs; a method without signs with the configured issuer key
       of its algorithm (`ServiceError::SigningError`).
-  - name: service-id-makes-a-did-url
-    rule: >-
-      The service ID of linked domains makes a DID URL as a fragment (`ServiceError::InvalidDidError`).
   - name: renewed-only-while-linked
     rule: >-
       The credentials of linked domains are renewed only while the service is active

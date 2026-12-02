@@ -12,7 +12,9 @@
 //!   and the command answers as carried out, which it was.
 //! - **Conflicts:** no command is decided again after a conflict; the store has no conflict retries.
 
-use crate::access::queries::{ConnectionQuery, ConnectionsQuery, DocumentQuery, DocumentsQuery, ProfileQuery};
+use crate::access::queries::{
+    ConnectionQuery, ConnectionsQuery, DocumentQuery, DocumentsQuery, ProfileQuery, ServiceQuery, ServicesQuery,
+};
 use crate::access::Access;
 use crate::configuration::{NoProfileObserver, ProfileObserver};
 use crate::configuration::{NoSigningCache, SigningCache};
@@ -28,6 +30,7 @@ use crate::document::{
     DocumentDecider, DocumentEvent, DocumentState, OverwritePreviousDidWeb, RemovePublicKey, RemoveService,
     SelectSigningKey, UpdateDocumentStatus, UpdatePublicKeys,
 };
+use crate::error::ServiceError;
 use crate::error::{ConnectionError, DocumentError, ProfileError};
 use crate::integration_events::{ConnectionIntegrationEvents, IntegrationEventSink};
 use crate::profile::{
@@ -37,13 +40,23 @@ use crate::profile::{
 };
 use crate::projections::{self, ConnectionItem, DocumentItem, ProfileItem};
 use crate::queries;
+use crate::responses::ServiceDto;
 use crate::responses::{ConnectionDto, ProfileDto, SigningKeyDto};
-use crate::subjects::{CONNECTIONS, DOCUMENTS, PROFILE};
+use crate::service::{
+    add_linked_domains, add_linked_verifiable_presentations, remove_linked_domains,
+    remove_linked_verifiable_presentations, renew_linked_domains_credentials, AddLinkedDomains,
+    AddLinkedVerifiablePresentations, RemoveLinkedDomains, RemoveLinkedVerifiablePresentations,
+    RenewLinkedDomainsCredentials, ServiceDecider, ServiceEvent,
+};
+use crate::subjects::{CONNECTIONS, DOCUMENTS, PROFILE, SERVICES};
 use crate::{Id, PROFILE_ID};
 use agent_identity::document::aggregate::{Document, Status};
 use agent_identity::document::key_source::{KeySource, KeySourceError};
 use agent_identity::document::keys::{load_key, signing_keys_of};
+use agent_identity::service::aggregate::linked_verifiable_presentation_service;
+use agent_identity::services::document_can_link;
 use agent_identity::services::IdentityServices;
+use agent_identity::state::{LINKED_DOMAINS_SERVICE_ID, LINKED_VERIFIABLE_PRESENTATION_SERVICE_ID};
 use agent_shared::config::{ApplicationConfiguration, SupportedDidMethod, ToggleOptions};
 use agent_shared::config::{Display, Logo};
 use architecturekit::eventsourcingdb::Event as StoredEvent;
@@ -58,7 +71,9 @@ use eventsourcingdb::{classify, error_chain, EventSize, StoreFailure, Supervisio
 use futures::StreamExt as _;
 use identity_kit::did::Did;
 use identity_kit::did::{DidDocument, DidUrl};
+use identity_kit::domain_linkage::DomainLinkageConfiguration;
 use identity_kit::jose::Signer as _;
+use identity_kit::vc::Jwt;
 use indexmap::IndexMap;
 use jsonwebtoken::Algorithm;
 use shared_kernel::authorization::{AuthorizationError, CommandOperation};
@@ -79,6 +94,7 @@ pub fn schemas() -> Vec<EventSchema> {
         ProfileEvent::schemas(),
         ConnectionEvent::schemas(),
         DocumentEvent::schemas(),
+        ServiceEvent::schemas(),
     ]
     .concat()
 }
@@ -106,6 +122,12 @@ pub enum IdentityError {
     /// A document refused a command.
     #[error(transparent)]
     Document(DocumentError),
+    /// A service refused a command.
+    #[error(transparent)]
+    Service(ServiceError),
+    /// The holder context could not give a presentation.
+    #[error("The holder could not give the presentation: {0}")]
+    Holder(String),
     /// There is no enabled `did:web` document.
     #[error("There is no enabled `did:web` document")]
     NoDidWebDocument,
@@ -236,6 +258,10 @@ pub(crate) struct Inner {
     profiles: Arc<projections::Profiles>,
     connections: Arc<projections::Connections>,
     documents: Arc<projections::Documents>,
+    service_items: Arc<projections::Services>,
+    /// Held while a use case on services runs, from filling in its command to synchronizing the documents, as
+    /// `agent_identity` holds its service lifecycle lock.
+    service_lifecycle: tokio::sync::Mutex<()>,
     services: Arc<IdentityServices>,
     clock: Clock,
     profile_observer: Arc<dyn ProfileObserver>,
@@ -375,6 +401,33 @@ impl Inner {
         Ok(written)
     }
 
+    /// Executes a command of a service and waits for its read model.
+    pub(crate) async fn execute_on_service<C>(
+        &self,
+        decider: &ServiceDecider<C>,
+        command: C,
+    ) -> Result<Vec<StoredEvent>, IdentityError>
+    where
+        C: Command + CommandOperation + Clone,
+    {
+        let written = self
+            .execute(decider, command)
+            .await
+            .map_err(|error| IdentityError::store(error, IdentityError::Service))?;
+        read_your_writes(&self.service_items.view, &written, "services").await;
+        Ok(written)
+    }
+
+    /// The DID documents of the documents that can publish services.
+    async fn linkable_documents(&self) -> Vec<DidDocument> {
+        self.all_documents()
+            .await
+            .into_values()
+            .filter(document_can_link)
+            .filter_map(|document| document.document)
+            .collect()
+    }
+
     /// Every document, by ID, as the read model shows them after the last command waited for it.
     async fn all_documents(&self) -> IndexMap<String, Document> {
         let Ok(documents) = queries::all_documents(&self.documents.view).await;
@@ -443,7 +496,14 @@ impl Identity {
         let profiles = Arc::new(projections::Profiles::default());
         let connections = Arc::new(projections::Connections::default());
         let documents = Arc::new(projections::Documents::default());
+        let service_items = Arc::new(projections::Services::default());
         let runs: Vec<ProjectionRun> = vec![
+            store.start_projection(
+                Subjects::tree(SERVICES.root()),
+                Arc::clone(&service_items),
+                token.clone(),
+                ProjectionOptions::named("identity-services"),
+            ),
             store.start_projection(
                 Subjects::tree(DOCUMENTS.root()),
                 Arc::clone(&documents),
@@ -477,6 +537,8 @@ impl Identity {
                 profiles,
                 connections,
                 documents,
+                service_items,
+                service_lifecycle: tokio::sync::Mutex::default(),
                 services,
                 clock,
                 profile_observer,
@@ -501,6 +563,12 @@ impl Identity {
     #[must_use]
     pub fn documents_view(&self) -> &InMemoryView<String, DocumentItem> {
         &self.inner.documents.view
+    }
+
+    /// The view of `services`, to read with the functions of [`crate::queries`].
+    #[must_use]
+    pub fn services_view(&self) -> &InMemoryView<String, projections::ServiceItem> {
+        &self.inner.service_items.view
     }
 
     /// The view of `connections`, to read with the functions of [`crate::queries`].
@@ -1253,16 +1321,7 @@ impl Identity {
         service_id: &str,
         service: identity_kit::did::Service,
     ) -> Result<(), IdentityError> {
-        let inner = &self.inner;
-        let command = AddService {
-            document_id: document_id(id)?,
-            service_id: service_id.to_string(),
-            service: Box::new(service),
-        };
-        inner
-            .execute_on_document(&add_service(inner.size.clone()), command)
-            .await?;
-        Ok(())
+        self.inner.add_service(id, service_id, service).await
     }
 
     /// Removes the service `service_id` of the document `id`, as the synchronization of services does.
@@ -1271,14 +1330,374 @@ impl Identity {
     ///
     /// If the command is refused or the store fails.
     pub async fn remove_service_of_document(&self, id: &str, service_id: &str) -> Result<(), IdentityError> {
+        self.inner.remove_service(id, service_id).await
+    }
+}
+
+/// What a use case on services did after its command was written: the command is carried out either way, and the
+/// documents were synchronized with the services, or not.
+#[derive(Debug)]
+pub struct ServiceChange {
+    /// Why the documents could not be synchronized after the command was written, if they could not; the next use
+    /// case on services or the next maintenance tries again.
+    pub documents_not_synchronized: Option<IdentityError>,
+}
+
+impl Identity {
+    // Services.
+
+    /// `GET /v0/services`: the services that are not deleted, newest first.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not.
+    pub async fn services(&self, access: &Access) -> Result<Vec<ServiceDto>, IdentityError> {
+        access.authorize_query::<ServicesQuery>(None).await?;
+        let Ok(services) = queries::services(&self.inner.service_items.view).await;
+        Ok(services.into_iter().map(ServiceDto::from).collect())
+    }
+
+    /// `GET /v0/services/{id}`: the service, `None` if there is none or it is deleted.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not.
+    pub async fn service(&self, access: &Access, id: &str) -> Result<Option<ServiceDto>, IdentityError> {
+        access.authorize_query::<ServiceQuery>(Some(id)).await?;
+        let Ok(service) = queries::service(&self.inner.service_items.view, id).await;
+        Ok(service.map(ServiceDto::from))
+    }
+
+    /// `GET /.well-known/did-configuration.json`: the DID configuration of the linked domains, for anyone.
+    pub async fn did_configuration(&self) -> Option<DomainLinkageConfiguration> {
+        let Ok(configuration) = queries::did_configuration(&self.inner.service_items.view).await;
+        configuration
+    }
+
+    /// `GET /linked-verifiable-presentations/{id}`: the signed presentation of a published presentation, read from
+    /// the holder each time, for anyone; `None` if it is not published or the holder no longer has it.
+    ///
+    /// # Errors
+    ///
+    /// If the holder cannot be asked.
+    pub async fn published_linked_verifiable_presentation(
+        &self,
+        presentation_id: &str,
+    ) -> Result<Option<Jwt>, IdentityError> {
+        let Ok(published) = queries::is_published(&self.inner.service_items.view, presentation_id).await;
+        if !published {
+            return Ok(None);
+        }
+        self.inner
+            .services
+            .linked_verifiable_presentations
+            .signed_presentation(presentation_id)
+            .await
+            .map_err(|error| IdentityError::Holder(error.to_string()))
+    }
+
+    /// `POST /v0/add-linked-domains`: links `origins`, signing their credentials for every verification method of the
+    /// documents that can publish, then synchronizes the documents.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not, the command is refused, or the store fails.
+    pub async fn add_linked_domains(
+        &self,
+        access: &Access,
+        origins: Vec<url::Url>,
+    ) -> Result<ServiceChange, IdentityError> {
+        access
+            .authorize_command_on_resource(LINKED_DOMAINS_SERVICE_ID, AddLinkedDomains::OPERATION)
+            .await?;
         let inner = &self.inner;
+        let _guard = inner.service_lifecycle.lock().await;
+        let command = AddLinkedDomains {
+            service_id: service_id(LINKED_DOMAINS_SERVICE_ID),
+            verification_methods: inner.verification_methods().await,
+            origins,
+        };
+        inner
+            .execute_on_service(
+                &add_linked_domains(inner.size.clone(), Arc::clone(&inner.services)),
+                command,
+            )
+            .await?;
+        Ok(inner.synchronized().await)
+    }
+
+    /// `POST /v0/remove-linked-domains`: unlinks `origins`, then synchronizes the documents.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not, the command is refused, or the store fails.
+    pub async fn remove_linked_domains(
+        &self,
+        access: &Access,
+        origins: Vec<url::Url>,
+    ) -> Result<ServiceChange, IdentityError> {
+        access
+            .authorize_command_on_resource(LINKED_DOMAINS_SERVICE_ID, RemoveLinkedDomains::OPERATION)
+            .await?;
+        let inner = &self.inner;
+        let _guard = inner.service_lifecycle.lock().await;
+        let command = RemoveLinkedDomains {
+            service_id: service_id(LINKED_DOMAINS_SERVICE_ID),
+            origins,
+        };
+        inner
+            .execute_on_service(&remove_linked_domains(inner.size.clone()), command)
+            .await?;
+        Ok(inner.synchronized().await)
+    }
+
+    /// `POST /v0/add-linked-verifiable-presentations`: publishes the presentations of the holder, then synchronizes
+    /// the documents.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not, the holder cannot be asked, the command is refused, or the store fails.
+    pub async fn add_linked_verifiable_presentations(
+        &self,
+        access: &Access,
+        presentation_ids: Vec<String>,
+    ) -> Result<ServiceChange, IdentityError> {
+        access
+            .authorize_command_on_resource(
+                LINKED_VERIFIABLE_PRESENTATION_SERVICE_ID,
+                AddLinkedVerifiablePresentations::OPERATION,
+            )
+            .await?;
+        let inner = &self.inner;
+        let _guard = inner.service_lifecycle.lock().await;
+        let mut signed_presentations = std::collections::HashMap::new();
+        for presentation_id in &presentation_ids {
+            if let Some(presentation) = inner
+                .services
+                .linked_verifiable_presentations
+                .signed_presentation(presentation_id)
+                .await
+                .map_err(|error| IdentityError::Holder(error.to_string()))?
+            {
+                signed_presentations.insert(presentation_id.clone(), presentation);
+            }
+        }
+        let command = AddLinkedVerifiablePresentations {
+            presentation_ids,
+            signed_presentations,
+            linkable_documents: inner.linkable_documents().await,
+        };
+        inner
+            .execute_on_service(
+                &add_linked_verifiable_presentations(inner.size.clone(), inner.services.public_url.clone()),
+                command,
+            )
+            .await?;
+        Ok(inner.synchronized().await)
+    }
+
+    /// `POST /v0/remove-linked-verifiable-presentations`: withdraws published presentations, then synchronizes the
+    /// documents.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not, the command is refused, or the store fails.
+    pub async fn remove_linked_verifiable_presentations(
+        &self,
+        access: &Access,
+        presentation_ids: Vec<String>,
+    ) -> Result<ServiceChange, IdentityError> {
+        access
+            .authorize_command_on_resource(
+                LINKED_VERIFIABLE_PRESENTATION_SERVICE_ID,
+                RemoveLinkedVerifiablePresentations::OPERATION,
+            )
+            .await?;
+        let inner = &self.inner;
+        let _guard = inner.service_lifecycle.lock().await;
+        inner
+            .execute_on_service(
+                &remove_linked_verifiable_presentations(inner.size.clone()),
+                RemoveLinkedVerifiablePresentations { presentation_ids },
+            )
+            .await?;
+        Ok(inner.synchronized().await)
+    }
+
+    /// The maintenance of the instance, at start and hourly: renews the credentials of the linked domains if one
+    /// expires within the renewal window, while a document can sign them, then synchronizes the documents. A renewal
+    /// that fails keeps the published credentials and is logged; it is tried again next time.
+    ///
+    /// # Errors
+    ///
+    /// If the documents cannot be synchronized.
+    pub async fn maintain_services(&self) -> Result<(), IdentityError> {
+        let inner = &self.inner;
+        let _guard = inner.service_lifecycle.lock().await;
+        let Ok(linked_domains) = queries::service(&inner.service_items.view, LINKED_DOMAINS_SERVICE_ID).await;
+        if linked_domains.is_some_and(|service| service.needs_renewal((inner.services.linkage_clock)())) {
+            if inner.linkable_documents().await.is_empty() {
+                warn!("Linked domains need renewal, but no eligible signing DID is enabled");
+            } else if let Err(error) = inner.renew(true).await {
+                warn!(
+                    error = error_chain(&error),
+                    "Renewing the linked domains failed; the published credentials stay"
+                );
+            }
+        }
+        inner.synchronize_services().await
+    }
+
+    /// Renews the credentials of every linked domain, as after the `did:web` was overwritten at start, then
+    /// synchronizes the documents.
+    ///
+    /// # Errors
+    ///
+    /// If the command is refused, the store fails, or the documents cannot be synchronized.
+    pub async fn renew_existing_linked_domains_credentials(&self) -> Result<(), IdentityError> {
+        let inner = &self.inner;
+        let _guard = inner.service_lifecycle.lock().await;
+        let Ok(linked_domains) = queries::service(&inner.service_items.view, LINKED_DOMAINS_SERVICE_ID).await;
+        if linked_domains.is_some_and(|service| service.is_active()) {
+            inner.renew(false).await?;
+            inner.synchronize_services().await?;
+        }
+        Ok(())
+    }
+}
+
+/// The ID of one of the two services, which are IDs.
+fn service_id(id: &str) -> Id {
+    Id::new(id).expect("the IDs of the services are IDs")
+}
+
+impl Inner {
+    /// Adds or replaces the service `service_id` of the document `id`.
+    async fn add_service(
+        &self,
+        id: &str,
+        service_id: &str,
+        service: identity_kit::did::Service,
+    ) -> Result<(), IdentityError> {
+        let command = AddService {
+            document_id: document_id(id)?,
+            service_id: service_id.to_string(),
+            service: Box::new(service),
+        };
+        self.execute_on_document(&add_service(self.size.clone()), command)
+            .await?;
+        Ok(())
+    }
+
+    /// Removes the service `service_id` of the document `id`.
+    async fn remove_service(&self, id: &str, service_id: &str) -> Result<(), IdentityError> {
         let command = RemoveService {
             document_id: document_id(id)?,
             service_id: service_id.to_string(),
         };
-        inner
-            .execute_on_document(&remove_service(inner.size.clone()), command)
+        self.execute_on_document(&remove_service(self.size.clone()), command)
             .await?;
+        Ok(())
+    }
+
+    /// The verification methods of the documents that can publish, which sign the Domain Linkage Credentials.
+    async fn verification_methods(&self) -> Vec<identity_kit::did::VerificationMethod> {
+        self.linkable_documents()
+            .await
+            .iter()
+            .flat_map(|document| document.methods(None).cloned().collect::<Vec<_>>())
+            .collect()
+    }
+
+    /// Renews the credentials of the linked domains.
+    async fn renew(&self, only_if_expiring: bool) -> Result<(), IdentityError> {
+        let command = RenewLinkedDomainsCredentials {
+            service_id: service_id(LINKED_DOMAINS_SERVICE_ID),
+            verification_methods: self.verification_methods().await,
+            only_if_expiring,
+        };
+        self.execute_on_service(
+            &renew_linked_domains_credentials(self.size.clone(), Arc::clone(&self.services)),
+            command,
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Synchronizes the documents with the services after a written command, and tells how it went.
+    async fn synchronized(&self) -> ServiceChange {
+        let failure = self.synchronize_services().await.err();
+        if let Some(error) = &failure {
+            warn!(
+                error = error_chain(error),
+                "Documents not synchronized with the services after a change"
+            );
+        }
+        ServiceChange {
+            documents_not_synchronized: failure,
+        }
+    }
+
+    /// Brings the service entries of every document that can be updated in line with the services, as
+    /// `agent_identity::service::lifecycle::synchronize_services` does, also after an interrupted removal.
+    async fn synchronize_services(&self) -> Result<(), IdentityError> {
+        let Ok(services) = queries::all_services(&self.service_items.view).await;
+        let documents = self.all_documents().await;
+        for service in services.values() {
+            for document in documents.values() {
+                let Some(did_document) = &document.document else {
+                    continue;
+                };
+                if !document.did_method.is_some_and(|method| method.supports_update()) {
+                    continue;
+                }
+                let service_url = did_document
+                    .id
+                    .join(&format!("#{}", service.service_id))
+                    .map_err(|error| IdentityError::Service(ServiceError::InvalidDidError(error.to_string())))?;
+                let current = did_document.service(&service_url);
+                let desired = if service.service_id == LINKED_VERIFIABLE_PRESENTATION_SERVICE_ID {
+                    let presentations: Vec<_> = service
+                        .presentations
+                        .iter()
+                        .filter(|presentation| presentation.holder == did_document.id.as_str())
+                        .cloned()
+                        .collect();
+                    if service.is_active() && document_can_link(document) && !presentations.is_empty() {
+                        Some(
+                            linked_verifiable_presentation_service(
+                                &service.service_id,
+                                did_document.id.as_str(),
+                                &presentations,
+                            )
+                            .map_err(|error| IdentityError::Service(error.into()))?,
+                        )
+                    } else {
+                        None
+                    }
+                } else if service.is_active() && document_can_link(document) {
+                    let Some(mut entry) = service.service.clone() else {
+                        continue;
+                    };
+                    entry.id = service_url;
+                    Some(entry)
+                } else if service.is_active() {
+                    continue;
+                } else {
+                    None
+                };
+                match desired {
+                    Some(entry) if current != Some(&entry) => {
+                        self.add_service(&document.document_id, &service.service_id, entry)
+                            .await?;
+                    }
+                    None if current.is_some() => {
+                        self.remove_service(&document.document_id, &service.service_id).await?;
+                    }
+                    _ => {}
+                }
+            }
+        }
         Ok(())
     }
 }

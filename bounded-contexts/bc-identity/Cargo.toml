@@ -32,6 +32,7 @@ tracing.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+anyhow.workspace = true
 agent_identity = { path = "../../agent_identity", features = ["test_utils"] }
 agent_shared = { path = "../../agent_shared", features = ["test_utils"] }
 bc-identity = { path = ".", features = ["test_utils"] }

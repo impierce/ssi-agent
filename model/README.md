@@ -31,7 +31,7 @@ Counts are taken from the files. Scenarios are those of aggregates plus those of
 | [Holder](holder/) | `bc-holder` | 3 | 6 | 7 | 29 + 16 | [`FINDINGS.md`](FINDINGS.md) (also the conventions) | [`BEHAVIOUR-CHANGES.md`](BEHAVIOUR-CHANGES.md) |
 | [Library](library/) | `bc-library` | 2 | 23 | 21 | 157 + 19 | [`library/FINDINGS.md`](library/FINDINGS.md) | [`library/BEHAVIOUR-CHANGES.md`](library/BEHAVIOUR-CHANGES.md) |
 | [Key management](key-management/) | `bc-key-management` | 2 | 5 | 5 | 38 + 13 | [`key-management/FINDINGS.md`](key-management/FINDINGS.md) | [`key-management/BEHAVIOUR-CHANGES.md`](key-management/BEHAVIOUR-CHANGES.md) |
-| [Identity](identity/) | `bc-identity` (being built), `agent_identity` | 4 | 25 | 25 | 167 + 49 | [`identity/FINDINGS.md`](identity/FINDINGS.md) | [`identity/BEHAVIOUR-CHANGES.md`](identity/BEHAVIOUR-CHANGES.md) |
+| [Identity](identity/) | `bc-identity` (not wired), `agent_identity` | 4 | 25 | 25 | 167 + 49 | [`identity/FINDINGS.md`](identity/FINDINGS.md) | [`identity/BEHAVIOUR-CHANGES.md`](identity/BEHAVIOUR-CHANGES.md) |
 | [Authorization](authorization/) | `agent_authorization` | 4 | 8 | 8 | 51 + 20 | [`authorization/FINDINGS.md`](authorization/FINDINGS.md) | none |
 | [Verification](verification/) | `agent_verification` | 1 | 3 | 5 | 20 + 10 | [`verification/FINDINGS.md`](verification/FINDINGS.md) | none |
 | [Event publishing](event-publishing/) | `bc-event-publishing` | 1 | 5 | 5 | 42 + 9 | [`event-publishing/FINDINGS.md`](event-publishing/FINDINGS.md) | none |
@@ -70,7 +70,7 @@ The contexts were modelled one after the other and differ in these ways.
 | --- | --- |
 | Failures of external calls | In `holder` and `key-management`, constraints on the command, without scenarios; the tests of the crates cover them (in `key-management` the database tests of `bc-key-management`, against a fake provider). In `identity`, `authorization`, `verification` and `issuance`, an invariant per error variant that refuses the command, with scenarios against fakes; outcomes that do not refuse are scenarios too. `event-publishing` has no external call in the aggregate; delivery to webhook receivers and NATS is the side effect of event handlers, without scenarios. `library` has no external call. |
 | Error variants and invariants | Every invariant names one error variant of the code in its rule (`event-publishing` shares one invariant between two variants). Only the tests of `authorization`, `verification`, `event-publishing` and `issuance` check that each error variant is named by exactly one invariant. |
-| Implementation checked | `holder`, `library` and `key-management`: `bc-holder`, `bc-library` and `bc-key-management`, the new implementations, alone; until their cut-overs also `agent_holder`, `agent_library` and `agent_kms`, with tested lists of known differences. Where they differ from the code they replaced is in their `BEHAVIOUR-CHANGES.md`. All others: the `cqrs-es` implementation, no known differences. |
+| Implementation checked | `holder`, `library` and `key-management`: `bc-holder`, `bc-library` and `bc-key-management`, the new implementations, alone; until their cut-overs also `agent_holder`, `agent_library` and `agent_kms`, with tested lists of known differences. `identity`: `bc-identity`, and `agent_identity` with a tested list of known differences until its cut-over. Where they differ from the code they replaced is in their `BEHAVIOUR-CHANGES.md`. All others: the `cqrs-es` implementation, no known differences. |
 | Event types of EventSourcingDB | `holder`, `library` and `key-management` have them (`cloudevents.type`), and no `unicore.event-type` or `unicore.event-version`; `identity` has both while `agent_identity` and `bc-identity` exist side by side. The others decide them with the new implementation. |
 | Reading the read models | Through the HTTP API of `agent_api_http` where a route answers (`identity`, `verification`, `event-publishing`, `issuance`; in `authorization` the consent page only), as the services read the views where none does; `holder`, `library` and `key-management` through the projections of `bc-holder`, `bc-library` and `bc-key-management`, answered in the shape of the HTTP API, and `library` and `key-management` also through the HTTP API. The query results are not checked against schemas in any context. |
 | Policies | "As is, not a subscriber" in `holder`, `identity`, `authorization`, `verification` and `issuance`. `derive-credential-configurations-from-templates` is the only one that follows another context's events (`TemplateReaction`, a projection of ArchitectureKit on the template events in EventSourcingDB, which the application runs). |
@@ -115,7 +115,7 @@ Conformance tests, one set per crate, in the module `conformance` of each. They 
 file can fail the tests of any context:
 
 ```sh
-cargo test -p model-conformance -p bc-key-management -p agent_identity -p agent_authorization -p agent_verification \
+cargo test -p model-conformance -p bc-key-management -p bc-identity -p agent_identity -p agent_authorization -p agent_verification \
   -p bc-event-publishing -p agent_issuance -p bc-library -p bc-holder conformance
 ```
 

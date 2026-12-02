@@ -1,15 +1,18 @@
 //! The queries of `model/identity/queries.esdm.yaml`, each answered by a function that reads a view. They take any
 //! view of the items, the one in memory as well as one in a database, and return its error.
 
-use crate::projections::{ConnectionItem, DocumentItem, ProfileItem};
+use crate::projections::{ConnectionItem, DocumentItem, ProfileItem, ServiceItem};
 use crate::PROFILE_ID;
 use agent_identity::document::aggregate::{Document, Status};
+use agent_identity::service::aggregate::{Service, ServiceResource};
+use agent_identity::state::{LINKED_DOMAINS_SERVICE_ID, LINKED_VERIFIABLE_PRESENTATION_SERVICE_ID};
 use agent_shared::config::SupportedDidMethod;
 use architecturekit::query::QueryExt as _;
 use architecturekit::{KeyedView, View};
 use futures::{future, TryStreamExt as _};
 use identity_kit::did::Did;
 use identity_kit::did::{DidDocument, DidUrl};
+use identity_kit::domain_linkage::DomainLinkageConfiguration;
 use indexmap::IndexMap;
 use url::Url;
 
@@ -127,4 +130,75 @@ pub async fn verification_method_of_key<V: View<DocumentItem>>(
             .find(|(_, added)| added == key_id)
             .map(|(method, _)| method)
     }))
+}
+
+/// Every service, deleted ones included, by ID, in the order of their first events.
+///
+/// # Errors
+///
+/// If the view fails.
+pub async fn all_services<V: View<ServiceItem>>(view: &V) -> Result<IndexMap<String, Service>, V::Error> {
+    let items: Vec<ServiceItem> = view.all().order_by(|item| item.first_event).try_collect().await?;
+    Ok(items.into_iter().map(|item| (item.id, item.state.0)).collect())
+}
+
+/// `list-identity-services`: the services that are not deleted, newest first.
+///
+/// # Errors
+///
+/// If the view fails.
+pub async fn services<V: View<ServiceItem>>(view: &V) -> Result<Vec<Service>, V::Error> {
+    Ok(all_services(view)
+        .await?
+        .into_values()
+        .rev()
+        .filter(|service| !service.is_deleted)
+        .collect())
+}
+
+/// `get-identity-service`: the service, if it is not deleted.
+///
+/// # Errors
+///
+/// If the view fails.
+pub async fn service<V: KeyedView<str, ServiceItem>>(view: &V, service_id: &str) -> Result<Option<Service>, V::Error> {
+    Ok(view
+        .get(service_id)
+        .await?
+        .map(|item| item.state.0)
+        .filter(|service| !service.is_deleted))
+}
+
+/// `get-did-configuration`: the DID configuration of the linked domains, if any are linked.
+///
+/// # Errors
+///
+/// If the view fails.
+pub async fn did_configuration<V: KeyedView<str, ServiceItem>>(
+    view: &V,
+) -> Result<Option<DomainLinkageConfiguration>, V::Error> {
+    Ok(view
+        .get(LINKED_DOMAINS_SERVICE_ID)
+        .await?
+        .and_then(|item| match item.state.0 {
+            Service {
+                is_deleted: false,
+                resource: Some(ServiceResource::LinkedDomains(configuration)),
+                ..
+            } => Some(configuration),
+            _ => None,
+        }))
+}
+
+/// Whether the presentation `presentation_id` is published, for `get-linked-verifiable-presentation`, which serves
+/// it from the holder only then.
+///
+/// # Errors
+///
+/// If the view fails.
+pub async fn is_published<V: KeyedView<str, ServiceItem>>(view: &V, presentation_id: &str) -> Result<bool, V::Error> {
+    Ok(view
+        .get(LINKED_VERIFIABLE_PRESENTATION_SERVICE_ID)
+        .await?
+        .is_some_and(|item| item.state.0.is_published(presentation_id)))
 }
