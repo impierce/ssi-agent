@@ -73,7 +73,7 @@ around pure deciders, and `agent_kms` is removed (`model/key-management/FINDINGS
 | 1 | holder | `bc-holder` (was `agent_holder`) | 3 | 6 | cut over: `bc-holder` only, `agent_holder` removed; step 4: review of the cut-over worked off |
 | 2 | library | `bc-library` (was `agent_library`) | 2 | 23 | cut over: `bc-library` only, `agent_library` removed; step 4: review of the cut-over worked off |
 | 3 | key management | `bc-key-management` (was `agent_kms`) | 2 | 5 | cut over: `bc-key-management` only, `agent_kms` removed; step 4 open |
-| 4 | identity | `agent_identity`; `bc-identity` being built | 4 | 25 | step 2 in progress: `bc-identity` has `profile` and `connection` (`model/identity/FINDINGS.md`, section 8) |
+| 4 | identity | `agent_identity`; `bc-identity` being built | 4 | 25 | step 2 in progress: `bc-identity` has `profile`, `connection` and `document` (`model/identity/FINDINGS.md`, section 8) |
 | 5 | authorization | `agent_authorization` | 4 | 8 | step 1 done |
 | 6 | verification | `agent_verification` | 1 | 3 | step 1 done |
 | 7 | issuance | `agent_issuance` | 7 | 27 | step 1 done |

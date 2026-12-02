@@ -2,8 +2,9 @@
 //! event on every start. Each projection reads the subjects of one aggregate.
 
 use crate::connection::ConnectionEvent;
+use crate::document::{DocumentEvent, DocumentState};
 use crate::profile::{Profile, ProfileEvent};
-use crate::subjects::{CONNECTIONS, PROFILE};
+use crate::subjects::{CONNECTIONS, DOCUMENTS, PROFILE};
 use crate::PROFILE_ID;
 use agent_identity::connection::aggregate::{ConnectionDisplayProperties, PendingChanges, Validation};
 use architecturekit::{Envelope, InMemoryView, Projection, Revision, ViewError};
@@ -132,6 +133,52 @@ impl Projection for Connections {
                     item.listed = false;
                 }
             }
+        })?;
+        Ok(())
+    }
+
+    fn seen(&self, event_id: Revision) {
+        self.view.seen(event_id);
+    }
+}
+
+/// An item of `documents`: a document as `agent_identity` keeps it, with the event that created its item, by which
+/// they are ordered.
+#[derive(Clone, Debug, Default)]
+pub struct DocumentItem {
+    /// The ID of the subject.
+    pub id: String,
+    pub state: DocumentState,
+    pub first_event: Option<Revision>,
+}
+
+/// `documents`: every document that has an event, by the ID of its subject.
+#[derive(Debug)]
+pub struct Documents {
+    pub(crate) view: InMemoryView<String, DocumentItem>,
+}
+
+impl Default for Documents {
+    fn default() -> Self {
+        Self {
+            view: InMemoryView::new(|item: &DocumentItem| item.id.clone()),
+        }
+    }
+}
+
+impl Projection for Documents {
+    type Event = DocumentEvent;
+    type Error = ViewError;
+
+    async fn apply(&self, event: Envelope<DocumentEvent>) -> Result<(), ViewError> {
+        let Some(id) = DOCUMENTS.value(&event.subject, "document_id") else {
+            return Ok(());
+        };
+        let event_id = event.id;
+        self.view.upsert(id, &event, |item| {
+            item.id = id.to_string();
+            item.first_event.get_or_insert(event_id);
+            item.state.apply(&event.data);
         })?;
         Ok(())
     }

@@ -250,7 +250,11 @@ async fn document_behaves_as_modelled(feature: &str, services: Arc<IdentityServi
     let model = with_only_feature(feature);
     let adapter = CqrsAdapter::<Document>::new(&model, IDENTITY, DOCUMENT, services, document_command);
 
-    run_features(&model, IDENTITY, DOCUMENT, &Fixtures::new(), &[], &adapter)
+    let differences: Vec<KnownDifference> = known_differences()
+        .into_iter()
+        .filter(|difference| model.has_scenario(IDENTITY, difference.scenario))
+        .collect();
+    run_features(&model, IDENTITY, DOCUMENT, &Fixtures::new(), &differences, &adapter)
         .await
         .assert_conforms();
 }
@@ -584,6 +588,30 @@ fn known_differences() -> Vec<KnownDifference> {
         outcome: Deviation::Events(then_events(CONNECTION, of)),
     };
     vec![
+        KnownDifference::events(
+            DOCUMENT,
+            "create-document-again",
+            "I-B-5",
+            [(
+                "created",
+                json!({
+                    "document_id": "document-1",
+                    "did_method": "did:web",
+                    "status": "SignAndValidate",
+                    "document": {
+                        "@context": ["https://www.w3.org/ns/did/v1", "https://w3id.org/security/suites/jws-2020/v1"],
+                        "id": "did:web:my-domain.example.org",
+                    },
+                    "with_fixed_algorithm": null,
+                }),
+            )],
+        ),
+        KnownDifference::events(
+            DOCUMENT,
+            "update-status-of-unknown-document",
+            "I-B-6",
+            [("status-updated", json!({ "document_id": "", "status": "Disabled" }))],
+        ),
         as_in("add-connection-again", "add-connection-of-linked-issuer"),
         as_in(
             "add-removed-connection-again",

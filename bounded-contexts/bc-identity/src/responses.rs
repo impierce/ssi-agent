@@ -81,3 +81,24 @@ impl From<ConnectionAdded> for ConnectionDto {
         }
     }
 }
+
+/// The key an algorithm of the `did:web` document signs with, as `GET /v0/get-signing-keys` answers it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SigningKeyDto {
+    pub algorithm: jsonwebtoken::Algorithm,
+    pub verification_method_id: identity_kit::did::DidUrl,
+    pub selected_verification_method_id: Option<identity_kit::did::DidUrl>,
+    pub problem: Option<String>,
+}
+
+impl From<agent_identity::document::keys::SigningKey> for SigningKeyDto {
+    fn from(signing_key: agent_identity::document::keys::SigningKey) -> Self {
+        Self {
+            algorithm: signing_key.algorithm,
+            verification_method_id: signing_key.verification_method_id,
+            selected_verification_method_id: signing_key.selected_verification_method_id,
+            problem: signing_key.problem,
+        }
+    }
+}

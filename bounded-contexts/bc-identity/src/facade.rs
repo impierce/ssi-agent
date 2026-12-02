@@ -12,27 +12,39 @@
 //!   and the command answers as carried out, which it was.
 //! - **Conflicts:** no command is decided again after a conflict; the store has no conflict retries.
 
-use crate::access::queries::{ConnectionQuery, ConnectionsQuery, ProfileQuery};
+use crate::access::queries::{ConnectionQuery, ConnectionsQuery, DocumentQuery, DocumentsQuery, ProfileQuery};
 use crate::access::Access;
 use crate::configuration::{NoProfileObserver, ProfileObserver};
+use crate::configuration::{NoSigningCache, SigningCache};
 use crate::connection::{
     self, accept_connection_changes, add_connection, remove_connection, sync_connection, url_to_sync,
     AcceptConnectionChanges, AddConnection, Connection, ConnectionAdded, ConnectionEvent, Fetched, RemoveConnection,
     SyncConnection,
 };
-use crate::error::{ConnectionError, ProfileError};
+use crate::document::{
+    self as documents_of, add_public_key, add_service, create_document, deselect_signing_key,
+    overwrite_previous_did_web, public_keys_updated, remove_public_key, remove_service, select_signing_key,
+    update_document_status, update_public_keys, AddPublicKey, AddService, CreateDocument, DeselectSigningKey,
+    DocumentDecider, DocumentEvent, DocumentState, OverwritePreviousDidWeb, RemovePublicKey, RemoveService,
+    SelectSigningKey, UpdateDocumentStatus, UpdatePublicKeys,
+};
+use crate::error::{ConnectionError, DocumentError, ProfileError};
 use crate::integration_events::{ConnectionIntegrationEvents, IntegrationEventSink};
 use crate::profile::{
     create_profile, update_country, update_description, update_display_name, update_logo, update_source, CreateProfile,
     Profile, ProfileDecider, ProfileEvent, Source, UpdateCountry, UpdateDescription, UpdateDisplayName, UpdateLogo,
     UpdateSource,
 };
-use crate::projections::{self, ConnectionItem, ProfileItem};
+use crate::projections::{self, ConnectionItem, DocumentItem, ProfileItem};
 use crate::queries;
-use crate::responses::{ConnectionDto, ProfileDto};
-use crate::subjects::{CONNECTIONS, PROFILE};
+use crate::responses::{ConnectionDto, ProfileDto, SigningKeyDto};
+use crate::subjects::{CONNECTIONS, DOCUMENTS, PROFILE};
 use crate::{Id, PROFILE_ID};
+use agent_identity::document::aggregate::{Document, Status};
+use agent_identity::document::key_source::{KeySource, KeySourceError};
+use agent_identity::document::keys::{load_key, signing_keys_of};
 use agent_identity::services::IdentityServices;
+use agent_shared::config::{ApplicationConfiguration, SupportedDidMethod, ToggleOptions};
 use agent_shared::config::{Display, Logo};
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use architecturekit::{
@@ -45,6 +57,10 @@ use eventsourcingdb::read_your_writes::written_event;
 use eventsourcingdb::{classify, error_chain, EventSize, StoreFailure, Supervision};
 use futures::StreamExt as _;
 use identity_kit::did::Did;
+use identity_kit::did::{DidDocument, DidUrl};
+use identity_kit::jose::Signer as _;
+use indexmap::IndexMap;
+use jsonwebtoken::Algorithm;
 use shared_kernel::authorization::{AuthorizationError, CommandOperation};
 use std::convert::Infallible;
 use std::fmt;
@@ -59,7 +75,12 @@ pub use eventsourcingdb::read_your_writes::READ_YOUR_WRITES;
 /// The schemas of every event type of the identity context, to register with `EventSourcingDB`.
 #[must_use]
 pub fn schemas() -> Vec<EventSchema> {
-    [ProfileEvent::schemas(), ConnectionEvent::schemas()].concat()
+    [
+        ProfileEvent::schemas(),
+        ConnectionEvent::schemas(),
+        DocumentEvent::schemas(),
+    ]
+    .concat()
 }
 
 /// Why the identity context did not start. The cause is its [`std::error::Error::source`].
@@ -82,6 +103,24 @@ pub enum IdentityError {
     /// A connection refused a command.
     #[error(transparent)]
     Connection(ConnectionError),
+    /// A document refused a command.
+    #[error(transparent)]
+    Document(DocumentError),
+    /// There is no enabled `did:web` document.
+    #[error("There is no enabled `did:web` document")]
+    NoDidWebDocument,
+    /// No DID document has the DID of a verification method.
+    #[error("No DID document has the DID `{0}`")]
+    UnknownDid(String),
+    /// The key of an added verification method cannot sign now.
+    #[error("The key of `{method}` is not available to sign with: {reason}")]
+    KeyNotAvailable { method: String, reason: String },
+    /// The key source cannot give a key.
+    #[error(transparent)]
+    Key(KeySourceError),
+    /// The start refuses the configuration, such as a public URL that would change the `did:web` of the instance.
+    #[error("{0}")]
+    Start(String),
     #[error(transparent)]
     Store(StoreFailure),
 }
@@ -121,6 +160,9 @@ pub struct Settings {
     /// Told the profile after each use case that may have changed it, such as
     /// [`ConfigurationDisplay`](crate::configuration::ConfigurationDisplay).
     pub profile_observer: Arc<dyn ProfileObserver>,
+    /// The signing cache of the secret manager, kept in step with the documents, such as
+    /// [`SubjectSigningCache`](crate::configuration::SubjectSigningCache).
+    pub signing_cache: Arc<dyn SigningCache>,
 }
 
 impl Settings {
@@ -131,6 +173,7 @@ impl Settings {
             services,
             clock: Arc::new(Utc::now),
             profile_observer: Arc::new(NoProfileObserver),
+            signing_cache: Arc::new(NoSigningCache),
         }
     }
 }
@@ -192,9 +235,11 @@ pub(crate) struct Inner {
     deciders: Deciders,
     profiles: Arc<projections::Profiles>,
     connections: Arc<projections::Connections>,
+    documents: Arc<projections::Documents>,
     services: Arc<IdentityServices>,
     clock: Clock,
     profile_observer: Arc<dyn ProfileObserver>,
+    signing_cache: Arc<dyn SigningCache>,
 }
 
 impl Inner {
@@ -313,6 +358,43 @@ impl Inner {
         Ok(written)
     }
 
+    /// Executes a command of a document and waits for its read model.
+    pub(crate) async fn execute_on_document<C>(
+        &self,
+        decider: &DocumentDecider<C>,
+        command: C,
+    ) -> Result<Vec<StoredEvent>, IdentityError>
+    where
+        C: Command + CommandOperation + Clone,
+    {
+        let written = self
+            .execute(decider, command)
+            .await
+            .map_err(|error| IdentityError::store(error, IdentityError::Document))?;
+        read_your_writes(&self.documents.view, &written, "documents").await;
+        Ok(written)
+    }
+
+    /// Every document, by ID, as the read model shows them after the last command waited for it.
+    async fn all_documents(&self) -> IndexMap<String, Document> {
+        let Ok(documents) = queries::all_documents(&self.documents.view).await;
+        documents
+    }
+
+    /// The enabled `did:web` document that has a DID document, as the read model shows it.
+    async fn did_web_document(&self) -> Option<Document> {
+        self.all_documents().await.into_values().find(|document| {
+            document.did_method == Some(SupportedDidMethod::Web)
+                && document.status != Status::Disabled
+                && document.document.is_some()
+        })
+    }
+
+    /// Tells the signing cache every document.
+    async fn tell_documents(&self) {
+        self.signing_cache.documents_changed(&self.all_documents().await).await;
+    }
+
     /// Tells the observer the profile as its events say. A profile that cannot be read is logged and not told: the
     /// commands before were carried out.
     async fn tell_profile(&self) {
@@ -360,7 +442,14 @@ impl Identity {
         let token = CancellationToken::new();
         let profiles = Arc::new(projections::Profiles::default());
         let connections = Arc::new(projections::Connections::default());
+        let documents = Arc::new(projections::Documents::default());
         let runs: Vec<ProjectionRun> = vec![
+            store.start_projection(
+                Subjects::tree(DOCUMENTS.root()),
+                Arc::clone(&documents),
+                token.clone(),
+                ProjectionOptions::named("identity-documents"),
+            ),
             store.start_projection(
                 Subjects::tree(PROFILE.clone()),
                 Arc::clone(&profiles),
@@ -378,6 +467,7 @@ impl Identity {
             services,
             clock,
             profile_observer,
+            signing_cache,
         } = settings;
         let identity = Self {
             inner: Arc::new(Inner {
@@ -386,9 +476,11 @@ impl Identity {
                 size,
                 profiles,
                 connections,
+                documents,
                 services,
                 clock,
                 profile_observer,
+                signing_cache,
             }),
             token,
             supervision: Supervision::start("identity", runs),
@@ -403,6 +495,12 @@ impl Identity {
     #[must_use]
     pub fn profiles_view(&self) -> &InMemoryView<String, ProfileItem> {
         &self.inner.profiles.view
+    }
+
+    /// The view of `documents`, to read with the functions of [`crate::queries`].
+    #[must_use]
+    pub fn documents_view(&self) -> &InMemoryView<String, DocumentItem> {
+        &self.inner.documents.view
     }
 
     /// The view of `connections`, to read with the functions of [`crate::queries`].
@@ -712,6 +810,476 @@ impl Identity {
         access.authorize_query::<ConnectionsQuery>(None).await?;
         let Ok(connections) = queries::connections(&self.inner.connections.view, url, did).await;
         Ok(connections.into_iter().map(ConnectionDto::from).collect())
+    }
+}
+
+/// The ID of a document the read model names, which is always one.
+fn document_id(id: &str) -> Result<Id, IdentityError> {
+    Id::new(id).map_err(|_| IdentityError::Document(DocumentError::MissingDocumentError))
+}
+
+/// What [`Identity::ensure_documents`] did beyond bringing the documents in line.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct EnsuredDocuments {
+    /// The `did:web` was overwritten as the configuration authorizes; the linked domains are to be renewed.
+    pub did_web_overwritten: bool,
+}
+
+/// The configured DID methods with their options, each with the fixed algorithm of its documents: every enabled
+/// signing algorithm for a method that does not support updates (`did:key`, `did:jwk`), none for one that does
+/// (`did:web`), as `agent_identity` pairs them.
+fn did_methods_with_algorithms(
+    configuration: &ApplicationConfiguration,
+) -> Vec<((SupportedDidMethod, ToggleOptions), Option<Algorithm>)> {
+    let algorithms: Vec<Algorithm> = configuration
+        .signing_algorithms_supported
+        .iter()
+        .filter(|(_, options)| options.enabled)
+        .map(|(algorithm, _)| *algorithm)
+        .collect();
+    let (updating, fixed): (Vec<_>, Vec<_>) = configuration
+        .did_methods
+        .clone()
+        .into_iter()
+        .partition(|(did_method, _)| did_method.supports_update());
+    let mut pairs = Vec::new();
+    for method in fixed {
+        for algorithm in &algorithms {
+            pairs.push((method.clone(), Some(*algorithm)));
+        }
+    }
+    pairs.extend(updating.into_iter().map(|method| (method, None)));
+    pairs
+}
+
+/// Overwrites the `did:web` of documents whose DID the public URL of `configuration` would change, as its
+/// `overwrite_previous_did_web` authorizes, and tells whether it did.
+async fn overwrite_drifted_did_web(
+    inner: &Inner,
+    configuration: &ApplicationConfiguration,
+) -> Result<bool, IdentityError> {
+    let documents = inner.all_documents().await;
+    let persisted: Vec<(String, identity_kit::did::Did)> = documents
+        .values()
+        .filter(|document| document.did_method == Some(SupportedDidMethod::Web))
+        .filter_map(|document| Some((document.document_id.clone(), document.document.as_ref()?.id.clone())))
+        .collect();
+    if !persisted.is_empty() {
+        let expected = agent_identity::document::web::did_web(&configuration.public_url)
+            .map_err(|error| IdentityError::Document(error.into()))?;
+        let drifted: Vec<_> = persisted.into_iter().filter(|(_, did)| *did != expected).collect();
+        if !drifted.is_empty() {
+            let persisted_dids = drifted
+                .iter()
+                .map(|(_, did)| did.to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let configured_origin = configuration.public_url.origin().ascii_serialization();
+            let previous_did = configuration.overwrite_previous_did_web.as_deref().ok_or_else(|| {
+                IdentityError::Start(format!(
+                    "Configured public origin '{configured_origin}' would change persisted deployment DID(s) \
+                     [{persisted_dids}] to '{expected}'. Refusing to start without explicit overwrite \
+                     authorization; set `overwrite_previous_did_web` to the persisted DID"
+                ))
+            })?;
+            let authorized: identity_kit::did::Did = previous_did.parse().map_err(|error| {
+                IdentityError::Start(format!(
+                    "Invalid `overwrite_previous_did_web` value '{previous_did}': {error}"
+                ))
+            })?;
+            if drifted.iter().any(|(_, did)| *did != authorized) {
+                return Err(IdentityError::Start(format!(
+                    "Overwrite authorization '{authorized}' does not match persisted deployment DID(s) \
+                     [{persisted_dids}]; refusing to change identity for configured origin '{configured_origin}'"
+                )));
+            }
+            warn!(
+                persisted_did = %authorized,
+                configured_did = %expected,
+                configured_origin,
+                "Explicitly overwriting the deployment did:web; existing credentials are not migrated"
+            );
+            for (id, did) in drifted {
+                let command = OverwritePreviousDidWeb {
+                    document_id: document_id(&id)?,
+                    previous_did: did,
+                    public_url: configuration.public_url.clone(),
+                };
+                inner
+                    .execute_on_document(&overwrite_previous_did_web(inner.size.clone()), command)
+                    .await?;
+            }
+            return Ok(true);
+        } else if let Some(previous_did) = &configuration.overwrite_previous_did_web {
+            warn!(
+                overwrite_previous_did_web = previous_did,
+                current_did = %expected,
+                "DID overwrite authorization is no longer needed and should be removed from configuration"
+            );
+        }
+    }
+
+    Ok(false)
+}
+
+/// Brings the document of `did_method` and `with_fixed_algorithm` in line with whether the method is `enabled`.
+async fn ensure_document(
+    inner: &Inner,
+    did_method: SupportedDidMethod,
+    enabled: bool,
+    with_fixed_algorithm: Option<Algorithm>,
+) -> Result<(), IdentityError> {
+    let existing = inner.all_documents().await.into_values().find(|document| {
+        document.did_method == Some(did_method) && document.with_fixed_algorithm == with_fixed_algorithm
+    });
+    match existing {
+        None if enabled => {
+            let id = Id::generate();
+            let command = CreateDocument {
+                document_id: id.clone(),
+                did_method,
+                with_fixed_algorithm,
+            };
+            inner
+                .execute_on_document(
+                    &create_document(inner.size.clone(), Arc::clone(&inner.services)),
+                    command,
+                )
+                .await?;
+            let command = UpdatePublicKeys {
+                document_id: id,
+                public_key_jwks: vec![],
+            };
+            inner
+                .execute_on_document(
+                    &update_public_keys(inner.size.clone(), Arc::clone(&inner.services)),
+                    command,
+                )
+                .await?;
+        }
+        Some(document) => {
+            let id = document_id(&document.document_id)?;
+            let target = if enabled {
+                Status::SignAndValidate
+            } else {
+                Status::Disabled
+            };
+            if document.status != target {
+                let command = UpdateDocumentStatus {
+                    document_id: id.clone(),
+                    status: target,
+                };
+                inner.execute_on_document(&update_document_status(), command).await?;
+            }
+            if enabled && !did_method.supports_update() && document.document.is_some() {
+                let state = inner
+                    .load::<DocumentState>(&documents_of::subject(&id))
+                    .await
+                    .map_err(IdentityError::Store)?;
+                let updated = public_keys_updated(&state, &inner.services)
+                    .await
+                    .map_err(IdentityError::Document)?;
+                let changes = updated.last().is_some_and(|event| match event {
+                    DocumentEvent::PublicKeyUpdated(updated) => {
+                        serde_json::to_value(&updated.document).ok()
+                            != serde_json::to_value(&state.document.document).ok()
+                    }
+                    _ => false,
+                });
+                if changes {
+                    let command = UpdatePublicKeys {
+                        document_id: id,
+                        public_key_jwks: vec![],
+                    };
+                    inner
+                        .execute_on_document(
+                            &update_public_keys(inner.size.clone(), Arc::clone(&inner.services)),
+                            command,
+                        )
+                        .await?;
+                }
+            }
+        }
+        None => {}
+    }
+    Ok(())
+}
+
+impl Identity {
+    // Documents.
+
+    /// `GET /v0/documents`: the documents, newest first, those of `did_method` only, if given.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not.
+    pub async fn documents(
+        &self,
+        access: &Access,
+        did_method: Option<SupportedDidMethod>,
+    ) -> Result<Vec<Document>, IdentityError> {
+        access.authorize_query::<DocumentsQuery>(None).await?;
+        let Ok(documents) = queries::documents(&self.inner.documents.view, did_method).await;
+        Ok(documents)
+    }
+
+    /// `GET /v0/documents/{id}`: the document, `None` if there is none.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not.
+    pub async fn document(&self, access: &Access, id: &str) -> Result<Option<Document>, IdentityError> {
+        access.authorize_query::<DocumentQuery>(Some(id)).await?;
+        let Ok(document) = queries::document(&self.inner.documents.view, id).await;
+        Ok(document)
+    }
+
+    /// `GET /.well-known/did.json`: the DID document of the enabled `did:web` document, for anyone.
+    pub async fn did_web_document(&self) -> Option<DidDocument> {
+        let Ok(document) = queries::did_web_document(&self.inner.documents.view).await;
+        document
+    }
+
+    /// `GET /v0/get-signing-keys`: the key each algorithm of the enabled `did:web` document signs with, as the
+    /// secret manager of the services holds it. Authorized as `identity.documents.list`, as before.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not.
+    pub async fn signing_keys(&self, access: &Access) -> Result<Vec<SigningKeyDto>, IdentityError> {
+        access.authorize_query::<DocumentsQuery>(None).await?;
+        let keys = signing_keys_of(&self.inner.all_documents().await, &self.inner.services.subject).await;
+        Ok(keys.into_iter().map(SigningKeyDto::from).collect())
+    }
+
+    /// What the key management context asks before it deletes a key: the verification method the key `key_id` was
+    /// added as, in any document. The composition root adapts it to `bc_key_management::usage::KeyUsage`.
+    pub async fn verification_method_of_key(&self, key_id: &str) -> Option<DidUrl> {
+        let Ok(method) = queries::verification_method_of_key(&self.inner.documents.view, key_id).await;
+        method
+    }
+
+    /// `POST /v0/add-key-to-document`: adds the key `keys` names `key_id` to the enabled `did:web` document, as a
+    /// verification method named by the thumbprint of its public key, which can sign right away; then the signing
+    /// cache is told. The key is asked for only once the caller may add it.
+    ///
+    /// # Errors
+    ///
+    /// If there is no enabled `did:web` document, the caller may not, `keys` cannot give the key, the command is
+    /// refused, or the store fails.
+    pub async fn add_key_to_document(
+        &self,
+        access: &Access,
+        keys: &dyn KeySource,
+        key_id: &str,
+    ) -> Result<DidUrl, IdentityError> {
+        let inner = &self.inner;
+        let document = inner.did_web_document().await.ok_or(IdentityError::NoDidWebDocument)?;
+        access
+            .authorize_command(&document.document_id, AddPublicKey::OPERATION)
+            .await?;
+        let id = document_id(&document.document_id)?;
+        let signer = keys.key(key_id).await.map_err(IdentityError::Key)?;
+        let public_key = signer.public_jwk().clone().with_alg(signer.alg().as_str());
+        let method = document
+            .added_verification_method(public_key.clone())
+            .map_err(|error| IdentityError::Document(error.into()))?
+            .id;
+        inner
+            .execute_on_document(
+                &add_public_key(inner.size.clone()),
+                AddPublicKey {
+                    document_id: id,
+                    public_key: Box::new(public_key),
+                    key_id: key_id.to_string(),
+                },
+            )
+            .await?;
+        inner
+            .signing_cache
+            .keys_loaded(vec![(
+                method.clone(),
+                agent_secret_manager::subject::MethodKey::Available(Box::new(signer)),
+            )])
+            .await;
+        inner.tell_documents().await;
+        Ok(method)
+    }
+
+    /// `POST /v0/remove-key-from-document`: removes the verification method of an added key from the enabled
+    /// `did:web` document; then the signing cache is told.
+    ///
+    /// # Errors
+    ///
+    /// If there is no enabled `did:web` document, the caller may not, the command is refused, or the store fails.
+    pub async fn remove_key_from_document(&self, access: &Access, method: &DidUrl) -> Result<(), IdentityError> {
+        let inner = &self.inner;
+        let document = inner.did_web_document().await.ok_or(IdentityError::NoDidWebDocument)?;
+        access
+            .authorize_command(&document.document_id, RemovePublicKey::OPERATION)
+            .await?;
+        let command = RemovePublicKey {
+            document_id: document_id(&document.document_id)?,
+            verification_method_id: method.clone(),
+        };
+        inner
+            .execute_on_document(&remove_public_key(inner.size.clone()), command)
+            .await?;
+        inner.tell_documents().await;
+        Ok(())
+    }
+
+    /// `POST /v0/deselect-signing-key`: signs with the configured issuer key of `algorithm` again in the enabled
+    /// `did:web` document; then the signing cache is told.
+    ///
+    /// # Errors
+    ///
+    /// If there is no enabled `did:web` document, the caller may not, the command is refused, or the store fails.
+    pub async fn deselect_signing_key(&self, access: &Access, algorithm: Algorithm) -> Result<(), IdentityError> {
+        let inner = &self.inner;
+        let document = inner.did_web_document().await.ok_or(IdentityError::NoDidWebDocument)?;
+        access
+            .authorize_command(&document.document_id, DeselectSigningKey::OPERATION)
+            .await?;
+        let command = DeselectSigningKey {
+            document_id: document_id(&document.document_id)?,
+            algorithm,
+        };
+        inner.execute_on_document(&deselect_signing_key(), command).await?;
+        inner.tell_documents().await;
+        Ok(())
+    }
+
+    /// `POST /v0/select-signing-key`: signs with `method` from now on, for the algorithm of its key, in the document
+    /// whose DID it names, of any status; the method of an added key only while its key can sign. Then the signing
+    /// cache is told.
+    ///
+    /// # Errors
+    ///
+    /// If no document has the DID, the caller may not, the key cannot sign, the command is refused, or the store
+    /// fails.
+    pub async fn select_signing_key(&self, access: &Access, method: &DidUrl) -> Result<(), IdentityError> {
+        let inner = &self.inner;
+        let document = inner
+            .all_documents()
+            .await
+            .into_values()
+            .find(|document| {
+                document
+                    .document
+                    .as_ref()
+                    .is_some_and(|did_document| did_document.id == *method.did())
+            })
+            .ok_or_else(|| IdentityError::UnknownDid(method.did().to_string()))?;
+        access
+            .authorize_command(&document.document_id, SelectSigningKey::OPERATION)
+            .await?;
+        if document.added_keys.contains_key(method) {
+            if let Some(reason) = inner.signing_cache.unavailability(method).await {
+                return Err(IdentityError::KeyNotAvailable {
+                    method: method.to_string(),
+                    reason,
+                });
+            }
+        }
+        let command = SelectSigningKey {
+            document_id: document_id(&document.document_id)?,
+            verification_method_id: method.clone(),
+        };
+        inner.execute_on_document(&select_signing_key(), command).await?;
+        inner.tell_documents().await;
+        Ok(())
+    }
+
+    /// The start of the application: brings the documents in line with `configuration`, decided from their events,
+    /// so that a start changes nothing when nothing differs, then loads the keys added to the enabled `did:web`
+    /// document from `keys` and tells the signing cache.
+    ///
+    /// - A persisted `did:web` that the public URL would change refuses the start, unless `overwrite_previous_did_web`
+    ///   names it: then it is overwritten.
+    /// - For each configured DID method, and fixed algorithm for `did:key` and `did:jwk`: a document that is missing
+    ///   is created and its keys updated, if the method is enabled; an enabled one is disabled if the method is not; a
+    ///   disabled one is enabled if it is; the keys of an existing `did:key` or `did:jwk` document are updated only if
+    ///   the configured keys differ from its own. An existing document is never created again, so the keys and
+    ///   services added to it stay.
+    ///
+    /// # Errors
+    ///
+    /// If the configuration is refused, a command is refused, or the store fails.
+    pub async fn ensure_documents(
+        &self,
+        configuration: &ApplicationConfiguration,
+        keys: &dyn KeySource,
+    ) -> Result<EnsuredDocuments, IdentityError> {
+        let inner = &self.inner;
+        let ensured = EnsuredDocuments {
+            did_web_overwritten: overwrite_drifted_did_web(inner, configuration).await?,
+        };
+        for ((did_method, ToggleOptions { enabled, .. }), with_fixed_algorithm) in
+            did_methods_with_algorithms(configuration)
+        {
+            ensure_document(inner, did_method, enabled, with_fixed_algorithm).await?;
+        }
+        self.load_signing_keys(keys).await;
+        Ok(ensured)
+    }
+
+    /// Loads the key of every verification method added to the enabled `did:web` document from `keys` into the
+    /// signing cache, then tells it every document, as `agent_identity::document::keys::load_signing_keys` does.
+    pub async fn load_signing_keys(&self, keys: &dyn KeySource) {
+        let inner = &self.inner;
+        let added_keys = inner
+            .did_web_document()
+            .await
+            .map(|document| document.added_keys)
+            .unwrap_or_default();
+        let mut loaded = Vec::new();
+        for (method, key_id) in added_keys {
+            let key = load_key(keys, &key_id).await;
+            loaded.push((method, key));
+        }
+        inner.signing_cache.keys_loaded(loaded).await;
+        inner.tell_documents().await;
+    }
+
+    /// Adds or replaces the service `service_id` of the document `id`, as the synchronization of services does.
+    ///
+    /// # Errors
+    ///
+    /// If the command is refused or the store fails.
+    pub async fn add_service_to_document(
+        &self,
+        id: &str,
+        service_id: &str,
+        service: identity_kit::did::Service,
+    ) -> Result<(), IdentityError> {
+        let inner = &self.inner;
+        let command = AddService {
+            document_id: document_id(id)?,
+            service_id: service_id.to_string(),
+            service: Box::new(service),
+        };
+        inner
+            .execute_on_document(&add_service(inner.size.clone()), command)
+            .await?;
+        Ok(())
+    }
+
+    /// Removes the service `service_id` of the document `id`, as the synchronization of services does.
+    ///
+    /// # Errors
+    ///
+    /// If the command is refused or the store fails.
+    pub async fn remove_service_of_document(&self, id: &str, service_id: &str) -> Result<(), IdentityError> {
+        let inner = &self.inner;
+        let command = RemoveService {
+            document_id: document_id(id)?,
+            service_id: service_id.to_string(),
+        };
+        inner
+            .execute_on_document(&remove_service(inner.size.clone()), command)
+            .await?;
+        Ok(())
     }
 }
 

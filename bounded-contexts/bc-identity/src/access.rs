@@ -23,6 +23,20 @@ pub mod queries {
         const OPERATION_NAME: &'static str = "identity.connections.get";
     }
 
+    /// `get-document-by-id`.
+    pub struct DocumentQuery;
+
+    impl QueryOperation for DocumentQuery {
+        const OPERATION_NAME: &'static str = "identity.documents.get";
+    }
+
+    /// `get-all-documents`, and `get-signing-keys`, which `agent_identity` authorizes so too.
+    pub struct DocumentsQuery;
+
+    impl QueryOperation for DocumentsQuery {
+        const OPERATION_NAME: &'static str = "identity.documents.list";
+    }
+
     /// `get-all-connections`.
     pub struct ConnectionsQuery;
 

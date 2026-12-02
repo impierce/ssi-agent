@@ -1,12 +1,20 @@
 //! Process-local state other contexts read, which the identity context maintains: the copy of the profile in the
-//! display of the global configuration, which issuance and verification read.
+//! display of the global configuration, which issuance and verification read, and the signing cache of the shared
+//! secret manager (`Subject`), which every context signs through.
 //!
 //! `agent_identity` copies the profile after every `PATCH /v0/profile` and at start (`state::query_profile`). The
 //! facade calls a [`ProfileObserver`] at the same points, with the profile as its events say; [`ConfigurationDisplay`]
 //! copies it as `agent_identity` does. The application chooses the observer when it starts the context.
 
 use crate::profile::Profile;
+use agent_identity::document::aggregate::Document;
+use agent_identity::document::keys::{set_loaded_keys, synchronize_subject_with, unavailability};
+use agent_secret_manager::subject::{MethodKey, Subject};
 use agent_shared::config::{config, config_mut, Display};
+use async_trait::async_trait;
+use identity_kit::did::DidUrl;
+use indexmap::IndexMap;
+use std::sync::Arc;
 
 /// Told the profile after each use case that may have changed it.
 pub trait ProfileObserver: Send + Sync {
@@ -45,6 +53,55 @@ impl ProfileObserver for ConfigurationDisplay {
                 ..Default::default()
             });
         }
+    }
+}
+
+/// Told every document after each use case that changed the documents' keys or selected signing keys, and at start.
+///
+/// `agent_identity` keeps the signing cache of the shared `Subject` in step with its documents: it forgets the keys of
+/// verification methods that left them, withholds the key of every added method it holds no key for, and points the
+/// cache of every enabled document at the method that signs for each algorithm (`keys::synchronize_subject`), after
+/// adding, removing, selecting or deselecting a key, at start and on every retry of an unavailable key; and it writes
+/// the cache inside `update-public-keys`. [`SubjectSigningCache`] does the same from the documents of this crate.
+#[async_trait]
+pub trait SigningCache: Send + Sync {
+    /// Makes the cache agree with `documents`, every document by ID.
+    async fn documents_changed(&self, documents: &IndexMap<String, Document>);
+    /// Keeps the keys of added verification methods, as a key source gave them, but for those it holds available.
+    async fn keys_loaded(&self, keys: Vec<(DidUrl, MethodKey)>);
+    /// Why the key of the added verification method `method` cannot sign, or `None` when it can.
+    async fn unavailability(&self, method: &DidUrl) -> Option<String>;
+}
+
+/// Keeps no cache, for the context on its own: every key can sign.
+pub struct NoSigningCache;
+
+#[async_trait]
+impl SigningCache for NoSigningCache {
+    async fn documents_changed(&self, _documents: &IndexMap<String, Document>) {}
+
+    async fn keys_loaded(&self, _keys: Vec<(DidUrl, MethodKey)>) {}
+
+    async fn unavailability(&self, _method: &DidUrl) -> Option<String> {
+        None
+    }
+}
+
+/// Keeps the signing cache of `self.0` in step with the documents, as `agent_identity` keeps that of its subject.
+pub struct SubjectSigningCache(pub Arc<Subject>);
+
+#[async_trait]
+impl SigningCache for SubjectSigningCache {
+    async fn documents_changed(&self, documents: &IndexMap<String, Document>) {
+        synchronize_subject_with(documents, &self.0).await;
+    }
+
+    async fn keys_loaded(&self, keys: Vec<(DidUrl, MethodKey)>) {
+        set_loaded_keys(&self.0, keys).await;
+    }
+
+    async fn unavailability(&self, method: &DidUrl) -> Option<String> {
+        unavailability(&self.0, method).await
     }
 }
 

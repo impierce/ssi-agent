@@ -127,8 +127,7 @@ scenarios:
     rejection:
       invariant: issuer-key-of-a-supported-algorithm
 - name: create-document-again
-  description: The document is not checked to be new; created again, its DID document loses its keys, while the added key
-    and its selection stay in the state.
+  description: A document is created once; created again, it is refused and keeps its keys, services and selections.
   given:
   - event: created
     data: *did-web-created
@@ -233,9 +232,8 @@ scenarios:
       did_method: did:web
       with_fixed_algorithm: null
   then:
-    events:
-    - event: created
-      data: *did-web-created
+    rejection:
+      invariant: document-created-once
 - name: update-public-keys-of-did-web-document
   description: One event per enabled signing algorithm of the test configuration, `ES256` and `EdDSA`, each with the document
     as it is then.
@@ -809,7 +807,7 @@ scenarios:
         document_id: document-1
         status: SignAndValidate
 - name: update-status-of-unknown-document
-  description: The document is not checked to exist; the event carries the empty document ID of a document never created.
+  description: The status of a document is updated only once it has a DID document.
   given: []
   when:
     command: update-document-status
@@ -817,11 +815,8 @@ scenarios:
     data:
       status: Disabled
   then:
-    events:
-    - event: status-updated
-      data:
-        document_id: ''
-        status: Disabled
+    rejection:
+      invariant: document-exists
 - name: add-service
   description: The service of the identity services is DID method-agnostic; its ID is set to the document's DID and the
     service ID.

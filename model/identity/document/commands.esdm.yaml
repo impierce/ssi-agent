@@ -31,10 +31,10 @@ constraints:
       A `did:web` is derived from the public URL of the instance (`IdentityServices::public_url`), its host and a port
       other than the default, independent of the path. A `did:key` or `did:jwk` is derived from the public key the
       secret manager holds under the configured issuer key ID of the fixed algorithm.
-  - name: not-checked-for-existence
+  - name: created-once-at-start
     rule: >-
-      The document is not checked to be new. Created again, every field the event carries is replaced; the added keys
-      and the selected signing keys stay.
+      The start creates a document only for a configured DID method, and fixed algorithm, that has none; an existing
+      document is never created again, so its keys, services and selected signing keys stay.
   - name: status-sign-and-validate
     rule: >-
       A new document is always `SignAndValidate`.
@@ -77,10 +77,11 @@ constraints:
       the order `ES256`, `EdDSA`, each with every verification relationship, and an event is published after each
       insertion with the document as it is then. Its fragment is the method-specific ID for `did:key`, `0` for
       `did:jwk`, the `kid` of the key for `did:web`.
-  - name: signing-cache-filled
+  - name: signing-cache-follows
     rule: >-
-      For each algorithm, the verification method is also written into the signing cache of the secret manager
-      (`Subject::insert_verification_method_id`), before the event is written and whether or not it is.
+      The decision writes nothing into the signing cache of the secret manager; the facade lets the cache follow the
+      documents after the events are written. At start the keys of an existing `did:key` or `did:jwk` document are
+      updated only if the configured keys differ from its own.
 metadata:
   annotations:
     unicore.rust-type: agent_identity::document::command::DocumentCommand::UpdatePublicKeys
@@ -143,11 +144,11 @@ constraints:
   - name: sent-at-start
     rule: >-
       Sent only at start, by the instance: `Disabled` for a `SignAndValidate` document of a DID method the
-      configuration disables, `SignAndValidate` for a disabled `did:web` document of an enabled one.
-  - name: not-checked
+      configuration disables, `SignAndValidate` for a disabled document of an enabled one.
+  - name: status-not-compared
     rule: >-
-      Neither the document nor the status is checked: the event is published for a document never created, with an
-      empty document ID, and for the status it has.
+      The status is not compared: the event is published for the status the document has. The start sends the command
+      only for a status that differs.
 metadata:
   annotations:
     unicore.rust-type: agent_identity::document::command::DocumentCommand::UpdateDocumentStatus

@@ -1334,6 +1334,7 @@ name = "bc-identity"
 version = "0.1.0"
 dependencies = [
  "agent_identity",
+ "agent_secret_manager",
  "agent_shared",
  "architecturekit",
  "async-trait",
@@ -1343,10 +1344,13 @@ dependencies = [
  "eventsourcingdb 0.1.0",
  "futures",
  "identity-kit",
+ "indexmap 2.14.2",
+ "jsonwebtoken",
  "model-conformance",
  "oid4vci",
  "serde",
  "serde_json",
+ "serial_test",
  "shared-kernel",
  "thiserror 1.0.69",
  "tokio",

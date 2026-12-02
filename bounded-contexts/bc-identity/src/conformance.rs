@@ -8,14 +8,21 @@ use crate::connection::{
     accept_connection_changes, add_connection, remove_connection, sync_connection, AddConnection, Connection,
     ConnectionEvent, Fetched, SyncConnection,
 };
+use crate::document::{
+    add_public_key, add_service, create_document, deselect_signing_key, overwrite_previous_did_web, remove_public_key,
+    remove_service, select_signing_key, update_document_status, update_public_keys, AddPublicKey, AddService,
+    DeselectSigningKey, DocumentEvent, OverwritePreviousDidWeb, RemovePublicKey, RemoveService, SelectSigningKey,
+    UpdateDocumentStatus, UpdatePublicKeys,
+};
 use crate::event_types;
 use crate::profile::{
     create_profile, update_country, update_description, update_display_name, update_logo, update_source, ProfileEvent,
 };
-use crate::projections::{Connections, Profiles};
+use crate::projections::{Connections, Documents, Profiles};
 use crate::queries;
 use crate::responses::{ConnectionDto, ProfileDto};
-use crate::subjects::{CONNECTIONS, PROFILE};
+use crate::subjects::{CONNECTIONS, DOCUMENTS, PROFILE};
+use crate::Id;
 use agent_identity::services::IdentityServices;
 use agent_identity::test_fakes::fake_issuers;
 use architecturekit::testing::{given, project, stored_events_at};
@@ -40,12 +47,30 @@ pub(crate) const PROFILE_AGGREGATE: &str = "profile";
 const ALL_AGGREGATES: [&str; 4] = [PROFILE_AGGREGATE, "connection", "document", "service"];
 /// The aggregates this crate implements so far.
 pub(crate) const CONNECTION_AGGREGATE: &str = "connection";
-const AGGREGATES: [&str; 2] = [PROFILE_AGGREGATE, CONNECTION_AGGREGATE];
-const READ_MODELS: [&str; 2] = ["profiles", "connections"];
+pub(crate) const DOCUMENT_AGGREGATE: &str = "document";
+const AGGREGATES: [&str; 3] = [PROFILE_AGGREGATE, CONNECTION_AGGREGATE, DOCUMENT_AGGREGATE];
+const READ_MODELS: [&str; 3] = ["profiles", "connections", "documents"];
 /// The aggregates and read models of the model that this crate does not implement yet.
-const PENDING: [&str; 4] = ["document", "service", "documents", "services"];
+const PENDING: [&str; 2] = ["service", "services"];
+/// The features of the aggregate `document`, by name. Each is run with the services its name gives.
+const DOCUMENT_FEATURES: [&str; 3] = ["document", "document-of-ip-public-url", "document-without-issuer-keys"];
+/// The ID of the document of an aggregate scenario, which the given events carry; the commands but
+/// `create-document` name none.
+const DOCUMENT_OF_SCENARIOS: &str = "document-1";
 
 /// The commands this crate decides, by aggregate, as the model names them.
+const DOCUMENT_COMMANDS: [&str; 10] = [
+    "create-document",
+    "update-public-keys",
+    "overwrite-previous-did-web",
+    "update-document-status",
+    "add-service",
+    "remove-service",
+    "add-public-key",
+    "remove-public-key",
+    "select-signing-key",
+    "deselect-signing-key",
+];
 const CONNECTION_COMMANDS: [&str; 4] = [
     "add-connection",
     "sync-connection",
@@ -68,6 +93,19 @@ fn time_of_event() -> chrono::DateTime<chrono::Utc> {
 
 pub(crate) fn model() -> Model {
     Model::load().unwrap()
+}
+
+/// The model with only the feature `feature` among those of aggregates and read models of this bounded context.
+fn with_only_feature(feature: &str) -> Model {
+    let mut model = model();
+    let in_context = |bounded_context: &Option<String>| bounded_context.as_deref() == Some(IDENTITY);
+    model
+        .features
+        .retain(|candidate| !in_context(&candidate.scope.bounded_context) || candidate.name == feature);
+    model
+        .read_model_features
+        .retain(|candidate| !in_context(&candidate.scope.bounded_context) || candidate.name == feature);
+    model
 }
 
 /// The size limit of the events of a store with the source of the database tests.
@@ -187,6 +225,185 @@ impl ScenarioAdapter for ConnectionAdapter {
     }
 }
 
+/// Runs the scenarios of a document with `services`.
+struct DocumentAdapter {
+    services: Arc<IdentityServices>,
+}
+
+/// Command data of the model, deserialized with the fields of the command but its document ID.
+fn command_data<T: serde::de::DeserializeOwned>(when: Value) -> Result<T, String> {
+    data(when)
+}
+
+impl ScenarioAdapter for DocumentAdapter {
+    #[allow(clippy::too_many_lines, reason = "one arm per command of the model")]
+    async fn run(&self, history: Vec<Message>, when: Message) -> Result<Outcome, String> {
+        use identity_kit::did::{Did, DidUrl, Service};
+        use identity_kit::jose::Jwk;
+        use jsonwebtoken::Algorithm;
+
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Overwrite {
+            previous_did: Did,
+            public_url: url::Url,
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Status {
+            status: agent_identity::document::aggregate::Status,
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Keys {
+            public_key_jwks: Vec<Jwk>,
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct WithService {
+            service_id: String,
+            service: Box<Service>,
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct ServiceId {
+            service_id: String,
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Key {
+            public_key: Box<Jwk>,
+            key_id: String,
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Method {
+            verification_method_id: DidUrl,
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct WithAlgorithm {
+            algorithm: Algorithm,
+        }
+
+        let Message { name, data: when } = when;
+        let history = typed_events::<DocumentEvent>(DOCUMENT_AGGREGATE, history)?;
+        let document_id = Id::new(DOCUMENT_OF_SCENARIOS).map_err(|error| error.to_string())?;
+        let services = Arc::clone(&self.services);
+        match name.as_str() {
+            "create-document" => decide(&create_document(size(), services), history, data(when)?).await,
+            "update-public-keys" => {
+                let Keys { public_key_jwks } = command_data(when)?;
+                let command = UpdatePublicKeys {
+                    document_id,
+                    public_key_jwks,
+                };
+                decide(&update_public_keys(size(), services), history, command).await
+            }
+            "overwrite-previous-did-web" => {
+                let Overwrite {
+                    previous_did,
+                    public_url,
+                } = command_data(when)?;
+                let command = OverwritePreviousDidWeb {
+                    document_id,
+                    previous_did,
+                    public_url,
+                };
+                decide(&overwrite_previous_did_web(size()), history, command).await
+            }
+            "update-document-status" => {
+                let Status { status } = command_data(when)?;
+                let command = UpdateDocumentStatus { document_id, status };
+                decide(&update_document_status(), history, command).await
+            }
+            "add-service" => {
+                let WithService { service_id, service } = command_data(when)?;
+                let command = AddService {
+                    document_id,
+                    service_id,
+                    service,
+                };
+                decide(&add_service(size()), history, command).await
+            }
+            "remove-service" => {
+                let ServiceId { service_id } = command_data(when)?;
+                let command = RemoveService {
+                    document_id,
+                    service_id,
+                };
+                decide(&remove_service(size()), history, command).await
+            }
+            "add-public-key" => {
+                let Key { public_key, key_id } = command_data(when)?;
+                let command = AddPublicKey {
+                    document_id,
+                    public_key,
+                    key_id,
+                };
+                decide(&add_public_key(size()), history, command).await
+            }
+            "remove-public-key" => {
+                let Method { verification_method_id } = command_data(when)?;
+                let command = RemovePublicKey {
+                    document_id,
+                    verification_method_id,
+                };
+                decide(&remove_public_key(size()), history, command).await
+            }
+            "select-signing-key" => {
+                let Method { verification_method_id } = command_data(when)?;
+                let command = SelectSigningKey {
+                    document_id,
+                    verification_method_id,
+                };
+                decide(&select_signing_key(), history, command).await
+            }
+            "deselect-signing-key" => {
+                let WithAlgorithm { algorithm } = command_data(when)?;
+                let command = DeselectSigningKey { document_id, algorithm };
+                decide(&deselect_signing_key(), history, command).await
+            }
+            other => Err(format!("no command `{other}` of `document`")),
+        }
+    }
+}
+
+/// `services` changed by `change`.
+fn with_services(
+    services: &Arc<IdentityServices>,
+    change: impl FnOnce(&mut IdentityServices),
+) -> Arc<IdentityServices> {
+    let mut services = IdentityServices {
+        subject: Arc::clone(&services.subject),
+        public_url: services.public_url.clone(),
+        linkage_clock: Arc::clone(&services.linkage_clock),
+        cname_resolver: Arc::clone(&services.cname_resolver),
+        client: services.client.clone(),
+        allow_local_network_outbound: services.allow_local_network_outbound,
+        linked_verifiable_presentations: Arc::clone(&services.linked_verifiable_presentations),
+    };
+    change(&mut services);
+    Arc::new(services)
+}
+
+/// The services each feature of `document` runs with: the test services, a public URL whose host is an IP address,
+/// and a secret manager whose key store holds no keys, so none under the configured issuer key IDs.
+async fn document_services(feature: &str) -> Arc<IdentityServices> {
+    let services = IdentityServices::default();
+    match feature {
+        "document-of-ip-public-url" => with_services(&services, |services| {
+            services.public_url = "https://192.0.2.1/".parse().unwrap();
+        }),
+        "document-without-issuer-keys" => {
+            let mut subject = agent_secret_manager::subject::Subject::new().await;
+            subject.key_store = Arc::new(identity_kit::keys::InMemoryKeyStore::new());
+            with_services(&services, |services| services.subject = Arc::new(subject))
+        }
+        _ => services,
+    }
+}
+
 pub(crate) fn to_json(value: impl Serialize) -> Result<Value, String> {
     serde_json::to_value(value).map_err(|error| error.to_string())
 }
@@ -196,9 +413,11 @@ pub(crate) fn to_json(value: impl Serialize) -> Result<Value, String> {
 struct ProjectionsAdapter;
 
 impl ReadModelAdapter for ProjectionsAdapter {
+    #[allow(clippy::too_many_lines, reason = "one arm per query of the model")]
     async fn query(&self, given: Vec<ScopedMessage>, query: Message) -> Result<Value, String> {
         let profiles = Profiles::default();
         let connections = Connections::default();
+        let documents = Documents::default();
         for (index, ScopedMessage { aggregate, event, .. }) in given.into_iter().enumerate() {
             let event_id = u32::try_from(index).map_err(|error| error.to_string())?;
             match aggregate.as_deref() {
@@ -219,10 +438,75 @@ impl ReadModelAdapter for ProjectionsAdapter {
                     .await
                     .map_err(|error| format!("{error:?}"))?;
                 }
+                Some(DOCUMENT_AGGREGATE) => {
+                    let id = field(&event.data, "document_id", &event.name)?;
+                    let subject = DOCUMENTS.build(&[&id]);
+                    let events = typed_events::<DocumentEvent>(DOCUMENT_AGGREGATE, vec![event])?;
+                    project(
+                        &documents,
+                        stored_events_at(&subject, event_id, time_of_event(), events),
+                    )
+                    .await
+                    .map_err(|error| format!("{error:?}"))?;
+                }
                 other => return Err(format!("event of `{other:?}` is no event of this context")),
             }
         }
         match query.name.as_str() {
+            "get-all-documents" => {
+                let did_method = match query.data.get("did_method") {
+                    Some(did_method) => {
+                        Some(serde_json::from_value(did_method.clone()).map_err(|error| error.to_string())?)
+                    }
+                    None => None,
+                };
+                let Ok(all) = queries::documents(&documents.view, did_method).await;
+                to_json(all)
+            }
+            "get-document-by-id" => {
+                let id = field(&query.data, "document_id", &query.name)?;
+                let Ok(document) = queries::document(&documents.view, &id).await;
+                to_json(document)
+            }
+            "get-did-web-document" => {
+                let Ok(document) = queries::did_web_document(&documents.view).await;
+                to_json(document)
+            }
+            "get-signing-keys" => {
+                use crate::configuration::{SigningCache as _, SubjectSigningCache};
+                use agent_identity::document::key_source::NoKeys;
+
+                let services = IdentityServices::default();
+                let cache = SubjectSigningCache(Arc::clone(&services.subject));
+                let Ok(all) = queries::all_documents(&documents.view).await;
+                let mut loaded = Vec::new();
+                if let Some(document) = all.values().find(|document| {
+                    document.did_method == Some(agent_shared::config::SupportedDidMethod::Web)
+                        && document.status != agent_identity::document::aggregate::Status::Disabled
+                        && document.document.is_some()
+                }) {
+                    for (method, key_id) in &document.added_keys {
+                        loaded.push((
+                            method.clone(),
+                            agent_identity::document::keys::load_key(&NoKeys, key_id).await,
+                        ));
+                    }
+                }
+                cache.keys_loaded(loaded).await;
+                cache.documents_changed(&all).await;
+                to_json(
+                    agent_identity::document::keys::signing_keys_of(&all, &services.subject)
+                        .await
+                        .into_iter()
+                        .map(crate::responses::SigningKeyDto::from)
+                        .collect::<Vec<_>>(),
+                )
+            }
+            "get-verification-method-of-key" => {
+                let key_id = field(&query.data, "key_id", &query.name)?;
+                let Ok(method) = queries::verification_method_of_key(&documents.view, &key_id).await;
+                to_json(method)
+            }
             "get-all-connections" => {
                 let url = match query.data.get("url").and_then(Value::as_str) {
                     Some(url) => Some(url::Url::parse(url).map_err(|error| error.to_string())?),
@@ -303,6 +587,7 @@ fn names_are_those_of_the_model() {
     };
     check_events(PROFILE_AGGREGATE, ProfileEvent::EVENT_TYPES);
     check_events(CONNECTION_AGGREGATE, ConnectionEvent::EVENT_TYPES);
+    check_events(DOCUMENT_AGGREGATE, DocumentEvent::EVENT_TYPES);
 
     let check_commands = |aggregate: &str, commands: &[&str]| {
         let modelled: BTreeSet<&str> = model
@@ -314,6 +599,7 @@ fn names_are_those_of_the_model() {
     };
     check_commands(PROFILE_AGGREGATE, &PROFILE_COMMANDS);
     check_commands(CONNECTION_AGGREGATE, &CONNECTION_COMMANDS);
+    check_commands(DOCUMENT_AGGREGATE, &DOCUMENT_COMMANDS);
 }
 
 /// The data schemas of the events of the model, by event type, for `aggregates`.
@@ -404,6 +690,53 @@ async fn connection_behaves_as_modelled() {
         &ConnectionAdapter {
             services: IdentityServices::default(),
         },
+    )
+    .await
+    .assert_conforms();
+}
+
+/// The features of `document` run with services of their own are all the features of `document`.
+#[test]
+fn every_feature_of_document_is_run() {
+    assert_eq!(
+        model()
+            .features_of(IDENTITY, DOCUMENT_AGGREGATE)
+            .map(|feature| feature.name.as_str())
+            .collect::<BTreeSet<_>>(),
+        DOCUMENT_FEATURES.into_iter().collect(),
+    );
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn document_behaves_as_modelled() {
+    for feature in DOCUMENT_FEATURES {
+        let model = with_only_feature(feature);
+        run_features(
+            &model,
+            IDENTITY,
+            DOCUMENT_AGGREGATE,
+            &Fixtures::new(),
+            &[],
+            &DocumentAdapter {
+                services: document_services(feature).await,
+            },
+        )
+        .await
+        .assert_conforms();
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn documents_answer_as_modelled() {
+    run_read_model_features(
+        &model(),
+        IDENTITY,
+        "documents",
+        &Fixtures::new(),
+        &[],
+        &ProjectionsAdapter,
     )
     .await
     .assert_conforms();

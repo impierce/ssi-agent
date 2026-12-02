@@ -21,6 +21,7 @@
 pub mod access;
 pub mod configuration;
 pub mod connection;
+pub mod document;
 pub mod error;
 pub mod facade;
 pub mod integration_events;

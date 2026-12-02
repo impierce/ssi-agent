@@ -3,25 +3,34 @@
 
 use crate::access::Access;
 use crate::configuration::ProfileObserver;
+use crate::configuration::SubjectSigningCache;
 use crate::connection::{add_connection, AddConnection, ConnectionEvent, Fetched};
-use crate::error::{ConnectionError, ProfileError};
+use crate::document::{add_public_key, AddPublicKey};
+use crate::error::{ConnectionError, DocumentError, ProfileError};
 use crate::facade::{Identity, IdentityError, ProfileChanges, Settings};
 use crate::integration_events::IntegrationEventSink;
 use crate::profile::{Profile, Source};
 use crate::test_database::Database;
 use crate::Id;
+use agent_identity::document::key_source::{KeySource, KeySourceError};
 use agent_identity::services::IdentityServices;
 use agent_identity::test_fakes::FakeIssuer;
+use agent_secret_manager::subject::StorageKey;
+use agent_shared::config::{ApplicationConfiguration, SupportedDidMethod, ToggleOptions};
 use agent_shared::config::{Display, Logo};
 use architecturekit::eventsourcingdb::request_options::ReadEventsOptions;
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use async_trait::async_trait;
 use eventsourcingdb::StoreFailure;
 use futures::TryStreamExt as _;
+use identity_kit::jose::{JwsAlgorithm, KeyType};
+use identity_kit::keys::{InMemoryKeyStore, KeyId, KeySigner, KeySpec, KeyStore};
+use jsonwebtoken::Algorithm;
 use shared_kernel::authorization::{
     AuthorizationChecker, AuthorizationError, AuthorizationOperation, AuthorizationRequest, Caller,
 };
 use shared_kernel::event_bus::CloudEvent;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use wiremock::ResponseTemplate;
 
@@ -625,4 +634,244 @@ async fn refuses_a_connection_too_large_for_an_event() {
         "{refused:?}"
     );
     assert_eq!(written(&database).await.len(), 1);
+}
+
+// Documents.
+
+/// Gives the keys of an in-memory key store, by their ID in it.
+struct InMemoryKeys(Arc<dyn KeyStore>);
+
+#[async_trait]
+impl KeySource for InMemoryKeys {
+    async fn key(&self, id: &str) -> Result<KeySigner<Arc<dyn KeyStore>>, KeySourceError> {
+        KeySigner::new(Arc::clone(&self.0), KeyId::new(id), JwsAlgorithm::ES256)
+            .await
+            .map_err(|error| KeySourceError::NotFound(error.to_string()))
+    }
+}
+
+/// The configuration of the tests with only `did:web` and `did:key` enabled, at the public URL of the test services.
+fn document_configuration(services: &IdentityServices) -> ApplicationConfiguration {
+    let mut configuration = agent_shared::config::config().clone();
+    configuration.public_url = services.public_url.clone();
+    configuration.overwrite_previous_did_web = None;
+    let enabled = |enabled| ToggleOptions {
+        enabled,
+        preferred: None,
+    };
+    configuration.did_methods = HashMap::from([
+        (SupportedDidMethod::Web, enabled(true)),
+        (SupportedDidMethod::Key, enabled(true)),
+        (SupportedDidMethod::Jwk, enabled(false)),
+    ]);
+    configuration
+}
+
+/// The context with the signing cache of the secret manager of its services.
+async fn start_with_signing_cache(database: &Database) -> (Identity, Arc<IdentityServices>) {
+    let services = IdentityServices::default();
+    let settings = Settings {
+        signing_cache: Arc::new(SubjectSigningCache(Arc::clone(&services.subject))),
+        ..Settings::new(Arc::clone(&services))
+    };
+    (start_with(database, settings).await, services)
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn serves_the_use_cases_of_documents() {
+    let database = Database::start().await;
+    let (identity, services) = start_with_signing_cache(&database).await;
+    let access = Access::internal();
+    let configuration = document_configuration(&services);
+    let store: Arc<dyn KeyStore> = Arc::new(InMemoryKeyStore::new());
+    let key = store
+        .generate(KeySpec::new(KeyType::P256, JwsAlgorithm::ES256))
+        .await
+        .unwrap();
+    let keys = InMemoryKeys(Arc::clone(&store));
+
+    let ensured = identity.ensure_documents(&configuration, &keys).await.unwrap();
+    assert!(!ensured.did_web_overwritten);
+    let documents = identity.documents(&access, None).await.unwrap();
+    assert!(documents.len() >= 2, "{documents:?}");
+    let did_web = identity.did_web_document().await.unwrap();
+    assert_eq!(did_web.id.as_str(), "did:web:my-domain.example.org");
+    let web = identity
+        .documents(&access, Some(SupportedDidMethod::Web))
+        .await
+        .unwrap()
+        .remove(0);
+    assert_eq!(
+        identity
+            .document(&access, &web.document_id)
+            .await
+            .unwrap()
+            .map(|document| document.document_id),
+        Some(web.document_id.clone())
+    );
+
+    let method = identity
+        .add_key_to_document(&access, &keys, key.as_str())
+        .await
+        .unwrap();
+    assert_eq!(
+        identity.verification_method_of_key(key.as_str()).await,
+        Some(method.clone())
+    );
+    identity.select_signing_key(&access, &method).await.unwrap();
+    let signing = services
+        .subject
+        .get_verification_method_id(StorageKey::new(SupportedDidMethod::Web, Algorithm::ES256))
+        .await;
+    assert_eq!(signing, Some(method.clone()), "the signing cache follows the selection");
+    let keys_now = identity.signing_keys(&access).await.unwrap();
+    assert!(keys_now
+        .iter()
+        .any(|signing| signing.verification_method_id == method && signing.problem.is_none()));
+
+    let refused = identity.remove_key_from_document(&access, &method).await;
+    assert!(
+        matches!(
+            refused,
+            Err(IdentityError::Document(DocumentError::SelectedSigningKeyError(_)))
+        ),
+        "{refused:?}"
+    );
+    identity.deselect_signing_key(&access, Algorithm::ES256).await.unwrap();
+    assert_ne!(
+        services
+            .subject
+            .get_verification_method_id(StorageKey::new(SupportedDidMethod::Web, Algorithm::ES256))
+            .await,
+        Some(method.clone()),
+        "the configured key signs again"
+    );
+    identity.remove_key_from_document(&access, &method).await.unwrap();
+    assert_eq!(identity.verification_method_of_key(key.as_str()).await, None);
+    assert!(stored(&database)
+        .await
+        .iter()
+        .all(|event| event.subject().starts_with("/identity/document/")));
+}
+
+/// A start over documents that exist writes nothing, also after a key and a service were added to the `did:web`
+/// document, which stay.
+#[tokio::test]
+#[serial_test::serial]
+async fn ensuring_the_documents_twice_changes_nothing_and_keeps_added_keys() {
+    let database = Database::start().await;
+    let (identity, services) = start_with_signing_cache(&database).await;
+    let configuration = document_configuration(&services);
+    let store: Arc<dyn KeyStore> = Arc::new(InMemoryKeyStore::new());
+    let key = store
+        .generate(KeySpec::new(KeyType::P256, JwsAlgorithm::ES256))
+        .await
+        .unwrap();
+    let keys = InMemoryKeys(Arc::clone(&store));
+    identity.ensure_documents(&configuration, &keys).await.unwrap();
+    let after_first = written(&database).await.len();
+    identity.ensure_documents(&configuration, &keys).await.unwrap();
+    assert_eq!(
+        written(&database).await.len(),
+        after_first,
+        "the second start writes nothing"
+    );
+
+    let access = Access::internal();
+    let method = identity
+        .add_key_to_document(&access, &keys, key.as_str())
+        .await
+        .unwrap();
+    let web = identity
+        .documents(&access, Some(SupportedDidMethod::Web))
+        .await
+        .unwrap()
+        .remove(0);
+    let service = identity_kit::domain_linkage::service(
+        "did:web:my-domain.example.org#linked-domains-service".parse().unwrap(),
+        ["https://a.example".parse().unwrap()],
+    )
+    .unwrap();
+    identity
+        .add_service_to_document(&web.document_id, "linked-domains-service", service)
+        .await
+        .unwrap();
+    let before = written(&database).await.len();
+    identity.ensure_documents(&configuration, &keys).await.unwrap();
+    assert_eq!(written(&database).await.len(), before);
+    let did_web = identity.did_web_document().await.unwrap();
+    assert!(did_web.verification_method(&method).is_some(), "the added key stays");
+    assert_eq!(did_web.service.len(), 1, "the service stays");
+
+    let mut disabled = configuration.clone();
+    disabled.did_methods.insert(
+        SupportedDidMethod::Web,
+        ToggleOptions {
+            enabled: false,
+            preferred: None,
+        },
+    );
+    identity.ensure_documents(&disabled, &keys).await.unwrap();
+    assert_eq!(identity.did_web_document().await, None);
+    identity.ensure_documents(&configuration, &keys).await.unwrap();
+    assert!(identity
+        .did_web_document()
+        .await
+        .unwrap()
+        .verification_method(&method)
+        .is_some());
+
+    let mut moved = configuration.clone();
+    moved.public_url = "https://other.example.org/".parse().unwrap();
+    let refused = identity.ensure_documents(&moved, &keys).await;
+    assert!(matches!(refused, Err(IdentityError::Start(_))), "{refused:?}");
+}
+
+/// How many added keys fit into one event of a `did:web` document, measured with the decider; one more is refused.
+#[tokio::test]
+#[serial_test::serial]
+async fn refuses_a_document_too_large_for_an_event() {
+    let database = Database::start().await;
+    let (identity, services) = start_with_signing_cache(&database).await;
+    let configuration = document_configuration(&services);
+    identity
+        .ensure_documents(&configuration, &InMemoryKeys(Arc::new(InMemoryKeyStore::new())))
+        .await
+        .unwrap();
+    let web = identity
+        .documents(&Access::internal(), Some(SupportedDidMethod::Web))
+        .await
+        .unwrap()
+        .remove(0);
+    let id = Id::new(web.document_id.clone()).unwrap();
+    let store: Arc<dyn KeyStore> = Arc::new(InMemoryKeyStore::new());
+    let mut fitting = 0;
+    loop {
+        let key = store
+            .generate(KeySpec::new(KeyType::P256, JwsAlgorithm::ES256))
+            .await
+            .unwrap();
+        let public_key = store.public_jwk(&key).await.unwrap().with_alg("ES256");
+        let command = AddPublicKey {
+            document_id: id.clone(),
+            public_key: Box::new(public_key),
+            key_id: key.to_string(),
+        };
+        let written_before = written(&database).await.len();
+        match identity
+            .inner
+            .execute_on_document(&add_public_key(identity.inner.size.clone()), command)
+            .await
+        {
+            Ok(_) => fitting += 1,
+            Err(IdentityError::Document(DocumentError::TooLarge)) => {
+                assert_eq!(written(&database).await.len(), written_before, "nothing is written");
+                break;
+            }
+            Err(other) => panic!("{other:?}"),
+        }
+    }
+    eprintln!("{fitting} added keys fit into the `did:web` document of one event, besides its issuer keys");
+    assert!(fitting > 10);
 }

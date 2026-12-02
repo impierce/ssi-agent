@@ -428,7 +428,7 @@ impl Aggregate for Document {
 }
 
 /// The algorithm the key of `method` names, when UniCore signs with it.
-pub(crate) fn key_algorithm(method: &VerificationMethod) -> Option<Algorithm> {
+pub fn key_algorithm(method: &VerificationMethod) -> Option<Algorithm> {
     match method.public_key_jwk()?.alg()?.parse().ok()? {
         algorithm @ (Algorithm::ES256 | Algorithm::EdDSA) => Some(algorithm),
         _ => None,

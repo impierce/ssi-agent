@@ -6,7 +6,9 @@ scope:
   boundedContext: identity
 description: >-
   A DID document of the organisation, of one DID method, from its creation at start through its keys, services,
-  status, a changed `did:web` and the keys of the Key Management System added to it and selected to sign.
+  status, a changed `did:web` and the keys of the Key Management System added to it and selected to sign. An event of
+  more than 64 KiB, such as one whose DID document has many linked origins, published presentations or added keys, is
+  refused before anything is written (`DocumentError::TooLarge`), which no scenario shows.
 identifiedBy:
   source: generated
   generator: uuid
@@ -16,8 +18,10 @@ state:
     What the decisions on a document need. Before its first event a document has no DID document and no DID method.
     `document` is the whole DID document as its last event carries it; `added_keys` maps the verification method of
     each added key to the key's ID in the Key Management System, in the order added; `signing_methods` names the
-    selected verification method per algorithm. The status is kept but decides nothing.
+    selected verification method per algorithm; `created` tells whether the document was created. The status is kept
+    but decides nothing.
   properties:
+    created: { type: boolean, default: false }
     document_id: { type: string, default: "" }
     document: { type: [object, "null"], default: null }
     did_method: { enum: ["did:jwk", "did:key", "did:web", null], default: null }
@@ -25,7 +29,7 @@ state:
     status: { enum: [SignAndValidate, Disabled], default: Disabled }
     added_keys: { type: object, additionalProperties: { type: string }, default: {} }
     signing_methods: { type: object, additionalProperties: { type: string }, default: {} }
-  required: [document_id, document, did_method, with_fixed_algorithm, status, added_keys, signing_methods]
+  required: [created, document_id, document, did_method, with_fixed_algorithm, status, added_keys, signing_methods]
 invariants:
   - name: did-web-of-a-domain
     rule: >-
@@ -49,10 +53,12 @@ invariants:
     rule: >-
       The configured issuer key of each algorithm a document needs must be in the secret manager under its configured
       key ID (`DocumentError::MissingKeyError`).
+  - name: document-created-once
+    rule: A document is created once; `create-document` on a created document is refused (`DocumentError::AlreadyCreated`).
   - name: document-exists
     rule: >-
-      The keys and services of a document are changed, and a signing key selected, only once the document has a DID
-      document (`DocumentError::MissingDocumentError`).
+      The keys, services and status of a document are changed, and a signing key selected, only once the document has
+      a DID document (`DocumentError::MissingDocumentError`).
   - name: document-has-did-method
     rule: >-
       The keys of a document are updated only if it has a DID method (`DocumentError::MissingDidMethodError`). Only a

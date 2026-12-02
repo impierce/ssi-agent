@@ -53,3 +53,89 @@ impl Categorized for ConnectionError {
         Some(Category::Domain)
     }
 }
+
+/// Why a document refused a command. The variants are those of `agent_identity`, the source of
+/// `ProduceDocumentError` written as its message, and those this crate adds.
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum DocumentError {
+    #[error("Error while handling document command: {0}")]
+    GenericError(String),
+    #[error("Error while producing DID document: {0}")]
+    ProduceDocumentError(String),
+    #[error("Missing document")]
+    MissingDocumentError,
+    #[error("Missing did_method")]
+    MissingDidMethodError,
+    #[error("Error while adding service: {0}")]
+    AddServiceError(String),
+    #[error("Invalid DID: {0}")]
+    InvalidDidError(String),
+    #[error("Error while building Verification Method: {0}")]
+    VerificationMethodBuilderError(String),
+    #[error("Unsupported signing algorithm: {0:?}")]
+    UnsupportedSigningAlgorithmError(jsonwebtoken::Algorithm),
+    #[error("A fixed algorithm is required for this DID method: `{0}`")]
+    MissingFixedAlgorithmError(agent_shared::config::SupportedDidMethod),
+    #[error("Key not found: {0}")]
+    MissingKeyError(String),
+    #[error("Error while inserting Verification Method: {0}")]
+    VerificationMethodInsertionError(String),
+    #[error("Failed to generate DID from key with Key ID: {0}")]
+    GenerateDidError(String),
+    #[error("Opaque origin not supported")]
+    OpaqueOriginError,
+    #[error("Host must be a domain name")]
+    HostError,
+    #[error("Invalid domain or origin: {0}")]
+    InvalidOriginError(String),
+    #[error("Only `did:web` documents add public keys")]
+    DidWebOnlyError,
+    #[error("The key of `{0}` names no supported algorithm")]
+    NoKeyAlgorithmError(String),
+    #[error("The document has no verification method `{0}`")]
+    UnknownVerificationMethodError(String),
+    #[error("`{0}` is not the verification method of an added key")]
+    NotAnAddedKeyError(String),
+    #[error("`{0}` is the selected signing key of its algorithm; select another key or deselect it first")]
+    SelectedSigningKeyError(String),
+    /// The document has been created already.
+    #[error("The document has been created already")]
+    AlreadyCreated,
+    /// The event of the document would exceed the size limit of an event.
+    #[error("The document is too large to be kept")]
+    TooLarge,
+}
+
+impl Categorized for DocumentError {
+    fn category(&self) -> Option<Category> {
+        Some(Category::Domain)
+    }
+}
+
+impl From<agent_identity::document::error::DocumentError> for DocumentError {
+    fn from(error: agent_identity::document::error::DocumentError) -> Self {
+        use agent_identity::document::error::DocumentError as Before;
+        match error {
+            Before::GenericError(text) => Self::GenericError(text),
+            Before::ProduceDocumentError(error) => Self::ProduceDocumentError(error.to_string()),
+            Before::MissingDocumentError => Self::MissingDocumentError,
+            Before::MissingDidMethodError => Self::MissingDidMethodError,
+            Before::AddServiceError(text) => Self::AddServiceError(text),
+            Before::InvalidDidError(text) => Self::InvalidDidError(text),
+            Before::VerificationMethodBuilderError(text) => Self::VerificationMethodBuilderError(text),
+            Before::UnsupportedSigningAlgorithmError(algorithm) => Self::UnsupportedSigningAlgorithmError(algorithm),
+            Before::MissingFixedAlgorithmError(method) => Self::MissingFixedAlgorithmError(method),
+            Before::MissingKeyError(text) => Self::MissingKeyError(text),
+            Before::VerificationMethodInsertionError(text) => Self::VerificationMethodInsertionError(text),
+            Before::GenerateDidError(key_id) => Self::GenerateDidError(key_id.to_string()),
+            Before::OpaqueOriginError => Self::OpaqueOriginError,
+            Before::HostError => Self::HostError,
+            Before::InvalidOriginError(text) => Self::InvalidOriginError(text),
+            Before::DidWebOnlyError => Self::DidWebOnlyError,
+            Before::NoKeyAlgorithmError(method) => Self::NoKeyAlgorithmError(method.to_string()),
+            Before::UnknownVerificationMethodError(method) => Self::UnknownVerificationMethodError(method.to_string()),
+            Before::NotAnAddedKeyError(method) => Self::NotAnAddedKeyError(method.to_string()),
+            Before::SelectedSigningKeyError(method) => Self::SelectedSigningKeyError(method.to_string()),
+        }
+    }
+}

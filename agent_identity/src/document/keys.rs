@@ -284,16 +284,21 @@ pub async fn get_signing_keys(state: &IdentityState, caller: Caller) -> Result<V
     .await?
     .unwrap_or_default()
     .documents;
+    Ok(signing_keys_of(&documents, &state.services.subject).await)
+}
+
+/// The key each algorithm of the enabled `did:web` document among `documents` signs with, as `subject` holds it, in the
+/// order of the document's verification methods. Empty without such a document.
+pub async fn signing_keys_of(documents: &IndexMap<String, Document>, subject: &Subject) -> Vec<SigningKey> {
     let Some((document, did_document)) = documents
         .values()
         .filter(|document| is_did_web(document))
         .find_map(|document| Some((document, document.document.as_ref()?)))
     else {
-        return Ok(Vec::new());
+        return Vec::new();
     };
 
     let algorithms: Vec<Algorithm> = did_document.methods(None).filter_map(key_algorithm).unique().collect();
-    let subject = &state.services.subject;
     let mut keys = Vec::new();
     for algorithm in algorithms {
         let Some(signing) = subject
@@ -319,7 +324,7 @@ pub async fn get_signing_keys(state: &IdentityState, caller: Caller) -> Result<V
             problem,
         });
     }
-    Ok(keys)
+    keys
 }
 
 /// Loads the key of every verification method added to the `did:web` document from `keys`, then synchronizes the
@@ -409,7 +414,7 @@ pub fn spawn_key_retry(state: &Arc<IdentityState>, keys: Arc<dyn KeySource>) -> 
 }
 
 /// The key `keys` names `key_id`, as the subject keeps it.
-async fn load_key(keys: &dyn KeySource, key_id: &str) -> MethodKey {
+pub async fn load_key(keys: &dyn KeySource, key_id: &str) -> MethodKey {
     match keys.key(key_id).await {
         Ok(signer) => MethodKey::Available(Box::new(signer)),
         Err(error @ KeySourceError::Unavailable { .. }) => MethodKey::Unavailable(error.to_string()),
@@ -421,7 +426,7 @@ async fn load_key(keys: &dyn KeySource, key_id: &str) -> MethodKey {
 
 /// The key `keys` names `key_id`, available only once it signs: a key that is there but can't sign, such as one
 /// disabled in its provider, stays unavailable.
-async fn signing_key(keys: &dyn KeySource, key_id: &str) -> MethodKey {
+pub async fn signing_key(keys: &dyn KeySource, key_id: &str) -> MethodKey {
     let key = load_key(keys, key_id).await;
     let MethodKey::Available(signer) = &key else {
         return key;
@@ -433,7 +438,7 @@ async fn signing_key(keys: &dyn KeySource, key_id: &str) -> MethodKey {
 }
 
 /// Gives the subject the `loaded` keys, except where it holds an available key already, such as one added meanwhile.
-async fn set_loaded_keys(subject: &Subject, loaded: Vec<(DidUrl, MethodKey)>) {
+pub async fn set_loaded_keys(subject: &Subject, loaded: Vec<(DidUrl, MethodKey)>) {
     for (method, key) in loaded {
         if matches!(subject.method_key(&method).await, Some(MethodKey::Available(_))) {
             continue;
@@ -475,9 +480,12 @@ async fn unavailable_keys(state: &IdentityState) -> Result<Vec<(DidUrl, String)>
 ///
 /// Call it holding `document_keys_lock`, so that it sees the documents as the subject's keys were changed for.
 async fn synchronize_subject(state: &IdentityState) -> Result<(), PersistenceError> {
-    let documents = documents(state).await?;
-    let subject = &state.services.subject;
+    synchronize_subject_with(&documents(state).await?, &state.services.subject).await;
+    Ok(())
+}
 
+/// Makes `subject` agree with `documents`, as [`synchronize_subject`] describes.
+pub async fn synchronize_subject_with(documents: &IndexMap<String, Document>, subject: &Subject) {
     let added: HashSet<&DidUrl> = documents
         .values()
         .flat_map(|document| &document.added_verification_methods)
@@ -502,7 +510,6 @@ async fn synchronize_subject(state: &IdentityState) -> Result<(), PersistenceErr
             .set_signing_methods(did_method, signing_methods(document, subject).await)
             .await;
     }
-    Ok(())
 }
 
 /// The verification method each algorithm of `document` signs with: the selected one while it can sign (see
@@ -549,7 +556,7 @@ async fn obstacle(document: &Document, subject: &Subject, method: &DidUrl) -> Op
 }
 
 /// Why the key of the added verification method `method` can't sign, or `None` when it can.
-async fn unavailability(subject: &Subject, method: &DidUrl) -> Option<String> {
+pub async fn unavailability(subject: &Subject, method: &DidUrl) -> Option<String> {
     match subject.method_key(method).await {
         Some(MethodKey::Available(_)) => None,
         Some(MethodKey::Unavailable(reason) | MethodKey::Gone(reason)) => Some(reason),
