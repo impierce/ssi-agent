@@ -52,6 +52,16 @@ impl AuthorizationChecker for HidingChecker {
     }
 }
 
+/// Denies every operation.
+struct DenyingChecker;
+
+#[async_trait]
+impl AuthorizationChecker for DenyingChecker {
+    async fn is_authorized(&self, _request: &AuthorizationRequest) -> Result<(), AuthorizationError> {
+        Err(AuthorizationError::Forbidden)
+    }
+}
+
 /// A library holding the templates `visible-template` and [`HIDDEN_ID`], and the catalog `catalog` listing both.
 async fn library() -> LibraryState {
     let state = library_state(&InMemory, &Default::default(), vec![]).await;
@@ -113,7 +123,7 @@ async fn create_template(state: &LibraryState, template_id: &str) {
     .unwrap();
 }
 
-fn with_checker(mut state: LibraryState, checker: HidingChecker) -> Router {
+fn with_checker(mut state: LibraryState, checker: impl AuthorizationChecker + 'static) -> Router {
     state.authorization_checker = Arc::new(checker);
     router(Arc::new(state))
 }
@@ -229,4 +239,13 @@ async fn responses_carry_caller_access_when_the_extension_provides_it() {
         template["callerAccess"],
         json!({ "attributes": ["templates.read"], "managesAccess": true })
     );
+}
+
+#[tokio::test]
+async fn a_missing_catalog_is_authorized_like_any_other() {
+    let app = with_checker(library().await, DenyingChecker);
+
+    let (status, _) = send(&app, "GET", &format!("/get-catalog-by-id/{MISSING_ID}"), Value::Null).await;
+
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }

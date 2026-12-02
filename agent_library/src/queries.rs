@@ -18,7 +18,9 @@ use tracing::error;
 /// A view as read on behalf of a caller, with what the authorization checker reports the caller may do with it.
 #[derive(Debug, Clone)]
 pub struct Viewed<V> {
+    /// The view, as the caller may see it.
     pub view: V,
+    /// What the caller may do with the resource; `None` when the authorization checker doesn't report it.
     pub caller_access: Option<CallerAccess>,
 }
 
@@ -50,6 +52,12 @@ pub async fn get_catalog(
     catalog_id: &str,
 ) -> Result<Option<Viewed<CatalogView>>, QueryHandlerError> {
     let Some(catalog) = load(state.query.catalog.as_ref(), catalog_id).await? else {
+        // Decided all the same, so a caller who may not read catalogs can't tell missing ones from others.
+        let read = ReadRequest {
+            operation_name: CatalogView::OPERATION_NAME,
+            resource_id: catalog_id,
+        };
+        authorize_reads(state, &caller, &[read]).await?;
         return Ok(None);
     };
 
