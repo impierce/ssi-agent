@@ -36,11 +36,6 @@ pub(crate) async fn accept(
     RequestActor(actor): RequestActor,
     PathParams(received_offer_id): PathParams<String>,
 ) -> Result<Response, ApiError> {
-    // TODO: General note that also applies to other endpoints: currently we are using Application Layer logic in the
-    // REST API. This is not ideal and should be changed. The REST API should only be responsible for handling HTTP
-    // Requests and Responses.
-    // Furthermore, the Application Layer (not implemented yet) should be kept very thin as well. See: https://github.com/impierce/ssi-agent/issues/114
-
     let received_offer = state
         .holder
         .accept_credential_offer(&access(&state, actor), &received_offer_id)
