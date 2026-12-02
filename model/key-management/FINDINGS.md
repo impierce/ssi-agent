@@ -294,6 +294,12 @@ before. What a client or operator observes differently is in `BEHAVIOUR-CHANGES.
 | The `409` of `create-key` in the OpenAPI documents described a label taken in the provider only; it is also answered for a key recorded already (K-B-3), which only the in-memory provider can cause. Resolved: its description names both, and the `503` of `create-key`, `adopt-key`, `delete-key`, `add-key-provider` and `remove-key-provider` is listed with what causes it. | `keys.rs`, `key_providers.rs` | At the cut-over the generated documents were to change only by added responses. | Done. |
 | `agent_shared::conformance` is used by no crate of the holder, library or key management context now. | `agent_shared` | The contexts still on `cqrs-es` use it. | Their cut-overs. |
 
+### Not built
+
+| What | What it would need | Why not |
+| --- | --- | --- |
+| Recording the keys of an earlier release again, under their new IDs, at the first start after the update. The `key` and `key_providers` events of `agent_kms` stay in the event store, unread (K-B-14); each holds the provider type, the settings and the provider key ID of a key, so its new ID (`key_id`, with the adapter's `key_identity`, which asks no provider) could be computed from them, and a one-off migration could record each key with `adopt-key` without asking its provider. | Reading the retired events at start, a dependency of the context on the event store it no longer has; leaving out deleted and in-memory keys; a marker so that it runs once per database; deciding what to do with a key its provider no longer holds; and, for the identity context, a map from the old IDs to the new ones, since its events name keys by the old IDs. | The team decided for every context not to carry historical events over. The identity context, which refers to keys by ID, loses its own records at its cut-over, so a map of IDs would serve until then only; operators adopt the keys again (migration guide, section 3). |
+
 ### Ported tests
 
 The tests of `agent_kms` that the cut-over deleted, gone through one by one, and those of the other crates that used
