@@ -270,7 +270,7 @@ before. What a client or operator observes differently is in `BEHAVIOUR-CHANGES.
 | Do the tasks stop? | `LibraryTasks` holds the token and the tasks; `stop` cancels them, waits for them and stops the projections of the library context. The router keeps a handle; when the last handle is dropped the token is cancelled. The application has no graceful shutdown today, so `stop` is called by nobody but tests. | A graceful shutdown of the server | It changes how every context ends; out of scope. |
 | Which tests need a database? | Every library test that needs one runs in every test run: `bc-library`'s database tests, the routes of `agent_api_http` (`TestLibrary`, one database per test, the issuance reaction running against the test's issuance state), the read-model scenarios through HTTP and the end-to-end test of the application. `docker-tests` of `bc-library` keeps `runs_on_a_database_in_a_container`. | Keep them behind `docker-tests` | As decided for the holder. |
 | How do tests that named their templates get them? | `Library::create_template_with_id` (feature `test_utils`) creates a template under a given ID, which must be a subject segment; the tests that used IDs with spaces (`SD-JWT VC`) use one without. | Generate IDs and pass them on | Many issuance tests use the template ID as the credential configuration ID of their requests. |
-| What of the tests of `agent_library`? | The model's scenarios and the tests moved with their files (origin, public content, JSON Schema validation, Open Badges, integration events) cover the rules. The differential test of a structured template is `a_structured_template_goes_through_its_life`, on `bc-library` alone; the comparison of the authorization questions with the handlers is a list of the questions the handlers asked. | Port the 261 tests of `template/aggregate_tests.rs` and the 22 of the catalog aggregate | They drive the `cqrs-es` aggregates with their command and event enums, which are gone. See "Not ported". |
+| What of the tests of `agent_library`? | The model's scenarios and the tests moved with their files (origin, public content, JSON Schema validation, Open Badges, integration events) cover the rules. The differential test of a structured template is `a_structured_template_goes_through_its_life`, on `bc-library` alone; the comparison of the authorization questions with the handlers is a list of the questions the handlers asked. The aggregate tests that no scenario or test of `bc-library` covered were ported after the cut-over ("Ported tests of the aggregates" below). | Drop them | Edge cases of the rules, of Open Badges 3.0 schemas and of attributes in particular, were tested only there. |
 | What do the model's annotations name? | `unicore.rust-type`, `unicore.rust-views`, `unicore.crate` and `unicore.rust-fn` name `bc-library` and the application; `unicore.event-type` and `unicore.event-version` are removed; `unicore.aggregate-type` stays, as the retired aggregate types. | Keep the names of `agent_library` | As for the holder. |
 
 ### Workarounds and findings
@@ -286,11 +286,7 @@ before. What a client or operator observes differently is in `BEHAVIOUR-CHANGES.
 
 Not ported, and why:
 
-- The tests of the `cqrs-es` aggregates of `agent_library`: `template/aggregate_tests.rs` (261 tests, among them many
-  edge cases of the Open Badges 3.0 checks, of attributes and of origins) and the catalog aggregate's (22). The rules
-  they check are the functions `bc-library` runs (`open_badges.rs` moved unchanged, `rules.rs` copied before), and every
-  invariant has scenarios; edge cases that only those tests showed are no longer tested.
-- The tests of the views of `agent_library` (6), replaced by the read-model scenarios.
+- The `cqrs-es` plumbing among the tests of the aggregates ("Ported tests of the aggregates" below, category (c)).
 - The tests of the handlers that seeded the views directly with chosen times (`public/templates.rs`) now create the
   templates through the facade; they check the order by time, not given times.
 
@@ -312,3 +308,33 @@ Not verified:
 - a reaction slower than the bound of the wait;
 - SSE with the event store MongoDB (the tests of MongoDB need Docker, which is not available where this was written);
 - the order of claims in a wallet.
+
+### Ported tests of the aggregates
+
+The unit tests of `agent_library` that the cut-over deleted, gone through one by one after it: `template/aggregate.rs`
+with its test module `aggregate_tests.rs` (92 test functions, 120 cases with those of `rstest`), the catalog
+aggregate's (11; "22" counted the attributes `#[rstest]` and `#[tokio::test]` of each, as the "261" given earlier for the
+template counted attributes and cases), the views' (6) and `conformance.rs` (9). The tests of the files that moved
+whole (origin, public content, JSON Schema validation, Open Badges, integration events) moved with them and are not
+counted. Each test is (a) covered by a scenario of the model or a test of `bc-library`, (b) ported, or (c) no longer
+applicable. The ported tests assert what the tests they were ported from asserted, the messages of refusals included,
+against the deciders, `apply` and the value types: `bc-library/src/template_tests.rs` (67), `values.rs` (1),
+`public_content.rs` (1). They are unit tests: every one is an input-validation edge case, not a command outcome the
+model lacks.
+
+| Group of tests | Tests | (a) covered | (b) ported | (c) not applicable | Covered by, or why not applicable |
+| --- | --- | --- | --- | --- | --- |
+| Template: creation, title, display, status, tags, description, types, expiration, deletion, unchanged fields | 22 | 19 | 2 | 1 | `create-template`, `create-template-with-defaults`, `create-template-with-blank-title`, `create-archived-template`, `create-open-badges-template-of-another-type`, `update-title-to-blank`, `update-display`, the `*-of-archived-template` and `*-unchanged` scenarios, `update-tags`, `update-description`, `update-type-of-open-badges-template-to-both-subtypes`, `update-credential-expiration`, the status scenarios, `delete-published-template`, `delete-archived-template`. (c): a status change of a template deleted with `delete-template` is refused as `TemplateNotFound`, not `DeletedTemplateTerminal` (L-B-2; `update-status-of-deleted-template`). |
+| Template: schemas and attributes | 23 | 12 | 11 | 0 | `create-template-with-invalid-schema`, `update-schema`, `update-schema-to-invalid-schema`, `create-template-with-attribute-of-no-property`, `create-template-with-attributes-but-no-schema`, `create-vcdm-1-1-template-with-attributes`, `update-attributes-of-no-property`, `update-attributes-of-vcdm-1-1-template`, `update-attributes-with-keys-equal-once-trimmed`, `update-schema-removing-non-removable-property`, `update-attributes-of-open-badges-template` |
+| Template: Open Badges 3.0 schemas | 20 | 5 | 15 | 0 | `create-open-badges-template`, `create-open-badges-template-with-email-without-format`, `create-open-badges-template-with-array`, `create-open-badges-template-with-disallowed-property`, `update-open-badges-schema-with-disallowed-property` |
+| Template: nested objects, lists and tables | 30 | 0 | 30 | 0 | |
+| Template: origins | 14 | 6 | 6 | 2 | `create-template-with-origin`, `create-template-with-invalid-origin`, `update-origin`, `remove-origin`, `update-origin-to-invalid-origin`, `update-origin-of-archived-template`. (c): a view without `origin` read back from a view repository, and the command enum of `cqrs-es` read as the right variant (`cqrs-es` plumbing; views in memory, L-B-14, and one type per command). |
+| Template: `replace-content` | 11 | 5 | 5 | 1 | `replace-content`, `replace-content-unchanged`, `replace-content-with-blank-title`, `replace-content-with-invalid-origin`, `replace-content-of-archived-template`, `replace-content-of-another-data-model`, `replace-content-of-another-holder-type`. (c): `replace-content` and `update-origin` told apart by the untagged command enum (`cqrs-es` plumbing). |
+| Catalog aggregate | 11 | 11 | 0 | 0 | `create-catalog`, `change-catalog-appearance`, `make-catalog-public`, `add-template-ids`, `add-listed-template-ids`, `add-unknown-template-ids`, `add-deleted-template-id`, `remove-template-ids`, `remove-unlisted-template-ids`, `delete-catalog`, `delete-deleted-catalog` |
+| Views of templates | 6 | 6 | 0 | 0 | `read-template-after-every-change`, `read-deleted-template`, `list-leaves-out-deleted-templates` |
+| `conformance.rs` | 9 | 8 | 0 | 1 | the tests of the same names in `bc-library/src/conformance.rs`; the two name checks are `names_are_those_of_the_model`. (c): `known_differences_are_those_documented` compared `agent_library` with the model; `bug_fixes_name_scenarios_of_the_model` keeps the bug fixes tied to scenarios. |
+| **All** | **146** | **72** | **69** | **5** | |
+
+Unrecorded differences found by the ported tests: none. Every ported test passed against `bc-library` as written,
+so no defect was fixed and no entry was added to `BEHAVIOUR-CHANGES.md`. The one test that `bc-library` answers
+otherwise is the refusal of a deleted template, which L-B-2 records.

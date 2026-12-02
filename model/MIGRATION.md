@@ -109,9 +109,15 @@ event publishing shares.
 - The tests that need EventSourcingDB run in every test run, on the binary `EVENTSOURCINGDB_BINARY` names or else in a
   container; CI downloads a pinned binary. `docker-tests` of a context on EventSourcingDB keeps only the tests of the
   container path.
-- EventSourcingDB stores the members of JSON objects in lexicographic order, so the order of a template schema's
-  `properties` is lost (`model/library/BEHAVIOUR-CHANGES.md`, L-B-20). A decision of the team is open: accept it, or
-  store order-bearing data as text, for this context and the later ones.
+- EventSourcingDB stores the members of JSON objects in lexicographic order, at every depth of an event's data, so
+  data whose member order matters must carry the order explicitly (an order list next to it, or an array instead of
+  an object) or be stored in a form that keeps it (JSON as text). The library context loses the order of a template
+  schema's `properties` (`model/library/BEHAVIOUR-CHANGES.md`, L-B-20). Undecided: a decision of the team is open,
+  for this context and the later ones; each context to come checks its events for such data before its cut-over.
+- The aggregate unit tests of a context are ported with its cut-over, not dropped: each is covered by a scenario or a
+  test of the new crate, ported to the deciders, rules and value types, or recorded as no longer applicable, and a
+  ported test that fails is a defect or a behaviour change to record. The library context deleted them at its
+  cut-over and ported them afterwards (`model/library/FINDINGS.md`, section 9, "Ported tests of the aggregates").
 - Each context on EventSourcingDB has an authorization helper of its own (`bc_holder::access::Access`, `Access` of
   `bc-library`), as long as their errors differ.
 - `/readyz` does not show the projections of a context on EventSourcingDB, and the application does not stop them on
