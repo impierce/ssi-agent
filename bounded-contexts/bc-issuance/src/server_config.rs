@@ -112,6 +112,10 @@ event!(
 );
 
 #[derive(Clone, Debug, PartialEq, Events)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "the event types are written by name, as the other contexts write theirs; an event is decided rarely"
+)]
 pub enum ServerConfigEvent {
     ServerMetadataInitialized(ServerMetadataInitialized),
     IssuerUrlUpdated(IssuerUrlUpdated),

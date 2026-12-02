@@ -87,6 +87,10 @@ impl Default for StatusListState {
 }
 
 /// A list of [`ENTRIES`] entries, all `VALID`.
+///
+/// # Panics
+///
+/// Never: the bits per status of the configuration are 2.
 #[must_use]
 pub fn empty_list() -> StatusList {
     StatusList::from_bytes(BITS_PER_STATUS, vec![0; STATUS_LIST_BYTES_AMOUNT])

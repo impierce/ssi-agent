@@ -450,6 +450,7 @@ pub(crate) fn state_of<S: State>(aggregate: &str, events: &[(String, Message)], 
 struct ReadModelsAdapter;
 
 impl ReadModelAdapter for ReadModelsAdapter {
+    #[allow(clippy::too_many_lines, reason = "one arm per query of the model")]
     async fn query(&self, given: Vec<ScopedMessage>, query: Message) -> Result<Value, String> {
         match query.name.as_str() {
             "get-nonce" => {

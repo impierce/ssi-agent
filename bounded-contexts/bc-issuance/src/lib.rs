@@ -44,6 +44,8 @@ pub use eventsourcingdb::test_database;
 mod conformance;
 #[cfg(test)]
 mod eventsourcingdb_tests;
+#[cfg(test)]
+mod size_tests;
 
 /// The event types of the issuance context. The prefix is repeated in each event; [`event_types::name_of`] recovers
 /// the name of the model from a type.

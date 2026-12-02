@@ -807,3 +807,222 @@ mod server_config {
         assert_eq!(stored_types(&database).await.len(), 1);
     }
 }
+
+mod sizes {
+    use super::*;
+    use crate::error::{PublicOfferError, ReissuanceError, ServerConfigError};
+    use crate::reissuance::NewReissuance;
+    use crate::size_tests::{LONGEST_OFFER_ID, LONGEST_REASON};
+
+    /// The longest offer ID is written, one character more is refused before anything is written. The database takes
+    /// the longest: the measured threshold is below its limit.
+    #[tokio::test]
+    async fn a_public_offer_too_large_to_be_kept_is_refused_at_the_measured_threshold() {
+        let database = Database::start().await;
+        let issuance = start(&database).await;
+        let access = Access::internal();
+
+        let longest = "o".repeat(LONGEST_OFFER_ID);
+        issuance
+            .create_public_offer(&access, &longest, "template-1")
+            .await
+            .unwrap();
+        let too_long = "o".repeat(LONGEST_OFFER_ID + 1);
+        assert!(matches!(
+            issuance.create_public_offer(&access, &too_long, "template-1").await,
+            Err(Failure::Refused(PublicOfferError::TooLarge))
+        ));
+        assert_eq!(stored_types(&database).await, ["public-offer.created"]);
+    }
+
+    #[tokio::test]
+    async fn a_reissuance_too_large_to_be_kept_is_refused_at_the_measured_threshold() {
+        let database = Database::start().await;
+        let issuance = start(&database).await;
+        let reissuance = |reason_length: usize| NewReissuance {
+            original_credential_id: uuid::Uuid::nil().to_string(),
+            new_credential_id: uuid::Uuid::nil().to_string(),
+            offer_id: uuid::Uuid::nil().to_string(),
+            credential_configuration_id: "template-1".to_string(),
+            reason: Some("r".repeat(reason_length)),
+            trigger_type: Some("manual".to_string()),
+            triggered_by: Some("example-operator".to_string()),
+        };
+
+        issuance
+            .create_reissuance(&Access::internal(), reissuance(LONGEST_REASON))
+            .await
+            .unwrap();
+        assert!(matches!(
+            issuance
+                .create_reissuance(&Access::internal(), reissuance(LONGEST_REASON + 1))
+                .await,
+            Err(Failure::Refused(ReissuanceError::TooLarge))
+        ));
+        assert_eq!(stored_types(&database).await, ["reissuance.created"]);
+    }
+
+    /// A configuration whose logo is given as a `data:` URI of 64 KiB does not fit and is refused before anything is
+    /// written; the other configurations stay as they are.
+    #[tokio::test]
+    async fn a_credential_configuration_too_large_to_be_kept_is_refused() {
+        let database = Database::start().await;
+        let issuance = start(&database).await;
+        let mut template = super::server_config::template("template-1", "vc+sd-jwt");
+        template.credential_metadata.display = Some(vec![serde_json::from_value(serde_json::json!({
+            "name": "Example",
+            "logo": { "uri": format!("data:image/png;base64,{}", "A".repeat(64 * 1024)) }
+        }))
+        .unwrap()]);
+
+        assert!(matches!(
+            issuance
+                .update_credential_configuration(&Access::internal(), template, false)
+                .await,
+            Err(Failure::Refused(ServerConfigError::TooLarge))
+        ));
+        assert!(stored(&database).await.is_empty());
+    }
+}
+
+/// The container path of the database tests, behind `docker-tests`: the context on a database in a container.
+#[cfg(feature = "docker-tests")]
+#[tokio::test]
+async fn runs_on_a_database_in_a_container() {
+    let database = Database::start_in_container().await;
+    let issuance = start(&database).await;
+    let c_nonce = issuance.generate_nonce(&Access::public()).await.unwrap();
+    issuance.redeem_nonce(&Access::public(), &c_nonce).await.unwrap();
+}
+
+mod logs {
+    use super::*;
+    use crate::public_offer::Change;
+
+    /// Log lines, of every crate and at every level, written into memory.
+    #[derive(Clone, Default)]
+    struct Captured(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Captured {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Captured {
+        type Writer = Self;
+
+        fn make_writer(&'a self) -> Self {
+            self.clone()
+        }
+    }
+
+    impl Captured {
+        fn text(&self) -> String {
+            String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+        }
+    }
+
+    /// The filter of the captured lines: this crate and the crates it runs on.
+    const CAPTURED_TARGETS: &str = "bc_issuance=trace,eventsourcingdb=trace,architecturekit=trace";
+
+    fn subscriber(captured: &Captured) -> impl tracing::Subscriber + Send + Sync {
+        tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::new(CAPTURED_TARGETS))
+            .with_ansi(false)
+            .with_writer(captured.clone())
+            .finish()
+    }
+
+    /// The global subscriber, set once, so that every callsite is enabled.
+    fn captured() -> &'static Captured {
+        static CAPTURED: std::sync::OnceLock<Captured> = std::sync::OnceLock::new();
+        CAPTURED.get_or_init(|| {
+            let captured = Captured::default();
+            tracing::subscriber::set_global_default(subscriber(&captured)).unwrap();
+            captured
+        })
+    }
+
+    /// The lines `future` writes while it is polled, and its output.
+    async fn lines_of<T>(future: impl std::future::Future<Output = T>) -> (String, T) {
+        use tracing::instrument::WithSubscriber as _;
+        captured();
+        let local = Captured::default();
+        let output = future.with_subscriber(subscriber(&local)).await;
+        (local.text(), output)
+    }
+
+    /// No nonce and no offer ID reaches a log line of this crate or of the crates it runs on, also at `debug`, also
+    /// for a refusal; the lines of executing a command name the nonce and the public offer by the segment of their
+    /// subject, and a refusal is logged once.
+    #[tokio::test]
+    async fn nonces_and_offer_ids_are_not_logged() {
+        let database = Database::start().await;
+        let issuance = start(&database).await;
+        let offer_id = "example-secret-offer-id";
+        let (logs, c_nonce) = lines_of(async {
+            let c_nonce = issuance.generate_nonce(&Access::public()).await.unwrap();
+            issuance.redeem_nonce(&Access::public(), &c_nonce).await.unwrap();
+            assert!(issuance.redeem_nonce(&Access::public(), &c_nonce).await.is_err());
+            issuance
+                .create_public_offer(&Access::internal(), offer_id, "template-1")
+                .await
+                .unwrap();
+            issuance
+                .change_public_offer(&Access::internal(), offer_id, Change::Delete)
+                .await
+                .unwrap();
+            c_nonce
+        })
+        .await;
+
+        let nonce_segment = crate::subjects::segment(crate::subjects::Aggregate::Nonce, &c_nonce);
+        let offer_segment = crate::subjects::segment(crate::subjects::Aggregate::PublicOffer, offer_id);
+        for (message, segment) in [
+            ("Executing command", &nonce_segment),
+            ("Event committed", &nonce_segment),
+            ("Command rejected", &nonce_segment),
+            ("Executing command", &offer_segment),
+        ] {
+            assert!(
+                logs.lines()
+                    .any(|line| line.contains(message) && line.contains(segment.as_str())),
+                "no line `{message}` of {segment}: {logs}"
+            );
+        }
+        assert_eq!(
+            logs.lines().filter(|line| line.contains("Command rejected")).count(),
+            1,
+            "a refusal is logged once"
+        );
+        for line in logs.lines() {
+            for secret in [c_nonce.as_str(), offer_id] {
+                assert!(!line.contains(secret), "`{secret}` is logged: {line}");
+            }
+        }
+    }
+
+    /// While the projections have stopped, no use case waits for its read model: none logs that the read model is
+    /// behind, which a wait until the deadline would.
+    #[tokio::test]
+    async fn no_use_case_waits_while_the_projections_have_stopped() {
+        let database = Database::start().await;
+        let issuance = start(&database).await;
+        issuance.stop().await;
+        assert!(!issuance.supervision().is_ready());
+        let (logs, ()) = lines_of(async {
+            issuance
+                .create_public_offer(&Access::internal(), "offer-1", "template-1")
+                .await
+                .unwrap();
+        })
+        .await;
+        assert!(!logs.contains("Issuance read model behind a command"), "{logs}");
+    }
+}

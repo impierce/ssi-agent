@@ -843,12 +843,13 @@ impl Issuance {
         credential_configuration: agent_shared::config::CredentialConfiguration,
         provisioned: bool,
     ) -> Result<bool, Failure<ServerConfigError>> {
+        let public_url = agent_shared::config::config().public_url.clone();
         self.change_server_config(
             access,
             ServerConfigCommand::UpdateCredentialConfiguration {
                 credential_configuration: Box::new(credential_configuration),
                 provisioned,
-                public_url: agent_shared::config::config().public_url.clone(),
+                public_url,
                 preferred_signing_algorithm: agent_shared::config::get_preferred_signing_algorithm(),
             },
         )
