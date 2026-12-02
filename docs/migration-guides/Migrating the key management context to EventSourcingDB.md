@@ -43,6 +43,16 @@ created without a label has none; give it one in the provider before you adopt i
    are now derived from the key itself, so adopting the same key again later gives the same `id`, but it differs from
    the `id` the earlier release gave the key.
 
+Adopting looks the label up where the provider as added now keeps keys: for STACKIT KMS, the key ring its settings name;
+for AWS KMS, the account and region UniCore runs in. An earlier release refused to remove a provider that still had
+keys, so the keys it recorded are in the key ring of the provider's settings, unless a key was recorded while its
+provider was being removed. Such a key, recorded with other STACKIT settings, is found only while the provider is added
+with those settings, and a provider that has keys cannot be removed to change them: the keys of one key ring at a time
+can be recorded. Decide which key ring the provider uses before adopting any key.
+
+Every key an earlier release recorded is of an algorithm adopting takes: STACKIT KMS keys sign with ES256 only, and AWS
+KMS refused Ed25519 keys from the first release that recorded keys on.
+
 ## 4. After updating: the identity context
 
 The identity context keeps its events and names the keys of the `did:web` document by the `id` the earlier release gave
