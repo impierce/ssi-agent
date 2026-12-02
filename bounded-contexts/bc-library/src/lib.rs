@@ -88,3 +88,5 @@ mod conformance;
 mod eventsourcingdb_tests;
 #[cfg(test)]
 mod structured_template;
+#[cfg(test)]
+mod template_tests;

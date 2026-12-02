@@ -202,3 +202,34 @@ pub enum CatalogVisibility {
     #[default]
     Private,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The type of a field, which standard JSON Schema keywords cannot express (a country, say), is kept under `type`
+    /// and read back unchanged; it is left out when absent, and an unknown one is refused.
+    #[test]
+    fn the_type_of_a_property_attribute_survives_a_round_trip() {
+        let expected = PropertyAttribute {
+            selectively_disclosable: false,
+            non_removable: false,
+            r#type: Some(FormFieldType::Country),
+        };
+
+        let json = serde_json::to_value(&expected).unwrap();
+        assert_eq!(json["type"], serde_json::json!("country"));
+        assert_eq!(json.get("nonRemovable"), Some(&serde_json::json!(false)));
+        assert_eq!(serde_json::from_value::<PropertyAttribute>(json).unwrap(), expected);
+
+        let without_type: PropertyAttribute =
+            serde_json::from_value(serde_json::json!({ "selectivelyDisclosable": true })).unwrap();
+        assert_eq!(without_type.r#type, None);
+        assert!(serde_json::to_value(&without_type).unwrap().get("type").is_none());
+
+        assert!(serde_json::from_value::<PropertyAttribute>(
+            serde_json::json!({ "selectivelyDisclosable": false, "type": "not-a-real-type" })
+        )
+        .is_err());
+    }
+}

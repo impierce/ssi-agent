@@ -368,4 +368,27 @@ mod tests {
 
         assert_eq!(template.public_content(), minimal());
     }
+
+    /// Whether the importer checks for updates is about the copy, not its content, so it never changes the digest.
+    #[test]
+    fn update_checks_never_change_the_digest() {
+        let origin = crate::origin::TemplateOrigin {
+            publisher_uri: "https://issuer.example".to_string(),
+            source_template_id: "0b7c".to_string(),
+            digest: format!("sha256-{}", "a".repeat(64)),
+            check_for_updates: true,
+        };
+        let mut template = Template {
+            origin: Some(origin.clone()),
+            ..Template::default()
+        };
+        let digest = template.public_content().digest();
+
+        template.origin = Some(crate::origin::TemplateOrigin {
+            check_for_updates: false,
+            ..origin
+        });
+
+        assert_eq!(template.public_content().digest(), digest);
+    }
 }
