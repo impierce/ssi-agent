@@ -10,12 +10,14 @@ use crate::error::AuthorizationCodeError::{
 };
 use crate::schemas::event;
 use crate::subjects::{self, Aggregate};
+use crate::values::Clock;
 use architecturekit::{Command, Decider, Events, Precondition, State, Subject};
 use eventsourcingdb::EventSize;
 use oid4vci::authorization_request::CodeChallengeMethod;
 use oid4vci::pkce;
 use serde::{Deserialize, Serialize};
 use shared_kernel::authorization::CommandOperation;
+use std::sync::Arc;
 use url::Url;
 
 /// An authorization code was created.
@@ -93,15 +95,14 @@ pub struct CreateCode {
     pub now: i64,
 }
 
-/// Redeems the authorization code `code` for the client, redirect URI and code verifier of a token request.
+/// Redeems the authorization code `code` for the client, redirect URI and code verifier of a token request. The
+/// decider reads the time.
 #[derive(Clone, Debug)]
 pub struct RedeemCode {
     pub code: String,
     pub client_id: String,
     pub redirect_uri: Option<Url>,
     pub code_verifier: Option<String>,
-    /// The time of the command, Unix seconds.
-    pub now: i64,
 }
 
 impl CreateCode {
@@ -176,13 +177,14 @@ pub fn create_code(size: EventSize) -> CodeDecider<CreateCode> {
     })
 }
 
-/// Redeems a created code, checking in this order: not redeemed, not expired, the client ID, the redirect URI, a code
-/// verifier if the code has a challenge, and the verifier against the challenge. The verifier is compared by its
-/// `S256` challenge, whatever the code challenge method; a code without challenge takes any verifier or none.
+/// Redeems a created code, checking in this order: not redeemed, not expired by `clock`, the client ID, the redirect
+/// URI, a code verifier if the code has a challenge, and the verifier against the challenge. The verifier is compared
+/// by its `S256` challenge, whatever the code challenge method; a code without challenge takes any verifier or none.
 #[must_use]
-pub fn redeem_code(size: EventSize) -> CodeDecider<RedeemCode> {
+pub fn redeem_code(size: EventSize, clock: Clock) -> CodeDecider<RedeemCode> {
     Decider::new(move |command: RedeemCode, code: Code| {
         let size = size.clone();
+        let clock = Arc::clone(&clock);
         async move {
             let Some(record) = &code.record else {
                 return Err(NotFound);
@@ -190,7 +192,7 @@ pub fn redeem_code(size: EventSize) -> CodeDecider<RedeemCode> {
             if code.is_redeemed {
                 return Err(RedeemedAuthorizationCodeError);
             }
-            if command.now > record.expires_at {
+            if clock() > record.expires_at {
                 return Err(ExpiredAuthorizationCodeError);
             }
             if record.client_id != command.client_id {

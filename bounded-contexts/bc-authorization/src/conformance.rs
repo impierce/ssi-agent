@@ -20,7 +20,7 @@ use crate::request::{
 use crate::subjects::{self, Aggregate};
 use crate::test_utils::FakeVerifier;
 use crate::token::{issue_token, IssueToken, TokenEvent};
-use crate::values::ClientRegistration;
+use crate::values::{system_clock, ClientRegistration};
 use architecturekit::testing::{given, project, stored_events_at};
 use architecturekit::{Command, Decider, Events, ExecuteError, State};
 use eventsourcingdb::EventSize;
@@ -259,9 +259,8 @@ impl ScenarioAdapter for Adapter {
                     client_id,
                     redirect_uri,
                     code_verifier,
-                    now: now(),
                 };
-                decide(&redeem_code(size()), history, command).await
+                decide(&redeem_code(size(), system_clock()), history, command).await
             }
             (TOKEN, "issue-access-token") => {
                 let history = typed_events::<TokenEvent>(TOKEN, history)?;
@@ -321,20 +320,21 @@ async fn request_outcome(history: Vec<Message>, command: &str, when: Value) -> R
         }
         "grant-consent" => {
             let Nothing {} = data(when)?;
-            decide(&grant_consent(size()), history, GrantConsent { id, now: now() }).await
+            decide(&grant_consent(size(), system_clock()), history, GrantConsent { id }).await
         }
         "reject-consent" => {
             let Nothing {} = data(when)?;
-            decide(&reject_consent(size()), history, RejectConsent { id, now: now() }).await
+            decide(&reject_consent(size(), system_clock()), history, RejectConsent { id }).await
         }
         "submit-openid4vp-response" => {
             let SubmitData { openid4vp_response } = data(when)?;
-            let command = SubmitOpenId4VpResponse {
-                id,
-                openid4vp_response,
-                now: now(),
-            };
-            decide(&submit_openid4vp_response(size(), verifier), history, command).await
+            let command = SubmitOpenId4VpResponse { id, openid4vp_response };
+            decide(
+                &submit_openid4vp_response(size(), verifier, system_clock()),
+                history,
+                command,
+            )
+            .await
         }
         other => Err(format!("no command `{other}` of `{REQUEST}`")),
     }

@@ -12,7 +12,7 @@ use crate::error::OAuth2AuthorizationRequestError::{
 use crate::ports::OpenId4VpPresentationService;
 use crate::schemas::event;
 use crate::subjects::{self, Aggregate};
-use crate::values::ConsentStatus;
+use crate::values::{Clock, ConsentStatus};
 use architecturekit::{Command, Decider, Events, Precondition, State, Subject};
 use eventsourcingdb::EventSize;
 use oid4vci::authorization_details::AuthorizationDetailsObject;
@@ -172,29 +172,24 @@ pub struct CreateRequest {
     pub openid4vp_request: OpenId4VpRequest,
 }
 
-/// Grants consent to a request, or records that it expired before.
+/// Grants consent to a request, or records that it expired before. The decider reads the time.
 #[derive(Clone, Debug)]
 pub struct GrantConsent {
     pub id: String,
-    /// The time of the command, Unix seconds.
-    pub now: i64,
 }
 
-/// Denies consent to a request, or records that it expired before.
+/// Denies consent to a request, or records that it expired before. The decider reads the time.
 #[derive(Clone, Debug)]
 pub struct RejectConsent {
     pub id: String,
-    /// The time of the command, Unix seconds.
-    pub now: i64,
 }
 
-/// Takes the wallet's `OpenID4VP` response to an interactive authorization request.
+/// Takes the wallet's `OpenID4VP` response to an interactive authorization request. The decider reads the time after
+/// the response is verified.
 #[derive(Clone, Debug)]
 pub struct SubmitOpenId4VpResponse {
     pub id: String,
     pub openid4vp_response: serde_json::Value,
-    /// The time of the command, Unix seconds.
-    pub now: i64,
 }
 
 macro_rules! request_command {
@@ -321,11 +316,13 @@ fn decide(
     fitting(size, &id, vec![event])
 }
 
-/// Grants consent to a created request whose consent is not decided; after its expiry, records that it expired.
+/// Grants consent to a created request whose consent is not decided; after its expiry by `clock`, records that it
+/// expired.
 #[must_use]
-pub fn grant_consent(size: EventSize) -> RequestDecider<GrantConsent> {
-    Decider::new(move |command: GrantConsent, request: Request| {
+pub fn grant_consent(size: EventSize, clock: Clock) -> RequestDecider<GrantConsent> {
+    Decider::new(move |_command: GrantConsent, request: Request| {
         let size = size.clone();
+        let clock = Arc::clone(&clock);
         async move {
             if request.record.is_none() {
                 return Err(NotFound);
@@ -336,7 +333,7 @@ pub fn grant_consent(size: EventSize) -> RequestDecider<GrantConsent> {
             decide(
                 &size,
                 &request,
-                command.now,
+                clock(),
                 |changed| RequestEvent::ConsentGranted(ConsentGranted(changed)),
                 ConsentStatus::Granted,
             )
@@ -344,11 +341,13 @@ pub fn grant_consent(size: EventSize) -> RequestDecider<GrantConsent> {
     })
 }
 
-/// Denies consent to a created request whose consent is not decided; after its expiry, records that it expired.
+/// Denies consent to a created request whose consent is not decided; after its expiry by `clock`, records that it
+/// expired.
 #[must_use]
-pub fn reject_consent(size: EventSize) -> RequestDecider<RejectConsent> {
-    Decider::new(move |command: RejectConsent, request: Request| {
+pub fn reject_consent(size: EventSize, clock: Clock) -> RequestDecider<RejectConsent> {
+    Decider::new(move |_command: RejectConsent, request: Request| {
         let size = size.clone();
+        let clock = Arc::clone(&clock);
         async move {
             if request.record.is_none() {
                 return Err(NotFound);
@@ -359,7 +358,7 @@ pub fn reject_consent(size: EventSize) -> RequestDecider<RejectConsent> {
             decide(
                 &size,
                 &request,
-                command.now,
+                clock(),
                 |changed| RequestEvent::ConsentRejected(ConsentRejected(changed)),
                 ConsentStatus::Rejected,
             )
@@ -368,16 +367,19 @@ pub fn reject_consent(size: EventSize) -> RequestDecider<RejectConsent> {
 }
 
 /// Takes an `OpenID4VP` response for a created request whose consent is not decided, if `service` verifies it: the
-/// response is verified before the expiry is looked at, and grants consent unless the request expired. The service is
-/// asked inside the decision, since its refusal comes after that of a decided request and before the expiry.
+/// response is verified before the expiry is looked at, and grants consent unless the request expired by `clock`, read
+/// once the verification has answered. The service is asked inside the decision, since its refusal comes after that of
+/// a decided request and before the expiry.
 #[must_use]
 pub fn submit_openid4vp_response(
     size: EventSize,
     service: Arc<dyn OpenId4VpPresentationService>,
+    clock: Clock,
 ) -> RequestDecider<SubmitOpenId4VpResponse> {
     Decider::new(move |command: SubmitOpenId4VpResponse, request: Request| {
         let service = Arc::clone(&service);
         let size = size.clone();
+        let clock = Arc::clone(&clock);
         async move {
             if request.record.is_none() {
                 return Err(NotFound);
@@ -393,7 +395,7 @@ pub fn submit_openid4vp_response(
             decide(
                 &size,
                 &request,
-                command.now,
+                clock(),
                 |changed| RequestEvent::ConsentGranted(ConsentGranted(changed)),
                 ConsentStatus::Granted,
             )

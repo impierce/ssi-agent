@@ -531,6 +531,44 @@ async fn a_response_verified_while_consent_is_granted_conflicts() {
     assert_eq!(types.iter().filter(|ty| *ty == "authorization-code.created").count(), 1);
 }
 
+/// The expiry of a submitted response is decided by the time once the verification has answered, as before: a request
+/// that expires while its response is verified records `expired`.
+#[tokio::test]
+async fn a_response_verified_across_the_expiry_records_that_the_request_expired() {
+    let database = Database::start().await;
+    let context = start(&database).await;
+    let auth_session = context
+        .authorization
+        .interactive_authorization_request(interactive_request(Some("offer-1")))
+        .await
+        .unwrap()
+        .auth_session
+        .unwrap();
+    let gate = Arc::new(Gate::default());
+    context.verifier.hold_verifications(Arc::clone(&gate));
+
+    let held = context.authorization.interactive_authorization_follow_up(
+        auth_session,
+        Some(json!({ "vp_token": VERIFIED_PRESENTATION })),
+        None,
+    );
+    let expire = async {
+        gate.entered().await;
+        context.clock.advance(3601);
+        gate.release();
+    };
+    let (answered, ()) = tokio::join!(held, expire);
+
+    assert!(matches!(
+        answered,
+        Err(InteractiveAuthorizationError::ExpiredAuthorizationRequestError)
+    ));
+    assert_eq!(
+        stored_types(&database).await.last().map(String::as_str),
+        Some("oauth2-authorization-request.expired")
+    );
+}
+
 #[tokio::test]
 async fn rebuilds_the_read_models_on_a_new_start() {
     let database = Database::start().await;

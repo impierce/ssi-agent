@@ -117,8 +117,8 @@ constraints:
       check the expiry.
   - name: expiry-by-the-clock
     rule: >-
-      The facade passes the time now with the command; the aggregate compares the expiry with it, and a request whose
-      expiry has passed publishes `expired` instead of a decision.
+      The aggregate reads the time from the clock of the facade's settings when it decides, compares the expiry with
+      it, and a request whose expiry has passed publishes `expired` instead of a decision.
   - name: redirected-to-authorize
     rule: >-
       The API answers `302` to `/auth/authorize` with the client ID and the request URI, also when the request
@@ -154,8 +154,8 @@ constraints:
       `grant-consent`.
   - name: expiry-by-the-clock
     rule: >-
-      The facade passes the time now with the command; the aggregate compares the expiry with it, and a request whose
-      expiry has passed publishes `expired` instead of a decision.
+      The aggregate reads the time from the clock of the facade's settings when it decides, compares the expiry with
+      it, and a request whose expiry has passed publishes `expired` instead of a decision.
   - name: redirected-to-authorize
     rule: The API answers as for `grant-consent`.
 metadata:
@@ -191,12 +191,13 @@ constraints:
       A form at `POST /auth/par` with `auth_session` is the follow-up of an interactive authorization request.
       Without `openid4vp_response` it is refused with `400` `invalid_request`; the request named by `auth_session`
       must have been created, as its events say (`400` `invalid_request`). The `code_verifier` of the follow-up is
-      ignored. The facade then sends the command with the time now; a refusal by the aggregate is a `400`
+      ignored. The facade then sends the command; a refusal by the aggregate is a `400`
       `invalid_request`, any other failure a `500`.
   - name: verified-by-the-verification-context
     rule: >-
       Inside the command and without retry, the aggregate asks the OpenID4VP presentation service to verify the
-      response, after it found the request created and its consent not decided, and before it looks at the expiry. The application's adapter reads the response as an authorization
+      response, after it found the request created and its consent not decided, and before it looks at the expiry; it
+      reads the time from the clock of the facade's settings once the verification has answered. The application's adapter reads the response as an authorization
       response of OpenID4VP and sends `verify-authorization-response` to the verification context's
       `authorization-request` named by the response's `state`. The aggregate does not check that the request is an interactive one.
   - name: code-after-consent

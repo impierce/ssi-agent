@@ -467,11 +467,15 @@ impl Authorization {
                 deciders: Deciders {
                     register_client: register_client(size.clone()),
                     create_request: create_request(size.clone()),
-                    grant_consent: grant_consent(size.clone()),
-                    reject_consent: reject_consent(size.clone()),
-                    submit_openid4vp_response: submit_openid4vp_response(size.clone(), Arc::clone(&presentations)),
+                    grant_consent: grant_consent(size.clone(), Arc::clone(&clock)),
+                    reject_consent: reject_consent(size.clone(), Arc::clone(&clock)),
+                    submit_openid4vp_response: submit_openid4vp_response(
+                        size.clone(),
+                        Arc::clone(&presentations),
+                        Arc::clone(&clock),
+                    ),
                     create_code: create_code(size.clone()),
-                    redeem_code: redeem_code(size.clone()),
+                    redeem_code: redeem_code(size.clone(), Arc::clone(&clock)),
                     issue_token: issue_token(size),
                 },
                 clients,
@@ -657,7 +661,6 @@ impl Authorization {
                 SubmitOpenId4VpResponse {
                     id: auth_session,
                     openid4vp_response,
-                    now: self.inner.now(),
                 },
             )
             .await
@@ -806,15 +809,14 @@ impl Authorization {
         if request.consent_status.is_decided() {
             return Err(ConsentError::ConsentAlreadyDecided);
         }
-        let now = self.inner.now();
         let id = request_uri.clone();
         let result = if consent_given {
             self.inner
-                .execute(&self.inner.deciders.grant_consent, GrantConsent { id, now })
+                .execute(&self.inner.deciders.grant_consent, GrantConsent { id })
                 .await
         } else {
             self.inner
-                .execute(&self.inner.deciders.reject_consent, RejectConsent { id, now })
+                .execute(&self.inner.deciders.reject_consent, RejectConsent { id })
                 .await
         };
         // The decider refuses a second decision, and "state as read" a concurrent one, so of two concurrent decisions
@@ -1017,7 +1019,6 @@ impl Authorization {
                     client_id,
                     redirect_uri,
                     code_verifier,
-                    now: self.inner.now(),
                 },
             )
             .await
