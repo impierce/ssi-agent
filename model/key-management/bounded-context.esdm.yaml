@@ -1,0 +1,51 @@
+apiVersion: schema.esdm.io/core/v1
+kind: bounded-context
+name: key-management
+scope:
+  domain: unicore
+description: >-
+  Connects the instance to external key providers, creates keys in them or adopts keys they hold, and hands those keys
+  out to sign with. The private keys never leave the providers; the context records what names each key there and
+  its public key. Its routes exist only with the `kms` feature flag.
+language: en
+ubiquitousLanguage:
+  - term: Key Provider
+    definition: >-
+      An external system that generates keys and signs inside, such as AWS KMS or STACKIT KMS, or the in-memory
+      provider of the development profile. An instance connects to at most one provider of each type, so the type
+      identifies the provider.
+    avoid:
+      - term: Secret Manager
+        reason: Names the Stronghold-based `agent_secret_manager`, which this context does not use.
+  - term: Provider Type
+    definition: "`in_memory`, `aws_kms_ambient` or `stackit_kms`."
+  - term: Key Provider Settings
+    definition: >-
+      Where a provider keeps keys and whom the instance signs in as there. Only `stackit_kms` providers have them:
+      project, region, key ring and service account. None of them is secret.
+  - term: Key
+    definition: >-
+      A key in one of the instance's providers, named by an ID of the instance's own. It is recorded once, when it is
+      created or adopted, and stays deleted once deleted.
+  - term: Key Reference
+    definition: >-
+      What the instance records about a key: the provider type and its settings at the time, the provider's ID for the
+      key, its label, its algorithm and its public key.
+  - term: Provider Key ID
+    definition: >-
+      The provider's ID that names a key for good, unlike a label: an ARN for AWS KMS, `<key id>/<version>` for STACKIT
+      KMS, the label for the in-memory provider.
+  - term: Label
+    definition: >-
+      A name for a key in its provider, chosen by the caller: an alias in AWS KMS, a display name in STACKIT KMS.
+  - term: Adopt
+    definition: >-
+      Record a key the provider already holds under a label, such as one whose creation was interrupted after the
+      provider created it.
+  - term: Development Provider
+    definition: >-
+      A provider that may be used only with the `development` profile: the in-memory provider. Added under that
+      profile, it is hidden under any other profile on the same event store.
+metadata:
+  annotations:
+    unicore.crate: agent_kms

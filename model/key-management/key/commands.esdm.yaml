@@ -1,0 +1,204 @@
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: create-key
+scope:
+  domain: unicore
+  boundedContext: key-management
+  aggregate: key
+description: Records a key the instance has just created in one of its providers.
+data:
+  type: object
+  properties:
+    reference:
+      type: object
+      properties:
+        provider_type: { enum: [in_memory, aws_kms_ambient, stackit_kms] }
+        settings:
+          type: object
+          description: >-
+            The settings the provider had when the key was recorded, which say where the key is. Left out for a
+            provider type without settings.
+          properties:
+            projectId: { type: string }
+            region: { enum: [eu01] }
+            keyRingId: { type: string }
+            serviceAccountEmail: { type: string }
+          required: [projectId, region, keyRingId, serviceAccountEmail]
+          additionalProperties: false
+        provider_key_id: { type: string, description: The provider's ID that names the key for good. }
+        label: { type: [string, "null"], description: The label that named the key when it was recorded. }
+        algorithm: { enum: [ES256, EdDSA], description: The one algorithm the key signs with. }
+        public_key:
+          type: object
+          description: The public key as a JWK, P-256 for ES256 and Ed25519 for EdDSA.
+          properties:
+            kty: { enum: [EC, OKP] }
+            crv: { enum: [P-256, Ed25519] }
+            x: { type: string }
+            y: { type: string }
+          required: [kty, crv, x]
+      required: [provider_type, provider_key_id, label, algorithm, public_key]
+      additionalProperties: false
+  required: [reference]
+publishes:
+  - created
+actors:
+  - api-client
+constraints:
+  - name: authorized-before-the-provider
+    rule: >-
+      `create_key` generates the key's ID, a UUID, and authorizes the caller on it before anything else.
+  - name: provider-added
+    rule: >-
+      The provider of the type must be added and visible under the instance's profile, read from the `key-providers`
+      read model (`KeyProviderAccessError::NotFound`, `404`), and the instance must have an adapter for it
+      (`KeyProviderAccessError::Unsupported`, `501`). An adapter that cannot be built from the provider's settings
+      fails every request with its reason.
+  - name: algorithm-keys-are-created-for
+    rule: >-
+      Keys are created for `ES256` (P-256) and `EdDSA` (Ed25519) only (`RecordKeyError::UnsupportedAlgorithm`). The
+      API refuses other algorithms by its schema with `422` first.
+  - name: provider-refusal-before-creation
+    rule: >-
+      The provider may refuse the algorithm or the label before anything is created (`KeyRefusal`, `400`): AWS KMS
+      refuses `EdDSA` and labels that cannot name an alias, STACKIT KMS refuses all but `ES256` and labels that
+      cannot be a display name. The in-memory provider refuses nothing.
+  - name: created-in-the-provider
+    rule: >-
+      The provider creates the key and returns its provider key ID, then gives its public key. A label that names a
+      key there already fails with `KeyStoreError::AlreadyExists` (`409`); any other failure of the provider is a
+      `502`, and nothing is recorded.
+  - name: deleted-again-if-not-recorded
+    rule: >-
+      If the public key cannot be read or the command fails, the key is deleted from the provider again. If that fails
+      too, the request fails with `RecordKeyError::Abandoned` (`500`), and the key stays in the provider unrecorded,
+      to be adopted.
+  - name: finished-when-dropped
+    rule: >-
+      Once the provider is asked, creating and recording run to the end, also when the caller gives up.
+  - name: reference-from-request-and-provider
+    rule: >-
+      The reference holds the provider type and label of the request, the provider's settings as added, and the
+      provider key ID and public key the provider returned.
+metadata:
+  annotations:
+    unicore.rust-type: agent_kms::key::command::KeyCommand::CreateKey
+    unicore.operation: kms.keys.create
+    unicore.openapi-operation-id: create_key
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: adopt-key
+scope:
+  domain: unicore
+  boundedContext: key-management
+  aggregate: key
+description: Records a key that one of the instance's providers already holds under a label.
+data:
+  type: object
+  properties:
+    reference:
+      type: object
+      properties:
+        provider_type: { enum: [in_memory, aws_kms_ambient, stackit_kms] }
+        settings:
+          type: object
+          description: >-
+            The settings the provider had when the key was recorded, which say where the key is. Left out for a
+            provider type without settings.
+          properties:
+            projectId: { type: string }
+            region: { enum: [eu01] }
+            keyRingId: { type: string }
+            serviceAccountEmail: { type: string }
+          required: [projectId, region, keyRingId, serviceAccountEmail]
+          additionalProperties: false
+        provider_key_id: { type: string, description: The provider's ID that names the key for good. }
+        label: { type: [string, "null"], description: The label that named the key when it was recorded. }
+        algorithm: { enum: [ES256, EdDSA], description: The one algorithm the key signs with. }
+        public_key:
+          type: object
+          description: The public key as a JWK, P-256 for ES256 and Ed25519 for EdDSA.
+          properties:
+            kty: { enum: [EC, OKP] }
+            crv: { enum: [P-256, Ed25519] }
+            x: { type: string }
+            y: { type: string }
+          required: [kty, crv, x]
+      required: [provider_type, provider_key_id, label, algorithm, public_key]
+      additionalProperties: false
+  required: [reference]
+publishes:
+  - adopted
+actors:
+  - api-client
+constraints:
+  - name: authorized-before-the-provider
+    rule: >-
+      `adopt_key` generates the key's ID, a UUID, and authorizes the caller on it before anything else.
+  - name: provider-added
+    rule: >-
+      The provider of the type must be added and visible, and the instance must have an adapter for it, as for
+      `create-key`.
+  - name: found-by-label
+    rule: >-
+      The provider is asked for the key the label names now (`RecordKeyError::LabelNotFound`, `404`; a failure of
+      the provider is a `502`). AWS KMS answers no key for a label that cannot name an alias.
+  - name: not-recorded-yet
+    rule: >-
+      The key is refused if the `keys` read model holds a key of the same provider type and settings whose provider
+      key ID the provider says names the same key, such as another version of a STACKIT key
+      (`RecordKeyError::AlreadyRecorded`, `409`). The read model may lag behind the key's events, and nothing else
+      keeps two requests from adopting one key.
+  - name: key-of-a-supported-curve
+    rule: >-
+      The provider gives the public key; one of curve P-256 is adopted for `ES256`, one of Ed25519 for `EdDSA`, any
+      other is refused (`RecordKeyError::UnsupportedKey`, `400`). Then the provider may refuse the key as for
+      `create-key` (`KeyRefusal`, `400`).
+  - name: reference-from-provider
+    rule: >-
+      The reference holds the provider type and label of the request, the provider's settings as added, and the
+      provider key ID, algorithm and public key the provider gave.
+metadata:
+  annotations:
+    unicore.rust-type: agent_kms::key::command::KeyCommand::AdoptKey
+    unicore.operation: kms.keys.adopt
+    unicore.openapi-operation-id: adopt_key
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: delete-key
+scope:
+  domain: unicore
+  boundedContext: key-management
+  aggregate: key
+description: Records that a key was deleted from its provider. The key is named by the aggregate ID alone.
+data:
+  type: object
+  properties: {}
+  additionalProperties: false
+publishes:
+  - deleted
+actors:
+  - api-client
+constraints:
+  - name: key-read-first
+    rule: >-
+      After authorizing the caller on the key's ID, `delete_key` reads the key from the `keys` read model and answers
+      `DeleteKeyError::NotFound` (`404`) if there is none or it is deleted. The command is sent only for a key found
+      there.
+  - name: not-in-use
+    rule: >-
+      The identity context is asked what signs with the key (`KeyUsage`); a key added to a DID document as a
+      verification method is kept (`DeleteKeyError::InUse`, `409`).
+  - name: deleted-in-the-provider-first
+    rule: >-
+      The key is deleted in its provider, reached with the settings it was recorded with, whether or not the provider
+      is still added (`DeleteKeyError::Unsupported`, `501`, without an adapter). A key the provider no longer has
+      counts as deleted there, so an interrupted deletion can be retried. Any other failure is a `502`, and nothing is
+      recorded. AWS KMS schedules the deletion and frees the alias.
+metadata:
+  annotations:
+    unicore.rust-type: agent_kms::key::command::KeyCommand::DeleteKey
+    unicore.operation: kms.keys.delete
+    unicore.openapi-operation-id: delete_key

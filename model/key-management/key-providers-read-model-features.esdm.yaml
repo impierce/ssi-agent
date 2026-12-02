@@ -1,0 +1,134 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: key-providers-read-model
+scope:
+  domain: unicore
+  boundedContext: key-management
+  readModel: key-providers
+description: >-
+  What the query of key providers answers through the HTTP API, under a profile other than `development`, as in
+  production.
+scenarios:
+  - name: list-providers-in-the-order-added
+    given:
+      - boundedContext: key-management
+        aggregate: key-providers
+        event: added
+        data: { provider_type: aws_kms_ambient, name: Production keys }
+      - boundedContext: key-management
+        aggregate: key-providers
+        event: added
+        data:
+          provider_type: stackit_kms
+          name: Customer keys
+          settings: &stackit
+            projectId: 4a1d2f6e-0f33-4c55-9b56-6f8e8a2b1c3d
+            region: eu01
+            keyRingId: 9c0e7b52-5d2a-4f0e-8a51-3b6d1e2f4a7c
+            serviceAccountEmail: unicore-kms@sa.stackit.cloud
+    when:
+      query: get-all-key-providers
+      parameters: {}
+    then:
+      result:
+        - { providerType: aws_kms_ambient, name: Production keys }
+        - { providerType: stackit_kms, name: Customer keys, settings: *stackit }
+
+  - name: list-without-providers
+    given: []
+    when:
+      query: get-all-key-providers
+      parameters: {}
+    then:
+      result: []
+
+  - name: list-leaves-out-removed-provider
+    given:
+      - boundedContext: key-management
+        aggregate: key-providers
+        event: added
+        data: { provider_type: stackit_kms, name: Customer keys, settings: *stackit }
+      - boundedContext: key-management
+        aggregate: key-providers
+        event: added
+        data: { provider_type: aws_kms_ambient, name: Production keys }
+      - boundedContext: key-management
+        aggregate: key-providers
+        event: removed
+        data: { provider_type: stackit_kms }
+    when:
+      query: get-all-key-providers
+      parameters: {}
+    then:
+      result:
+        - { providerType: aws_kms_ambient, name: Production keys }
+
+  - name: list-provider-added-again-last
+    given:
+      - boundedContext: key-management
+        aggregate: key-providers
+        event: added
+        data: { provider_type: aws_kms_ambient, name: Production keys }
+      - boundedContext: key-management
+        aggregate: key-providers
+        event: added
+        data: { provider_type: stackit_kms, name: Customer keys, settings: *stackit }
+      - boundedContext: key-management
+        aggregate: key-providers
+        event: removed
+        data: { provider_type: aws_kms_ambient }
+      - boundedContext: key-management
+        aggregate: key-providers
+        event: added
+        data: { provider_type: aws_kms_ambient, name: Production keys }
+    when:
+      query: get-all-key-providers
+      parameters: {}
+    then:
+      result:
+        - { providerType: stackit_kms, name: Customer keys, settings: *stackit }
+        - { providerType: aws_kms_ambient, name: Production keys }
+
+  - name: list-leaves-out-hidden-in-memory-provider
+    given:
+      - boundedContext: key-management
+        aggregate: key-providers
+        event: added
+        data: { provider_type: in_memory, name: Local keys }
+      - boundedContext: key-management
+        aggregate: key-providers
+        event: added
+        data: { provider_type: aws_kms_ambient, name: Production keys }
+    when:
+      query: get-all-key-providers
+      parameters: {}
+    then:
+      result:
+        - { providerType: aws_kms_ambient, name: Production keys }
+---
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: key-providers-read-model-in-development
+scope:
+  domain: unicore
+  boundedContext: key-management
+  readModel: key-providers
+description: What the query of key providers answers through the HTTP API under the `development` profile.
+scenarios:
+  - name: list-in-memory-provider-in-development
+    given:
+      - boundedContext: key-management
+        aggregate: key-providers
+        event: added
+        data: { provider_type: in_memory, name: Local keys }
+      - boundedContext: key-management
+        aggregate: key-providers
+        event: added
+        data: { provider_type: aws_kms_ambient, name: Production keys }
+    when:
+      query: get-all-key-providers
+      parameters: {}
+    then:
+      result:
+        - { providerType: in_memory, name: Local keys }
+        - { providerType: aws_kms_ambient, name: Production keys }

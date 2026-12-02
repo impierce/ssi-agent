@@ -1,0 +1,76 @@
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: key-providers
+scope:
+  domain: unicore
+  boundedContext: key-management
+description: >-
+  The added key providers: their names by type, in the order they were added, and the settings of those that have any.
+  One document, under the ID `key_providers`. Development providers added under the `development` profile stay in it
+  under any other profile; the queries leave them out there.
+paradigm: document
+schema:
+  type: object
+  properties:
+    providers:
+      type: object
+      propertyNames: { enum: [in_memory, aws_kms_ambient, stackit_kms] }
+      additionalProperties: { type: string }
+    settings:
+      type: object
+      propertyNames: { enum: [stackit_kms] }
+      additionalProperties: { type: object }
+  required: [providers, settings]
+projections:
+  - boundedContext: key-management
+    aggregate: key-providers
+    event: added
+    rule: >-
+      Set the name of the provider type, at the end if the type is new, and its settings if the event has any.
+  - boundedContext: key-management
+    aggregate: key-providers
+    event: removed
+    rule: Take out the name and the settings of the provider type, keeping the order of the others.
+metadata:
+  annotations:
+    unicore.rust-views: agent_kms::key_provider::views::KeyProvidersView
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: keys
+scope:
+  domain: unicore
+  boundedContext: key-management
+description: >-
+  Every recorded key that is not deleted, by its ID, in the order the keys were recorded, with its reference. The view
+  by ID keeps a deleted key without its reference; the view of all drops it.
+paradigm: document
+schema:
+  type: object
+  additionalProperties:
+    type: object
+    description: The reference of the key, as its `created` or `adopted` event carries it.
+    properties:
+      provider_type: { enum: [in_memory, aws_kms_ambient, stackit_kms] }
+      settings: { type: object }
+      provider_key_id: { type: string }
+      label: { type: [string, "null"] }
+      algorithm: { enum: [ES256, EdDSA] }
+      public_key: { type: object }
+    required: [provider_type, provider_key_id, label, algorithm, public_key]
+projections:
+  - boundedContext: key-management
+    aggregate: key
+    event: created
+    rule: Add the key under its aggregate ID with the reference of the event, at the end.
+  - boundedContext: key-management
+    aggregate: key
+    event: adopted
+    rule: Add the key under its aggregate ID with the reference of the event, at the end.
+  - boundedContext: key-management
+    aggregate: key
+    event: deleted
+    rule: Take the key out, keeping the order of the others.
+metadata:
+  annotations:
+    unicore.rust-views: agent_kms::key::views::KeyView, agent_kms::key::views::AllKeysView

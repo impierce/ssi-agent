@@ -1,0 +1,72 @@
+apiVersion: schema.esdm.io/core/v1
+kind: domain-service
+name: key-provider-access
+scope:
+  domain: unicore
+  boundedContext: key-management
+description: >-
+  What the context asks of a key provider without recording anything. Prose only: no conformance test reads it; the
+  unit tests of `agent_kms` and `agent_api_http` check it. The providers are AWS KMS, STACKIT KMS and the in-memory
+  provider of the development profile; they are not modelled as external systems (see `FINDINGS.md`).
+functions:
+  - name: test-key-provider-connection
+    description: >-
+      Whether an added provider can be reached. Operation `kms.key_providers.test_connection`, `operation_id`
+      `test_key_provider_connection`; authorized like a command, on the provider type as its ID.
+    arguments:
+      type: object
+      properties:
+        provider_type: { enum: [in_memory, aws_kms_ambient, stackit_kms] }
+      required: [provider_type]
+    returns:
+      type: object
+      properties:
+        reachable: { type: boolean }
+        message: { type: string, description: The provider's reason, left out when it is reachable. }
+      required: [reachable]
+    rules:
+      - name: added-provider-only
+        rule: >-
+          The provider must be added and visible (`404`) and the instance must have an adapter for it (`501`). An
+          unreachable provider is a `200` with `reachable` false and the provider's message; nothing is stored.
+  - name: get-key-provider-keys
+    description: >-
+      The keys an added provider holds and the instance may use, as the provider reports them. Operation
+      `kms.key_providers.keys.list`, `operation_id` `get_key_provider_keys`; authorized like a command.
+    arguments:
+      type: object
+      properties:
+        provider_type: { enum: [in_memory, aws_kms_ambient, stackit_kms] }
+      required: [provider_type]
+    returns:
+      type: object
+      properties:
+        keys: { type: array, items: { type: object } }
+        hiddenKeys: { type: integer, minimum: 0 }
+      required: [keys, hiddenKeys]
+    rules:
+      - name: added-provider-only
+        rule: >-
+          As for `test-key-provider-connection`; an unreachable provider is a `502`. The in-memory provider lists no
+          keys; AWS KMS leaves out and counts the keys the credentials may not describe; STACKIT KMS lists its ES256
+          keys, deleted ones as pending deletion.
+  - name: signing-key
+    description: >-
+      The key of an ID as a signer that signs inside its provider. Used by the identity context for the keys of its
+      `did:web` document; not authorized, as the caller authorized what it signs for.
+    arguments:
+      type: object
+      properties:
+        id: { type: string }
+      required: [id]
+    returns:
+      type: object
+      description: A signer with the recorded algorithm and public key.
+    rules:
+      - name: recorded-key-its-provider-holds
+        rule: >-
+          The key is read with `get-key-by-id` and its provider reached with the settings it was recorded with,
+          whether or not the provider is still added. The provider is asked only whether it still holds the key.
+          `SigningKeyError::NotFound` for a key never recorded, deleted or gone from the provider; `Unsupported` without
+          an adapter; `Provider` when the provider cannot be asked; `Unusable` when the recorded algorithm does not fit
+          the public key.
