@@ -1,8 +1,8 @@
-//! The errors the deciders refuse a command with. The variants and their messages are those of the error enums of
-//! `agent_holder`, since the invariants of the model name them, as in `OfferError::MissingCredentialOfferError`, and
-//! the HTTP API answers with the messages. Variants that `agent_holder` does not have are refusals it does not make,
-//! each documented in `model/BEHAVIOUR-CHANGES.md`. Each enum implements [`Categorized`], so that the kit and its
-//! `httpapi` tell a refusal apart from a failure.
+//! The errors the deciders refuse a command with. The invariants of the model name the variants, as in
+//! `OfferError::MissingCredentialOfferError`, and the HTTP API answers with the messages, which are those of the
+//! `cqrs-es` implementation this crate replaced. Variants it did not have are refusals it did not make, each
+//! documented in `model/BEHAVIOUR-CHANGES.md`. Each enum implements [`Categorized`], so that the kit tells a refusal
+//! apart from a failure.
 
 use architecturekit::{Categorized, Category};
 use thiserror::Error;
@@ -51,6 +51,10 @@ pub enum OfferError {
     CredentialOfferNotAcceptableError,
     #[error("The received credential is too large to be kept")]
     CredentialTooLargeError,
+    #[error("The Credential Offer is too large to be kept")]
+    CredentialOfferTooLargeError,
+    #[error("The Token Response is too large to be kept")]
+    TokenResponseTooLargeError,
 }
 
 /// - `Domain`: the offer or what the issuer offers or sends does not allow it, for example a credential configuration
@@ -75,6 +79,8 @@ impl Categorized for OfferError {
             | Self::CredentialOfferAlreadyReceivedError
             | Self::CredentialOfferNotAcceptableError
             | Self::CredentialTooLargeError
+            | Self::CredentialOfferTooLargeError
+            | Self::TokenResponseTooLargeError
             | Self::MissingCredentialConfigurationError => Some(Category::Domain),
             Self::CredentialOfferByReferenceRetrievalError
             | Self::CredentialIssuerMetadataRetrievalError
@@ -140,85 +146,6 @@ impl Categorized for PresentationError {
             | Self::InvalidUrlError(_)
             | Self::MissingIdentifierError(_)
             | Self::KeyIdError => Some(Category::Permanent),
-        }
-    }
-}
-
-/// `presentation_claims` of `agent_holder`, which builds the claims of a presentation, refuses with the error enum of
-/// `agent_holder`.
-impl From<agent_holder::presentation::error::PresentationError> for PresentationError {
-    fn from(error: agent_holder::presentation::error::PresentationError) -> Self {
-        use agent_holder::presentation::error::PresentationError as Theirs;
-        match error {
-            Theirs::SerializationError(reason) => Self::SerializationError(reason),
-            Theirs::PresentationBuilderError(reason) => Self::PresentationBuilderError(reason),
-            Theirs::InvalidUrlError(reason) => Self::InvalidUrlError(reason),
-            Theirs::MissingIdentifierError(reason) => Self::MissingIdentifierError(reason),
-            Theirs::SigningError(reason) => Self::SigningError(reason),
-            Theirs::KeyIdError => Self::KeyIdError,
-            Theirs::MixedCredentialFormatsError => Self::MixedCredentialFormatsError,
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use agent_holder::credential::error::CredentialError as TheirCredentialError;
-    use agent_holder::offer::error::OfferError as TheirOfferError;
-    use agent_holder::presentation::error::PresentationError as TheirPresentationError;
-
-    /// Every variant of `$ours` has the name and the message of the variant of `$theirs`; tuple variants are compared
-    /// with the reason `"reason"`.
-    macro_rules! same {
-        ($ours:ident, $theirs:ident; $($unit:ident),*; $($tuple:ident),*) => {
-            $(
-                assert_eq!($ours::$unit.to_string(), $theirs::$unit.to_string(), stringify!($unit));
-            )*
-            $(
-                assert_eq!(
-                    $ours::$tuple("reason".to_string()).to_string(),
-                    $theirs::$tuple("reason".to_string()).to_string(),
-                    stringify!($tuple)
-                );
-            )*
-        };
-    }
-
-    /// The messages are part of the HTTP API, so they stay those of `agent_holder`.
-    #[test]
-    fn messages_are_those_of_agent_holder() {
-        same!(OfferError, TheirOfferError;
-            CredentialOfferByReferenceRetrievalError, CredentialIssuerMetadataRetrievalError,
-            CredentialOfferStatusNotPendingError, MissingCredentialOfferError, AuthorizationServerMetadataRetrievalError,
-            MissingPreAuthorizedCodeError, MissingTokenEndpointError, TokenResponseError,
-            CredentialOfferStatusNotAcceptedError, MissingTokenResponseError, MissingCredentialConfigurationsError,
-            MissingCredentialConfigurationError, CredentialResponseError, UnsupportedDeferredCredentialResponseError,
-            BatchCredentialRequestError, UnsupportedCredentialFormatError;
-            InvalidCredentialError);
-        same!(CredentialError, TheirCredentialError;
-            CredentialDecodingError, InvalidCredentialStatus;
-            InvalidCredential);
-        same!(PresentationError, TheirPresentationError;
-            KeyIdError, MixedCredentialFormatsError;
-            SerializationError, PresentationBuilderError, InvalidUrlError, MissingIdentifierError, SigningError);
-    }
-
-    #[test]
-    fn takes_over_the_presentation_errors_of_agent_holder() {
-        for theirs in [
-            TheirPresentationError::SerializationError("reason".to_string()),
-            TheirPresentationError::PresentationBuilderError("reason".to_string()),
-            TheirPresentationError::InvalidUrlError("reason".to_string()),
-            TheirPresentationError::MissingIdentifierError("reason".to_string()),
-            TheirPresentationError::SigningError("reason".to_string()),
-            TheirPresentationError::KeyIdError,
-            TheirPresentationError::MixedCredentialFormatsError,
-        ] {
-            let (message, debug) = (theirs.to_string(), format!("{theirs:?}"));
-            let ours = PresentationError::from(theirs);
-            assert_eq!(ours.to_string(), message);
-            assert_eq!(format!("{ours:?}"), debug);
         }
     }
 }

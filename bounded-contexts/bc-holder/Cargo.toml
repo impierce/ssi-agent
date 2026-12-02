@@ -9,8 +9,9 @@ authors.workspace = true
 publish = false
 
 [dependencies]
-agent_holder = { path = "../../agent_holder" }
+agent_secret_manager = { path = "../../agent_secret_manager" }
 agent_shared = { path = "../../agent_shared" }
+eventsourcingdb = { path = "../../infrastructure/stores/eventsourcingdb" }
 shared-kernel.workspace = true
 
 identity-kit.workspace = true
@@ -27,32 +28,46 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+utoipa.workspace = true
 uuid.workspace = true
 
 # `test_utils` dependencies
-testcontainers-modules = { version = "0.15", optional = true }
+model-conformance = { path = "../../model-conformance", optional = true }
+
+axum = { workspace = true, optional = true }
+# The HTTP client of `oid4vci`, without TLS, for issuers that tests run on 127.0.0.1 over plain `http`.
+reqwest_0_13 = { package = "reqwest", version = "0.13", default-features = false, optional = true }
 tokio = { workspace = true, optional = true }
 url = { workspace = true, optional = true }
 
 [dev-dependencies]
-agent_holder = { path = "../../agent_holder", features = ["test_utils"] }
 agent_secret_manager = { path = "../../agent_secret_manager", features = ["test_utils"] }
 agent_shared = { path = "../../agent_shared", features = ["test_utils"] }
+bc-holder = { path = ".", features = ["test_utils"] }
 model-conformance = { path = "../../model-conformance" }
 
 architecturekit = { version = "1.0.2", features = ["testing"] }
 jsonschema.workspace = true
 serial_test = "3.0"
-testcontainers-modules = "0.15"
 tokio.workspace = true
 url.workspace = true
 
 [features]
-# Enables the integration tests against a real EventSourcingDB: the binary that `EVENTSOURCINGDB_BINARY` names, or
-# else a Docker container.
+# Runs the tests that start EventSourcingDB in a Docker container, whatever `EVENTSOURCINGDB_BINARY` says. The other
+# database tests run in every test run, on the binary that `EVENTSOURCINGDB_BINARY` names, or else in a container.
 docker-tests = ["test_utils"]
-# `test_database`, for the database tests of the crates that run the holder context on `bc-holder`.
-test_utils = ["dep:testcontainers-modules", "dep:tokio", "dep:url"]
+# The test helpers: fixtures, a fake credential issuer, and `test_database`, for the tests of this crate and of the
+# crates that run the holder context.
+test_utils = [
+    "agent_secret_manager/test_utils",
+    "agent_shared/test_utils",
+    "dep:axum",
+    "dep:model-conformance",
+    "dep:reqwest_0_13",
+    "dep:tokio",
+    "dep:url",
+    "eventsourcingdb/test_utils",
+]
 
 [lints]
 workspace = true

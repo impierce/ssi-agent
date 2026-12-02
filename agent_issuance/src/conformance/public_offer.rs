@@ -44,6 +44,7 @@ fn public_offer_names_match() {
             command_variants: PublicOfferCommand::VARIANTS,
             event_enum: type_name::<PublicOfferEvent>(),
             event_variants: PublicOfferEvent::VARIANTS,
+            commands_not_in_code: &[],
         },
     );
     assert_one_invariant_per_error(

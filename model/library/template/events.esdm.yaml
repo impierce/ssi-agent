@@ -27,7 +27,6 @@ data:
         required: [name]
     data_model: {enum: [w3c_vc_data_model_v1-1, w3c_vc_data_model_v2-0, open_badges_3-0, european_learning_model_v3-3]}
     holder_type: {enum: [individual, organization]}
-    modified_at: {type: string}
     tags:
       type: [array, 'null']
       items: {type: string}
@@ -81,13 +80,12 @@ data:
         digest: {type: string}
         checkForUpdates: {type: boolean, description: Absent means `true`.}
       required: [publisherUri, sourceTemplateId, digest, checkForUpdates]
-  required: [template_id, source_template_id, title, display, data_model, holder_type, modified_at, tags, status, visibility,
+  required: [template_id, source_template_id, title, display, data_model, holder_type, tags, status, visibility,
     credential_expiration, description, type, schema, schema_properties_attributes, holder_authorization]
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::event::TemplateEvent::TemplateCreated
-    unicore.event-type: TemplateCreated
-    unicore.event-version: '1'
+    unicore.rust-type: bc_library::template::TemplateCreated
+    cloudevents.type: com.impierce.unicore.library.template.created
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -102,13 +100,11 @@ data:
   properties:
     template_id: {type: string}
     title: {type: string}
-    modified_at: {type: string}
-  required: [template_id, title, modified_at]
+  required: [template_id, title]
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::event::TemplateEvent::TitleUpdated
-    unicore.event-type: TitleUpdated
-    unicore.event-version: '1'
+    unicore.rust-type: bc_library::template::TitleUpdated
+    cloudevents.type: com.impierce.unicore.library.template.title-updated
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -133,13 +129,11 @@ data:
             alt_text: {type: string}
           required: [uri]
       required: [name]
-    modified_at: {type: string}
-  required: [template_id, display, modified_at]
+  required: [template_id, display]
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::event::TemplateEvent::DisplayUpdated
-    unicore.event-type: DisplayUpdated
-    unicore.event-version: '1'
+    unicore.rust-type: bc_library::template::DisplayUpdated
+    cloudevents.type: com.impierce.unicore.library.template.display-updated
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -156,13 +150,11 @@ data:
     tags:
       type: array
       items: {type: string}
-    modified_at: {type: string}
-  required: [template_id, tags, modified_at]
+  required: [template_id, tags]
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::event::TemplateEvent::TagsUpdated
-    unicore.event-type: TagsUpdated
-    unicore.event-version: '1'
+    unicore.rust-type: bc_library::template::TagsUpdated
+    cloudevents.type: com.impierce.unicore.library.template.tags-updated
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -177,13 +169,11 @@ data:
   properties:
     template_id: {type: string}
     status: {enum: [draft, published, archived, deleted]}
-    modified_at: {type: string}
-  required: [template_id, status, modified_at]
+  required: [template_id, status]
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::event::TemplateEvent::StatusUpdated
-    unicore.event-type: StatusUpdated
-    unicore.event-version: '1'
+    unicore.rust-type: bc_library::template::StatusUpdated
+    cloudevents.type: com.impierce.unicore.library.template.status-updated
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -198,13 +188,11 @@ data:
   properties:
     template_id: {type: string}
     visibility: {enum: [private, public]}
-    modified_at: {type: string}
-  required: [template_id, visibility, modified_at]
+  required: [template_id, visibility]
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::event::TemplateEvent::VisibilityUpdated
-    unicore.event-type: VisibilityUpdated
-    unicore.event-version: '1'
+    unicore.rust-type: bc_library::template::VisibilityUpdated
+    cloudevents.type: com.impierce.unicore.library.template.visibility-updated
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -219,13 +207,11 @@ data:
   properties:
     template_id: {type: string}
     description: {type: string}
-    modified_at: {type: string}
-  required: [template_id, description, modified_at]
+  required: [template_id, description]
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::event::TemplateEvent::DescriptionUpdated
-    unicore.event-type: DescriptionUpdated
-    unicore.event-version: '1'
+    unicore.rust-type: bc_library::template::DescriptionUpdated
+    cloudevents.type: com.impierce.unicore.library.template.description-updated
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -242,13 +228,11 @@ data:
     type:
       type: array
       items: {type: string}
-    modified_at: {type: string}
-  required: [template_id, type, modified_at]
+  required: [template_id, type]
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::event::TemplateEvent::TypeUpdated
-    unicore.event-type: TypeUpdated
-    unicore.event-version: '1'
+    unicore.rust-type: bc_library::template::TypeUpdated
+    cloudevents.type: com.impierce.unicore.library.template.type-updated
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -263,13 +247,11 @@ data:
   properties:
     template_id: {type: string}
     schema: {description: 'A JSON Schema of the claims, stored as given but for the normalization of Open Badges 3.0.'}
-    modified_at: {type: string}
-  required: [template_id, schema, modified_at]
+  required: [template_id, schema]
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::event::TemplateEvent::SchemaUpdated
-    unicore.event-type: SchemaUpdated
-    unicore.event-version: '1'
+    unicore.rust-type: bc_library::template::SchemaUpdated
+    cloudevents.type: com.impierce.unicore.library.template.schema-updated
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -293,13 +275,11 @@ data:
           nonRemovable: {type: boolean}
           type: {enum: [country, skill], description: 'A rendering hint, stored as given.'}
         required: [selectivelyDisclosable, nonRemovable]
-    modified_at: {type: string}
-  required: [template_id, schema_properties_attributes, modified_at]
+  required: [template_id, schema_properties_attributes]
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::event::TemplateEvent::SchemaPropertiesAttributesUpdated
-    unicore.event-type: SchemaPropertiesAttributesUpdated
-    unicore.event-version: '1'
+    unicore.rust-type: bc_library::template::SchemaPropertiesAttributesUpdated
+    cloudevents.type: com.impierce.unicore.library.template.schema-properties-attributes-updated
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -329,13 +309,11 @@ data:
           type: {const: date-time}
           value: {type: string, description: An RFC 3339 date and time.}
         required: [type, value]
-    modified_at: {type: string}
-  required: [template_id, credential_expiration, modified_at]
+  required: [template_id, credential_expiration]
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::event::TemplateEvent::CredentialExpirationUpdated
-    unicore.event-type: CredentialExpirationUpdated
-    unicore.event-version: '1'
+    unicore.rust-type: bc_library::template::CredentialExpirationUpdated
+    cloudevents.type: com.impierce.unicore.library.template.credential-expiration-updated
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -355,13 +333,11 @@ data:
         pre_authorized: {type: boolean}
         tx_code_constraints: {type: object}
       required: [pre_authorized]
-    modified_at: {type: string}
-  required: [template_id, holder_authorization, modified_at]
+  required: [template_id, holder_authorization]
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::event::TemplateEvent::HolderAuthorizationUpdated
-    unicore.event-type: HolderAuthorizationUpdated
-    unicore.event-version: '1'
+    unicore.rust-type: bc_library::template::HolderAuthorizationUpdated
+    cloudevents.type: com.impierce.unicore.library.template.holder-authorization-updated
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -385,13 +361,11 @@ data:
           digest: {type: string}
           checkForUpdates: {type: boolean, description: Absent means `true`.}
         required: [publisherUri, sourceTemplateId, digest, checkForUpdates]
-    modified_at: {type: string}
-  required: [template_id, origin, modified_at]
+  required: [template_id, origin]
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::event::TemplateEvent::OriginUpdated
-    unicore.event-type: OriginUpdated
-    unicore.event-version: '1'
+    unicore.rust-type: bc_library::template::OriginUpdated
+    cloudevents.type: com.impierce.unicore.library.template.origin-updated
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -408,6 +382,5 @@ data:
   required: [template_id]
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::event::TemplateEvent::TemplateDeleted
-    unicore.event-type: TemplateDeleted
-    unicore.event-version: '1'
+    unicore.rust-type: bc_library::template::TemplateDeleted
+    cloudevents.type: com.impierce.unicore.library.template.deleted

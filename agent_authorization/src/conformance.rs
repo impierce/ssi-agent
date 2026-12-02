@@ -139,6 +139,7 @@ fn client_names_match() {
             command_variants: ClientCommand::VARIANTS,
             event_enum: type_name::<ClientEvent>(),
             event_variants: ClientEvent::VARIANTS,
+            commands_not_in_code: &[],
         },
     );
     assert_one_invariant_per_error(CLIENT, type_name::<ClientError>(), ClientError::VARIANTS);
@@ -159,6 +160,7 @@ fn oauth2_authorization_request_names_match() {
             command_variants: OAuth2AuthorizationRequestCommand::VARIANTS,
             event_enum: type_name::<OAuth2AuthorizationRequestEvent>(),
             event_variants: OAuth2AuthorizationRequestEvent::VARIANTS,
+            commands_not_in_code: &[],
         },
     );
     assert_one_invariant_per_error(
@@ -183,6 +185,7 @@ fn authorization_code_names_match() {
             command_variants: AuthorizationCodeCommand::VARIANTS,
             event_enum: type_name::<AuthorizationCodeEvent>(),
             event_variants: AuthorizationCodeEvent::VARIANTS,
+            commands_not_in_code: &[],
         },
     );
     assert_one_invariant_per_error(
@@ -207,6 +210,7 @@ fn access_token_names_match() {
             command_variants: AccessTokenCommand::VARIANTS,
             event_enum: type_name::<AccessTokenEvent>(),
             event_variants: AccessTokenEvent::VARIANTS,
+            commands_not_in_code: &[],
         },
     );
     assert_one_invariant_per_error(

@@ -129,6 +129,7 @@ fn event_publisher_names_match() {
             command_variants: EventPublisherCommand::VARIANTS,
             event_enum: type_name::<EventPublisherEvent>(),
             event_variants: EventPublisherEvent::VARIANTS,
+            commands_not_in_code: &[],
         },
         kebab_tag,
     );

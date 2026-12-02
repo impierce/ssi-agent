@@ -12,10 +12,14 @@ state:
   type: object
   description: >-
     What the decisions on a template need: each update compares the new value with the kept one and publishes
-    nothing if it does not change. A template that was never created is a `draft` of the W3C VCDM 2.0 data model,
-    for an individual, with no schema. Deleting a template with `delete-template` resets it to that, with status
-    `deleted`; setting the status `deleted` with `update-status` keeps the rest.
+    nothing if it does not change. A template that was never created is not created, and a `draft` of the W3C VCDM
+    2.0 data model, for an individual, with no schema. Deleting a template with `delete-template` resets it to that,
+    created, with status `deleted`; setting the status `deleted` with `update-status` keeps the rest. An event of more
+    than 64 KiB is refused before anything is written (`TemplateError::TemplateTooLarge`), which no scenario shows.
   properties:
+    created:
+      type: boolean
+      default: false
     status:
       enum: [draft, published, archived, deleted]
       default: draft
@@ -38,8 +42,16 @@ state:
     schema_properties_attributes: { type: [object, "null"] }
     holder_authorization: { type: object }
     origin: { type: [object, "null"] }
-  required: [status, data_model, holder_type, visibility]
+  required: [created, status, data_model, holder_type, visibility]
 invariants:
+  - name: template-created-once
+    rule: >-
+      A template is created only under an ID that has no events, so neither again nor after its deletion
+      (`TemplateError::TemplateAlreadyCreated`).
+  - name: template-exists
+    rule: >-
+      A template is updated or deleted only if it was created and is not deleted, with `delete-template` or the status
+      `deleted` (`TemplateError::TemplateNotFound`). This comes before every other rule of the command.
   - name: created-as-draft-or-published
     rule: A template is created as `draft` or `published` (`TemplateError::InvalidStatusOnCreate`).
   - name: title-present
@@ -99,10 +111,6 @@ invariants:
   - name: archived-template-unchanged
     rule: >-
       An archived template changes only its status (`TemplateError::ArchivedTemplateImmutable`).
-  - name: deleted-template-final
-    rule: >-
-      A deleted template is not changed and not deleted again (`TemplateError::DeletedTemplateTerminal`). Creating it
-      again is not refused.
   - name: archived-before-deletion
     rule: >-
       A published template is archived before it is deleted, with `delete-template` or with the status `deleted`
@@ -121,5 +129,5 @@ invariants:
     rule: Replacing a template's content keeps its holder type (`TemplateError::HolderTypeImmutable`).
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::aggregate::Template
+    unicore.rust-type: bc_library::template::TemplateState
     unicore.aggregate-type: template

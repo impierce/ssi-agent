@@ -129,6 +129,7 @@ fn key_provider_names_match() {
             command_variants: KeyProviderCommand::VARIANTS,
             event_enum: type_name::<KeyProviderEvent>(),
             event_variants: KeyProviderEvent::VARIANTS,
+            commands_not_in_code: &[],
         },
     );
 }
@@ -146,6 +147,7 @@ fn key_names_match() {
             command_variants: KeyCommand::VARIANTS,
             event_enum: type_name::<KeyEvent>(),
             event_variants: KeyEvent::VARIANTS,
+            commands_not_in_code: &[],
         },
     );
 }

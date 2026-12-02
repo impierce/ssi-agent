@@ -1,8 +1,43 @@
-use crate::error::{type_url, IntoApiErrorExt};
-use agent_library::catalog::error::CatalogError;
-use agent_library::template::error::TemplateError;
+use crate::error::{aggregate_conflict, database_connection_error, type_url, unexpected_error, IntoApiErrorExt};
+use bc_library::error::{CatalogError, TemplateError};
+use bc_library::facade::LibraryError;
+use eventsourcingdb::StoreFailure;
 use http_api_problem::ApiError;
 use hyper::StatusCode;
+
+/// The refusals of the library context map to their problem details directly; a failure of `EventSourcingDB` is
+/// answered as the holder routes answer one.
+impl IntoApiErrorExt for LibraryError {
+    fn into_api_error(self) -> ApiError {
+        match self {
+            LibraryError::Authorization(error) => error.into_api_error(),
+            LibraryError::Template(error) => error.into_api_error(),
+            LibraryError::Catalog(error) => error.into_api_error(),
+            LibraryError::Store(error) => error.into_api_error(),
+        }
+    }
+}
+
+impl IntoApiErrorExt for StoreFailure {
+    fn into_api_error(self) -> ApiError {
+        match self {
+            StoreFailure::Conflict => aggregate_conflict(),
+            StoreFailure::Unavailable(error) => database_connection_error(Box::new(error)),
+            StoreFailure::Unexpected(error) => unexpected_error(Box::new(error)),
+            StoreFailure::Unverified(error) => ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
+                .title("Event Verification Failed")
+                .type_url(type_url("persistence#event-verification-failed"))
+                .source_in_a_box(Box::new(error))
+                .finish(),
+            StoreFailure::OutcomeUnknown(error) => ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
+                .title("Outcome Unknown")
+                .type_url(type_url("persistence#outcome-unknown"))
+                .message("The request may or may not have been carried out. Read the resource before trying again.")
+                .source_in_a_box(Box::<dyn std::error::Error + Send + Sync>::from(error))
+                .finish(),
+        }
+    }
+}
 
 impl IntoApiErrorExt for TemplateError {
     fn into_api_error(self) -> ApiError {
@@ -131,6 +166,16 @@ impl IntoApiErrorExt for TemplateError {
                 .type_url(type_url("library#holder-type-immutable"))
                 .source(self)
                 .finish(),
+            TemplateError::TemplateAlreadyCreated(_) => ApiError::builder(StatusCode::CONFLICT)
+                .title("Template Already Created")
+                .type_url(type_url("library#template-already-created"))
+                .source(self)
+                .finish(),
+            TemplateError::TemplateTooLarge => ApiError::builder(StatusCode::PAYLOAD_TOO_LARGE)
+                .title("Template Too Large")
+                .type_url(type_url("library#template-too-large"))
+                .source(self)
+                .finish(),
         }
     }
 }
@@ -154,6 +199,16 @@ impl IntoApiErrorExt for CatalogError {
                 .title("Catalog Not Found")
                 .type_url(type_url("library#catalog-not-found"))
                 .message("Catalog not found".to_string())
+                .source(self)
+                .finish(),
+            CatalogError::CatalogAlreadyCreated(_) => ApiError::builder(StatusCode::CONFLICT)
+                .title("Catalog Already Created")
+                .type_url(type_url("library#catalog-already-created"))
+                .source(self)
+                .finish(),
+            CatalogError::CatalogTooLarge => ApiError::builder(StatusCode::PAYLOAD_TOO_LARGE)
+                .title("Catalog Too Large")
+                .type_url(type_url("library#catalog-too-large"))
                 .source(self)
                 .finish(),
         }
@@ -500,6 +555,16 @@ mod tests {
                 StatusCode::NOT_FOUND,
                 Some("library#template-not-found"),
             ),
+            (
+                TemplateAlreadyCreated(error()),
+                StatusCode::CONFLICT,
+                Some("library#template-already-created"),
+            ),
+            (
+                TemplateTooLarge,
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Some("library#template-too-large"),
+            ),
         ]);
     }
 
@@ -520,6 +585,33 @@ mod tests {
                 CatalogError::CatalogNotFound("catalog-1".to_string()),
                 StatusCode::NOT_FOUND,
                 Some("library#catalog-not-found"),
+            ),
+            (
+                CatalogError::CatalogAlreadyCreated("catalog-1".to_string()),
+                StatusCode::CONFLICT,
+                Some("library#catalog-already-created"),
+            ),
+            (
+                CatalogError::CatalogTooLarge,
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Some("library#catalog-too-large"),
+            ),
+        ]);
+    }
+
+    /// A failure of `EventSourcingDB` is answered as one of the holder context.
+    #[test]
+    fn every_store_failure_maps_to_a_problem_type() {
+        assert_problems([
+            (
+                LibraryError::Store(StoreFailure::Conflict),
+                StatusCode::SERVICE_UNAVAILABLE,
+                Some("persistence#aggregate-conflict"),
+            ),
+            (
+                LibraryError::Store(StoreFailure::OutcomeUnknown("failed".to_string())),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Some("persistence#outcome-unknown"),
             ),
         ]);
     }

@@ -40,7 +40,7 @@ constraints:
       nothing is published (`OfferError::CredentialIssuerMetadataRetrievalError`).
 metadata:
   annotations:
-    unicore.rust-type: agent_holder::offer::command::OfferCommand::ReceiveCredentialOffer
+    unicore.rust-type: bc_holder::received_offer::ReceiveCredentialOffer
     unicore.operation: holder.offers.receive
     unicore.openapi-operation-id: credential_offer
 ---
@@ -82,7 +82,7 @@ constraints:
       warning is logged.
 metadata:
   annotations:
-    unicore.rust-type: agent_holder::offer::command::OfferCommand::AcceptCredentialOffer
+    unicore.rust-type: bc_holder::received_offer::AcceptCredentialOffer
     unicore.operation: holder.offers.accept
     unicore.openapi-operation-id: accept_credential_offer
 ---
@@ -135,7 +135,7 @@ constraints:
       and accepting refuses an offer without the third (`offered-configuration-listed`).
 metadata:
   annotations:
-    unicore.rust-type: agent_holder::offer::command::OfferCommand::SendCredentialRequest
+    unicore.rust-type: bc_holder::received_offer::SendCredentialRequest
     unicore.operation: holder.offers.credential_request.send
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -157,6 +157,6 @@ actors:
   - api-client
 metadata:
   annotations:
-    unicore.rust-type: agent_holder::offer::command::OfferCommand::RejectCredentialOffer
+    unicore.rust-type: bc_holder::received_offer::RejectCredentialOffer
     unicore.operation: holder.offers.reject
     unicore.openapi-operation-id: reject_credential_offer

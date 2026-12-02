@@ -35,6 +35,8 @@ pub async fn assert_state_survives_a_restart(type_: EventStoreType, connection_s
         connection_string: Some(connection_string),
     };
     config_mut().feature.kms = true;
+    // Both starts run the holder context on the same EventSourcingDB, as the other contexts on the same event store.
+    let _database = bc_holder::test_utils::configure_test_database().await;
     config_mut().did_methods.insert(
         SupportedDidMethod::Web,
         ToggleOptions {

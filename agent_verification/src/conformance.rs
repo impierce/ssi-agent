@@ -132,6 +132,7 @@ fn authorization_request_names_match() {
             command_variants: AuthorizationRequestCommand::VARIANTS,
             event_enum: type_name::<AuthorizationRequestEvent>(),
             event_variants: AuthorizationRequestEvent::VARIANTS,
+            commands_not_in_code: &[],
         },
     );
 }

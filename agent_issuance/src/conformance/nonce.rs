@@ -32,6 +32,7 @@ fn nonce_names_match() {
             command_variants: NonceCommand::VARIANTS,
             event_enum: type_name::<NonceEvent>(),
             event_variants: NonceEvent::VARIANTS,
+            commands_not_in_code: &[],
         },
     );
     assert_one_invariant_per_error(NONCE, type_name::<NonceError>(), NonceError::VARIANTS, &[]);

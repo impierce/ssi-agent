@@ -59,6 +59,7 @@ fn offer_names_match() {
             command_variants: OfferCommand::VARIANTS,
             event_enum: type_name::<OfferEvent>(),
             event_variants: OfferEvent::VARIANTS,
+            commands_not_in_code: &[],
         },
     );
     assert_one_invariant_per_error(

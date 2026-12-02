@@ -145,8 +145,12 @@ pub fn documented_scenarios(markdown: &str) -> Result<BTreeMap<String, BTreeSet<
 }
 
 /// `B-<number>`, if `text` is one.
+/// An entry ID: `B-` and a number, optionally after a prefix of capital letters and a hyphen, as in `L-B-3`.
 fn entry_id(text: &str) -> Option<String> {
-    let number = text.strip_prefix("B-")?;
+    let number = text.strip_prefix("B-").or_else(|| {
+        let (prefix, number) = text.split_once("-B-")?;
+        (!prefix.is_empty() && prefix.chars().all(|character| character.is_ascii_uppercase())).then_some(number)
+    })?;
     (!number.is_empty() && number.chars().all(|character| character.is_ascii_digit())).then(|| text.to_string())
 }
 
@@ -245,6 +249,15 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::path::Path;
+
+    #[test]
+    fn takes_entry_ids_with_a_prefix() {
+        assert_eq!(entry_id("B-3"), Some("B-3".to_string()));
+        assert_eq!(entry_id("L-B-12"), Some("L-B-12".to_string()));
+        assert_eq!(entry_id("l-B-1"), None);
+        assert_eq!(entry_id("-B-1"), None);
+        assert_eq!(entry_id("L-B-"), None);
+    }
 
     const MARKDOWN: &str = "
 # Changes

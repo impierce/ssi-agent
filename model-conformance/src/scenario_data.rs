@@ -8,8 +8,15 @@ use serde_json::Value;
 /// What a datum of a scenario is the data of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DataOf<'a> {
-    Event { aggregate: &'a str, event: &'a str },
-    Command { aggregate: &'a str, command: &'a str },
+    Event {
+        bounded_context: &'a str,
+        aggregate: &'a str,
+        event: &'a str,
+    },
+    Command {
+        aggregate: &'a str,
+        command: &'a str,
+    },
 }
 
 /// The data of one event or command in a scenario.
@@ -32,7 +39,7 @@ impl ScenarioData<'_> {
 }
 
 /// The data of every event and command in the scenarios of the aggregates of `bounded_context`, and of every `given`
-/// event in the scenarios of its read models.
+/// event in the scenarios of its read models, each with the bounded context of the event as the scenario names it.
 #[must_use]
 pub fn scenario_data<'a>(model: &'a Model, bounded_context: &'a str) -> Vec<ScenarioData<'a>> {
     let mut data = Vec::new();
@@ -47,6 +54,7 @@ pub fn scenario_data<'a>(model: &'a Model, bounded_context: &'a str) -> Vec<Scen
                 data.push(ScenarioData {
                     scenario: &scenario.name,
                     of: DataOf::Event {
+                        bounded_context,
                         aggregate,
                         event: &event.event,
                     },
@@ -73,6 +81,7 @@ pub fn scenario_data<'a>(model: &'a Model, bounded_context: &'a str) -> Vec<Scen
                 data.push(ScenarioData {
                     scenario: &scenario.name,
                     of: DataOf::Event {
+                        bounded_context: &event.bounded_context,
                         aggregate: event.aggregate.as_deref().unwrap_or_default(),
                         event: &event.event,
                     },
@@ -107,7 +116,11 @@ pub fn check_scenario_data(model: &Model, bounded_context: &str) -> Vec<String> 
     for datum in scenario_data(model, bounded_context) {
         let what = datum.describe();
         let schema = match datum.of {
-            DataOf::Event { aggregate, event } => model
+            DataOf::Event {
+                bounded_context,
+                aggregate,
+                event,
+            } => model
                 .events_of(bounded_context, aggregate)
                 .find(|modelled| modelled.name == event)
                 .map(|modelled| &modelled.data),
@@ -207,6 +220,60 @@ scenarios:
             ]
         );
         assert_eq!(check_scenario_data(&model, "lighting"), Vec::<String>::new());
+    }
+
+    /// A `given` event of a read-model scenario is looked up in the bounded context the scenario names for it, not in
+    /// that of the feature.
+    #[test]
+    fn looks_up_given_events_in_their_own_bounded_context() {
+        let text = format!(
+            "{MODEL}---
+kind: aggregate
+name: switch
+scope: {{ domain: home, boundedContext: wiring }}
+---
+kind: event
+name: flipped
+scope: {{ domain: home, boundedContext: wiring, aggregate: switch }}
+data:
+  type: object
+  properties: {{ switch_id: {{ type: string }} }}
+  required: [switch_id]
+---
+kind: feature
+name: switched-lamps
+scope: {{ domain: home, boundedContext: lighting, readModel: lamps }}
+scenarios:
+  - name: flipped-switch
+    given:
+      - {{ boundedContext: wiring, aggregate: switch, event: flipped, data: {{ switch_id: switch-1 }} }}
+      - {{ boundedContext: wiring, aggregate: switch, event: flipped, data: {{ switch_id: 7 }} }}
+    when: {{ query: all-lamps, parameters: {{}} }}
+    then: {{ result: [] }}
+"
+        );
+        let model = model(&text);
+        let given: Vec<DataOf> = scenario_data(&model, "lighting")
+            .iter()
+            .filter(|datum| datum.scenario == "flipped-switch")
+            .map(|datum| datum.of)
+            .collect();
+
+        assert_eq!(
+            given,
+            [DataOf::Event {
+                bounded_context: "wiring",
+                aggregate: "switch",
+                event: "flipped",
+            }; 2]
+        );
+        let problems = check_scenario_data(&model, "lighting");
+        assert_eq!(problems.len(), 1, "{problems:#?}");
+        assert!(
+            problems[0].starts_with("scenario `flipped-switch`, event `flipped`, model: "),
+            "{}",
+            problems[0]
+        );
     }
 
     #[test]

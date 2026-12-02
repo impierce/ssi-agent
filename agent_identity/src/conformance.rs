@@ -117,6 +117,7 @@ fn profile_names_match() {
             command_variants: ProfileCommand::VARIANTS,
             event_enum: type_name::<ProfileEvent>(),
             event_variants: ProfileEvent::VARIANTS,
+            commands_not_in_code: &[],
         },
     );
 }
@@ -134,6 +135,7 @@ fn document_names_match() {
             command_variants: DocumentCommand::VARIANTS,
             event_enum: type_name::<DocumentEvent>(),
             event_variants: DocumentEvent::VARIANTS,
+            commands_not_in_code: &[],
         },
         &UNPUBLISHED_DOCUMENT_EVENTS,
     );
@@ -152,6 +154,7 @@ fn connection_names_match() {
             command_variants: ConnectionCommand::VARIANTS,
             event_enum: type_name::<ConnectionEvent>(),
             event_variants: ConnectionEvent::VARIANTS,
+            commands_not_in_code: &[],
         },
     );
 }
@@ -169,6 +172,7 @@ fn service_names_match() {
             command_variants: ServiceCommand::VARIANTS,
             event_enum: type_name::<ServiceEvent>(),
             event_variants: ServiceEvent::VARIANTS,
+            commands_not_in_code: &[],
         },
     );
 }

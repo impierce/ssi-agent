@@ -1,0 +1,21 @@
+name: Install EventSourcingDB
+description: >-
+  Downloads the Linux binary of EventSourcingDB 1.3.0, checks it against a pinned SHA-256 and exports
+  `EVENTSOURCINGDB_BINARY` for the database tests (see `infrastructure/stores/eventsourcingdb/src/test_database.rs`).
+  The vendor publishes no checksum for the binary; this one was taken from the 1.3.0 binary downloaded from the same
+  URL on 2026-12-01 and pins it.
+runs:
+  using: composite
+  steps:
+    - name: Download, check and export the binary
+      shell: bash
+      env:
+        EVENTSOURCINGDB_URL: https://eventsourcingdb.s3.fr-par.scw.cloud/1.3.0/eventsourcingdb-linux-amd64
+        EVENTSOURCINGDB_SHA256: c4b114c9c8765856404cb761337d032620ce410cf8c983412d216acd178b98b0
+      run: |
+        curl --fail --silent --show-error --location \
+          --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 30 \
+          --output "$RUNNER_TEMP/eventsourcingdb" "$EVENTSOURCINGDB_URL"
+        echo "$EVENTSOURCINGDB_SHA256  $RUNNER_TEMP/eventsourcingdb" | sha256sum --check --strict
+        chmod +x "$RUNNER_TEMP/eventsourcingdb"
+        echo "EVENTSOURCINGDB_BINARY=$RUNNER_TEMP/eventsourcingdb" >> "$GITHUB_ENV"

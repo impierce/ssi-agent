@@ -1,15 +1,14 @@
-//! End to end (`docker-tests` feature): the application's real router, with the holder context on a real
-//! EventSourcingDB (`bc_holder::test_database`) and every other context on the in-memory event store, drives a holder
-//! flow over HTTP.
+//! End to end: the application's real router, with the holder context on a real EventSourcingDB
+//! (`bc_holder::test_database`) and every other context on the in-memory event store, drives a holder flow over HTTP.
 
 use agent_application::{router, state_with_holder_services};
-use agent_holder::services::HolderServices;
-use agent_holder::test_utils::{credential_jwt, serve_fake_issuer};
 use agent_secret_manager::{service::Service as _, subject::Subject};
 use agent_shared::config::{config_mut, EventSourcingDbConfig, EventStoreConfig, EventStoreType};
 use axum::{body::Body, extract::Request, http::StatusCode, Router};
 use bc_holder::facade::Holder;
-use bc_holder::test_database::{Database, API_TOKEN};
+use bc_holder::services::HolderServices;
+use bc_holder::test_database::Database;
+use bc_holder::test_utils::{credential_jwt, serve_fake_issuer};
 use serde_json::{json, Value};
 use serial_test::serial;
 use std::sync::Arc;
@@ -52,7 +51,7 @@ async fn the_application_runs_the_holder_context_on_eventsourcingdb() {
     };
     config_mut().eventsourcingdb = Some(EventSourcingDbConfig {
         url: database.url().clone(),
-        api_token: API_TOKEN.to_string(),
+        api_token: database.api_token().to_string(),
         source: Some(SOURCE.to_string()),
         start_timeout_ms: None,
     });
@@ -158,10 +157,10 @@ async fn the_application_does_not_start_without_its_eventsourcingdb() {
         type_: EventStoreType::InMemory,
         connection_string: None,
     };
-    let unreachable = agent_holder::test_utils::unreachable_url().await;
+    let unreachable = bc_holder::test_utils::unreachable_url().await;
     config_mut().eventsourcingdb = Some(EventSourcingDbConfig {
         url: unreachable,
-        api_token: API_TOKEN.to_string(),
+        api_token: "test-token-of-an-unreachable-eventsourcingdb".to_string(),
         source: Some(SOURCE.to_string()),
         start_timeout_ms: Some(10_000),
     });
@@ -179,4 +178,138 @@ async fn the_application_does_not_start_without_its_eventsourcingdb() {
         "{message}"
     );
     assert!(message.len() > 120, "the cause is missing: {message}");
+}
+
+/// Without an `eventsourcingdb` section, the application does not start, and says which settings it needs.
+#[tokio::test]
+#[serial]
+async fn the_application_does_not_start_without_an_eventsourcingdb_section() {
+    config_mut().event_store = EventStoreConfig {
+        type_: EventStoreType::InMemory,
+        connection_string: None,
+    };
+    config_mut().eventsourcingdb = None;
+
+    let services = HolderServices::default().await;
+    let Err(error) = state_with_holder_services(Arc::new(Subject::test_subject().await), services).await else {
+        panic!("the application starts without an `eventsourcingdb` section");
+    };
+    let message = error.to_string();
+    assert!(
+        message.contains("the configuration has no `eventsourcingdb` section"),
+        "{message}"
+    );
+    assert!(message.contains("UNICORE__EVENTSOURCINGDB__URL"), "{message}");
+}
+
+/// The library context on EventSourcingDB, with the reaction of issuance and the bridge to the event bus: a template
+/// published over HTTP is advertised by the issuer as soon as the request is answered, and its integration event
+/// reaches the event bus. A new start on the same database advertises it again from its events, publishes none of the
+/// events before the start, and goes on numbering the events of the template.
+#[tokio::test]
+#[serial]
+async fn the_application_runs_the_library_context_on_eventsourcingdb() {
+    use futures::StreamExt as _;
+    use shared_kernel::event_bus::{EventBus as _, EventFilter};
+
+    let database = Database::start().await;
+    config_mut().event_store = EventStoreConfig {
+        type_: EventStoreType::InMemory,
+        connection_string: None,
+    };
+    config_mut().eventsourcingdb = Some(EventSourcingDbConfig {
+        url: database.url().clone(),
+        api_token: database.api_token().to_string(),
+        source: Some(SOURCE.to_string()),
+        start_timeout_ms: None,
+    });
+    let templates = || EventFilter {
+        sources: vec!["/services/template".to_string()],
+        ..EventFilter::default()
+    };
+    let advertised = async |app: &Router, template_id: &str| {
+        let (status, metadata) = get(app, "/.well-known/openid-credential-issuer").await;
+        assert_eq!(status, StatusCode::OK);
+        metadata["credential_configurations_supported"]
+            .get(template_id)
+            .is_some()
+    };
+
+    let state = state_with_holder_services(Arc::new(Subject::test_subject().await), HolderServices::default().await)
+        .await
+        .unwrap();
+    let mut events = state.event_bus().subscribe(templates());
+    let app = router(state);
+    let (status, template) = post(
+        &app,
+        "/v0/create-new-template",
+        json!({ "title": "Diploma", "status": "published", "dataModel": "w3c_vc_data_model_v2-0" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{template}");
+    let template_id = template["id"].as_str().unwrap().to_string();
+    assert!(advertised(&app, &template_id).await);
+    let created = tokio::time::timeout(Duration::from_secs(10), events.next())
+        .await
+        .expect("the integration event reaches the event bus")
+        .unwrap()
+        .unwrap();
+    assert_eq!(created.event_type, "com.impierce.unicore.template.created");
+    assert_eq!(created.id, format!("template:{template_id}:1"));
+    assert_eq!(created.subject.as_deref(), Some(template_id.as_str()));
+    drop(app);
+
+    // A new start: the issuance context on the in-memory event store starts empty, and derives the configuration of
+    // the published template from its events.
+    let state = state_with_holder_services(Arc::new(Subject::test_subject().await), HolderServices::default().await)
+        .await
+        .unwrap();
+    let mut events = state.event_bus().subscribe(templates());
+    let app = router(state);
+    let resynced = async {
+        while !advertised(&app, &template_id).await {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), resynced)
+        .await
+        .expect("the template is advertised again after the start");
+    let (status, _) = post(
+        &app,
+        "/v0/update-template",
+        json!({ "id": template_id, "title": "Master diploma" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let updated = tokio::time::timeout(Duration::from_secs(10), events.next())
+        .await
+        .expect("the integration event reaches the event bus")
+        .unwrap()
+        .unwrap();
+    assert_eq!(updated.event_type, "com.impierce.unicore.template.title_updated");
+    assert_eq!(updated.id, format!("template:{template_id}:2"));
+}
+
+/// With an `eventsourcingdb` section without an API token, the application does not start, and names the setting.
+#[tokio::test]
+#[serial]
+async fn the_application_does_not_start_without_an_api_token() {
+    config_mut().event_store = EventStoreConfig {
+        type_: EventStoreType::InMemory,
+        connection_string: None,
+    };
+    config_mut().eventsourcingdb = Some(EventSourcingDbConfig {
+        url: "http://localhost:3000".parse().unwrap(),
+        api_token: String::new(),
+        source: None,
+        start_timeout_ms: None,
+    });
+
+    let services = HolderServices::default().await;
+    let Err(error) = state_with_holder_services(Arc::new(Subject::test_subject().await), services).await else {
+        panic!("the application starts without an API token");
+    };
+    let message = error.to_string();
+    assert!(message.contains("has no API token"), "{message}");
+    assert!(message.contains("UNICORE__EVENTSOURCINGDB__API_TOKEN"), "{message}");
 }

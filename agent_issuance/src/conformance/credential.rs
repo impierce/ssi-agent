@@ -72,6 +72,7 @@ fn credential_names_match() {
             command_variants: CredentialCommand::VARIANTS,
             event_enum: type_name::<CredentialEvent>(),
             event_variants: CredentialEvent::VARIANTS,
+            commands_not_in_code: &[],
         },
     );
     assert_one_invariant_per_error(

@@ -35,6 +35,7 @@ fn server_config_names_match() {
             command_variants: ServerConfigCommand::VARIANTS,
             event_enum: type_name::<ServerConfigEvent>(),
             event_variants: ServerConfigEvent::VARIANTS,
+            commands_not_in_code: &[],
         },
     );
     assert_one_invariant_per_error(

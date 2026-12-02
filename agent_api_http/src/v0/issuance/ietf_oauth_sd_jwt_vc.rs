@@ -83,7 +83,7 @@ pub(crate) async fn type_metadata(
         })
         .unwrap_or_default();
 
-    // TODO: Fill in more of these fields once `agent_library` supports it.
+    // TODO: Fill in more of these fields once the library context supports it.
     // TODO: instead of contructing `TypeMetadata` here, we should store it as a View/Read Model and simply query it here.
     let vct = format!(
         "{}vct/{encoded_credential_configuration_id}/{version}",
@@ -146,7 +146,6 @@ mod tests {
         router,
     };
     use agent_issuance::{issuance_state, services::IssuanceServices};
-    use agent_library::template::aggregate::Status;
     use agent_secret_manager::service::Service as _;
     use agent_store::in_memory::InMemory;
     use axum::{
@@ -155,6 +154,7 @@ mod tests {
         http::StatusCode,
         Router,
     };
+    use bc_library::values::Status;
     use serde_json::Value;
     use tower::ServiceExt;
 
@@ -176,7 +176,10 @@ mod tests {
             .next()
             .unwrap();
 
-        (router((issuance_state, library_state)), credential_configuration_id)
+        (
+            router((issuance_state, library_state.state())),
+            credential_configuration_id,
+        )
     }
 
     async fn get(app: &Router, encoded_credential_configuration_id: &str) -> (StatusCode, Value) {
@@ -209,10 +212,12 @@ mod tests {
                 "vct": format!("{}vct/{encoded_credential_configuration_id}/1.0", config().public_url),
                 "name": credential_configuration_id,
                 "display": [{ "locale": "", "name": "Verifiable Credential" }],
-                // The template's schema requires `first_name` and `last_name`.
+                // The template's schema requires `first_name` and `last_name`. The claims follow the order of the
+                // schema's properties as the template stores them; EventSourcingDB stores the members of an object in
+                // lexicographic order (`model/library/BEHAVIOUR-CHANGES.md`, L-B-20).
                 "claims": [
-                    { "path": ["credentialSubject", "id"], "sd": "always" },
                     { "path": ["credentialSubject", "first_name"], "mandatory": true, "sd": "always" },
+                    { "path": ["credentialSubject", "id"], "sd": "always" },
                     { "path": ["credentialSubject", "last_name"], "mandatory": true, "sd": "always" },
                 ]
             })

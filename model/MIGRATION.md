@@ -24,8 +24,11 @@ failing external calls, and a tested list of known differences. The commit at wh
 context's `BEHAVIOUR-CHANGES.md`. After the cut-over, the `beta` branch remains the reference for the behaviour
 before.
 
-`holder` was built with both implementations behind one port, chosen by configuration. Its cut-over is still to
-do.
+`holder` was built with both implementations behind one port, chosen by configuration, and is cut over: the port
+and `agent_holder` are removed, and the handlers call `bc_holder::facade::Holder` (`model/FINDINGS.md`, section 7,
+"Cut-over"). `library` was built without a port: `bc-library` offers a facade with one method per use case, and is cut
+over: the handlers and the issuance context use it, and `agent_library` is removed, without a configuration switch
+(`model/library/FINDINGS.md`, section 9).
 
 ## Rules
 
@@ -65,8 +68,8 @@ do.
 
 | # | Context | Crate today | Aggregates | Commands | State |
 | --- | --- | --- | --- | --- | --- |
-| 1 | holder | `agent_holder` | 3 | 6 | steps 1, 2 and 4 done; both implementations behind a port; cut-over open |
-| 2 | library | `agent_library` | 2 | 22 | step 1 done |
+| 1 | holder | `bc-holder` (was `agent_holder`) | 3 | 6 | cut over: `bc-holder` only, `agent_holder` removed; step 4: review of the cut-over worked off |
+| 2 | library | `bc-library` (was `agent_library`) | 2 | 23 | cut over: `bc-library` only, `agent_library` removed; step 4 for the cut-over open |
 | 3 | key management | `agent_kms` | 2 | 5 | step 1 done |
 | 4 | identity | `agent_identity` | 4 | 25 | step 1 done |
 | 5 | authorization | `agent_authorization` | 4 | 8 | step 1 done |
@@ -82,10 +85,44 @@ event publishing shares.
 
 ## Open across contexts
 
-- Shared pieces of `bc-holder` (test database, size check, authorization helpers of the port) are to move into a
-  crate of their own before the third context copies them.
-- Server-sent events and integration events are served from the event bus today, which reads the existing event
-  stores. They are to be served by observing EventSourcingDB, behind the same API, before a context that publishes
-  there is cut over.
-- Once the first context is cut over, the application does not start without EventSourcingDB, and the API tests of
-  that context need a database.
+- The application requires EventSourcingDB since the cut-over of `holder`: it does not start without the
+  `eventsourcingdb` section. The other contexts stay on `event_store` until theirs, so a deployment runs both. The
+  free tier is an evaluation licence of at most 25,000 events (`model/BEHAVIOUR-CHANGES.md`, B-32), which every context
+  moved there shares.
+- The pieces every context on EventSourcingDB needs are in the crate `eventsourcingdb`
+  (`infrastructure/stores/eventsourcingdb`): connecting from the configuration, subject IDs, the size check, executing
+  a command with the log lines of `cqrs-es`, telling store failures apart, reading one's own writes, and the test
+  database. The authorization helper of the holder context (`bc_holder::access::Access`) answers with `HolderError`;
+  each context has its own as long as their errors differ.
+- Server-sent events and integration events are served from the event bus, which reads the existing event stores. The
+  template integration events reach it through a bridge in the application (`bridge_template_events` in
+  `agent_application/src/library.rs`), which observes EventSourcingDB and goes away with the event bus. With MongoDB,
+  the catch-up of server-sent events holds no template events since the library's cut-over
+  (`model/library/BEHAVIOUR-CHANGES.md`, L-B-22). To revisit when event publishing (step 8) is migrated: serve the bus,
+  its catch-up and the event publishers from EventSourcingDB, and remove the bridge and `EventProjector::documented`.
+- The issuance context reacts to template events in a task of the application (`TemplateReaction`, started by
+  `LibraryTasks`), which folds every template event at each start, and template routes wait for it
+  (`LibraryState::wait_for_template_reactions`). Every instance reacts to every event and issues the same commands of
+  the server configuration. To revisit when issuance (step 7) is migrated: a reaction with a position kept in
+  EventSourcingDB, once per event, and the port `agent_issuance::application::templates::Templates` against the
+  facade.
+- The tests that need EventSourcingDB run in every test run, on the binary `EVENTSOURCINGDB_BINARY` names or else in a
+  container; CI downloads a pinned binary. `docker-tests` of a context on EventSourcingDB keeps only the tests of the
+  container path.
+- EventSourcingDB stores the members of JSON objects in lexicographic order, at every depth of an event's data, so
+  data whose member order matters must carry the order explicitly (an order list next to it, or an array instead of
+  an object) or be stored in a form that keeps it (JSON as text). The library context loses the order of a template
+  schema's `properties` (`model/library/BEHAVIOUR-CHANGES.md`, L-B-20). Undecided: a decision of the team is open,
+  for this context and the later ones; each context to come checks its events for such data before its cut-over.
+- The aggregate unit tests of a context are ported with its cut-over, not dropped: each is covered by a scenario or a
+  test of the new crate, ported to the deciders, rules and value types, or recorded as no longer applicable, and a
+  ported test that fails is a defect or a behaviour change to record. The library context deleted them at its
+  cut-over and ported them afterwards (`model/library/FINDINGS.md`, section 9, "Ported tests of the aggregates").
+- Each context on EventSourcingDB has an authorization helper of its own (`bc_holder::access::Access`, `Access` of
+  `bc-library`), as long as their errors differ.
+- `/readyz` shows the projections of the holder and library contexts through `eventsourcingdb::Supervision`
+  (`model/BEHAVIOUR-CHANGES.md`, B-34; `model/library/BEHAVIOUR-CHANGES.md`); every context on EventSourcingDB adds
+  its own to `ReadinessState`. The application does not stop the projections on shutdown, since it has no graceful
+  shutdown (`model/FINDINGS.md`, section 7); `LibraryTasks::stop` exists, but nothing calls it.
+- The design questions of section 3 of `model/library/FINDINGS.md` (two ways to delete a template, the lifecycle
+  against the glossary, public drafts, duplicate IDs in a catalog, events published for no change) are open.

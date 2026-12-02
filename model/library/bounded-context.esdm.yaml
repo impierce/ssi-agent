@@ -47,4 +47,4 @@ ubiquitousLanguage:
     definition: A named list of templates, private or public.
 metadata:
   annotations:
-    unicore.crate: agent_library
+    unicore.crate: bc-library

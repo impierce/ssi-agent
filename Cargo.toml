@@ -4,11 +4,9 @@ members = [
     "agent_api_http",
     "agent_application",
     "agent_authorization",
-    "agent_holder",
     "agent_identity",
     "agent_issuance",
     "agent_kms",
-    "agent_library",
     "agent_macros",
     "agent_secret_manager",
     "agent_shared",
@@ -21,7 +19,9 @@ members = [
 
     "bounded-contexts/bc-event-publishing",
     "bounded-contexts/bc-holder",
+    "bounded-contexts/bc-library",
 
+    "infrastructure/stores/eventsourcingdb",
     "infrastructure/stores/mongodb",
     "infrastructure/adapters/kms-aws",
     "infrastructure/adapters/kms-stackit",

@@ -1,5 +1,6 @@
 mod document_keys;
 pub mod event_verification;
+mod library;
 mod metadata;
 pub mod openapi;
 mod probes;
@@ -7,15 +8,9 @@ pub mod telemetry;
 
 use agent_api_http::{app, metrics::track_metrics, ApiState, API_VERSION};
 use agent_authorization::services::{AuthorizationServices, OAuth2AuthorizationRequestDomainServices};
-use agent_holder::{port::Access, services::HolderServices};
 use agent_identity::document::key_source::{KeySource, NoKeys};
 use agent_identity::services::{IdentityServices, LinkedVerifiablePresentationSource};
-use agent_issuance::{
-    application::credential_configuration_projection::{
-        resync_credential_configurations, CredentialConfigurationProjection,
-    },
-    services::IssuanceServices,
-};
+use agent_issuance::services::IssuanceServices;
 use agent_kms::{
     adapter::{InMemoryKeyStore, KeyProviderAdapter, KeyProviderAdapters},
     key::usage::KeyUsage,
@@ -35,8 +30,10 @@ use bc_event_publishing::{
     },
     domain::event_publisher::services::KnownEventTypes,
 };
+use bc_holder::{access::Access, services::HolderServices};
 use document_keys::{DocumentKeyUsage, KmsKeySource};
 pub use event_verification::{core_event_verifiers, EventVerificationError, EventVerificationReport, EventVerifier};
+use eventsourcingdb::Connection;
 use kms_aws::AwsKmsAmbientKeyProvider;
 use kms_stackit::StackitKmsFactory;
 use probes::{
@@ -49,29 +46,28 @@ use shared_kernel::{
     view_repository::ViewRepositoryFactory,
 };
 use std::sync::Arc;
-use std::time::Duration;
 use tokio::io;
 use tower_http::cors::CorsLayer;
 use tracing::{error, info, warn};
 use verification_authorization::VerificationAuthorizationAdapter;
 
 // Re-export states
+pub use agent_api_http::v0::library::state::LibraryState;
 pub use agent_authorization::state::AuthorizationState;
-pub use agent_holder::state::HolderState;
 pub use agent_identity::state::IdentityState;
 pub use agent_issuance::state::{IssuanceState, SERVER_CONFIG_ID};
-pub use agent_library::state::LibraryState;
 pub use agent_verification::state::VerificationState;
+pub use bc_holder::state::HolderState;
 
 use agent_authorization::authorization_state;
 use agent_identity::identity_state;
 use agent_issuance::issuance_state;
-use agent_library::library_state;
 use agent_verification::verification_state;
 pub mod integration_projector;
 pub use integration_projector::{
     core_event_projectors, core_integration_event_docs, EventProjector, IntegrationEventGroupDoc,
 };
+pub use library::LibraryTasks;
 
 pub struct ApplicationState {
     pub api: ApiState,
@@ -80,6 +76,9 @@ pub struct ApplicationState {
     known_event_types: KnownEventTypes,
     pub event_verification: EventVerification,
     readiness: ReadinessState,
+    /// The tasks that consume the template events of the library context. The router keeps them running; they stop
+    /// when it is dropped, or with [`LibraryTasks::stop`].
+    pub library_tasks: Arc<LibraryTasks>,
 }
 
 /// Publishes the holder's own signed presentations as Linked Verifiable Presentations.
@@ -198,7 +197,6 @@ pub async fn state_with_holder_services(
     // TODO: Refactor this to reduce code duplication.
     let (
         identity_state,
-        library_state,
         authorization_state,
         issuance_state,
         holder_state,
@@ -210,35 +208,18 @@ pub async fn state_with_holder_services(
 
             let issuance_state = Arc::new(issuance_state(&builder, issuance_services, &event_bus).await);
 
-            let (credential_configuration_projection, template_view_handle) =
-                CredentialConfigurationProjection::new(issuance_state.clone());
-
-            let library_state = Arc::new(
-                library_state(
-                    &builder,
-                    &event_bus,
-                    vec![Box::new(credential_configuration_projection)],
-                )
-                .await,
-            );
-            assert!(
-                template_view_handle.set(library_state.query.template.clone()).is_ok(),
-                "template view already initialized"
-            );
-
             let verification_state = Arc::new(verification_state(&builder, verification_services, &event_bus).await);
 
             let oauth2_authorization_request_domain_services = OAuth2AuthorizationRequestDomainServices::new(Box::new(
                 VerificationAuthorizationAdapter::new(verification_state.clone()),
             ));
 
-            let holder_state = Arc::new(holder_state(&builder, holder_services, &event_bus).await?);
+            let holder_state = Arc::new(holder_state(holder_services).await?);
             let event_publishing_context =
                 build_event_publishing_context(&builder, &event_bus, known_event_types.clone()).await?;
 
             let states = (
                 Arc::new(identity_state(&builder, identity_services(&holder_state), &event_bus).await),
-                library_state,
                 Arc::new(
                     authorization_state(
                         &builder,
@@ -270,35 +251,18 @@ pub async fn state_with_holder_services(
 
             let issuance_state = Arc::new(issuance_state(&builder, issuance_services, &event_bus).await);
 
-            let (credential_configuration_projection, template_view_handle) =
-                CredentialConfigurationProjection::new(issuance_state.clone());
-
-            let library_state = Arc::new(
-                library_state(
-                    &builder,
-                    &event_bus,
-                    vec![Box::new(credential_configuration_projection)],
-                )
-                .await,
-            );
-            assert!(
-                template_view_handle.set(library_state.query.template.clone()).is_ok(),
-                "template view already initialized"
-            );
-
             let verification_state = Arc::new(verification_state(&builder, verification_services, &event_bus).await);
 
             let oauth2_authorization_request_domain_services = OAuth2AuthorizationRequestDomainServices::new(Box::new(
                 VerificationAuthorizationAdapter::new(verification_state.clone()),
             ));
 
-            let holder_state = Arc::new(holder_state(&builder, holder_services, &event_bus).await?);
+            let holder_state = Arc::new(holder_state(holder_services).await?);
             let event_publishing_context =
                 build_event_publishing_context(&builder, &event_bus, known_event_types.clone()).await?;
 
             let states = (
                 Arc::new(identity_state(&builder, identity_services(&holder_state), &event_bus).await),
-                library_state,
                 Arc::new(
                     authorization_state(
                         &builder,
@@ -321,35 +285,18 @@ pub async fn state_with_holder_services(
         EventStoreType::InMemory => {
             let issuance_state = Arc::new(issuance_state(&InMemory, issuance_services, &event_bus).await);
 
-            let (credential_configuration_projection, template_view_handle) =
-                CredentialConfigurationProjection::new(issuance_state.clone());
-
-            let library_state = Arc::new(
-                library_state(
-                    &InMemory,
-                    &event_bus,
-                    vec![Box::new(credential_configuration_projection)],
-                )
-                .await,
-            );
-            assert!(
-                template_view_handle.set(library_state.query.template.clone()).is_ok(),
-                "template view already initialized"
-            );
-
             let verification_state = Arc::new(verification_state(&InMemory, verification_services, &event_bus).await);
 
             let oauth2_authorization_request_domain_services = OAuth2AuthorizationRequestDomainServices::new(Box::new(
                 VerificationAuthorizationAdapter::new(verification_state.clone()),
             ));
 
-            let holder_state = Arc::new(holder_state(&InMemory, holder_services, &event_bus).await?);
+            let holder_state = Arc::new(holder_state(holder_services).await?);
             let event_publishing_context =
                 build_event_publishing_context(&InMemory, &event_bus, known_event_types.clone()).await?;
 
             let states = (
                 Arc::new(identity_state(&InMemory, identity_services(&holder_state), &event_bus).await),
-                library_state,
                 Arc::new(
                     authorization_state(
                         &InMemory,
@@ -389,8 +336,18 @@ pub async fn state_with_holder_services(
     agent_identity::service::lifecycle::spawn_maintenance(&identity_state);
     agent_identity::document::keys::spawn_key_retry(&identity_state, key_source);
     agent_issuance::state::initialize(&issuance_state).await.unwrap();
-    // Templates published under an earlier version are advertised as this version derives them.
-    resync_credential_configurations(issuance_state.clone(), &library_state).await;
+    // Issuance reacts to template events from here on; it first advertises the templates published under an earlier
+    // version as this version derives them.
+    // The library context starts after the holder context, both on EventSourcingDB.
+    let library = library::start_library().await?;
+    let (library_tasks, template_reaction) =
+        LibraryTasks::start(Arc::clone(&library), issuance_state.clone(), event_bus.clone()).await;
+    let readiness = readiness
+        .with_projections(holder_state.holder.supervision().clone())
+        .with_projections(library.supervision().clone());
+    let mut library_state = LibraryState::new(library);
+    library_state.template_reactions.push(template_reaction);
+    let library_state = Arc::new(library_state);
 
     Ok(ApplicationState {
         api: ApiState {
@@ -412,35 +369,34 @@ pub async fn state_with_holder_services(
         known_event_types,
         event_verification,
         readiness,
+        library_tasks: Arc::new(library_tasks),
     })
 }
 
-/// How long startup waits for the holder's read models on EventSourcingDB to catch up, unless the configuration says.
-const DEFAULT_HOLDER_START_TIMEOUT_MS: u64 = 300_000;
-
-/// The holder context: on the EventSourcingDB of the configuration, if it names one, or else on `builder`, like every
-/// other context.
-async fn holder_state<CCB: CqrsComponentBuilder>(
-    builder: &CCB,
-    services: Arc<HolderServices>,
-    event_bus: &shared_kernel::event_bus::EventBusHandle,
-) -> io::Result<HolderState> {
+/// The holder context, on the EventSourcingDB of the configuration (`eventsourcingdb`), which it requires.
+async fn holder_state(services: Arc<HolderServices>) -> io::Result<HolderState> {
     let Some(eventsourcingdb) = config().eventsourcingdb.clone() else {
-        return Ok(agent_holder::holder_state(builder, services, event_bus).await);
+        return Err(io::Error::other(
+            "Failed to start the holder context: the configuration has no `eventsourcingdb` section. UniCore requires \
+             EventSourcingDB; set `eventsourcingdb.url` and `eventsourcingdb.api_token` \
+             (`UNICORE__EVENTSOURCINGDB__URL`, `UNICORE__EVENTSOURCINGDB__API_TOKEN`)",
+        ));
     };
-    let source = eventsourcingdb
-        .source
-        .unwrap_or_else(|| config().public_url.to_string());
+    if eventsourcingdb.api_token.is_empty() {
+        return Err(io::Error::other(
+            "Failed to start the holder context: the `eventsourcingdb` section has no API token. UniCore requires \
+             EventSourcingDB; set `eventsourcingdb.api_token` (`UNICORE__EVENTSOURCINGDB__API_TOKEN`)",
+        ));
+    }
     info!(
         host = eventsourcingdb.url.host_str(),
         "Holder context runs on EventSourcingDB"
     );
-    let client = bc_holder::facade::Client::new(eventsourcingdb.url, eventsourcingdb.api_token);
-    let start_timeout = Duration::from_millis(
-        eventsourcingdb
-            .start_timeout_ms
-            .unwrap_or(DEFAULT_HOLDER_START_TIMEOUT_MS),
-    );
+    let Connection {
+        client,
+        source,
+        start_timeout,
+    } = Connection::from_config(&eventsourcingdb, &config().public_url);
     let holder = tokio::time::timeout(
         start_timeout,
         bc_holder::facade::Holder::start(client, source, services),
@@ -539,6 +495,7 @@ where
         known_event_types: _,
         event_verification: _,
         readiness,
+        library_tasks,
     } = application_state;
     let actor_extractor = Arc::new(actor_extractor);
     let app = app(api, actor_extractor);
@@ -567,6 +524,8 @@ where
 
     // Record the OpenTelemetry HTTP request metrics (a no-op when OpenTelemetry is not enabled).
     app.route_layer(axum::middleware::from_fn(track_metrics))
+        // Keeps the tasks of the library context running as long as the router serves.
+        .layer(axum::Extension(library_tasks))
 }
 
 /// Builds the application configuration router without the API version prefix.
@@ -641,13 +600,16 @@ mod tests {
     use agent_shared::config::set_config;
     use serial_test::serial;
 
-    /// Publishes the signed presentations of `holder` as the identity context reads them: a presentation the holder
-    /// created, and none for an unknown ID, without asking the checker of the holder routes.
-    async fn publishes_signed_presentations(
-        holder: Arc<dyn agent_holder::port::HolderPort>,
-        services: &HolderServices,
-    ) {
-        let credential = agent_holder::test_utils::credential_jwt(&services.holder, None).await;
+    /// Publishes the signed presentations of the holder as the identity context reads them: a presentation the
+    /// holder created, and none for an unknown ID, without asking the checker of the holder routes.
+    #[tokio::test]
+    async fn publishes_signed_presentations_of_the_holder() {
+        let database = bc_holder::test_database::Database::start().await;
+        let services = HolderServices::default().await;
+        let holder = bc_holder::facade::Holder::start(database.client(), "https://unicore.test", services.clone())
+            .await
+            .unwrap();
+        let credential = bc_holder::test_utils::credential_jwt(&services.holder, None).await;
         let added = holder
             .add_credential(&Access::public(), credential.parse().unwrap())
             .await
@@ -657,7 +619,7 @@ mod tests {
             .await
             .unwrap();
 
-        let mut state = HolderState::new(holder);
+        let mut state = HolderState::new(Arc::new(holder));
         state.authorization_checker = Arc::new(RefuseAll);
         let source = HolderPresentations(Arc::new(state));
         assert_eq!(
@@ -678,24 +640,6 @@ mod tests {
         ) -> Result<(), shared_kernel::authorization::AuthorizationError> {
             Err(shared_kernel::authorization::AuthorizationError::Forbidden)
         }
-    }
-
-    #[tokio::test]
-    async fn publishes_signed_presentations_of_the_holder_on_cqrs_es() {
-        let services = HolderServices::default().await;
-        let holder = agent_holder::state::cqrs_holder(&InMemory, services.clone(), &Default::default()).await;
-        publishes_signed_presentations(Arc::new(holder), &services).await;
-    }
-
-    #[cfg(feature = "docker-tests")]
-    #[tokio::test]
-    async fn publishes_signed_presentations_of_the_holder_on_eventsourcingdb() {
-        let database = bc_holder::test_database::Database::start().await;
-        let services = HolderServices::default().await;
-        let holder = bc_holder::facade::Holder::start(database.client(), "https://unicore.test", services.clone())
-            .await
-            .unwrap();
-        publishes_signed_presentations(Arc::new(holder), &services).await;
     }
 
     #[tokio::test]

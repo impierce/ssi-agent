@@ -1,4 +1,4 @@
-use agent_library::json_schema_validation::JsonSchemaError;
+use bc_library::json_schema_validation::JsonSchemaError;
 use thiserror::Error;
 
 #[derive(Error, Debug, strum::VariantNames)]

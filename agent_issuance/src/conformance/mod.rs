@@ -226,14 +226,13 @@ async fn get(state: Arc<::agent_issuance::state::IssuanceState>, path: &str) -> 
     use axum::http::{Request, StatusCode};
     use tower::ServiceExt as _;
 
-    let library_state = Arc::new(
-        agent_library::library_state(
-            &agent_store::in_memory::InMemory,
-            &shared_kernel::event_bus::EventBusHandle::default(),
-            vec![],
-        )
-        .await,
-    );
+    // The routes of issuance carry the state of the library context, which runs on an `EventSourcingDB`; the reads
+    // here do not use it, but the router needs one.
+    let database = bc_library::test_database::Database::start().await;
+    let library = bc_library::facade::Library::start(database.client(), "https://unicore.test")
+        .await
+        .map_err(|error| error.to_string())?;
+    let library_state = Arc::new(agent_api_http::v0::library::state::LibraryState::new(Arc::new(library)));
     let response = agent_api_http::v0::issuance::router((state, library_state))
         .oneshot(
             Request::get(path)

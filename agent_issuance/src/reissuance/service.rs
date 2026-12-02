@@ -1,3 +1,4 @@
+use crate::application::templates::Templates;
 use crate::application::{
     credential_offer::{ensure_offer_contains_credential, OfferCreation, PrepareOfferError},
     signing_at_creation::{sign_at_creation, SigningAtCreationError},
@@ -5,7 +6,6 @@ use crate::application::{
         published_template, template_credential_expiry, validate_credential_against_template, TemplateIssuanceError,
     },
 };
-use agent_library::state::LibraryState;
 use agent_shared::handlers::{command_handler, query_handler, CommandHandlerError, QueryHandlerError};
 use oid4vci::credential_format_profiles::CredentialFormats;
 use shared_kernel::authorization::Caller;
@@ -107,7 +107,7 @@ where
     pub async fn create(
         &self,
         state: &IssuanceState,
-        library_state: &LibraryState,
+        templates: &dyn Templates,
         caller: Caller,
         request: CreateReissuanceRequest,
     ) -> Result<CreateReissuanceResponse, ReissuanceServiceError> {
@@ -159,7 +159,7 @@ where
         {
             return Err(ReissuanceServiceError::CredentialConfigurationMismatch);
         }
-        let template = published_template(library_state, caller.clone(), &request.credential_configuration_id).await?;
+        let template = published_template(templates, caller.clone(), &request.credential_configuration_id).await?;
         validate_credential_against_template(&request.credential, &template)?;
         let expires_at = template_credential_expiry(&template, request.expires_at)?;
 
@@ -255,6 +255,7 @@ where
 #[cfg(test)]
 mod tests {
     use agent_issuance::application::signing_at_creation::SigningAtCreationPolicy;
+    use agent_issuance::application::templates::Templates as _;
     use agent_issuance::credential::{
         aggregate::{CredentialExpiry, Status},
         command::CredentialCommand,
@@ -458,35 +459,35 @@ mod tests {
         .unwrap();
     }
 
-    async fn test_library_state() -> agent_library::state::LibraryState {
-        let state = agent_library::state::library_state(&InMemory, &Default::default(), Default::default()).await;
+    /// The published templates the credential configurations of the tests are named after.
+    async fn test_library_state() -> agent_issuance::application::templates::InMemoryTemplates {
+        let templates = agent_issuance::application::templates::InMemoryTemplates::default();
         for id in ["SD-JWT VC", "VCDM SD-JWT VC"] {
-            command_handler(
-                id,
-                &state.command.template,
-                agent_library::template::command::TemplateCommand::CreateNewTemplate {
-                    template_id: id.to_owned(),
-                    source_template_id: None,
-                    title: id.to_owned(),
-                    display: Box::new(None),
-                    data_model: Default::default(),
-                    holder_type: Default::default(),
-                    tags: None,
-                    status: agent_library::template::aggregate::Status::Published,
-                    visibility: Default::default(),
-                    credential_expiration: Some(agent_library::template::aggregate::Expiration::Never),
-                    description: None,
-                    r#type: vec![],
-                    schema: Box::new(None),
-                    schema_properties_attributes: None,
-                    holder_authorization: Default::default(),
-                    origin: None,
-                },
-            )
-            .await
-            .unwrap();
+            templates.insert(published(id));
         }
-        state
+        templates
+    }
+
+    fn published(id: &str) -> bc_library::views::Template {
+        bc_library::views::Template {
+            template_id: id.to_owned(),
+            title: id.to_owned(),
+            status: bc_library::values::Status::Published,
+            credential_expiration: bc_library::values::Expiration::Never,
+            r#type: vec!["VerifiableCredential".to_owned()],
+            ..Default::default()
+        }
+    }
+
+    /// Changes the template `id` of `templates` with `change`.
+    async fn change_template(
+        templates: &agent_issuance::application::templates::InMemoryTemplates,
+        id: &str,
+        change: impl FnOnce(&mut bc_library::views::Template),
+    ) {
+        let mut template = templates.template(Caller::Anonymous, id).await.unwrap().unwrap();
+        change(&mut template);
+        templates.insert(template);
     }
 
     fn reissuance_request(credential_configuration_id: &str, credential: serde_json::Value) -> CreateReissuanceRequest {
@@ -799,24 +800,12 @@ mod tests {
     #[tokio::test]
     async fn create_reissuance_enforces_template_state_schema_and_expiration() {
         use agent_issuance::application::template_issuance::TemplateIssuanceError;
-        use agent_library::template::{
-            aggregate::{Expiration, Status},
-            command::TemplateCommand,
-        };
+        use bc_library::values::{Expiration, Status};
         let state = test_state().await;
         create_original_credential(&state, "11111111-1111-4111-8111-111111111111", "SD-JWT VC").await;
         let library = test_library_state().await;
         let service = ReissuanceService::default();
-        command_handler(
-            "SD-JWT VC",
-            &library.command.template,
-            TemplateCommand::UpdateStatus {
-                template_id: "SD-JWT VC".to_owned(),
-                status: Status::Archived,
-            },
-        )
-        .await
-        .unwrap();
+        change_template(&library, "SD-JWT VC", |template| template.status = Status::Archived).await;
         let error = service
             .create(
                 &state,
@@ -831,26 +820,12 @@ mod tests {
             ReissuanceServiceError::Template(TemplateIssuanceError::TemplateNotPublished)
         ));
         assert_no_replacement(&state).await;
-        command_handler(
-            "SD-JWT VC",
-            &library.command.template,
-            TemplateCommand::UpdateStatus {
-                template_id: "SD-JWT VC".to_owned(),
-                status: Status::Published,
-            },
-        )
-        .await
-        .unwrap();
-        command_handler(
-            "SD-JWT VC",
-            &library.command.template,
-            TemplateCommand::UpdateSchema {
-                template_id: "SD-JWT VC".to_owned(),
-                schema: json!({"type": "object", "required": ["dob"], "properties": {"dob": {"type": "string"}}}),
-            },
-        )
-        .await
-        .unwrap();
+        change_template(&library, "SD-JWT VC", |template| {
+            template.status = Status::Published;
+            *template.schema =
+                Some(json!({"type": "object", "required": ["dob"], "properties": {"dob": {"type": "string"}}}));
+        })
+        .await;
         let error = service
             .create(
                 &state,
@@ -865,16 +840,10 @@ mod tests {
             ReissuanceServiceError::Template(TemplateIssuanceError::SchemaValidation { .. })
         ));
         assert_no_replacement(&state).await;
-        command_handler(
-            "SD-JWT VC",
-            &library.command.template,
-            TemplateCommand::UpdateCredentialExpiration {
-                template_id: "SD-JWT VC".to_owned(),
-                credential_expiration: Expiration::Duration("P1Y".to_owned()),
-            },
-        )
-        .await
-        .unwrap();
+        change_template(&library, "SD-JWT VC", |template| {
+            template.credential_expiration = Expiration::Duration("P1Y".to_owned());
+        })
+        .await;
         let mut request = reissuance_request("SD-JWT VC", json!({"dob": "2010-01-01"}));
         request.expires_at = Some(CredentialExpiry::Fixed("2099-01-01T00:00:00Z".parse().unwrap()));
         let error = service
@@ -937,18 +906,11 @@ mod tests {
         let state = test_state().await;
         create_original_credential(&state, "11111111-1111-4111-8111-111111111111", "SD-JWT VC").await;
         let library = test_library_state().await;
-        command_handler(
-            "SD-JWT VC",
-            &library.command.template,
-            agent_library::template::command::TemplateCommand::UpdateCredentialExpiration {
-                template_id: "SD-JWT VC".to_owned(),
-                credential_expiration: agent_library::template::aggregate::Expiration::DateTime(
-                    "2099-01-01T00:00:00Z".to_owned(),
-                ),
-            },
-        )
-        .await
-        .unwrap();
+        change_template(&library, "SD-JWT VC", |template| {
+            template.credential_expiration =
+                bc_library::values::Expiration::DateTime("2099-01-01T00:00:00Z".to_owned());
+        })
+        .await;
         let mut request = reissuance_request("SD-JWT VC", json!({"first_name": "Ferris"}));
         request.expires_at = None;
         let response = ReissuanceService::default()

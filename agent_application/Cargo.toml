@@ -11,26 +11,28 @@ publish.workspace = true
 [dependencies]
 agent_api_http = { path = "../agent_api_http" }
 agent_authorization = { path = "../agent_authorization" }
-agent_holder = { path = "../agent_holder" }
 agent_identity = { path = "../agent_identity" }
 agent_issuance = { path = "../agent_issuance" }
 agent_kms = { path = "../agent_kms" }
-agent_library = { path = "../agent_library" }
 agent_secret_manager = { path = "../agent_secret_manager" }
 agent_shared = { path = "../agent_shared" }
 agent_store = { path = "../agent_store" }
 agent_verification = { path = "../agent_verification" }
 bc-event-publishing.workspace = true
 bc-holder = { path = "../bounded-contexts/bc-holder" }
+bc-library = { path = "../bounded-contexts/bc-library" }
+eventsourcingdb = { path = "../infrastructure/stores/eventsourcingdb" }
 kms-aws = { path = "../infrastructure/adapters/kms-aws" }
 kms-stackit = { path = "../infrastructure/adapters/kms-stackit" }
 shared-kernel.workspace = true
 verification-authorization = { path = "../infrastructure/adapters/verification-authorization" }
 
 anyhow.workspace = true
+architecturekit = "1.0.2"
 async-trait.workspace = true
 axum.workspace = true
 chrono.workspace = true
+futures.workspace = true
 identity-kit.workspace = true
 opentelemetry.workspace = true
 opentelemetry-appender-tracing = "0.33.1"
@@ -55,7 +57,6 @@ utoipa.workspace = true
 tikv-jemallocator = "0.7"
 
 [dev-dependencies]
-agent_holder = { path = "../agent_holder", features = ["test_utils"] }
 agent_kms = { path = "../agent_kms", features = ["test_utils"] }
 agent_secret_manager = { path = "../agent_secret_manager", features = [
     "test_utils",
@@ -84,8 +85,4 @@ required-features = ["docker-tests"]
 
 [[test]]
 name = "telemetry"
-required-features = ["docker-tests"]
-
-[[test]]
-name = "eventsourcingdb"
 required-features = ["docker-tests"]

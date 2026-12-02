@@ -32,20 +32,39 @@ services:
       timeout: 3s
       retries: 30
 
+  fuzz-eventsourcingdb:
+    image: thenativeweb/eventsourcingdb:1.3.0
+    networks: [fuzz]
+    # Evaluation mode, without a licence. A temporary data directory on purpose: every fuzz run starts from an empty
+    # database, and its events are thrown away when the container stops.
+    command: >
+      run
+      --api-token=fuzz-only-eventsourcingdb-token
+      --data-directory-temporary
+      --http-enabled
+      --https-enabled=false
+
   ssi-agent:
     build:
       context: ../..
       dockerfile: ./agent_application/docker/Dockerfile
     networks: [fuzz]
+    # UniCore does not start until EventSourcingDB answers, which takes a moment after its container started.
+    restart: on-failure
     depends_on:
       fuzz-postgres:
         condition: service_healthy
+      fuzz-eventsourcingdb:
+        condition: service_started
     environment:
       UNICORE__PROFILE: development
       UNICORE__CONFIG_FILE: /app/config.yaml
       UNICORE__APPLICATION_URL: "http://localhost:3033"
       UNICORE__EVENT_STORE__TYPE: postgres
       UNICORE__EVENT_STORE__CONNECTION_STRING: postgresql://fuzz_user:fuzz_pass@fuzz-postgres:5432/fuzz
+      UNICORE__EVENTSOURCINGDB__URL: http://fuzz-eventsourcingdb:3000
+      # Throwaway instance, throwaway token. Never reuse this value anywhere else.
+      UNICORE__EVENTSOURCINGDB__API_TOKEN: "fuzz-only-eventsourcingdb-token"
       # Throwaway instance, throwaway secret. Never reuse this value anywhere else.
       UNICORE__SECRET_MANAGER__STRONGHOLD_PASSWORD: "fuzz-only-stronghold-password"
       # Saved to `reports/fuzz/agent.log`. At `info`, every request body is logged, which a long run turns into

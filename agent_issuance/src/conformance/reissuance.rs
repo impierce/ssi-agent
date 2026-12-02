@@ -42,6 +42,7 @@ fn reissuance_names_match() {
             command_variants: ReissuanceCommand::VARIANTS,
             event_enum: type_name::<ReissuanceEvent>(),
             event_variants: ReissuanceEvent::VARIANTS,
+            commands_not_in_code: &[],
         },
     );
     assert_one_invariant_per_error(

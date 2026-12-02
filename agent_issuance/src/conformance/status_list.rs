@@ -51,6 +51,7 @@ fn status_list_names_match() {
             command_variants: StatusListCommand::VARIANTS,
             event_enum: type_name::<StatusListEvent>(),
             event_variants: StatusListEvent::VARIANTS,
+            commands_not_in_code: &[],
         },
     );
     assert_one_invariant_per_error(

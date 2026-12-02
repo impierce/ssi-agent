@@ -47,6 +47,9 @@ jobs:
       - name: Lint (All features)
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
+      - name: Install EventSourcingDB
+        uses: ./.github/actions/install-eventsourcingdb
+
       - name: Test (Default features)
         run: cargo test --workspace
 
@@ -82,5 +85,10 @@ jobs:
         with:
           save-if: ${{ github.event_name == 'push' }}
 
+      - name: Install EventSourcingDB
+        uses: ./.github/actions/install-eventsourcingdb
+
+      # The other database tests run on the binary; `bc-holder/docker-tests` and `bc-library/docker-tests` add those of the
+      # container path.
       - name: Test (Docker-backed)
-        run: cargo test -p agent_application -p bc-event-publishing -p agent_api_http -p bc-holder --features agent_application/docker-tests,bc-event-publishing/docker-tests,agent_api_http/docker-tests,bc-holder/docker-tests
+        run: cargo test -p agent_application -p bc-event-publishing -p bc-holder -p bc-library --features agent_application/docker-tests,bc-event-publishing/docker-tests,bc-holder/docker-tests,bc-library/docker-tests

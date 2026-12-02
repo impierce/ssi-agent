@@ -1,8 +1,8 @@
-use agent_holder::state::HolderState;
 use axum::{
     extract::State,
     response::{IntoResponse, Response},
 };
+use bc_holder::state::HolderState;
 use http_api_problem::ApiError;
 use hyper::{header, StatusCode};
 use std::sync::Arc;
@@ -54,9 +54,9 @@ pub(crate) async fn presentation_signed(
 
 #[cfg(test)]
 mod tests {
-    use agent_holder::services::HolderServices;
     use agent_secret_manager::{service::Service as _, subject::Subject};
     use axum::{body::Body, extract::Request};
+    use bc_holder::services::HolderServices;
     use shared_kernel::authorization::{
         AuthorizationChecker, AuthorizationError, AuthorizationOperation, AuthorizationRequest, NoActorExtractor,
     };
@@ -76,25 +76,8 @@ mod tests {
         }
     }
 
-    /// The holder state of the adapter on `cqrs-es`.
-    async fn cqrs_es() -> agent_holder::state::HolderState {
-        agent_holder::holder_state(
-            &agent_store::in_memory::InMemory,
-            Arc::new(HolderServices::new(Arc::new(Subject::test_subject().await))),
-            &shared_kernel::EventBusHandle::default(),
-        )
-        .await
-    }
-
     #[tokio::test]
     async fn signed_presentation_is_subject_to_authorization() {
-        signed_presentation_is_subject_to_authorization_on(cqrs_es().await).await;
-    }
-
-    /// The same test against the adapter on a real `EventSourcingDB`.
-    #[cfg(feature = "docker-tests")]
-    #[tokio::test]
-    async fn signed_presentation_is_subject_to_authorization_on_eventsourcingdb() {
         let database = bc_holder::test_database::Database::start().await;
         let holder = bc_holder::facade::Holder::start(
             database.client(),
@@ -103,11 +86,7 @@ mod tests {
         )
         .await
         .unwrap();
-        signed_presentation_is_subject_to_authorization_on(agent_holder::state::HolderState::new(Arc::new(holder)))
-            .await;
-    }
-
-    async fn signed_presentation_is_subject_to_authorization_on(mut state: agent_holder::state::HolderState) {
+        let mut state = bc_holder::state::HolderState::new(Arc::new(holder));
         let authorization = Arc::new(DenyingAuthorization::default());
         state.authorization_checker = authorization.clone();
         let app = crate::app_with_base_path(

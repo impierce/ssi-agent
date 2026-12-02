@@ -7,8 +7,8 @@ scope:
   readModel: catalogs
 description: >-
   What the queries of catalogs answer, as the HTTP API answers them. A query for an ID without a catalog answers
-  `null`, which the HTTP API answers with `404`. `<time of projection>` stands for the RFC 3339 time at which the read
-  model applied the catalog's last event.
+  `null`, which the HTTP API answers with `404`. The n-th event of `given` was stored at midnight UTC of 1 January
+  2024 plus n - 1 days; `modified_at` is the time of the catalog's last event.
 scenarios:
   - name: list-catalogs-newest-first
     description: A catalog is listed by when it was created; a later change of an older one does not move it.
@@ -42,12 +42,12 @@ scenarios:
           display: *badges
           template_ids: []
           visibility: Public
-          modified_at: <time of projection>
+          modified_at: "2024-01-02T00:00:00Z"
         - id: catalog-1
           display: *renamed
           template_ids: []
           visibility: Private
-          modified_at: <time of projection>
+          modified_at: "2024-01-03T00:00:00Z"
 
   - name: list-without-catalogs
     given: []
@@ -83,7 +83,7 @@ scenarios:
           display: *badges
           template_ids: []
           visibility: Public
-          modified_at: <time of projection>
+          modified_at: "2024-01-02T00:00:00Z"
 
   - name: read-catalog-with-added-and-removed-templates
     given:
@@ -113,7 +113,7 @@ scenarios:
         display: *diplomas
         template_ids: [template-1, template-3]
         visibility: Public
-        modified_at: <time of projection>
+        modified_at: "2024-01-04T00:00:00Z"
 
   - name: read-catalog-with-a-template-added-twice
     description: A template added twice is listed twice; removing it removes both.
@@ -140,7 +140,7 @@ scenarios:
         display: *diplomas
         template_ids: [template-1, template-1, template-2]
         visibility: Private
-        modified_at: <time of projection>
+        modified_at: "2024-01-03T00:00:00Z"
 
   - name: read-private-catalog
     given:
@@ -162,7 +162,7 @@ scenarios:
         display: *badges
         template_ids: []
         visibility: Private
-        modified_at: <time of projection>
+        modified_at: "2024-01-02T00:00:00Z"
 
   - name: read-deleted-catalog
     given:
