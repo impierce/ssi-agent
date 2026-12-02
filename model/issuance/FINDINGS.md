@@ -1,7 +1,7 @@
 # Findings from modelling the issuance context
 
 **State:** in progress. Done: `nonce`, `status_list`, `public_offer`, `reissuance`. Open, in this order: `reissuance`,
-`server_config`, `credential`, `offer`, then the integration events and the policy on the library's template events.
+`server_config`, `credential`, `offer`, then the integration events and the policies of the routes.
 
 What came up while the `issuance` bounded context (`agent_issuance`) was written down as an ESDM model: where the model
 deliberately differs from the code, where the first draft of the model was wrong, and what the as-is behaviour turned
@@ -64,3 +64,20 @@ out to be. The layout follows `model/authorization/FINDINGS.md`.
 | Only `dc+sd-jwt` and `vc+sd-jwt` configurations can be reissued; templates are never derived as `dc+sd-jwt`. | `ReissuanceService::create`, `credential_configuration_from_template` | reading |
 | The list of reissuances comes from a `HashMap`, in no defined order, unlike the other lists, which are newest first. | `AllReissuancesView`, `all_credential_reissuances` | reading; `list-reissuances` has one entry for it |
 | Under the feature `test_utils` the time of `created` is fixed to `2010-01-01T00:00:00Z`; every build of the tests has it. | `Reissuance::handle` | test: the matcher of `<time of the command>` accepts it |
+
+### Server config
+
+| Finding | Where | Verified |
+| --- | --- | --- |
+| `initialize-server-metadata` is not checked to be new; sent again, it replaces the metadata and keeps the credential configurations, which the new metadata do not advertise (a comment on `advertises_credential_configurations` names this). | `ServerConfig::handle` | test: `initialize-server-metadata-again` |
+| `update-issuer-url` moves the endpoints but not the `vct` of `dc+sd-jwt` configurations, which stays under the public URL it was derived with. | `ServerConfig::with_issuer_url` | test: `update-issuer-url` |
+| A credential configuration added before the initialization gets no binding methods and no proof signing algorithms, and the metadata the defaults of the library (`https://example.com`). The start initializes before the resync, so this needs a template event before the start finished. | `ServerConfig::with_credential_configuration` | test: `add-credential-configuration-before-initialization` |
+| Removing a configuration that is not there writes `credential-configuration-removed` all the same. | `ServerConfig::handle` | test: `remove-unknown-credential-configuration` |
+| Each configuration-changing event carries every configuration twice (in the metadata and in the configurations) and the whole credential issuer metadata. | `ServerConfigEvent` | test (every scenario) |
+| The credential signing algorithm of a configuration is the preferred one of the global configuration at the time of the command; the proof signing algorithms are those of the state. | `with_credential_configuration`, `UpdateSigningAlgorithms` | test: `update-signing-algorithms` |
+| No production code sends a provisioned configuration; `provisioned-not-replaced-at-runtime` and `provisioned-not-removed-at-runtime` are reached only by tests. | `CredentialConfigurationProjection`, `resync_credential_configurations` | reading |
+| Templates are derived as `jwt_vc_json` or `vc+sd-jwt`, never as `dc+sd-jwt`, which the aggregate, the routes and reissuance support. `vc+sd-jwt` with `credential_definition` is not a format of OpenID4VCI 1.0, whose SD-JWT VC format is `dc+sd-jwt`. | `credential_configuration_from_template` | reading |
+| `GET /.well-known/openid-credential-issuer` replaces the stored display by every `display` entry of the configuration (a TODO names this), while the start stores only the first; `update-issuer-display` changes nothing a wallet sees. | `openid_credential_issuer`, `load_server_metadata` | test: `read-credential-issuer-metadata` |
+| The SD-JWT VC type metadata name the configuration by its ID (`name`), give displays and claim displays the empty `locale`, which is no language tag, leave out the `format` of claim displays, and ignore the version of the path but echo it in `vct`. | `type_metadata` | test: `read-type-metadata-of-vc-sd-jwt-configuration`, `read-type-metadata-of-dc-sd-jwt-configuration` |
+| The authorization server metadata are kept and served by this context (a TODO says to move them to the authorization context). | `load_server_metadata` | reading |
+| The untagged `ServerConfigCommand` deserializes a command for a credential configuration as `UpdateIssuerDisplay`, the first variant whose fields all may be absent. Nothing in production deserializes it. | `server_config/command.rs` | test (a probe while writing the conformance tests) |

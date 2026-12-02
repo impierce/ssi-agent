@@ -142,3 +142,55 @@ metadata:
     unicore.rust-views: >-
       agent_issuance::reissuance::views::ReissuanceView,
       agent_issuance::reissuance::views::all_reissuances::AllReissuancesView
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: server-configs
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  The server config under `SERVER-CONFIG-001`, with the fields of the aggregate. The code discards the view of all.
+paradigm: document
+schema:
+  type: object
+  additionalProperties:
+    type: object
+    properties:
+      authorization_server_metadata: { type: object }
+      credential_issuer_metadata: { type: object }
+      credential_configurations: { type: object }
+      cryptographic_binding_methods_supported: { type: array }
+      signing_algorithms_supported: { type: array }
+projections:
+  - boundedContext: issuance
+    aggregate: server-config
+    event: server-metadata-initialized
+    rule: Set both metadata documents, the binding methods and the signing algorithms.
+  - boundedContext: issuance
+    aggregate: server-config
+    event: issuer-url-updated
+    rule: Set both metadata documents.
+  - boundedContext: issuance
+    aggregate: server-config
+    event: issuer-display-updated
+    rule: Set the credential issuer metadata.
+  - boundedContext: issuance
+    aggregate: server-config
+    event: cryptographic-binding-methods-updated
+    rule: Set the binding methods, the credential issuer metadata and the configurations.
+  - boundedContext: issuance
+    aggregate: server-config
+    event: signing-algorithms-updated
+    rule: Set the signing algorithms, the credential issuer metadata and the configurations.
+  - boundedContext: issuance
+    aggregate: server-config
+    event: credential-configuration-updated
+    rule: Set the credential issuer metadata and the configurations.
+  - boundedContext: issuance
+    aggregate: server-config
+    event: credential-configuration-removed
+    rule: Set the credential issuer metadata and the configurations.
+metadata:
+  annotations:
+    unicore.rust-views: agent_issuance::server_config::views::ServerConfigView

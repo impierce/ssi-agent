@@ -13,6 +13,7 @@
 mod nonce;
 mod public_offer;
 mod reissuance;
+mod server_config;
 mod status_list;
 
 use agent_shared::conformance::from_data;
@@ -28,7 +29,8 @@ use std::sync::Arc;
 const ISSUANCE: &str = "issuance";
 
 /// The aggregates of the `issuance` bounded context, by their name in the model. Each has a module below.
-const AGGREGATES: [&str; 4] = [
+const AGGREGATES: [&str; 5] = [
+    server_config::SERVER_CONFIG,
     nonce::NONCE,
     status_list::STATUS_LIST,
     public_offer::PUBLIC_OFFER,
@@ -36,7 +38,8 @@ const AGGREGATES: [&str; 4] = [
 ];
 
 /// The read models of the `issuance` bounded context, by their name in the model.
-const READ_MODELS: [&str; 4] = [
+const READ_MODELS: [&str; 5] = [
+    server_config::SERVER_CONFIGS,
     nonce::NONCES,
     status_list::STATUS_LISTS,
     public_offer::PUBLIC_OFFERS,

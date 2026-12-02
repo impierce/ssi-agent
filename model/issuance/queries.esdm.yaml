@@ -192,3 +192,98 @@ metadata:
   annotations:
     unicore.operation: issuance.credential_reissuances.list
     unicore.openapi-operation-id: list_all_credential_reissuances
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-server-config
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  Reads the server config. No route returns it: the start reads it to decide which commands to send, the credential
+  configuration projection to skip commands that change nothing, the credential endpoint for the metadata it verifies
+  proofs against, and the creation of credentials and reissuances for a template's configuration and holder
+  authorization.
+readModel: server-configs
+parameters:
+  type: object
+  additionalProperties: false
+result:
+  type: [object, "null"]
+  description: The fields of the server config; `null` before the start initialized it.
+actors:
+  - instance
+metadata:
+  annotations:
+    unicore.operation: issuance.configurations.get
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-credential-issuer-metadata
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: "Serves the credential issuer metadata: `GET /.well-known/openid-credential-issuer`. Public."
+readModel: server-configs
+parameters:
+  type: object
+  additionalProperties: false
+result:
+  type: [object, "null"]
+  description: >-
+    The credential issuer metadata of the server config, with `display` replaced by every `display` entry of the
+    configuration; `null` before the initialization, which the route answers with `404`.
+actors:
+  - wallet
+metadata:
+  annotations:
+    unicore.openapi-operation-id: well_known_openid_credential_issuer
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-authorization-server-metadata
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: "Serves the authorization server metadata: `GET /.well-known/oauth-authorization-server`. Public."
+readModel: server-configs
+parameters:
+  type: object
+  additionalProperties: false
+result:
+  type: [object, "null"]
+  description: The authorization server metadata; `null` before the initialization, which the route answers with `404`.
+actors:
+  - wallet
+metadata:
+  annotations:
+    unicore.openapi-operation-id: well_known_oauth_authorization_server
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-sd-jwt-vc-type-metadata
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  Serves the SD-JWT VC type metadata of a credential configuration: `GET /vct/<credential_configuration_id>/<version>`,
+  the ID base64url-encoded without padding. Public.
+readModel: server-configs
+parameters:
+  type: object
+  properties:
+    credential_configuration_id: { type: string }
+    version: { type: string }
+  required: [credential_configuration_id, version]
+result:
+  type: [object, "null"]
+  description: >-
+    `vct` under the public URL with the path's ID and version, the configuration's ID as `name`, its displays, and a
+    claim per claim description, selectively disclosable always at the top level of the claims and never below;
+    `null` for an ID that does not decode or names no configuration, which the route answers with `404`.
+actors:
+  - verifier
+  - wallet
+metadata:
+  annotations:
+    unicore.openapi-operation-id: vct_type_metadata

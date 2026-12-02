@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use strum::Display;
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Display)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Display, strum::VariantNames)]
 pub enum ServerConfigEvent {
     ServerMetadataInitialized {
         authorization_server_metadata: Box<AuthorizationServerMetadata>,
