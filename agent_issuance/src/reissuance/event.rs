@@ -3,7 +3,7 @@ use cqrs_es::DomainEvent;
 use serde::{Deserialize, Serialize};
 use strum::Display;
 
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Display)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Display, strum::VariantNames)]
 pub enum ReissuanceEvent {
     ReissuanceCreated {
         reissuance_id: String,

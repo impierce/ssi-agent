@@ -107,3 +107,38 @@ metadata:
   annotations:
     unicore.rust-views: >-
       agent_issuance::public_offer::views::PublicOfferView, agent_issuance::public_offer::views::AllPublicOffersView
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: reissuances
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  Every reissuance, by its ID, with the fields of its event. The view of all reissuances holds the same per ID in a map
+  without order.
+paradigm: document
+schema:
+  type: object
+  additionalProperties:
+    type: object
+    properties:
+      id: { type: string }
+      original_credential_id: { type: string }
+      new_credential_id: { type: string }
+      offer_id: { type: string }
+      credential_configuration_id: { type: string }
+      reason: { type: [string, "null"] }
+      trigger_type: { type: [string, "null"] }
+      triggered_by: { type: [string, "null"] }
+      created_at: { type: [string, "null"] }
+projections:
+  - boundedContext: issuance
+    aggregate: reissuance
+    event: created
+    rule: Set every field of the event; the reissuance ID as `id`.
+metadata:
+  annotations:
+    unicore.rust-views: >-
+      agent_issuance::reissuance::views::ReissuanceView,
+      agent_issuance::reissuance::views::all_reissuances::AllReissuancesView

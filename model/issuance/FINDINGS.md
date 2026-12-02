@@ -1,6 +1,6 @@
 # Findings from modelling the issuance context
 
-**State:** in progress. Done: `nonce`, `status_list`, `public_offer`. Open, in this order: `reissuance`,
+**State:** in progress. Done: `nonce`, `status_list`, `public_offer`, `reissuance`. Open, in this order: `reissuance`,
 `server_config`, `credential`, `offer`, then the integration events and the policy on the library's template events.
 
 What came up while the `issuance` bounded context (`agent_issuance`) was written down as an ESDM model: where the model
@@ -53,3 +53,14 @@ out to be. The layout follows `model/authorization/FINDINGS.md`.
 | `amountIssued` of the list counts the credential responses of the offer, read from the `offers` read model per public offer. | `all_public_offers` | test: `list-public-offers` (0 without offer events) |
 | The prefix `public_offer:` is built in two places, the routes and the token endpoint of the authorization context, which a TODO there names. | `public_offer_aggregate_id`, `TokenIssuanceService::can_redeem_offer` | reading |
 | `TemplateNotFound` and `TemplateNotEligible` are errors of the route, never of a command. | `public_offer/error.rs` | reading; `public_offer_names_match` |
+
+### Reissuances
+
+| Finding | Where | Verified |
+| --- | --- | --- |
+| `POST /v0/reissue-credential` documents `409` for "a reissuance of the original credential already exists", but generates a new reissuance ID on every call: an original credential is reissued any number of times and `created-once` is never reached from the route. | `credential_reissuances` | reading; `create-reissuance-again` shows the invariant |
+| The template of the new credential is not compared with the original credential's; only the format of the configurations is. | `ReissuanceService::create` | reading |
+| The reissuance is recorded before the new credential and the offer are created; a failure after it leaves a reissuance without credential or offer (a comment in the code says so). | `ReissuanceService::create` | reading |
+| Only `dc+sd-jwt` and `vc+sd-jwt` configurations can be reissued; templates are never derived as `dc+sd-jwt`. | `ReissuanceService::create`, `credential_configuration_from_template` | reading |
+| The list of reissuances comes from a `HashMap`, in no defined order, unlike the other lists, which are newest first. | `AllReissuancesView`, `all_credential_reissuances` | reading; `list-reissuances` has one entry for it |
+| Under the feature `test_utils` the time of `created` is fixed to `2010-01-01T00:00:00Z`; every build of the tests has it. | `Reissuance::handle` | test: the matcher of `<time of the command>` accepts it |

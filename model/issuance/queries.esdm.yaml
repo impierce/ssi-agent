@@ -147,3 +147,48 @@ metadata:
   annotations:
     unicore.operation: issuance.public_offers.list
     unicore.openapi-operation-id: all_public_offers
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-credential-reissuance
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: "Reads one reissuance: `GET /v0/get-credential-reissuance/<id>`."
+readModel: reissuances
+parameters:
+  type: object
+  properties:
+    id: { type: string }
+  required: [id]
+result:
+  type: [object, "null"]
+  description: The fields of the reissuance; `null` for one never created, which the route answers with `404`.
+actors:
+  - api-client
+metadata:
+  annotations:
+    unicore.operation: issuance.credential_reissuances.get
+    unicore.openapi-operation-id: get_credential_reissuance
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-credential-reissuances
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: "Reads every reissuance: `GET /v0/list-all-credential-reissuances`."
+readModel: reissuances
+parameters:
+  type: object
+  additionalProperties: false
+result:
+  type: array
+  description: The reissuances, in no defined order; empty without any.
+  items: { type: object }
+actors:
+  - api-client
+metadata:
+  annotations:
+    unicore.operation: issuance.credential_reissuances.list
+    unicore.openapi-operation-id: list_all_credential_reissuances

@@ -12,6 +12,7 @@
 
 mod nonce;
 mod public_offer;
+mod reissuance;
 mod status_list;
 
 use agent_shared::conformance::from_data;
@@ -27,10 +28,20 @@ use std::sync::Arc;
 const ISSUANCE: &str = "issuance";
 
 /// The aggregates of the `issuance` bounded context, by their name in the model. Each has a module below.
-const AGGREGATES: [&str; 3] = [nonce::NONCE, status_list::STATUS_LIST, public_offer::PUBLIC_OFFER];
+const AGGREGATES: [&str; 4] = [
+    nonce::NONCE,
+    status_list::STATUS_LIST,
+    public_offer::PUBLIC_OFFER,
+    reissuance::REISSUANCE,
+];
 
 /// The read models of the `issuance` bounded context, by their name in the model.
-const READ_MODELS: [&str; 3] = [nonce::NONCES, status_list::STATUS_LISTS, public_offer::PUBLIC_OFFERS];
+const READ_MODELS: [&str; 4] = [
+    nonce::NONCES,
+    status_list::STATUS_LISTS,
+    public_offer::PUBLIC_OFFERS,
+    reissuance::REISSUANCES,
+];
 
 fn model() -> Model {
     Model::load().unwrap()
@@ -249,6 +260,22 @@ fn time_of_the_command() -> impl Fn(&serde_json::Value) -> Result<(), String> {
             Ok(())
         } else {
             Err(format!("`{text}` is not between {earliest} and {latest}"))
+        }
+    }
+}
+
+/// The time the build of the tests records instead of the time of a command: the feature `test_utils` fixes it.
+const TEST_TIME: &str = "2010-01-01T00:00:00Z";
+
+/// Checks that a value is the time of the command, as [`time_of_the_command`] does, or [`TEST_TIME`], which the build
+/// of the tests records in its place.
+fn time_of_the_command_or_test_time() -> impl Fn(&serde_json::Value) -> Result<(), String> {
+    let time_of_the_command = time_of_the_command();
+    move |value| {
+        if value == TEST_TIME {
+            Ok(())
+        } else {
+            time_of_the_command(value)
         }
     }
 }
