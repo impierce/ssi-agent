@@ -91,3 +91,27 @@ metadata:
   annotations:
     unicore.rust-fn: agent_authorization::application::consent_query_service::ConsentQueryService::prepare_consent_page_data
     unicore.openapi-operation-id: get_consent
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-authorization-code-by-id
+scope:
+  domain: unicore
+  boundedContext: authorization
+description: >-
+  Reads one authorization code. Internal: it has no route and is not authorized. The token endpoint reads the issuer
+  state of a code it has just redeemed.
+readModel: authorization-codes
+parameters:
+  type: object
+  properties:
+    authorization_code_id: { type: string }
+  required: [authorization_code_id]
+result:
+  type: [object, "null"]
+  description: The code as the read model holds it; `null` for a code never created.
+actors:
+  - instance
+metadata:
+  annotations:
+    unicore.rust-fn: agent_shared::handlers::public_query_handler

@@ -25,6 +25,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use strum::VariantNames as _;
 
+use ::agent_authorization::domain::authorization_code::{
+    aggregate::AuthorizationCode, command::AuthorizationCodeCommand, event::AuthorizationCodeEvent,
+};
 use ::agent_authorization::domain::client::{aggregate::Client, command::ClientCommand, event::ClientEvent};
 use ::agent_authorization::domain::oauth2_authorization_request::{
     aggregate::OAuth2AuthorizationRequest, command::OAuth2AuthorizationRequestCommand,
@@ -34,14 +37,15 @@ use ::agent_authorization::domain::oauth2_authorization_request::{
 const AUTHORIZATION: &str = "authorization";
 const CLIENT: &str = "client";
 const OAUTH2_AUTHORIZATION_REQUEST: &str = "oauth2-authorization-request";
+const AUTHORIZATION_CODE: &str = "authorization-code";
 
 /// The aggregates of the `authorization` bounded context, by their name in the model. Each has a name inventory test
 /// and a scenario test below.
-const AGGREGATES: [&str; 2] = [CLIENT, OAUTH2_AUTHORIZATION_REQUEST];
+const AGGREGATES: [&str; 3] = [CLIENT, OAUTH2_AUTHORIZATION_REQUEST, AUTHORIZATION_CODE];
 
 /// The read models of the `authorization` bounded context, by their name in the model. Each has a scenario test
 /// below.
-const READ_MODELS: [&str; 2] = ["clients", "oauth2-authorization-requests"];
+const READ_MODELS: [&str; 3] = ["clients", "oauth2-authorization-requests", "authorization-codes"];
 
 /// The code verifier of the scenarios, and its `S256` code challenge.
 const CODE_VERIFIER: &str = "example-code-verifier-of-the-conformance-scenarios-0123456789";
@@ -152,6 +156,30 @@ fn oauth2_authorization_request_names_match() {
         OAUTH2_AUTHORIZATION_REQUEST,
         type_name::<OAuth2AuthorizationRequestError>(),
         OAuth2AuthorizationRequestError::VARIANTS,
+    );
+}
+
+#[test]
+fn authorization_code_names_match() {
+    use ::agent_authorization::domain::authorization_code::error::AuthorizationCodeError;
+
+    assert_inventory(
+        &model(),
+        &Inventory {
+            bounded_context: AUTHORIZATION,
+            aggregate: AUTHORIZATION_CODE,
+            aggregate_type: AuthorizationCode::TYPE,
+            aggregate_rust_type: type_name::<AuthorizationCode>(),
+            command_enum: type_name::<AuthorizationCodeCommand>(),
+            command_variants: AuthorizationCodeCommand::VARIANTS,
+            event_enum: type_name::<AuthorizationCodeEvent>(),
+            event_variants: AuthorizationCodeEvent::VARIANTS,
+        },
+    );
+    assert_one_invariant_per_error(
+        AUTHORIZATION_CODE,
+        type_name::<AuthorizationCodeError>(),
+        AuthorizationCodeError::VARIANTS,
     );
 }
 
@@ -292,6 +320,68 @@ async fn oauth2_authorization_request_behaves_as_modelled() {
     .assert_conforms();
 }
 
+/// The command `variant` of an authorization code, from the data of a scenario.
+fn authorization_code_command(variant: &str, data: Value) -> Result<AuthorizationCodeCommand, String> {
+    use oid4vci::authorization_request::CodeChallengeMethod;
+    use url::Url;
+
+    command_of!(variant, data, AuthorizationCodeCommand {
+        CreateAuthorizationCode {
+            authorization_code_id: String,
+            client_id: String,
+            redirect_uri: Option<Url>,
+            code_challenge: Option<String>,
+            code_challenge_method: Option<CodeChallengeMethod>,
+            issuer_state: Option<String>,
+            expires_in: i64,
+        },
+        RedeemAuthorizationCode { client_id: String, redirect_uri: Option<Url>, code_verifier: Option<String> },
+    })
+}
+
+/// The time now, in Unix seconds.
+fn now() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+/// Checks that a value is the Unix time `seconds` after the time of the command: between `seconds` after the
+/// matcher was made, before the scenarios run, and `seconds` after it is called, after the command.
+fn seconds_after_the_command(seconds: i64) -> impl Fn(&Value) -> Result<(), String> {
+    let earliest = now() + seconds;
+    move |value| {
+        let time = value.as_i64().ok_or_else(|| format!("{value} is no integer"))?;
+        let latest = now() + seconds;
+        if (earliest..=latest).contains(&time) {
+            Ok(())
+        } else {
+            Err(format!("{time} is not between {earliest} and {latest}"))
+        }
+    }
+}
+
+#[tokio::test]
+async fn authorization_code_behaves_as_modelled() {
+    let model = model();
+    let adapter = CqrsAdapter::<AuthorizationCode>::new(
+        &model,
+        AUTHORIZATION,
+        AUTHORIZATION_CODE,
+        (),
+        authorization_code_command,
+    );
+    let fixtures = Fixtures::new()
+        .value("<code verifier>", CODE_VERIFIER)
+        .value("<code challenge of the code verifier>", code_challenge())
+        .matcher(
+            "<600 seconds after the time of the command>",
+            seconds_after_the_command(600),
+        );
+
+    run_features(&model, AUTHORIZATION, AUTHORIZATION_CODE, &fixtures, &[], &adapter)
+        .await
+        .assert_conforms();
+}
+
 /// The view by ID of one aggregate, fed one event at a time through the query the application registers for it
 /// (`GenericQuery`). The views of all are written by the application but read by nothing, so they are not fed.
 struct Views<A: Aggregate, V: View<A> + Clone> {
@@ -361,9 +451,11 @@ async fn state_of(given: Vec<ScopedMessage>) -> Result<::agent_authorization::st
     let mut clients = Views::<Client, Client>::new(CLIENT)?;
     let mut requests =
         Views::<OAuth2AuthorizationRequest, OAuth2AuthorizationRequest>::new(OAUTH2_AUTHORIZATION_REQUEST)?;
+    let mut codes = Views::<AuthorizationCode, AuthorizationCode>::new(AUTHORIZATION_CODE)?;
     for ScopedMessage { aggregate, event, .. } in given {
         match aggregate.as_deref() {
             Some(CLIENT) => clients.feed("client_id", event).await?,
+            Some(AUTHORIZATION_CODE) => codes.feed("authorization_code_id", event).await?,
             Some(OAUTH2_AUTHORIZATION_REQUEST) => requests.feed("oauth2_authorization_request_id", event).await?,
             other => {
                 return Err(format!(
@@ -375,6 +467,7 @@ async fn state_of(given: Vec<ScopedMessage>) -> Result<::agent_authorization::st
     }
     state.query.client = clients.one;
     state.query.oauth2_authorization_request = requests.one;
+    state.query.authorization_code = codes.one;
     Ok(state)
 }
 
@@ -397,6 +490,13 @@ impl ReadModelAdapter for ViewsAdapter {
                 public_query_handler(
                     &parameter(&query, "oauth2_authorization_request_id")?,
                     &state.query.oauth2_authorization_request,
+                )
+                .await,
+            ),
+            "get-authorization-code-by-id" => answer(
+                public_query_handler(
+                    &parameter(&query, "authorization_code_id")?,
+                    &state.query.authorization_code,
                 )
                 .await,
             ),
@@ -472,6 +572,11 @@ async fn read_model_answers_as_modelled(read_model: &str, fixtures: &Fixtures) {
 #[tokio::test]
 async fn clients_answer_as_modelled() {
     read_model_answers_as_modelled("clients", &Fixtures::new()).await;
+}
+
+#[tokio::test]
+async fn authorization_codes_answer_as_modelled() {
+    read_model_answers_as_modelled("authorization-codes", &Fixtures::new()).await;
 }
 
 #[tokio::test]
