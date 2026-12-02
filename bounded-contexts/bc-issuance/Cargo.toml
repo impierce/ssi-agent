@@ -48,6 +48,7 @@ model-conformance = { path = "../../model-conformance" }
 identity-kit = { workspace = true, features = ["in-memory"] }
 
 architecturekit = { version = "1.0.2", features = ["testing"] }
+rstest.workspace = true
 serial_test = "3.0"
 sha2.workspace = true
 tracing-subscriber.workspace = true

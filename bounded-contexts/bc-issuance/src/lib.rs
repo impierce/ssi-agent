@@ -23,6 +23,7 @@
 pub mod access;
 pub mod access_token;
 pub mod credential;
+pub mod credential_configurations;
 pub mod error;
 pub mod facade;
 pub mod flows;
@@ -39,6 +40,7 @@ pub mod server_config;
 pub mod services;
 pub mod signing;
 pub mod status_list;
+pub mod template_reaction;
 pub mod templates;
 #[cfg(feature = "test_utils")]
 pub mod test_utils;
@@ -59,6 +61,8 @@ mod eventsourcingdb_tests;
 mod flows_tests;
 #[cfg(test)]
 mod size_tests;
+#[cfg(test)]
+mod template_reaction_tests;
 
 /// The event types of the issuance context. The prefix is repeated in each event; [`event_types::name_of`] recovers
 /// the name of the model from a type.
