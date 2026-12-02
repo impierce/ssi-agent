@@ -59,6 +59,9 @@ pub(crate) async fn start_with(database: &Database, services: Services) -> Issua
             services,
             status_list_signer: Arc::new(PlainSigner::default()),
             issuer: Arc::new(agent_secret_manager::subject::Subject::test_subject().await),
+            templates: Arc::new(crate::templates::InMemoryTemplates::default()),
+            signing_at_creation: Arc::new(crate::templates::SignOnRedemption),
+            reissuance_policy: Arc::new(crate::templates::NoOpReissuancePolicy),
         },
     )
     .await
@@ -209,7 +212,7 @@ mod public_offers {
         let offer_id = "offer/1?x";
 
         issuance
-            .create_public_offer(&access, offer_id, "template-1")
+            .record_public_offer(&access, offer_id, "template-1")
             .await
             .unwrap();
         // The list is read right after the write: the use case waited for the read model.
@@ -268,11 +271,11 @@ mod public_offers {
             ));
         }
         issuance
-            .create_public_offer(&access, "offer-1", "template-1")
+            .record_public_offer(&access, "offer-1", "template-1")
             .await
             .unwrap();
         assert!(matches!(
-            issuance.create_public_offer(&access, "offer-1", "template-2").await,
+            issuance.record_public_offer(&access, "offer-1", "template-2").await,
             Err(Failure::Refused(PublicOfferError::AlreadyExists))
         ));
         issuance
@@ -286,7 +289,7 @@ mod public_offers {
             ));
         }
         issuance
-            .create_public_offer(&access, "offer-1", "template-2")
+            .record_public_offer(&access, "offer-1", "template-2")
             .await
             .unwrap();
         assert_eq!(
@@ -313,7 +316,7 @@ mod public_offers {
             let issuance = Arc::clone(&issuance);
             tokio::spawn(async move {
                 issuance
-                    .create_public_offer(&Access::internal(), "offer-1", template_id)
+                    .record_public_offer(&Access::internal(), "offer-1", template_id)
                     .await
             })
         };
@@ -333,11 +336,11 @@ mod public_offers {
         let database = Database::start().await;
         let first = start(&database).await;
         first
-            .create_public_offer(&Access::internal(), "offer-1", "template-1")
+            .record_public_offer(&Access::internal(), "offer-1", "template-1")
             .await
             .unwrap();
         first
-            .create_public_offer(&Access::internal(), "offer-2", "template-2")
+            .record_public_offer(&Access::internal(), "offer-2", "template-2")
             .await
             .unwrap();
 
@@ -349,7 +352,7 @@ mod public_offers {
         );
         assert!(matches!(
             again
-                .create_public_offer(&Access::internal(), "offer-1", "template-1")
+                .record_public_offer(&Access::internal(), "offer-1", "template-1")
                 .await,
             Err(Failure::Refused(PublicOfferError::AlreadyExists))
         ));
@@ -825,12 +828,12 @@ mod sizes {
 
         let longest = "o".repeat(LONGEST_OFFER_ID);
         issuance
-            .create_public_offer(&access, &longest, "template-1")
+            .record_public_offer(&access, &longest, "template-1")
             .await
             .unwrap();
         let too_long = "o".repeat(LONGEST_OFFER_ID + 1);
         assert!(matches!(
-            issuance.create_public_offer(&access, &too_long, "template-1").await,
+            issuance.record_public_offer(&access, &too_long, "template-1").await,
             Err(Failure::Refused(PublicOfferError::TooLarge))
         ));
         assert_eq!(stored_types(&database).await, ["public-offer.created"]);
@@ -972,7 +975,7 @@ mod logs {
             issuance.redeem_nonce(&Access::public(), &c_nonce).await.unwrap();
             assert!(issuance.redeem_nonce(&Access::public(), &c_nonce).await.is_err());
             issuance
-                .create_public_offer(&Access::internal(), offer_id, "template-1")
+                .record_public_offer(&Access::internal(), offer_id, "template-1")
                 .await
                 .unwrap();
             issuance
@@ -1019,7 +1022,7 @@ mod logs {
         assert!(!issuance.supervision().is_ready());
         let (logs, ()) = lines_of(async {
             issuance
-                .create_public_offer(&Access::internal(), "offer-1", "template-1")
+                .record_public_offer(&Access::internal(), "offer-1", "template-1")
                 .await
                 .unwrap();
         })

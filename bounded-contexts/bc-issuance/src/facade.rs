@@ -47,6 +47,7 @@ use crate::status_list::{
     StatusListState, UpdateIndex,
 };
 use crate::subjects::{self, Aggregate, CredentialId, ReissuanceId, StatusListId};
+use crate::templates::{ReissuancePolicy, SigningAtCreationPolicy, Templates};
 use agent_secret_manager::subject::Subject as Issuer;
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use architecturekit::{
@@ -122,6 +123,12 @@ pub struct Settings {
     /// The keys of the instance, through the secret manager: sign credentials, verify key proofs and resolve the keys
     /// of access tokens.
     pub issuer: Arc<Issuer>,
+    /// The templates of the library context.
+    pub templates: Arc<dyn Templates>,
+    /// Which templates are signed at creation.
+    pub signing_at_creation: Arc<dyn SigningAtCreationPolicy>,
+    /// Which reissuances are allowed.
+    pub reissuance_policy: Arc<dyn ReissuancePolicy>,
 }
 
 /// How often the index allocation tries again after another index was added to the list it chose at the same time,
@@ -265,6 +272,11 @@ pub(crate) struct Inner {
     pub(crate) server_configs: Arc<projections::ServerConfigs>,
     pub(crate) status_list_signer: Arc<dyn StatusListSigner>,
     pub(crate) issuer: Arc<Issuer>,
+    pub(crate) templates: Arc<dyn Templates>,
+    pub(crate) signing_at_creation: Arc<dyn SigningAtCreationPolicy>,
+    pub(crate) reissuance_policy: Arc<dyn ReissuancePolicy>,
+    /// The client of the database, to observe a subject.
+    pub(crate) client: DatabaseClient,
 }
 
 impl Inner {
@@ -279,6 +291,21 @@ impl Inner {
         D: std::error::Error + 'static,
     {
         Ok(eventsourcingdb::execute(&self.store, decider, command).await?)
+    }
+
+    /// Executes `command`, logging the detail of a refusal only as a sensitive value.
+    pub(crate) async fn execute_with_detail<C, S, D>(
+        &self,
+        decider: &architecturekit::Decider<C, S, D>,
+        command: C,
+        detail: for<'a> fn(&'a D) -> Option<&'a str>,
+    ) -> Result<Vec<StoredEvent>, Failure<D>>
+    where
+        C: Command + CommandOperation + Clone,
+        S: State,
+        D: std::error::Error + 'static,
+    {
+        Ok(eventsourcingdb::execute_with_detail(&self.store, decider, command, detail).await?)
     }
 
     /// The state of `subject` as its events say, read by the store.
@@ -342,6 +369,8 @@ impl Issuance {
     ) -> Result<Self, StartError> {
         let source = source.into();
         let size = EventSize::new(&source);
+        // A second client of the same database, to observe a subject (D2), which the store does not offer.
+        let observer = DatabaseClient::new(client.get_base_url().clone(), client.get_api_token());
         let store = Store::builder(client, source).reconnect_observer(log_reconnect).build();
         store
             .register_schemas(schemas())
@@ -403,6 +432,9 @@ impl Issuance {
             services,
             status_list_signer,
             issuer,
+            templates,
+            signing_at_creation,
+            reissuance_policy,
         } = settings;
         let issuance = Self {
             inner: Arc::new(Inner {
@@ -421,6 +453,10 @@ impl Issuance {
                 server_configs,
                 status_list_signer,
                 issuer,
+                templates,
+                signing_at_creation,
+                reissuance_policy,
+                client: observer,
             }),
             token,
             supervision: Supervision::start("issuance", runs),
@@ -498,15 +534,15 @@ impl Issuance {
         }
     }
 
-    /// `POST /v0/create-public-offer`: makes the offer `offer_id` a public offer for `template_id`, online, unless it
-    /// is one and not deleted, and waits for the `public-offers` read model. The route checks the offer and the
-    /// template before.
+    /// `POST /v0/create-public-offer`, once the offer and the template are checked ([`Issuance::create_public_offer`]):
+    /// makes the offer `offer_id` a public offer for `template_id`, online, unless it is one and not deleted, and waits
+    /// for the `public-offers` read model.
     ///
     /// # Errors
     ///
     /// If the caller may not, the public offer exists ([`PublicOfferError::AlreadyExists`]) or is too large, or the
     /// store fails.
-    pub async fn create_public_offer(
+    pub(crate) async fn record_public_offer(
         &self,
         access: &Access,
         offer_id: &str,

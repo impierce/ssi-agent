@@ -167,7 +167,7 @@ pub async fn offer_of_pre_authorized_code<V: View<Offer, Error = Infallible>>(
 #[must_use]
 pub fn credential_offer(offer: &Offer, public_offer: &PublicOffer) -> Option<CredentialOfferParameters> {
     // Deleted offers must stay visible here: without a record, the offer would count as a normal offer.
-    if public_offer.offer_id.is_some() && !(public_offer.active && !public_offer.deleted) {
+    if public_offer.offer_id.is_some() && (!public_offer.active || public_offer.deleted) {
         return None;
     }
     match &offer.credential_offer {

@@ -395,6 +395,10 @@ pub fn create_unsigned_credential(size: EventSize, services: Services) -> Creden
 ///
 /// If the format is not supported, the type cannot be entered, or the claims of a W3C credential do not satisfy the
 /// schema of its type, apart from what signing adds.
+#[allow(
+    clippy::match_same_arms,
+    reason = "ported as it was: the formats have parameters of different types"
+)]
 pub fn unsigned_data(
     mut credential_data: Value,
     credential_configuration: &CredentialConfigurationsSupportedObject,
@@ -526,6 +530,7 @@ pub fn sign_credential(size: EventSize, services: Services, issuer: Arc<Issuer>)
 }
 
 /// The signed credential of `credential` for `command`, issued at `now`.
+#[allow(clippy::too_many_lines, reason = "ported as it was")]
 async fn signed_credential(
     command: &SignCredential,
     credential: &Credential,
@@ -886,8 +891,8 @@ fn validated(credential_type: &CredentialType, credential_data: &Value) -> Resul
 /// This builds the credential according to the last given type in the provided type array which matches with our supported credential types.
 /// The first block builds fields common for all our current supported credential types.
 /// The match case builds the fields specific to the credential type and validates the credential against its Json Schema before returning it.
-/// Every Error is returned as a BuildCredentialError and handled upstream.
-/// NOTE: Keep in mind that all data used during signing (SignCredential) for the JWT claims is also only then set for its Credential Data Model counterparts, this includes:
+/// Every Error is returned as a `BuildCredentialError` and handled upstream.
+/// NOTE: Keep in mind that all data used during signing (`SignCredential`) for the JWT claims is also only then set for its Credential Data Model counterparts, this includes:
 /// - `issuer.id` (iss)
 /// - `credentialSubject.id` (sub)
 /// - `issuanceDate`/`validFrom`/`issued` (iat)
@@ -895,10 +900,10 @@ fn validated(credential_type: &CredentialType, credential_data: &Value) -> Resul
 /// This function sets the following fields if applicable for the specific Credential Data Model:
 /// - `@context`, if not already set
 /// - `name`, if not already set
-/// - `id`, set to the aggregate credential_id as a URN. This means it's non-configurable by API users. Main reason for this is our reliance on the credential id to be equal to the aggregate id for the public link flow.
-/// - `issuer.name`, reflecting the UniCore configuration
+/// - `id`, set to the aggregate `credential_id` as a URN. This means it's non-configurable by API users. Main reason for this is our reliance on the credential id to be equal to the aggregate id for the public link flow.
+/// - `issuer.name`, reflecting the `UniCore` configuration
 /// - `credentialStatus`, if not already set, according to the IETF OAuth Token Status List specification in combination with the DIIP profile.
-/// - `expirationDate`, if expires_at is provided
+/// - `expirationDate`, if `expires_at` is provided
 /// - All ELM required fields:
 #[allow(clippy::too_many_lines, reason = "ported as it was")]
 fn build_unsigned_w3c_credential_data(
@@ -1158,8 +1163,8 @@ async fn sign_dc_sd_jwt(
     Ok(json!(sd_jwt_credential.to_string()))
 }
 
-/// Helper to filter schema errors for fields which are set during signing (SignCredential),
-/// and therefore not present during the validation in the CreateUnsignedCredential step.
+/// Helper to filter schema errors for fields which are set during signing (`SignCredential`),
+/// and therefore not present during the validation in the `CreateUnsignedCredential` step.
 fn filter_schema_errors(errors: &mut JsonSchemaError) -> bool {
     if let JsonSchemaError::CredentialValidationError(_, ref mut errs) = errors {
         errs.retain(|error| {

@@ -21,9 +21,11 @@
 //! - **Facade**: [`facade::Issuance`] executes the use cases.
 
 pub mod access;
+pub mod access_token;
 pub mod credential;
 pub mod error;
 pub mod facade;
+pub mod flows;
 pub mod nonce;
 pub mod offer;
 pub mod projections;
@@ -35,6 +37,7 @@ pub mod server_config;
 pub mod services;
 pub mod signing;
 pub mod status_list;
+pub mod templates;
 #[cfg(feature = "test_utils")]
 pub mod test_utils;
 
@@ -50,6 +53,8 @@ mod conformance_credential;
 mod conformance_offer;
 #[cfg(test)]
 mod eventsourcingdb_tests;
+#[cfg(test)]
+mod flows_tests;
 #[cfg(test)]
 mod size_tests;
 

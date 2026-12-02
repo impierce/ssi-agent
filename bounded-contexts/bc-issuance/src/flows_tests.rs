@@ -1,0 +1,816 @@
+//! The use cases of the routes that span several subjects ([`crate::flows`]) against a real `EventSourcingDB`: their
+//! order of steps, what a failing step leaves behind, and what a retry of the wallet meets. The instance and the holder
+//! are keys of the test subject of the secret manager; the access tokens are signed with the instance's key, as the
+//! authorization context signs them.
+
+use crate::access::Access;
+use crate::access_token::AccessTokenClaims;
+use crate::credential::{CredentialExpiry, Status};
+use crate::error::{CredentialError, OfferError};
+use crate::eventsourcingdb_tests::{stored, stored_types, Hold};
+use crate::facade::{Issuance, Settings};
+use crate::flows::{BatchRow, CredentialEndpointError, InvalidRequest, IssueError, NewCredential, ReissueRequest};
+use crate::offer::DeliveryMethod;
+use crate::services::Services;
+use crate::templates::{InMemoryTemplates, NoOpReissuancePolicy, SignOnRedemption, SigningAtCreationPolicy};
+use crate::test_database::Database;
+use crate::test_utils::{fixed_services, ManualClock, PlainSigner};
+use agent_secret_manager::subject::Subject;
+use agent_shared::config::{
+    config, get_preferred_did_method, get_preferred_signing_algorithm, set_config, Authorization,
+    CredentialConfiguration,
+};
+use bc_library::values::{Expiration, Status as TemplateStatus};
+use bc_library::views::Template;
+use identity_kit::status_list::StatusType;
+use oid4vci::credential_request::CredentialRequest;
+use serde_json::{json, Value};
+use std::sync::Arc;
+
+const SOURCE: &str = "https://unicore.test";
+const TEMPLATE: &str = "template-1";
+const SD_JWT_TEMPLATE: &str = "sd-jwt-template";
+
+/// Signs every template at creation.
+struct SignsEveryTemplateAtCreation;
+
+#[async_trait::async_trait]
+impl SigningAtCreationPolicy for SignsEveryTemplateAtCreation {
+    async fn signs_at_creation(&self, _template_id: &str) -> bool {
+        true
+    }
+}
+
+fn template(template_id: &str, schema: Option<Value>) -> Template {
+    Template {
+        template_id: template_id.to_string(),
+        status: TemplateStatus::Published,
+        credential_expiration: Expiration::Never,
+        holder_authorization: Authorization {
+            pre_authorized: true,
+            tx_code_constraints: None,
+        },
+        schema: Box::new(schema),
+        ..Default::default()
+    }
+}
+
+/// The context on `database` with the test subject as issuer and the templates [`TEMPLATE`] (`jwt_vc_json`) and
+/// [`SD_JWT_TEMPLATE`] (`dc+sd-jwt`) published.
+async fn started(database: &Database, services: Services, signs_at_creation: bool) -> Issuance {
+    let templates = Arc::new(InMemoryTemplates::default());
+    templates.insert(template(TEMPLATE, None));
+    templates.insert(template(SD_JWT_TEMPLATE, None));
+    let signing_at_creation: Arc<dyn SigningAtCreationPolicy> = if signs_at_creation {
+        Arc::new(SignsEveryTemplateAtCreation)
+    } else {
+        Arc::new(SignOnRedemption)
+    };
+    Issuance::start(
+        database.client(),
+        SOURCE,
+        Settings {
+            services,
+            status_list_signer: Arc::new(PlainSigner::default()),
+            issuer: Arc::new(Subject::test_subject().await),
+            templates,
+            signing_at_creation,
+            reissuance_policy: Arc::new(NoOpReissuancePolicy),
+        },
+    )
+    .await
+    .unwrap()
+}
+
+/// [`started`], with the server config prepared and the configurations of the templates added.
+async fn prepared(database: &Database, services: Services, signs_at_creation: bool) -> Issuance {
+    let issuance = started(database, services, signs_at_creation).await;
+    let internal = Access::internal();
+    issuance.prepare_server_config(&internal).await.unwrap();
+    for configuration in [
+        json!({
+            "credential_configuration_id": TEMPLATE,
+            "format": "jwt_vc_json",
+            "credential_metadata": { "display": [{ "name": "Example" }] },
+            "type": ["VerifiableCredential"]
+        }),
+        json!({
+            "credential_configuration_id": SD_JWT_TEMPLATE,
+            "format": "dc+sd-jwt",
+            "display": [{ "name": "SD-JWT VC Credential", "locale": "en" }],
+            "claims": [{ "path": ["first_name"], "display": [{ "name": "First Name", "locale": "en" }] }]
+        }),
+    ] {
+        let configuration: CredentialConfiguration = serde_json::from_value(configuration).unwrap();
+        issuance
+            .update_credential_configuration(&internal, configuration, false)
+            .await
+            .unwrap();
+    }
+    issuance
+}
+
+async fn start(database: &Database) -> Issuance {
+    prepared(database, fixed_services(&ManualClock::default()), false).await
+}
+
+/// An access token of the instance for the offer `offer_id`, as the authorization context signs it.
+async fn access_token(offer_id: &str) -> String {
+    let issuer = Arc::new(Subject::test_subject().await);
+    let public_url = config().public_url.to_string();
+    let now = u64::try_from(chrono::Utc::now().timestamp()).unwrap();
+    let claims = AccessTokenClaims {
+        iss: public_url.clone(),
+        sub: "example-client".to_string(),
+        aud: public_url,
+        exp: now + 600,
+        iat: now,
+        jti: "example-token".to_string(),
+        scope: None,
+        client_id: "example-client".to_string(),
+        issuer_state: Some(offer_id.to_string()),
+    };
+    oid4vc_core::jwt::encode(
+        issuer,
+        jsonwebtoken::Header::new(get_preferred_signing_algorithm()),
+        claims,
+        &get_preferred_did_method().to_string(),
+    )
+    .await
+    .unwrap()
+}
+
+/// A credential request for `configuration` with a key proof of the test holder's `did:key` with `nonce`.
+async fn credential_request(configuration: &str, nonce: &str) -> CredentialRequest {
+    let holder = Arc::new(Subject::test_subject().await);
+    let audience = config().public_url.to_string();
+    let oid4vci::Proof::Jwt { jwt } = oid4vci::Proof::builder()
+        .proof_type(oid4vci::proof::ProofType::Jwt)
+        .algorithm(jsonwebtoken::Algorithm::EdDSA)
+        .signer(holder)
+        .aud(audience)
+        .iat(chrono::Utc::now().timestamp())
+        .nonce(nonce.to_string())
+        .subject_syntax_type("did:key")
+        .build()
+        .await
+        .unwrap();
+    serde_json::from_value(json!({ "credential_configuration_id": configuration, "proofs": { "jwt": [jwt] } })).unwrap()
+}
+
+#[allow(clippy::needless_pass_by_value, reason = "takes the `json!` of a test")]
+fn unsigned(claims: Value) -> NewCredential {
+    NewCredential::Unsigned {
+        credential: json!({ "credentialSubject": claims }),
+        expires_at: None,
+    }
+}
+
+fn count(types: &[String], name: &str) -> usize {
+    types.iter().filter(|event_type| *event_type == name).count()
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_credential_is_created_and_offered_once_per_offer() {
+    let database = Database::start().await;
+    let issuance = start(&database).await;
+    let access = Access::internal();
+
+    let first = issuance
+        .create_credential(&access, TEMPLATE, "offer-1", unsigned(json!({ "name": "Ferris" })))
+        .await
+        .unwrap();
+    let second = issuance
+        .create_credential(&access, TEMPLATE, "offer-1", unsigned(json!({ "name": "Ferris" })))
+        .await
+        .unwrap();
+
+    assert_eq!(first.body["credentialSubject"]["name"], "Ferris");
+    assert_eq!(first.body["id"], format!("urn:uuid:{}", first.credential_id));
+    let types = stored_types(&database).await;
+    assert_eq!(count(&types, "credential.unsigned-credential-created"), 2);
+    assert_eq!(count(&types, "offer.credential-offer-created"), 1, "{types:?}");
+    assert_eq!(count(&types, "offer.credentials-added"), 2);
+    let offer = issuance.offer(&access, "offer-1").await.unwrap().unwrap();
+    assert_eq!(
+        offer.credential_ids,
+        vec![first.credential_id.clone(), second.credential_id.clone()]
+    );
+    // The read models show what the use cases wrote when they answer.
+    assert_eq!(issuance.list_credentials(&access).await.unwrap().len(), 2);
+    assert_eq!(issuance.list_offers(&access).await.unwrap().len(), 1);
+    // No offer ID in a subject.
+    assert!(stored(&database)
+        .await
+        .iter()
+        .all(|event| !event.subject().contains("offer-1")));
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn an_offer_is_answered_unchanged_if_it_exists() {
+    let database = Database::start().await;
+    let issuance = start(&database).await;
+    let access = Access::internal();
+
+    let created = issuance
+        .create_offer(&access, "offer-1", vec![TEMPLATE.to_string()], None)
+        .await
+        .unwrap();
+    let again = issuance
+        .create_offer(&access, "offer-1", vec![SD_JWT_TEMPLATE.to_string()], None)
+        .await
+        .unwrap();
+
+    assert_eq!(again, created);
+    assert!(created.starts_with("openid-credential-offer://?credential_offer="));
+    assert_eq!(
+        count(&stored_types(&database).await, "offer.credential-offer-created"),
+        1
+    );
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn an_offer_created_twice_at_once_is_created_once_and_answered_to_both() {
+    let database = Database::start().await;
+    let clock = ManualClock::default();
+    let mut services = fixed_services(&clock);
+    let hold = Arc::new(Hold::new(2));
+    services.hold = Some(Arc::clone(&hold));
+    let _prepared = prepared(&database, fixed_services(&clock), false).await;
+    // The deciders of a second context on the same database are held, so that both read the empty offer.
+    let held = started(&database, services, false).await;
+    let access = Access::internal();
+
+    let (first, second) = tokio::join!(
+        held.create_offer(&access, "offer-1", vec![TEMPLATE.to_string()], None),
+        held.create_offer(&access, "offer-1", vec![TEMPLATE.to_string()], None)
+    );
+
+    assert!(hold.all_came());
+    assert_eq!(first.unwrap(), second.unwrap());
+    assert_eq!(
+        count(&stored_types(&database).await, "offer.credential-offer-created"),
+        1
+    );
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn templates_are_checked_before_anything_is_written() {
+    let database = Database::start().await;
+    let issuance = start(&database).await;
+    let access = Access::internal();
+    let before = stored(&database).await.len();
+
+    assert!(matches!(
+        issuance
+            .create_credential(&access, "unknown", "offer-1", unsigned(json!({})))
+            .await,
+        Err(IssueError::Template(_))
+    ));
+    assert!(matches!(
+        issuance
+            .create_credential(
+                &access,
+                TEMPLATE,
+                "offer-1",
+                NewCredential::Unsigned {
+                    credential: json!("no object"),
+                    expires_at: None
+                }
+            )
+            .await,
+        Err(IssueError::InvalidRequest(InvalidRequest::CredentialNotObject))
+    ));
+    assert!(matches!(
+        issuance
+            .create_offer(&access, "offer-1", vec!["unknown".to_string()], None)
+            .await,
+        Err(IssueError::InvalidRequest(InvalidRequest::OfferTemplateNotFound(_)))
+    ));
+    assert_eq!(stored(&database).await.len(), before);
+}
+
+/// Creates a credential of `template` for the offer `offer_id`, and a nonce.
+async fn offered(issuance: &Issuance, template: &str, offer_id: &str, claims: Value) -> (String, String) {
+    let created = issuance
+        .create_credential(&Access::internal(), template, offer_id, unsigned(claims))
+        .await
+        .unwrap();
+    let nonce = issuance.generate_nonce(&Access::public()).await.unwrap();
+    (created.credential_id, nonce)
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn the_credential_endpoint_signs_and_answers_and_a_retry_with_a_new_nonce_keeps_the_entry() {
+    let database = Database::start().await;
+    let issuance = start(&database).await;
+    let (credential_id, nonce) = offered(&issuance, TEMPLATE, "offer-1", json!({ "name": "Ferris" })).await;
+    let token = access_token("offer-1").await;
+
+    let response = issuance
+        .issue_credentials(&token, credential_request(TEMPLATE, &nonce).await)
+        .await
+        .unwrap();
+
+    let body = serde_json::to_value(&response).unwrap();
+    assert!(body["credentials"][0]["credential"].as_str().unwrap().contains('.'));
+    assert!(body["notification_id"].is_string());
+    let credential = issuance
+        .credential(&Access::internal(), &credential_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(credential.status, Status::Issued);
+    let entry = credential.credential_status.clone();
+
+    // The same proof again: its nonce is redeemed.
+    assert!(matches!(
+        issuance
+            .issue_credentials(&token, credential_request(TEMPLATE, &nonce).await)
+            .await,
+        Err(CredentialEndpointError::InvalidNonce)
+    ));
+
+    // A retry with a new nonce, as a wallet does after `invalid_nonce`: signed again on the same entry.
+    let nonce = issuance.generate_nonce(&Access::public()).await.unwrap();
+    issuance
+        .issue_credentials(&token, credential_request(TEMPLATE, &nonce).await)
+        .await
+        .unwrap();
+    let credential = issuance
+        .credential(&Access::internal(), &credential_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(credential.credential_status, entry);
+    let types = stored_types(&database).await;
+    assert_eq!(count(&types, "credential.signed"), 2);
+    assert_eq!(count(&types, "status-list.index-added"), 1);
+    assert_eq!(count(&types, "offer.credential-response-created"), 2);
+    let offer = issuance.offer(&Access::internal(), "offer-1").await.unwrap().unwrap();
+    assert_eq!(offer.successful_issuances, 2);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn the_credential_endpoint_refuses_an_unknown_nonce_and_a_foreign_token_before_writing() {
+    let database = Database::start().await;
+    let issuance = start(&database).await;
+    offered(&issuance, TEMPLATE, "offer-1", json!({ "name": "Ferris" })).await;
+    let before = stored(&database).await.len();
+
+    assert!(matches!(
+        issuance
+            .issue_credentials(
+                &access_token("offer-1").await,
+                credential_request(TEMPLATE, "example-unknown-nonce").await
+            )
+            .await,
+        Err(CredentialEndpointError::InvalidNonce)
+    ));
+    assert!(matches!(
+        issuance
+            .issue_credentials("no.token.here", credential_request(TEMPLATE, "example").await)
+            .await,
+        Err(CredentialEndpointError::AccessToken(_))
+    ));
+    assert_eq!(stored(&database).await.len(), before);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_refused_request_has_used_its_nonce_and_writes_nothing_else() {
+    let database = Database::start().await;
+    let issuance = start(&database).await;
+    let (_, nonce) = offered(&issuance, TEMPLATE, "offer-1", json!({ "name": "Ferris" })).await;
+    let before = stored_types(&database).await;
+
+    let refused = issuance
+        .issue_credentials(
+            &access_token("offer-1").await,
+            credential_request(SD_JWT_TEMPLATE, &nonce).await,
+        )
+        .await;
+
+    assert!(matches!(
+        refused,
+        Err(CredentialEndpointError::Offer(
+            OfferError::UnknownCredentialConfiguration(_)
+        ))
+    ));
+    let after = stored_types(&database).await;
+    assert_eq!(after[before.len()..], ["nonce.redeemed".to_string()]);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn the_credential_endpoint_waits_for_the_credentials_of_the_offer() {
+    let database = Database::start().await;
+    let issuance = Arc::new(start(&database).await);
+    issuance
+        .create_offer(&Access::internal(), "offer-1", vec![TEMPLATE.to_string()], None)
+        .await
+        .unwrap();
+    let nonce = issuance.generate_nonce(&Access::public()).await.unwrap();
+    let token = access_token("offer-1").await;
+    let request = credential_request(TEMPLATE, &nonce).await;
+
+    let waiting = tokio::spawn({
+        let issuance = Arc::clone(&issuance);
+        async move { issuance.issue_credentials(&token, request).await }
+    });
+    // The request is verified before it waits; then the API client adds the credential.
+    while !stored_types(&database)
+        .await
+        .contains(&"offer.credential-request-verified".to_string())
+    {
+        tokio::task::yield_now().await;
+    }
+    issuance
+        .create_credential(
+            &Access::internal(),
+            TEMPLATE,
+            "offer-1",
+            unsigned(json!({ "name": "Ferris" })),
+        )
+        .await
+        .unwrap();
+
+    let response = waiting.await.unwrap().unwrap();
+    assert!(serde_json::to_value(response).unwrap()["credentials"][0]["credential"].is_string());
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn the_credential_endpoint_gives_up_on_an_offer_without_credentials() {
+    struct TimeoutAgain(u64);
+    impl Drop for TimeoutAgain {
+        fn drop(&mut self) {
+            set_config().external_server_response_timeout_ms = self.0;
+        }
+    }
+    let _again = TimeoutAgain(config().external_server_response_timeout_ms);
+    set_config().external_server_response_timeout_ms = 200;
+
+    let database = Database::start().await;
+    let issuance = start(&database).await;
+    issuance
+        .create_offer(&Access::internal(), "offer-1", vec![TEMPLATE.to_string()], None)
+        .await
+        .unwrap();
+    let nonce = issuance.generate_nonce(&Access::public()).await.unwrap();
+
+    let result = issuance
+        .issue_credentials(
+            &access_token("offer-1").await,
+            credential_request(TEMPLATE, &nonce).await,
+        )
+        .await;
+
+    assert!(matches!(result, Err(CredentialEndpointError::NoCredentials)));
+    let types = stored_types(&database).await;
+    assert_eq!(count(&types, "offer.credential-request-verified"), 1);
+    assert_eq!(count(&types, "offer.credential-response-created"), 0);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_public_offer_signs_its_credentials_on_a_new_entry_for_each_holder_request() {
+    let database = Database::start().await;
+    let issuance = start(&database).await;
+    offered(&issuance, TEMPLATE, "offer-1", json!({ "name": "Ferris" })).await;
+    let access = Access::internal();
+    let refused = issuance.create_public_offer(&access, "offer-1", TEMPLATE).await;
+    // A template without schema fixes every leaf.
+    refused.unwrap();
+    let token = access_token("offer-1").await;
+
+    for _ in 0..2 {
+        let nonce = issuance.generate_nonce(&Access::public()).await.unwrap();
+        issuance
+            .issue_credentials(&token, credential_request(TEMPLATE, &nonce).await)
+            .await
+            .unwrap();
+    }
+
+    assert_eq!(count(&stored_types(&database).await, "status-list.index-added"), 2);
+    let listed = issuance.list_public_offers(&access).await.unwrap();
+    assert_eq!(listed[0].amount_issued, 2);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_public_offer_needs_its_offer_and_an_eligible_template() {
+    let database = Database::start().await;
+    let issuance = start(&database).await;
+    let access = Access::internal();
+
+    assert!(matches!(
+        issuance.create_public_offer(&access, "offer-1", TEMPLATE).await,
+        Err(IssueError::NotFound)
+    ));
+    issuance
+        .create_offer(&access, "offer-1", vec![TEMPLATE.to_string()], None)
+        .await
+        .unwrap();
+    assert!(matches!(
+        issuance.create_public_offer(&access, "offer-1", "unknown").await,
+        Err(IssueError::InvalidRequest(InvalidRequest::PublicOfferTemplateNotFound))
+    ));
+    assert!(issuance.public_offer("offer-1").await.unwrap().is_none());
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_status_is_set_on_the_list_first_and_then_on_the_credential() {
+    let database = Database::start().await;
+    let issuance = prepared(&database, fixed_services(&ManualClock::default()), true).await;
+    let access = Access::internal();
+    let created = issuance
+        .create_credential(&access, TEMPLATE, "offer-1", unsigned(json!({ "name": "Ferris" })))
+        .await
+        .unwrap();
+    let before = stored_types(&database).await.len();
+
+    issuance
+        .update_credential_status(&access, &created.credential_id, StatusType::INVALID)
+        .await
+        .unwrap();
+
+    let types = stored_types(&database).await;
+    assert_eq!(
+        types[before..],
+        [
+            "status-list.index-updated".to_string(),
+            "credential.status-updated".to_string()
+        ]
+    );
+    let credential = issuance
+        .credential(&access, &created.credential_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(credential.credential_status.status, StatusType::INVALID);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_status_of_a_credential_without_entry_or_beyond_two_bits_is_refused_before_writing() {
+    let database = Database::start().await;
+    let issuance = start(&database).await;
+    let access = Access::internal();
+    let created = issuance
+        .create_credential(&access, TEMPLATE, "offer-1", unsigned(json!({ "name": "Ferris" })))
+        .await
+        .unwrap();
+    let before = stored(&database).await.len();
+
+    assert!(matches!(
+        issuance
+            .update_credential_status(&access, &created.credential_id, StatusType::INVALID)
+            .await,
+        Err(IssueError::Credential(CredentialError::NoStatusListEntry))
+    ));
+    assert!(matches!(
+        issuance
+            .update_credential_status(&access, &created.credential_id, StatusType(4))
+            .await,
+        Err(IssueError::InvalidRequest(InvalidRequest::UnsupportedCredentialStatus))
+    ));
+    assert!(matches!(
+        issuance
+            .update_credential_status(&access, "unknown", StatusType::INVALID)
+            .await,
+        Err(IssueError::NotFound)
+    ));
+    assert_eq!(stored(&database).await.len(), before);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_notification_is_recorded_on_the_credential_of_its_id() {
+    let database = Database::start().await;
+    let issuance = start(&database).await;
+    let (credential_id, nonce) = offered(&issuance, TEMPLATE, "offer-1", json!({ "name": "Ferris" })).await;
+    let token = access_token("offer-1").await;
+    let response = issuance
+        .issue_credentials(&token, credential_request(TEMPLATE, &nonce).await)
+        .await
+        .unwrap();
+    let notification_id = serde_json::to_value(response).unwrap()["notification_id"].clone();
+
+    issuance
+        .notify(
+            &token,
+            json!({ "notification_id": notification_id, "event": "credential_accepted" }),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        issuance
+            .notify(
+                &token,
+                json!({ "notification_id": "example-unknown", "event": "credential_accepted" })
+            )
+            .await,
+        Err(crate::flows::NotificationEndpointError::InvalidNotificationId)
+    ));
+    assert!(matches!(
+        issuance.notify(&token, json!({ "event": "credential_accepted" })).await,
+        Err(crate::flows::NotificationEndpointError::InvalidNotificationRequest)
+    ));
+
+    let credential = issuance
+        .credential(&Access::internal(), &credential_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(credential.holder_notifications.len(), 1);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn an_offer_sent_to_a_wallet_is_recorded_only_if_the_wallet_takes_it() {
+    let database = Database::start().await;
+    let issuance = start(&database).await;
+    let access = Access::internal();
+    offered(&issuance, TEMPLATE, "offer-1", json!({ "name": "Ferris" })).await;
+    let accepting = crate::conformance_offer::wallet(200).await;
+    let refusing = crate::conformance_offer::wallet(404).await;
+    let before = stored(&database).await.len();
+
+    assert!(matches!(
+        issuance
+            .send_offer(
+                &access,
+                "offer-1",
+                DeliveryMethod::TargetUrl {
+                    target_url: format!("{}/", refusing.uri()).parse().unwrap()
+                }
+            )
+            .await,
+        Err(IssueError::Offer(OfferError::CredentialOfferNotAcceptedError(404)))
+    ));
+    assert!(matches!(
+        issuance
+            .send_offer(
+                &access,
+                "offer-1",
+                DeliveryMethod::TargetUrl {
+                    target_url: "http://127.0.0.1:9/".parse().unwrap()
+                }
+            )
+            .await,
+        Err(IssueError::Offer(OfferError::SendCredentialOfferError(_)))
+    ));
+    assert_eq!(stored(&database).await.len(), before);
+    issuance
+        .send_offer(
+            &access,
+            "offer-1",
+            DeliveryMethod::TargetUrl {
+                target_url: format!("{}/", accepting.uri()).parse().unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        issuance
+            .send_offer(
+                &access,
+                "unknown",
+                DeliveryMethod::Email {
+                    recipient_email: "holder@example.org".to_string()
+                }
+            )
+            .await,
+        Err(IssueError::Offer(OfferError::MissingCredentialOfferError))
+    ));
+    assert_eq!(count(&stored_types(&database).await, "offer.credential-offer-sent"), 1);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_batch_creates_a_credential_and_an_offer_per_valid_row() {
+    let database = Database::start().await;
+    let issuance = start(&database).await;
+    let access = Access::internal();
+    let rows = vec![
+        BatchRow {
+            claims: json!({ "name": "Ferris" }),
+            recipient_email: Some("holder@example.org".to_string()),
+        },
+        BatchRow {
+            claims: json!("no object"),
+            recipient_email: None,
+        },
+        BatchRow {
+            claims: json!({ "name": "Corro" }),
+            recipient_email: Some("  ".to_string()),
+        },
+    ];
+
+    let verified = issuance
+        .verify_credentials_batch(&access, TEMPLATE, None, rows.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        verified
+            .iter()
+            .map(|outcome| outcome.error.is_none())
+            .collect::<Vec<_>>(),
+        [true, false, true]
+    );
+    assert!(!stored_types(&database)
+        .await
+        .iter()
+        .any(|t| t.starts_with("credential.")));
+
+    let outcomes = issuance
+        .create_credentials_batch(&access, TEMPLATE, None, rows)
+        .await
+        .unwrap();
+
+    assert_eq!(outcomes.len(), 3);
+    assert_eq!(outcomes[0].issued.email_requested, Some(true));
+    assert!(outcomes[0].issued.credential_offer.is_some());
+    assert!(matches!(
+        outcomes[1].error,
+        Some(IssueError::InvalidRequest(InvalidRequest::ClaimsNotObject))
+    ));
+    assert_eq!(outcomes[2].issued.email_requested, Some(false));
+    let types = stored_types(&database).await;
+    assert_eq!(count(&types, "offer.credential-offer-created"), 2);
+    assert_eq!(count(&types, "offer.credential-offer-email-sent"), 1);
+    assert!(matches!(
+        issuance.create_credentials_batch(&access, TEMPLATE, None, vec![]).await,
+        Err(IssueError::InvalidRequest(InvalidRequest::EmptyBatch))
+    ));
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_reissuance_records_the_relation_then_the_credential_and_its_offer() {
+    let database = Database::start().await;
+    let issuance = prepared(&database, fixed_services(&ManualClock::default()), true).await;
+    let access = Access::internal();
+    let original = issuance
+        .create_credential(
+            &access,
+            SD_JWT_TEMPLATE,
+            "offer-1",
+            NewCredential::Unsigned {
+                credential: json!({ "first_name": "Ferris" }),
+                expires_at: Some(CredentialExpiry::Never),
+            },
+        )
+        .await
+        .unwrap();
+    let before = stored_types(&database).await.len();
+
+    let reissued = issuance
+        .reissue_credential(
+            &access,
+            ReissueRequest {
+                original_credential_id: original.credential_id.clone(),
+                credential_configuration_id: SD_JWT_TEMPLATE.to_string(),
+                credential: json!({ "first_name": "Ferris" }),
+                expires_at: None,
+                reason: Some("Name unchanged".to_string()),
+                trigger_type: Some("manual".to_string()),
+                triggered_by: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    let types = stored_types(&database).await;
+    assert_eq!(types[before], "reissuance.created");
+    assert_eq!(types[before + 1], "credential.unsigned-credential-created");
+    assert!(reissued.credential_offer.is_some());
+    assert!(issuance.offer(&access, &reissued.offer_id).await.unwrap().is_some());
+    assert!(matches!(
+        issuance
+            .reissue_credential(
+                &access,
+                ReissueRequest {
+                    original_credential_id: original.credential_id,
+                    credential_configuration_id: TEMPLATE.to_string(),
+                    credential: json!({}),
+                    expires_at: None,
+                    reason: None,
+                    trigger_type: None,
+                    triggered_by: None,
+                },
+            )
+            .await,
+        Err(IssueError::InvalidRequest(
+            InvalidRequest::ReissuanceFormatNotSupported(_)
+        ))
+    ));
+}

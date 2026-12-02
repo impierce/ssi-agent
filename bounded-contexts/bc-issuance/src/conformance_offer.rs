@@ -97,7 +97,14 @@ impl ScenarioAdapter for OfferAdapter {
         let history = typed_events::<OfferEvent>(OFFER, history)?;
         let Message { name, data: when } = when;
         let services = self.services.clone();
-        let config = config();
+        let (public_url, credential_offer_uri, by_value) = {
+            let config = config();
+            (
+                config.public_url.clone(),
+                config.credential_offer_uri.clone(),
+                config.credential_offer_by_value_enabled,
+            )
+        };
         match name.as_str() {
             "create-credential-offer" => {
                 let CreateData {
@@ -113,9 +120,9 @@ impl ScenarioAdapter for OfferAdapter {
                     grant_types,
                     tx_code_constraints,
                     delivery_options,
-                    credential_issuer: config.public_url.clone(),
-                    credential_offer_uri: config.credential_offer_uri.clone(),
-                    by_value: config.credential_offer_by_value_enabled,
+                    credential_issuer: public_url,
+                    credential_offer_uri,
+                    by_value,
                     only_if_new: false,
                 };
                 decide(&create_credential_offer(size(), services), history, command).await
@@ -130,7 +137,7 @@ impl ScenarioAdapter for OfferAdapter {
                     offer_id,
                     credential_ids,
                     template_ids,
-                    by_value: config.credential_offer_by_value_enabled,
+                    by_value,
                 };
                 decide(&add_credentials(size(), services), history, command).await
             }
@@ -142,7 +149,7 @@ impl ScenarioAdapter for OfferAdapter {
                 let command = SendCredentialOffer {
                     offer_id,
                     delivery_method,
-                    public_url: config.public_url.clone(),
+                    public_url,
                 };
                 let decider = send_credential_offer(size(), services, reqwest::Client::new());
                 decide(&decider, history, command).await

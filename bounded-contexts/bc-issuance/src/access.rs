@@ -38,6 +38,12 @@ impl Access {
         Self::new(Arc::new(AllowAllAuthorizationChecker), Caller::Anonymous)
     }
 
+    /// The caller.
+    #[must_use]
+    pub fn caller(&self) -> Caller {
+        self.caller.clone()
+    }
+
     /// The same checker, for [`Caller::Internal`]: the instance itself continuing what the caller started.
     #[must_use]
     pub fn as_internal(&self) -> Self {
