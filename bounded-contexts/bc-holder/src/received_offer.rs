@@ -21,6 +21,7 @@ use crate::subjects::{HOLDER_CREDENTIALS, RECEIVED_OFFERS};
 use crate::Id;
 use agent_holder::credential::signed::{verify_sd_jwt_credential_at, SdJwtCredentialError, SignedCredential};
 use agent_holder::services::HolderServices;
+use agent_shared::sensitive_logging::sensitive_debug;
 use architecturekit::{Command, Decider, Event, Events, Precondition, State, Subject};
 use chrono::{DateTime, Utc};
 use oid4vc_core::utils::jwt::get_unverified_jwt_claims;
@@ -28,6 +29,7 @@ use oid4vci::credential_offer::{CredentialOfferParameters, Grants};
 use oid4vci::credential_response::CredentialResponseType;
 use oid4vci::token_request::TokenRequest;
 use serde::{Deserialize, Serialize};
+use shared_kernel::authorization::CommandOperation;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::{debug, warn};
@@ -149,6 +151,17 @@ pub struct ReceiveCredentialOffer {
 /// The decider refuses an offer received before (`OfferError::CredentialOfferAlreadyReceivedError`), so the decision
 /// depends on the state read: a subject without events must still be pristine when the event is written. A receipt
 /// that loses that race fails with a conflict instead of replacing the other one.
+impl ReceiveCredentialOffer {
+    /// The operation name of the command, for authorization and the log, as `agent_holder` names it.
+    pub const OPERATION: &'static str = "holder.offers.receive";
+}
+
+impl CommandOperation for ReceiveCredentialOffer {
+    fn operation_name(&self) -> &'static str {
+        Self::OPERATION
+    }
+}
+
 impl Command for ReceiveCredentialOffer {
     fn subject(&self) -> Subject {
         subject(&self.received_offer_id)
@@ -209,6 +222,17 @@ pub struct AcceptCredentialOffer {
 /// The decision depends on the offer read; nothing may have been written to it since. That the offer exists is
 /// checked by the decider (`OfferError::MissingCredentialOfferError`), not with `on_populated_subject`, whose
 /// failure would be a conflict rather than the refusal the model names.
+impl AcceptCredentialOffer {
+    /// The operation name of the command, for authorization and the log, as `agent_holder` names it.
+    pub const OPERATION: &'static str = "holder.offers.accept";
+}
+
+impl CommandOperation for AcceptCredentialOffer {
+    fn operation_name(&self) -> &'static str {
+        Self::OPERATION
+    }
+}
+
 impl Command for AcceptCredentialOffer {
     fn subject(&self) -> Subject {
         subject(&self.received_offer_id)
@@ -235,7 +259,10 @@ pub fn accept_credential_offer(services: Arc<HolderServices>) -> ReceivedOfferDe
             match offer.status {
                 OfferStatus::Pending => {}
                 OfferStatus::Accepted => {
-                    warn!("Accepting a received offer that is not pending");
+                    warn!(
+                        received_offer_id = %command.received_offer_id,
+                        "Accepting a received offer that is not pending"
+                    );
                 }
                 OfferStatus::CredentialsReceived | OfferStatus::Rejected => {
                     return Err(CredentialOfferNotAcceptableError);
@@ -270,12 +297,22 @@ pub fn accept_credential_offer(services: Arc<HolderServices>) -> ReceivedOfferDe
             let token_endpoint = authorization_server_metadata
                 .token_endpoint
                 .ok_or(MissingTokenEndpointError)?;
-            debug!(grant_type = "pre-authorized_code", "Requesting access token");
+            debug!(
+                grant_type = "pre-authorized_code",
+                token_request = sensitive_debug(&token_request),
+                "Requesting access token"
+            );
             let token_response = wallet
                 .get_access_token(token_endpoint, token_request)
                 .await
                 .map_err(|_| TokenResponseError)?;
-            debug!(token_type = %token_response.token_type, "Received token response");
+            debug!(
+                token_type = %token_response.token_type,
+                expires_in = ?token_response.expires_in,
+                refresh_token = token_response.refresh_token.is_some(),
+                response = sensitive_debug(&token_response),
+                "Received token response"
+            );
 
             let received_offer_id = String::from(command.received_offer_id);
             Ok(vec![
@@ -297,6 +334,17 @@ pub fn accept_credential_offer(services: Arc<HolderServices>) -> ReceivedOfferDe
 #[serde(deny_unknown_fields)]
 pub struct SendCredentialRequest {
     pub received_offer_id: Id,
+}
+
+impl SendCredentialRequest {
+    /// The operation name of the command, for authorization and the log, as `agent_holder` names it.
+    pub const OPERATION: &'static str = "holder.offers.credential_request.send";
+}
+
+impl CommandOperation for SendCredentialRequest {
+    fn operation_name(&self) -> &'static str {
+        Self::OPERATION
+    }
 }
 
 impl Command for SendCredentialRequest {
@@ -357,6 +405,12 @@ pub fn send_credential_request(
                 Some(nonce_endpoint) => wallet.get_nonce(nonce_endpoint.clone()).await.ok(),
                 None => None,
             };
+            // The nonce is the body of the issuer's answer, so only its presence is logged as a rule.
+            debug!(
+                received = nonce.is_some(),
+                nonce = sensitive_debug(&nonce),
+                "Requested nonce"
+            );
             let with_anonymous_access = authorization_server_metadata
                 .pre_authorized_grant_anonymous_access_supported
                 .unwrap_or(false);
@@ -392,7 +446,15 @@ pub fn send_credential_request(
                 holder_credential_id,
                 credential,
             }];
-            debug!(count = credentials.len(), "Received credentials");
+            debug!(
+                count = credentials.len(),
+                holder_credential_ids = ?credentials
+                    .iter()
+                    .map(|credential| credential.holder_credential_id.as_str())
+                    .collect::<Vec<_>>(),
+                credentials = sensitive_debug(&credentials),
+                "Received credentials"
+            );
 
             let received = CredentialResponseReceived {
                 received_offer_id: command.received_offer_id.to_string(),
@@ -445,6 +507,17 @@ async fn received_credential(
 #[serde(deny_unknown_fields)]
 pub struct RejectCredentialOffer {
     pub received_offer_id: Id,
+}
+
+impl RejectCredentialOffer {
+    /// The operation name of the command, for authorization and the log, as `agent_holder` names it.
+    pub const OPERATION: &'static str = "holder.offers.reject";
+}
+
+impl CommandOperation for RejectCredentialOffer {
+    fn operation_name(&self) -> &'static str {
+        Self::OPERATION
+    }
 }
 
 impl Command for RejectCredentialOffer {

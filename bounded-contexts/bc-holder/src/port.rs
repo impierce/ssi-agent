@@ -2,7 +2,7 @@
 //! `EventSourcingDB`.
 //!
 //! - **Authorization:** the same requests as the adapter on `cqrs-es`, at the same points, with the operation names of
-//!   the commands and views of `agent_holder`. The steps of the accept flow are checked as internal operations through
+//!   the commands, which are those of `agent_holder`, and of the views of `agent_holder`. The steps of the accept flow are checked as internal operations through
 //!   [`Holder::accept_credential_offer_checked`].
 //! - **Answers:** a command answers from what it wrote, not from a read model: adding a credential and creating a
 //!   presentation from the written event, accepting an offer from the events of the offer in the database.
@@ -17,21 +17,20 @@ use crate::facade::{error_chain, AcceptError, AcceptFailure, AcceptStep, Accepte
 use crate::holder_credential::{AddCredential, CredentialAdded};
 use crate::presentation::{CreatePresentation, PresentationCreated};
 use crate::projections::{HolderCredentialItem, PresentationItem};
-use crate::received_offer::ReceiveCredentialOffer;
+use crate::received_offer::{
+    AcceptCredentialOffer, ReceiveCredentialOffer, RejectCredentialOffer, SendCredentialRequest,
+};
 use crate::{queries, Id};
 use agent_holder::credential::aggregate::Credential as CredentialView;
-use agent_holder::credential::command::CredentialCommand;
 use agent_holder::credential::error::CredentialError as TheirCredentialError;
 use agent_holder::credential::queries::all_credentials::AllHolderCredentialsView;
 use agent_holder::credential::queries::HolderCredentialView;
 use agent_holder::credential::signed::SignedCredential;
 use agent_holder::offer::aggregate::Offer as OfferView;
-use agent_holder::offer::command::OfferCommand;
 use agent_holder::offer::error::OfferError as TheirOfferError;
 use agent_holder::offer::queries::{all_offers::AllReceivedOffersView, ReceivedOfferView};
 use agent_holder::port::{Access, HolderError, HolderPort, StoreError};
 use agent_holder::presentation::aggregate::Presentation as PresentationView;
-use agent_holder::presentation::command::PresentationCommand;
 use agent_holder::presentation::error::PresentationError as TheirPresentationError;
 use agent_holder::presentation::views::{
     all_presentations::AllPresentationsView, PresentationView as PresentationQuery,
@@ -43,18 +42,11 @@ use oid4vci::credential_offer::CredentialOffer;
 use std::convert::Infallible;
 use tracing::warn;
 
-/// Maps a failure of a command to the error of the port. A failure of the store, but for a conflict, is logged here at
-/// `error` with its causes, since the HTTP layer logs only its problem type: the causes are what an operator acts on.
+/// Maps a failure of a command to the error of the port. The facade has logged it, with its causes.
 fn store_error<D>(error: ExecuteError<D>, decider: impl FnOnce(D) -> HolderError) -> HolderError
 where
     D: std::error::Error + 'static,
 {
-    if !matches!(
-        error,
-        ExecuteError::Decider(_) | ExecuteError::Transient(Transient::Conflict(_))
-    ) {
-        tracing::error!(error = error_chain(&error), "Holder command failed in the store");
-    }
     match error {
         ExecuteError::Decider(error) => decider(error),
         ExecuteError::Transient(Transient::Conflict(_)) => HolderError::Store(StoreError::Conflict),
@@ -169,29 +161,17 @@ async fn check_step(internal: Access, received_offer_id: String, step: AcceptSte
     match step {
         AcceptStep::RequestCredential => {
             internal
-                .authorize_command(
-                    &received_offer_id,
-                    &OfferCommand::SendCredentialRequest {
-                        received_offer_id: received_offer_id.clone(),
-                    },
-                )
+                .authorize_command(&received_offer_id, SendCredentialRequest::OPERATION)
                 .await
         }
-        AcceptStep::KeepReceivedCredentials => {
+        AcceptStep::ReadReceivedCredentials => {
             internal
                 .authorize_query::<ReceivedOfferView>(Some(&received_offer_id))
                 .await
         }
         AcceptStep::AddCredential(command) => {
             internal
-                .authorize_command(
-                    command.holder_credential_id.as_str(),
-                    &CredentialCommand::AddCredential {
-                        holder_credential_id: command.holder_credential_id.to_string(),
-                        received_offer_id: command.received_offer_id,
-                        credential: command.credential,
-                    },
-                )
+                .authorize_command(command.holder_credential_id.as_str(), AddCredential::OPERATION)
                 .await
         }
     }
@@ -206,13 +186,7 @@ impl HolderPort for Holder {
     ) -> Result<(), HolderError> {
         let received_offer_id = Id::generate();
         access
-            .authorize_command(
-                received_offer_id.as_str(),
-                &OfferCommand::ReceiveCredentialOffer {
-                    received_offer_id: received_offer_id.to_string(),
-                    credential_offer: credential_offer.clone(),
-                },
-            )
+            .authorize_command(received_offer_id.as_str(), ReceiveCredentialOffer::OPERATION)
             .await?;
         let written = Holder::receive_credential_offer(
             self,
@@ -238,12 +212,7 @@ impl HolderPort for Holder {
             .authorize_query::<ReceivedOfferView>(Some(received_offer_id))
             .await?;
         access
-            .authorize_command(
-                received_offer_id,
-                &OfferCommand::AcceptCredentialOffer {
-                    received_offer_id: received_offer_id.to_string(),
-                },
-            )
+            .authorize_command(received_offer_id, AcceptCredentialOffer::OPERATION)
             .await?;
         let id =
             Id::new(received_offer_id).map_err(|_| HolderError::Offer(TheirOfferError::MissingCredentialOfferError))?;
@@ -280,12 +249,7 @@ impl HolderPort for Holder {
 
     async fn reject_credential_offer(&self, access: &Access, received_offer_id: &str) -> Result<(), HolderError> {
         access
-            .authorize_command(
-                received_offer_id,
-                &OfferCommand::RejectCredentialOffer {
-                    received_offer_id: received_offer_id.to_string(),
-                },
-            )
+            .authorize_command(received_offer_id, RejectCredentialOffer::OPERATION)
             .await?;
         let id =
             Id::new(received_offer_id).map_err(|_| HolderError::Offer(TheirOfferError::MissingCredentialOfferError))?;
@@ -302,15 +266,9 @@ impl HolderPort for Holder {
         credential: SignedCredential,
     ) -> Result<CredentialView, HolderError> {
         let holder_credential_id = Id::generate();
-        let command = CredentialCommand::AddCredential {
-            holder_credential_id: holder_credential_id.to_string(),
-            received_offer_id: None,
-            credential,
-        };
         access
-            .authorize_command(holder_credential_id.as_str(), &command)
+            .authorize_command(holder_credential_id.as_str(), AddCredential::OPERATION)
             .await?;
-        let CredentialCommand::AddCredential { credential, .. } = command;
         let written = Holder::add_credential(
             self,
             AddCredential {
@@ -357,12 +315,9 @@ impl HolderPort for Holder {
         }
 
         let presentation_id = Id::generate();
-        let command = PresentationCommand::CreatePresentation {
-            presentation_id: presentation_id.to_string(),
-            signed_credentials,
-        };
-        access.authorize_command(presentation_id.as_str(), &command).await?;
-        let PresentationCommand::CreatePresentation { signed_credentials, .. } = command;
+        access
+            .authorize_command(presentation_id.as_str(), CreatePresentation::OPERATION)
+            .await?;
         let written = Holder::create_presentation(
             self,
             CreatePresentation {
@@ -479,6 +434,71 @@ mod tests {
             store_error(ExecuteError::Decider(OfferError::TokenResponseError), offer_error),
             HolderError::Offer(TheirOfferError::TokenResponseError)
         ));
+    }
+
+    /// The operation names of the commands, which authorization and the log use, are those of `agent_holder`.
+    #[test]
+    fn operation_names_are_those_of_agent_holder() {
+        use agent_holder::credential::command::CredentialCommand;
+        use agent_holder::offer::command::OfferCommand;
+        use agent_holder::presentation::command::PresentationCommand;
+        use shared_kernel::authorization::CommandOperation as _;
+
+        let id = || "id".to_string();
+        let offer: oid4vci::credential_offer::CredentialOffer =
+            serde_json::from_value(serde_json::json!({ "credential_offer_uri": "https://issuer.example/offer" }))
+                .unwrap();
+        let credential: SignedCredential = crate::projections::tests::CREDENTIAL.parse().unwrap();
+        for (ours, theirs) in [
+            (
+                ReceiveCredentialOffer::OPERATION,
+                OfferCommand::ReceiveCredentialOffer {
+                    received_offer_id: id(),
+                    credential_offer: offer,
+                }
+                .operation_name(),
+            ),
+            (
+                AcceptCredentialOffer::OPERATION,
+                OfferCommand::AcceptCredentialOffer {
+                    received_offer_id: id(),
+                }
+                .operation_name(),
+            ),
+            (
+                SendCredentialRequest::OPERATION,
+                OfferCommand::SendCredentialRequest {
+                    received_offer_id: id(),
+                }
+                .operation_name(),
+            ),
+            (
+                RejectCredentialOffer::OPERATION,
+                OfferCommand::RejectCredentialOffer {
+                    received_offer_id: id(),
+                }
+                .operation_name(),
+            ),
+            (
+                AddCredential::OPERATION,
+                CredentialCommand::AddCredential {
+                    holder_credential_id: id(),
+                    received_offer_id: None,
+                    credential,
+                }
+                .operation_name(),
+            ),
+            (
+                CreatePresentation::OPERATION,
+                PresentationCommand::CreatePresentation {
+                    presentation_id: id(),
+                    signed_credentials: vec![],
+                }
+                .operation_name(),
+            ),
+        ] {
+            assert_eq!(ours, theirs);
+        }
     }
 
     #[test]

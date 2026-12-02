@@ -13,12 +13,10 @@
 use crate::credential::{aggregate::Credential, error::CredentialError, signed::SignedCredential};
 use crate::offer::{aggregate::Offer, error::OfferError};
 use crate::presentation::{aggregate::Presentation, error::PresentationError};
-use cqrs_es::{persist::PersistenceError, AggregateError};
 use identity_kit::vc::Jwt;
 use oid4vci::credential_offer::CredentialOffer;
 use shared_kernel::authorization::{
-    AllowAllAuthorizationChecker, AuthorizationChecker, AuthorizationError, AuthorizationOperation,
-    AuthorizationRequest, Caller, CommandOperation, QueryOperation,
+    AllowAllAuthorizationChecker, AuthorizationChecker, AuthorizationError, Caller, QueryOperation,
 };
 use std::error::Error;
 use std::sync::Arc;
@@ -119,21 +117,18 @@ impl Access {
         self.caller.clone()
     }
 
-    /// Checks whether the caller may execute `command` on `aggregate_id`, as `cqrs-es`'s command handler does.
+    /// Checks whether the caller may execute the command named `operation_name` on `aggregate_id`, as `cqrs-es`'s
+    /// command handler does.
     ///
     /// # Errors
     ///
     /// If the caller may not.
-    pub async fn authorize_command<C: CommandOperation + Sync>(
-        &self,
-        aggregate_id: &str,
-        command: &C,
-    ) -> Result<(), HolderError> {
-        agent_shared::handlers::authorize_command(
+    pub async fn authorize_command(&self, aggregate_id: &str, operation_name: &'static str) -> Result<(), HolderError> {
+        agent_shared::handlers::authorize_command_operation(
             self.authorization_checker.as_ref(),
             self.caller.clone(),
             aggregate_id,
-            command,
+            operation_name,
         )
         .await
         .map_err(HolderError::Authorization)
@@ -145,16 +140,13 @@ impl Access {
     ///
     /// If the caller may not.
     pub async fn authorize_query<V: QueryOperation>(&self, resource_id: Option<&str>) -> Result<(), HolderError> {
-        self.authorization_checker
-            .is_authorized(&AuthorizationRequest {
-                caller: self.caller.clone(),
-                operation: AuthorizationOperation::Query {
-                    resource_id: resource_id.map(str::to_owned),
-                    operation_name: V::OPERATION_NAME,
-                },
-            })
-            .await
-            .map_err(HolderError::Authorization)
+        agent_shared::handlers::authorize_query::<V>(
+            self.authorization_checker.as_ref(),
+            self.caller.clone(),
+            resource_id,
+        )
+        .await
+        .map_err(HolderError::Authorization)
     }
 }
 
@@ -215,24 +207,6 @@ pub enum StoreError {
     /// Only `EventSourcingDB`: the write may or may not have been stored.
     #[error("Outcome unknown: {0}")]
     OutcomeUnknown(BoxError),
-}
-
-impl<E: Into<HolderError> + std::error::Error> From<AggregateError<E>> for HolderError {
-    fn from(error: AggregateError<E>) -> Self {
-        match error {
-            AggregateError::UserError(error) => error.into(),
-            AggregateError::AggregateConflict => Self::Store(StoreError::Conflict),
-            AggregateError::DatabaseConnectionError(error) => Self::Store(StoreError::Unavailable(error)),
-            AggregateError::DeserializationError(error) => Self::Store(StoreError::Deserialization(error)),
-            AggregateError::UnexpectedError(error) => Self::Store(StoreError::Unexpected(error)),
-        }
-    }
-}
-
-impl From<PersistenceError> for HolderError {
-    fn from(error: PersistenceError) -> Self {
-        AggregateError::<OfferError>::from(error).into()
-    }
 }
 
 impl From<OfferError> for HolderError {

@@ -19,6 +19,7 @@ use chrono::{DateTime, Utc};
 use identity_kit::{did::Did, vc::Jwt};
 use oid4vc_core::{Sign as _, Subject as _};
 use serde::{Deserialize, Serialize};
+use shared_kernel::authorization::CommandOperation;
 use std::sync::Arc;
 
 /// Named `created` in the model, so its type is `...presentation.created`.
@@ -57,6 +58,17 @@ pub struct CreatePresentation {
 }
 
 /// As is, a presentation created again under the same ID replaces the earlier one; the decision reads no state.
+impl CreatePresentation {
+    /// The operation name of the command, for authorization and the log, as `agent_holder` names it.
+    pub const OPERATION: &'static str = "holder.presentations.create";
+}
+
+impl CommandOperation for CreatePresentation {
+    fn operation_name(&self) -> &'static str {
+        Self::OPERATION
+    }
+}
+
 impl Command for CreatePresentation {
     fn subject(&self) -> Subject {
         PRESENTATIONS.build(&[&self.presentation_id])

@@ -15,6 +15,7 @@ use architecturekit::{Command, Decider, Event, Events, Precondition, State, Subj
 use chrono::{DateTime, Utc};
 use oid4vc_core::utils::jwt::get_unverified_jwt_claims;
 use serde::{Deserialize, Serialize};
+use shared_kernel::authorization::CommandOperation;
 use std::sync::Arc;
 
 #[derive(Clone, Debug, Serialize, Deserialize, Event)]
@@ -57,6 +58,17 @@ pub struct AddCredential {
 
 /// As is, adding a credential under an existing ID replaces it, and the decision reads no state, so nothing is
 /// required of the subject. The ID is a new UUID anyway.
+impl AddCredential {
+    /// The operation name of the command, for authorization and the log, as `agent_holder` names it.
+    pub const OPERATION: &'static str = "holder.credentials.add";
+}
+
+impl CommandOperation for AddCredential {
+    fn operation_name(&self) -> &'static str {
+        Self::OPERATION
+    }
+}
+
 impl Command for AddCredential {
     fn subject(&self) -> Subject {
         HOLDER_CREDENTIALS.build(&[&self.holder_credential_id])

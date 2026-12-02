@@ -24,16 +24,17 @@ use crate::Id;
 use agent_holder::services::HolderServices;
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use architecturekit::{
-    decode, wait_caught_up, wait_for_written, CancellationToken, CaughtUpError, Decider, Event as _, EventSchema,
-    Events, ExecuteError, InMemoryView, LoadError, NotCaughtUp, ProjectionOptions, ProjectionRun, Reconnect,
-    RegisterSchemasError, Revisioned, Store, Subjects,
+    decode, wait_caught_up, wait_for_written, CancellationToken, CaughtUpError, Command, Decider, Event as _,
+    EventSchema, Events, ExecuteError, InMemoryView, LoadError, NotCaughtUp, ProjectionOptions, ProjectionRun,
+    Reconnect, RegisterSchemasError, Revisioned, State, Store, Subjects,
 };
+use shared_kernel::authorization::CommandOperation;
 use std::convert::Infallible;
 use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
-use tracing::{error, warn};
+use tracing::{debug, error, warn};
 
 /// The client of the database the holder context runs on.
 pub use architecturekit::eventsourcingdb::Client;
@@ -78,6 +79,11 @@ pub fn error_chain(error: &(dyn std::error::Error + 'static)) -> String {
     chain
 }
 
+/// The ID of the aggregate a subject of the context names: its last segment.
+fn aggregate_id(subject: &str) -> &str {
+    subject.rsplit('/').next().unwrap_or(subject)
+}
+
 /// Logs a projection that reads again after reading failed, at `warn`: it may pass, and needs attention if it repeats.
 fn log_reconnect(reconnect: &Reconnect) {
     warn!(
@@ -113,8 +119,10 @@ pub struct AcceptFailure<E> {
 pub enum AcceptStep {
     /// The credential request (`request-credential-after-acceptance`).
     RequestCredential,
-    /// Keeping the credentials received (`keep-received-credentials`), before the first of them is added.
-    KeepReceivedCredentials,
+    /// Reading the credentials received, before the first of them is added (`keep-received-credentials`). The facade
+    /// takes them from the written event; the step is asked all the same, since the HTTP handler read them from the
+    /// read model and authorized that read.
+    ReadReceivedCredentials,
     /// Adding one of the credentials received.
     AddCredential(AddCredential),
 }
@@ -296,6 +304,45 @@ impl Holder {
         wait_for_written(view, written, READ_YOUR_WRITES).await
     }
 
+    /// Executes `command` with `decider`, and logs it as the command handler of `agent_holder` does: the command at
+    /// `debug` by its aggregate ID and operation name, a refusal at `debug`, a failure at `error` with its causes, and
+    /// every event written at `debug` by its aggregate ID, event ID and type.
+    async fn execute<C, S, D>(
+        &self,
+        decider: &Decider<C, S, D>,
+        command: C,
+    ) -> Result<Vec<StoredEvent>, ExecuteError<D>>
+    where
+        C: Command + CommandOperation + Clone,
+        S: State,
+        D: std::error::Error + 'static,
+    {
+        let subject = command.subject();
+        let id = aggregate_id(subject.as_str());
+        debug!(
+            aggregate_id = id,
+            operation = command.operation_name(),
+            "Executing command"
+        );
+        let result = self.store.execute(decider, command).await;
+        match &result {
+            Ok(written) => {
+                for event in written {
+                    debug!(
+                        aggregate_id = aggregate_id(event.subject()),
+                        event_id = event.id(),
+                        event_type = event.ty(),
+                        "Event committed"
+                    );
+                }
+            }
+            // Refused by a rule; reported to the caller as a client error.
+            Err(ExecuteError::Decider(error)) => debug!(aggregate_id = id, error = %error, "Command rejected"),
+            Err(error) => error!(aggregate_id = id, error = error_chain(error), "Command failed"),
+        }
+        result
+    }
+
     /// `receive-credential-offer`, from the public credential offer endpoint.
     ///
     /// # Errors
@@ -346,7 +393,6 @@ impl Holder {
         let fail = |error, written| AcceptFailure { error, written };
 
         match self
-            .store
             .execute(
                 &self.deciders.accept_credential_offer,
                 AcceptCredentialOffer {
@@ -363,7 +409,6 @@ impl Holder {
             return Err(fail(AcceptError::Stopped(error), written));
         }
         let requested = match self
-            .store
             .execute(
                 &self.deciders.send_credential_request,
                 SendCredentialRequest {
@@ -377,7 +422,7 @@ impl Holder {
         };
         written.received_offer.extend(requested.iter().cloned());
 
-        if let Err(error) = check(AcceptStep::KeepReceivedCredentials).await {
+        if let Err(error) = check(AcceptStep::ReadReceivedCredentials).await {
             return Err(fail(AcceptError::Stopped(error), written));
         }
         for event in requested
@@ -434,7 +479,7 @@ impl Holder {
         &self,
         command: AddCredential,
     ) -> Result<Vec<StoredEvent>, ExecuteError<CredentialError>> {
-        self.store.execute(&self.deciders.add_credential, command).await
+        self.execute(&self.deciders.add_credential, command).await
     }
 
     /// `create-presentation`.
@@ -446,7 +491,7 @@ impl Holder {
         &self,
         command: CreatePresentation,
     ) -> Result<Vec<StoredEvent>, ExecuteError<PresentationError>> {
-        self.store.execute(&self.deciders.create_presentation, command).await
+        self.execute(&self.deciders.create_presentation, command).await
     }
 }
 

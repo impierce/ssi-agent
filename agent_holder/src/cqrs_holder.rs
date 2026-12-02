@@ -4,18 +4,36 @@
 use crate::credential::{aggregate::Credential, command::CredentialCommand, signed::SignedCredential};
 use crate::offer::aggregate::{Offer, OfferCredential};
 use crate::offer::{command::OfferCommand, error::OfferError};
-use crate::port::{Access, HolderError, HolderPort};
+use crate::port::{Access, HolderError, HolderPort, StoreError};
 use crate::presentation::{aggregate::Presentation, command::PresentationCommand};
 use crate::state::CqrsHolder;
 use agent_shared::application_state::CommandHandler;
 use agent_shared::custom_queries::newest_first;
 use agent_shared::handlers::{command_handler, query_handler, CommandHandlerError, QueryHandlerError};
-use cqrs_es::{Aggregate, View};
+use cqrs_es::{persist::PersistenceError, Aggregate, AggregateError, View};
 use identity_kit::vc::Jwt;
 use oid4vci::credential_offer::CredentialOffer;
 use shared_kernel::authorization::{CommandOperation, QueryOperation};
 use shared_kernel::view_repository::DynViewRepository;
 use std::sync::Arc;
+
+impl<E: Into<HolderError> + std::error::Error> From<AggregateError<E>> for HolderError {
+    fn from(error: AggregateError<E>) -> Self {
+        match error {
+            AggregateError::UserError(error) => error.into(),
+            AggregateError::AggregateConflict => Self::Store(StoreError::Conflict),
+            AggregateError::DatabaseConnectionError(error) => Self::Store(StoreError::Unavailable(error)),
+            AggregateError::DeserializationError(error) => Self::Store(StoreError::Deserialization(error)),
+            AggregateError::UnexpectedError(error) => Self::Store(StoreError::Unexpected(error)),
+        }
+    }
+}
+
+impl From<PersistenceError> for HolderError {
+    fn from(error: PersistenceError) -> Self {
+        AggregateError::<OfferError>::from(error).into()
+    }
+}
 
 impl<E: std::error::Error + Into<HolderError>> From<CommandHandlerError<E>> for HolderError {
     fn from(error: CommandHandlerError<E>) -> Self {
