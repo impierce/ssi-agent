@@ -6,8 +6,9 @@ scope:
 description: >-
   Turns each template event into a public integration event (`TemplateIntegrationEvent`, CloudEvents type
   `com.impierce.unicore.template.<event>`, source `/services/template`) and publishes it on the in-process event
-  bus, from which server-sent events and event publishing read. Catalog events have no integration events. With a
-  MongoDB event store, a change stream of the stored events feeds the same bus as well.
+  bus, from which server-sent events and event publishing read. Catalog events have no integration events. A bridge
+  in the application does it: a projection of ArchitectureKit on the tree of the templates in EventSourcingDB, which
+  every instance runs, numbering the events of each template from its first one.
 deliveryGuarantee: at-most-once
 handles:
   - { boundedContext: library, aggregate: template, event: created }
@@ -31,10 +32,11 @@ sideEffects:
       model, `title-updated` the title, `status-updated` and `visibility-updated` the new value. The other events
       carry nothing else. The bus drops an event whose ID it has published before.
 constraints:
-  - name: after-commit-in-process
+  - name: after-start-of-the-instance
     rule: >-
-      Runs as a query of the `cqrs-es` framework after the events are committed, in the same process. Events
-      committed by a process that stops before the query runs are not published by it.
+      Publishes the template events committed after the instance started, on every instance, whichever instance
+      wrote them; the ID is the same on each. Events committed before the start are not published, also those that
+      were committed but not yet published when the previous process stopped: no instance publishes them.
 metadata:
   annotations:
-    unicore.rust-fn: agent_application::library::bridge_template_events, bc_library::integration_events::TemplateIntegrationEvent
+    unicore.rust-fn: agent_application::library::TemplateBridge, bc_library::integration_events::TemplateIntegrationEvent
