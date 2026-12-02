@@ -7,7 +7,7 @@ are in `FINDINGS.md`, section 8.
 - **State:** step 2 of `model/MIGRATION.md`: `bc-authorization` exists next to `agent_authorization`, which the
   application still runs. The routes, the start of the application and the issuance context use `agent_authorization`
   until the cut-over. The last commit at which both implementations pass the model, `agent_authorization` with the
-  known differences of the entries A-B-1 to A-B-6, is named here once it is pushed.
+  known differences of the entries A-B-1 to A-B-6, is `cb1b85b8` (branch `claude/foundation-authorization`).
 - **Scope:** the commands, events, read models and queries of the context, and the facade
   (`bc-authorization/src/facade.rs`) with what it asks of the verification and issuance contexts and of the signer.
 - **Type of an entry:** "bug fix" where `bc-authorization` fixes a bug of `agent_authorization`; "foundation

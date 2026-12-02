@@ -32,11 +32,11 @@ Counts are taken from the files. Scenarios are those of aggregates plus those of
 | [Library](library/) | `bc-library` | 2 | 23 | 21 | 157 + 19 | [`library/FINDINGS.md`](library/FINDINGS.md) | [`library/BEHAVIOUR-CHANGES.md`](library/BEHAVIOUR-CHANGES.md) |
 | [Key management](key-management/) | `bc-key-management` | 2 | 5 | 5 | 38 + 13 | [`key-management/FINDINGS.md`](key-management/FINDINGS.md) | [`key-management/BEHAVIOUR-CHANGES.md`](key-management/BEHAVIOUR-CHANGES.md) |
 | [Identity](identity/) | `bc-identity` | 4 | 25 | 25 | 167 + 49 | [`identity/FINDINGS.md`](identity/FINDINGS.md) | [`identity/BEHAVIOUR-CHANGES.md`](identity/BEHAVIOUR-CHANGES.md) |
-| [Authorization](authorization/) | `agent_authorization` | 4 | 8 | 8 | 51 + 20 | [`authorization/FINDINGS.md`](authorization/FINDINGS.md) | none |
+| [Authorization](authorization/) | `bc-authorization` (and `agent_authorization` until the cut-over) | 4 | 8 | 8 | 53 + 20 | [`authorization/FINDINGS.md`](authorization/FINDINGS.md) | [`authorization/BEHAVIOUR-CHANGES.md`](authorization/BEHAVIOUR-CHANGES.md) |
 | [Verification](verification/) | `agent_verification` | 1 | 3 | 5 | 20 + 10 | [`verification/FINDINGS.md`](verification/FINDINGS.md) | none |
 | [Event publishing](event-publishing/) | `bc-event-publishing` | 1 | 5 | 5 | 42 + 9 | [`event-publishing/FINDINGS.md`](event-publishing/FINDINGS.md) | none |
 | [Issuance](issuance/) | `agent_issuance` | 7 | 27 | 30 | 122 + 49 | [`issuance/FINDINGS.md`](issuance/FINDINGS.md) | none |
-| Total | | 24 | 102 | 106 | 626 + 185 | | |
+| Total | | 24 | 102 | 106 | 628 + 185 | | |
 
 The numbers in the `FINDINGS.md` files may differ from these where the model changed after they were written; the files
 are the source.
@@ -115,7 +115,7 @@ Conformance tests, one set per crate, in the module `conformance` of each. They 
 file can fail the tests of any context:
 
 ```sh
-cargo test -p model-conformance -p bc-key-management -p bc-identity -p agent_authorization -p agent_verification \
+cargo test -p model-conformance -p bc-key-management -p bc-identity -p bc-authorization -p agent_authorization -p agent_verification \
   -p bc-event-publishing -p agent_issuance -p bc-library -p bc-holder conformance
 ```
 

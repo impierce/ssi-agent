@@ -14,8 +14,9 @@ behaviour turned out to be. The layout follows `model/identity/FINDINGS.md`.
   the routes read the views (the consent page through `GET /auth/consent` of `agent_api_http`), validates the
   scenario data against the model's schemas, and fails on an aggregate, read model, invariant, command, event or query
   that no test runs.
-- **Rule:** the model describes `agent_authorization` as it is. There is no second implementation yet, so there are no
-  known differences. A finding listed here is not fixed by changing the model.
+- **Rule:** the model described `agent_authorization` as it is until step 2; since then it describes
+  `bc-authorization` (section 8), and `agent_authorization` passes it with the known differences of
+  `BEHAVIOUR-CHANGES.md`. A finding listed here is not fixed by changing the model.
 - **Size:** 4 aggregates, 8 commands, 8 events, 9 invariants, 51 aggregate scenarios, 4 read models, 5 queries, 20
   read-model scenarios, no event handler, 3 policies.
 
@@ -35,7 +36,7 @@ code, as in the other models.
 | Commands sent after another in one request | `GET /auth/authorize` after consent, the follow-up at `POST /auth/par` after an OpenID4VP response, `POST /auth/token` after redemption | three policies, "as is, not a subscriber", at most once |
 | Read models | a view by ID and a view of all per aggregate; the views of all are written and read by nothing | one read model per aggregate, with a query by ID; the views of all are not fed by the tests |
 | Queries | no route reads a view directly; the services read them with `public_query_handler` | internal queries by ID, answered as `public_query_handler` reads them, and `get-consent-page`, answered with what `ConsentQueryService` gives the template when the route answers `200` and the error body when it answers `400` |
-| Event types of EventSourcingDB | none yet | no `cloudevents.type` annotation; it is decided with the new implementation |
+| Event types of EventSourcingDB | none in `agent_authorization` | `cloudevents.type` on every event, the types of `bc-authorization` (section 8) |
 
 | Annotation | On | Names | Checked by |
 | --- | --- | --- | --- |
@@ -209,3 +210,112 @@ What authorization uses of other contexts:
 | verification | Creates the OpenID4VP request of an interactive authorization and verifies the response, as commands on the verification context's authorization request: `create-authorization-request` and `verify-authorization-response`, whose actor is `authorization-server`. | `VerificationAuthorizationAdapter` (`infrastructure/adapters/verification-authorization`) | port of this context, implemented by verification |
 | secret manager | Signs access tokens with the preferred algorithm and DID method. | `AuthorizationServices::signer` | shared code |
 | configuration | Public URL, preferred signing algorithm and DID method. | `agent_shared::config` | configuration |
+
+## 8. The new implementation: `bc-authorization`
+
+`bounded-contexts/bc-authorization` implements the authorization context a second time, on ArchitectureKit 1.0.2 and
+EventSourcingDB 1.3.0, next to `agent_authorization`, which the application keeps running until the cut-over (step 2
+of `model/MIGRATION.md`). The model describes it. Its behaviour is the as-is behaviour, findings of section 3 included,
+but for what `BEHAVIOUR-CHANGES.md` lists; `agent_authorization` passes the model with the known differences listed
+there. Both pass at commit `cb1b85b8`. What it shares with the other contexts is in the crate `eventsourcingdb`
+(`infrastructure/stores/eventsourcingdb`).
+
+- **Size:** 4 aggregates, 8 commands, 8 events, 15 invariants, 53 aggregate scenarios (two added:
+  `reject-consent-of-unknown-request`, `submit-response-to-unknown-request`), 4 read models, 5 queries, 20 read-model
+  scenarios.
+
+### Decisions
+
+| Question | Decision | Alternative not taken | Why |
+| --- | --- | --- | --- |
+| Which subjects and event types? | One subject per instance, `/authorization/<aggregate>/<segment>` (`client`, `oauth2-authorization-request`, `authorization-code`, `access-token`); `com.impierce.unicore.authorization.<aggregate>.<event>`, annotated as `cloudevents.type` on the events of the model. | One subject per client with its requests | Each aggregate decides on its own events only; no decision spans two instances. |
+| How does an ID become a segment of a subject? | `subjects::segment`: a name-based UUID (version 8, from SHA-256, as RFC 9562 describes it) of the namespace `unicore/authorization/subject-segment/v1`, the name of the aggregate and the ID, each part hashed after its length in bytes (eight bytes, big-endian). Every string has a segment of 36 characters, the empty one and one longer than a subject may be included; the same ID always has the same one. The IDs clients see and the data of the events are unchanged: the `urn:uuid:` ID of a request (its `request_uri` and `auth_session`), the code value, the `jti` of a token, the client ID. Golden values: `a_segment_is_fixed_per_aggregate_and_id` (for example `unime` → `c2bd6798-4a09-8ace-b2a7-c30251968ee4`, the request `urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f` → `4e23d81e-551d-85a6-ad84-7449246e60e1`, the code `example-authorization-code` → `1aad2b81-f0fd-86f0-8f69-56e985f4520d`, the empty code → `cc93d894-48e2-8aff-b677-8d231db65753`). | (b) The ID as the segment where it is one, escaped otherwise (each character outside `A-Za-z0-9_-` as `_` and its code point); reversible, but a request ID (`urn:uuid:...`) is never a segment as it is, the length of a caller's string is not bounded, so a long one has no subject, and the segment carries the ID itself. (c) A random segment with a record from ID to segment, which needs a second write and a lookup before every command. | Total for every string a caller sends, fixed length, no lookup, the ID is not repeated in the subject; the same construction as key management's key ID. Changing it needs a new namespace. |
+| How is existence checked? | By the deciders from the events of the subject, with "state as read" on every command. A creation is refused on a subject that has one (`AlreadyCreated`, `AlreadyRegistered`, `AlreadyIssued`), every other command on a subject without one (`NotFound`), first among the refusals (A-B-1 to A-B-6). | `on_pristine_subject`; reading the read model | As in the other contexts; the read model lags, and a refusal names the error the model names. |
+| Are clients and tokens created once, too? | Yes (A-B-5, A-B-6): a second registration of a client and a second record of a token are refused. The start registers a client only if its events hold none, and counts a refusal or a conflict as registered. | Keep replacing them | One rule for every aggregate; the routes never send either twice. Nothing else of a registration is checked (the TODO is kept). |
+| Where are the calls outside? | Gathered by the facade before the decision: the time, the OpenID4VP request of an interactive request, the offers of the issuance context, the signed access token. The verification of an OpenID4VP response stays inside the decider of `submit-openid4vp-response`, as `bc-holder` keeps its calls. | Every call in the facade | The refusals of a submission come in the order existence, decided, verified, expired (scenarios `submit-response-after-consent`, `submit-unverified-response-after-expiry`, `submit-response-to-unknown-request`): asking the verification context before the decision would ask it for decided and unknown requests too. |
+| Where does the time come from? | From the clock of the facade's settings (`Settings::clock`), passed with every command that compares or records a time (`now`, `issued_at`); the scenarios pass the time of the machine, the database tests a `ManualClock`. | The clock inside the deciders | A decider that reads the clock is not repeatable; tests move the clock instead of waiting. |
+| In which order is the token signed and written? | Signed first, with the values the event will hold, then written (A-B-7). A failure of signing writes nothing; the code stays redeemed, as before. | Write, then sign | A token record without a token is a record of nothing handed out. |
+| What do use cases decide on before their command? | The request and the code from the events of their subjects; the client of a request from the `clients` read model (it is registered at start, before the routes serve); the consent page from the read models. | The read models, as `agent_authorization` reads its views | The read model lags; requests and codes are written by one request and used by the next, possibly on another instance. |
+| How do the use cases answer? | From the events they wrote: the request URI or `auth_session` and the OpenID4VP request of `created`, the code of `created`, an `expired` of a submission, the token's record of `issued` (checked against what was signed). Then each command waits up to 5 seconds for its read model. | The read models | As in the other contexts. |
+| Which ports? | `OpenId4VpPresentationService` (moved, unchanged; the adapter of the verification context implements it); `Offers` (the offer of a pre-authorized code with its transaction code, the record of a public offer), implemented over the issuance context's queries in the composition root at the cut-over; `TokenSigner` (`signing::ConfiguredSigner` over the signer of the instance and the configuration, read when a token is signed). The claims are `values::AccessTokenClaims`, of the same form as the issuance context's type, which issuance keeps for validation. | Depend on `agent_issuance` for its views and claims type | The context reads no other context's views; issuance stays on `cqrs-es`. |
+| Which error types? | The refusals of the deciders in `error.rs`, with the variants and messages of `agent_authorization` and the new ones; the failures of the use cases in `failures.rs`, the enums of the services of `agent_authorization` with their variants and messages, plus `TooLarge` (pushed and interactive requests) and `Store`. `MissingAccessTokenError` is gone (A-B-14). | One error type for the facade | The routes map each failure as before; the new variants map to what the route answers a failure of the store with. |
+| How are the event schemas written? | `schemas.json`, the data schemas of the model's events; a test compares them. The times allow strings, as the model's schemas do for the placeholders of the scenarios. | The `Event` derive | The values belong to `oid4vci` and `url`. |
+| May a command be retried after a conflict? | No. | Retries | A retried decision could decide on a request or code another request has changed. |
+
+### Per command
+
+| Command | Decision | Gathered before, or called inside | Why |
+| --- | --- | --- | --- |
+| `register-client` | pure | nothing; the start asks the checker before | Nothing outside is asked. |
+| `create-oauth2-authorization-request` | pure, on what was gathered | the facade asks the OpenID4VP presentation service for the OpenID4VP request of an interactive request, then decides on its answer (`openid4vp-request-created`) | No refusal of the decision comes before the call in any scenario; the new ID is never created already. |
+| `grant-consent`, `reject-consent` | pure | the time | |
+| `submit-openid4vp-response` | call inside | the decider asks the OpenID4VP presentation service to verify the response after checking existence and the consent status, before the expiry | The order of the refusals depends on the call. |
+| `create-authorization-code` | pure | the time | |
+| `redeem-authorization-code` | pure | the time; the PKCE comparison is a function of the command and the state | |
+| `issue-access-token` | pure | the time, the offers of the issuance context (pre-authorized code, transaction code, public offer) and the signed token | Every input is known before the decision, and none depends on its outcome. |
+
+### What a failing step leaves behind
+
+| Use case | Steps | Left behind when a step fails |
+| --- | --- | --- |
+| `push_authorization_request` | check `unime` against the `clients` read model; decide; write | Nothing is written on any refusal. |
+| `interactive_authorization_request` | check the interaction type and `unime`; ask the verification context for the OpenID4VP request; decide; write | The verification context keeps the OpenID4VP request it created when the decision refuses the request (too large); a failure of the verification context writes nothing. |
+| `interactive_authorization_follow_up` | read the request's events; decide, verifying inside; write; check the expiry; create a code | A response not verified writes nothing; the verification context keeps what it recorded. A code that cannot be created leaves the request granted, and a further follow-up is refused, as before. |
+| `authorize` | read the request's events; check; create a code | A code that cannot be created sends the user agent to the client with `error=server_error`, as before. |
+| `decide_consent` | read the request's events and the client; decide; write | Nothing on any refusal. |
+| `issue_token` | read the client; redeem (decide, write); read the code's issuer state; ask the issuance context; sign; decide; write | Any failure after the redemption leaves the code redeemed, as before; a failure of the issuance context or of signing writes no token. |
+| `register_client_unless_registered` | read the client's events; ask the checker; decide; write | A refused question writes nothing. |
+
+### Event sizes and member order
+
+The events a wallet can make large are `oauth2-authorization-request` `created` (its parameters: `state`, `scope`,
+`authorization_details`, `issuer_state`, `redirect_uri`, `code_challenge`, for a client other than `unime` without any
+check), and, copied from it, `authorization-code` `created` and `access-token` `issued`; a code or token cannot outgrow
+the request it comes from. Each aggregate refuses an event of more than 64 KiB with its own `TooLarge`, which the
+pushed and interactive requests answer as a refusal of the request, and the others as a failure of the server (database
+test `refuses_events_too_large_before_anything_is_written`).
+
+EventSourcingDB keeps the members of objects in lexicographic order. The OpenID4VP request of an interactive request
+(`openid4vp_request`), an object, comes back so in the answer to the interactive request; the objects of
+`authorization_details` likewise, in the consent page and the read model. Their meaning does not depend on the order;
+nothing signs or hashes them. Arrays keep their order.
+
+### Workarounds and wishes
+
+| What | Where | Why | What would remove it |
+| --- | --- | --- | --- |
+| The facade folds the events of a subject itself to read a request, a code or a client. | `facade.rs` (`Inner::load`) | `Store::load` hands out no state outside a command. | A load of a state, as the other contexts wish. |
+| Hand-written `Event` and `Schema` implementations, the event type prefix repeated. | `schemas.rs`, `schemas.json` | As in the other contexts. | An event type prefix on the `Events` enum and a schema for a foreign type at its use site. |
+| The log lines of executing a command take the last segment of the subject as aggregate ID. | `eventsourcingdb::execute` | It has no other ID; here that is the segment, not the ID. | None needed. |
+
+### What is verified
+
+| Test | Verified |
+| --- | --- |
+| `bc-authorization` conformance (no database) | The 53 aggregate scenarios against the deciders (the OpenID4VP presentation service a fake, asked as the facade asks it), the 20 read-model scenarios against the projections and queries (the consent page with its data, and the error of its `400`), event types and commands against the model, `schemas.json` and the registered schemas equal to the model's, the scenario data against both, each error variant named by one invariant (`TooLarge` by the description of its aggregate), coverage, the entries with scenarios of `BEHAVIOUR-CHANGES.md`. |
+| `agent_authorization` conformance | The same scenarios against `agent_authorization`, with the 9 known differences of A-B-1 to A-B-6, and that list against the file. |
+| Unit tests of `bc-authorization` | The segment of a subject: golden values per aggregate and form of ID, every string a subject, aggregates and IDs told apart. |
+| Database tests (EventSourcingDB 1.3.0 binary), `eventsourcingdb_tests.rs` | The authorization code flow with consent, the interactive flow and the pre-authorized flow, with subject, type and source of every written event, and no code or request ID in a subject; the client registered once by two instances starting at the same time, and the registration authorized before anything is written; two redemptions of one code redeem it once and issue one token; two decisions on one request record one; a response verified while another grants consent conflicts (held at a gate of the fake); the read models rebuilt on a new start; events too large refused before anything is written, per aggregate; the verification context asked only where the decision needs it; the offers asked, then the signer, then the write, with every refusal of the token endpoint; a failing signer writes no token; expiries by a clock the test moves; any string a caller sends as an ID refused as unknown; no code, request ID, token or `state` in a log line of the crate. |
+
+The fakes (`test_utils`): `FakeVerifier` creates `{"response_mode": "iae_post", "state": <state>}` for any state but
+`offer-without-verifier`, verifies a response only if its `vp_token` is `example-verified-presentation`, records every
+call, and holds a verification at a gate; it checks no signature, nonce or tie of the response to the request.
+`FakeOffers` answers the offers and public offers a test sets, records every call, and fails on request. `FakeSigner`
+signs nothing: its token carries the claims in plain text, which the tests read back; it records the claims asked for
+and fails on request. They check what the context asks outside, in which order, and what is written when a step fails;
+not the behaviour of the verification and issuance contexts or of the secret manager, which their own tests check.
+
+Not verified: the facade behind the routes and the issuance context's use of its tokens (the cut-over); several
+instances on one database beyond the start; a database restart while projections run; an unknown outcome of a write.
+
+### Kept as it was
+
+The findings of section 3 that are design questions or protocol matters are kept, not decided: the comparison of the
+code verifier by its `S256` challenge whatever the method; which requests are checked against a registration (only
+those of `unime`); what of a registration is read; that each call of `GET /auth/authorize` for a granted request
+creates a new code; the lifetimes (an hour for requests and tokens, ten minutes for codes); that `expired` is no
+decision and is published again on each further decision; what the consent page shows and that it does not look at
+the expiry or the consent status; the interaction type compared as a whole string; the OpenID4VP request created with
+the issuer state as its `state`; the fixed user ID, the placeholder client ID of pre-authorized codes, no scopes and no
+refresh tokens; the `authorization_details` of the token request passed on; `MissingRedirectUriError` never returned;
+any failure of a redemption answered as `invalid_grant`; the log line `Using placeholder client_id` at `warn`.
