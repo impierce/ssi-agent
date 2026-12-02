@@ -58,6 +58,8 @@ The full list with the alternatives not taken is in [`FINDINGS.md`](FINDINGS.md)
 - The model describes the code, not the intended behaviour. A finding is not fixed by changing the model.
 - The files must not share YAML anchors across documents or merge an anchor that itself merges one: the loader of
   `model-conformance` reads each document on its own and one level of `<<`.
+- A description in a flow mapping (`{ type: string, description: ... }`) that contains a comma is quoted; unquoted,
+  the text after the comma is a key of the schema. `schema_keys` of `model-conformance` fails on such keys.
 
 ## Differences between contexts
 
@@ -129,6 +131,9 @@ The crates have tests that, with names that vary a little by crate:
   `bc-holder` and `bc-library` also against the schemas the store registers);
 - fail on an aggregate, read model, feature, invariant, command, event or query that no test runs
   (`every_<context>_aggregate_and_read_model_is_tested`).
+
+`model-conformance` itself checks the whole model for keys that are no JSON Schema keywords in the schemas of commands,
+events, queries and read models (`the_schemas_of_this_repository_have_no_stray_keys`).
 
 A failing test names the element and the difference, for example:
 
