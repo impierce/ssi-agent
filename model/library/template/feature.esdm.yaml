@@ -6,7 +6,7 @@ scope:
   boundedContext: library
   aggregate: template
 description: >-
-  Behaviour of a template. `<time of the change>` stands for the RFC 3339 time at which the command was decided.
+  Behaviour of a template. The events carry no time; the time of a change is the time of its event.
 scenarios:
   # create-new-template
 
@@ -42,7 +42,6 @@ scenarios:
             display: { name: University diploma }
             data_model: w3c_vc_data_model_v2-0
             holder_type: individual
-            modified_at: <time of the change>
             tags: [degree]
             status: draft
             visibility: private
@@ -85,7 +84,6 @@ scenarios:
             display: null
             data_model: w3c_vc_data_model_v1-1
             holder_type: organization
-            modified_at: <time of the change>
             tags: null
             status: published
             visibility: public
@@ -134,7 +132,6 @@ scenarios:
             display: null
             data_model: open_badges_3-0
             holder_type: individual
-            modified_at: <time of the change>
             tags: null
             status: draft
             visibility: private
@@ -190,7 +187,6 @@ scenarios:
             display: null
             data_model: w3c_vc_data_model_v2-0
             holder_type: individual
-            modified_at: <time of the change>
             tags: null
             status: draft
             visibility: private
@@ -234,7 +230,6 @@ scenarios:
             display: null
             data_model: w3c_vc_data_model_v2-0
             holder_type: individual
-            modified_at: <time of the change>
             tags: null
             status: draft
             visibility: public
@@ -282,7 +277,7 @@ scenarios:
             schema_properties_attributes: { /name: { selectivelyDisclosable: false, nonRemovable: true } }
 
   - name: create-template-again
-    description: A second creation under the same ID is not refused and replaces the template.
+    description: A template is created once under its ID.
     given:
       - event: created
         data: &draft
@@ -292,7 +287,6 @@ scenarios:
           display: { name: University diploma }
           data_model: w3c_vc_data_model_v2-0
           holder_type: individual
-          modified_at: "2024-01-01T00:00:00Z"
           tags: [degree]
           status: draft
           visibility: private
@@ -307,11 +301,11 @@ scenarios:
       actor: api-client
       data: *minimal-command
     then:
-      events:
-        - event: created
-          data: *minimal-created
+      rejection:
+        invariant: template-created-once
 
   - name: create-template-again-after-deletion
+    description: A deleted template is not created again.
     given:
       - event: created
         data: *draft
@@ -322,9 +316,8 @@ scenarios:
       actor: api-client
       data: *minimal-command
     then:
-      events:
-        - event: created
-          data: *minimal-created
+      rejection:
+        invariant: template-created-once
 
   - name: create-archived-template
     given: []
@@ -608,7 +601,7 @@ scenarios:
     then:
       events:
         - event: title-updated
-          data: { template_id: template-1, title: Master diploma, modified_at: <time of the change> }
+          data: { template_id: template-1, title: Master diploma }
 
   - name: update-title-unchanged
     given:
@@ -622,16 +615,15 @@ scenarios:
       events: []
 
   - name: update-title-of-unknown-template
-    description: The aggregate takes a template that was never created; the API handler reads the template first.
+    description: A template that was never created is not updated.
     given: []
     when:
       command: update-title
       actor: api-client
       data: { template_id: template-1, title: Diploma }
     then:
-      events:
-        - event: title-updated
-          data: { template_id: template-1, title: Diploma, modified_at: <time of the change> }
+      rejection:
+        invariant: template-exists
 
   - name: update-title-to-blank
     given:
@@ -652,7 +644,7 @@ scenarios:
           <<: *draft
           status: published
       - event: status-updated
-        data: { template_id: template-1, status: archived, modified_at: "2024-01-02T00:00:00Z" }
+        data: { template_id: template-1, status: archived }
     when:
       command: update-title
       actor: api-client
@@ -673,7 +665,7 @@ scenarios:
       data: { template_id: template-1, title: Master diploma }
     then:
       rejection:
-        invariant: deleted-template-final
+        invariant: template-exists
 
   # update-display
 
@@ -694,7 +686,6 @@ scenarios:
           data:
             template_id: template-1
             display: { name: "", logo: { uri: "data:image/png;base64,iVBORw0KGgo=", alt_text: Seal } }
-            modified_at: <time of the change>
 
   - name: update-display-unchanged
     given:
@@ -725,7 +716,7 @@ scenarios:
       data: { template_id: template-1, display: { name: Diploma } }
     then:
       rejection:
-        invariant: deleted-template-final
+        invariant: template-exists
 
   # update-tags
 
@@ -740,7 +731,7 @@ scenarios:
     then:
       events:
         - event: tags-updated
-          data: { template_id: template-1, tags: [master, degree], modified_at: <time of the change> }
+          data: { template_id: template-1, tags: [master, degree] }
 
   - name: update-tags-to-none
     given:
@@ -753,7 +744,7 @@ scenarios:
     then:
       events:
         - event: tags-updated
-          data: { template_id: template-1, tags: [], modified_at: <time of the change> }
+          data: { template_id: template-1, tags: [] }
 
   - name: update-tags-unchanged
     given:
@@ -784,7 +775,7 @@ scenarios:
       data: { template_id: template-1, tags: [master] }
     then:
       rejection:
-        invariant: deleted-template-final
+        invariant: template-exists
 
   # update-status
 
@@ -799,7 +790,7 @@ scenarios:
     then:
       events:
         - event: status-updated
-          data: { template_id: template-1, status: published, modified_at: <time of the change> }
+          data: { template_id: template-1, status: published }
 
   - name: archive-published-template
     given:
@@ -812,7 +803,7 @@ scenarios:
     then:
       events:
         - event: status-updated
-          data: { template_id: template-1, status: archived, modified_at: <time of the change> }
+          data: { template_id: template-1, status: archived }
 
   - name: archive-draft-template
     given:
@@ -825,7 +816,7 @@ scenarios:
     then:
       events:
         - event: status-updated
-          data: { template_id: template-1, status: archived, modified_at: <time of the change> }
+          data: { template_id: template-1, status: archived }
 
   - name: publish-archived-template
     given: *archived
@@ -836,7 +827,7 @@ scenarios:
     then:
       events:
         - event: status-updated
-          data: { template_id: template-1, status: published, modified_at: <time of the change> }
+          data: { template_id: template-1, status: published }
 
   - name: delete-draft-template-by-status
     description: Publishes `status-updated`, not `deleted`.
@@ -850,7 +841,7 @@ scenarios:
     then:
       events:
         - event: status-updated
-          data: &deleted-by-status { template_id: template-1, status: deleted, modified_at: <time of the change> }
+          data: &deleted-by-status { template_id: template-1, status: deleted }
 
   - name: delete-archived-template-by-status
     given: *archived
@@ -916,7 +907,7 @@ scenarios:
       data: { template_id: template-1, status: draft }
     then:
       rejection:
-        invariant: deleted-template-final
+        invariant: template-exists
 
   # update-visibility
 
@@ -931,7 +922,7 @@ scenarios:
     then:
       events:
         - event: visibility-updated
-          data: { template_id: template-1, visibility: public, modified_at: <time of the change> }
+          data: { template_id: template-1, visibility: public }
 
   - name: update-visibility-unchanged
     given:
@@ -974,7 +965,7 @@ scenarios:
       data: { template_id: template-1, visibility: private }
     then:
       rejection:
-        invariant: deleted-template-final
+        invariant: template-exists
 
   # update-description
 
@@ -989,7 +980,7 @@ scenarios:
     then:
       events:
         - event: description-updated
-          data: { template_id: template-1, description: Awarded with honours, modified_at: <time of the change> }
+          data: { template_id: template-1, description: Awarded with honours }
 
   - name: clear-description
     given:
@@ -1002,7 +993,7 @@ scenarios:
     then:
       events:
         - event: description-updated
-          data: { template_id: template-1, description: "", modified_at: <time of the change> }
+          data: { template_id: template-1, description: "" }
 
   - name: update-description-unchanged
     given:
@@ -1033,7 +1024,7 @@ scenarios:
       data: { template_id: template-1, description: Awarded with honours }
     then:
       rejection:
-        invariant: deleted-template-final
+        invariant: template-exists
 
   # update-type
 
@@ -1048,7 +1039,7 @@ scenarios:
     then:
       events:
         - event: type-updated
-          data: { template_id: template-1, type: [VerifiableCredential, Diploma], modified_at: <time of the change> }
+          data: { template_id: template-1, type: [VerifiableCredential, Diploma] }
 
   - name: update-type-with-spaces
     description: Entries are not trimmed; only blank ones are dropped.
@@ -1062,7 +1053,7 @@ scenarios:
     then:
       events:
         - event: type-updated
-          data: { template_id: template-1, type: [VerifiableCredential, " Diploma "], modified_at: <time of the change> }
+          data: { template_id: template-1, type: [VerifiableCredential, " Diploma "] }
 
   - name: update-type-unchanged
     given:
@@ -1080,7 +1071,6 @@ scenarios:
       - event: created
         data: &open-badges-template
           <<: *open-badges-draft
-          modified_at: "2024-01-01T00:00:00Z"
     when:
       command: update-type
       actor: api-client
@@ -1107,7 +1097,7 @@ scenarios:
       data: { template_id: template-1, type: [Diploma] }
     then:
       rejection:
-        invariant: deleted-template-final
+        invariant: template-exists
 
   # update-schema
 
@@ -1127,7 +1117,6 @@ scenarios:
           data:
             template_id: template-1
             schema: { type: object, properties: { name: { type: string }, age: { type: integer } } }
-            modified_at: <time of the change>
 
   - name: update-open-badges-schema
     description: >-
@@ -1167,7 +1156,6 @@ scenarios:
                     description: { type: string }
                     achievementType: { type: string }
                     criteria: { type: object, required: [narrative], properties: { narrative: { type: string } } }
-            modified_at: <time of the change>
 
   - name: update-schema-pruning-attributes
     description: The attribute of the removed property `name` is removed; no attributes are left.
@@ -1186,9 +1174,8 @@ scenarios:
           data:
             template_id: template-1
             schema: { type: object, properties: { age: { type: integer } } }
-            modified_at: <time of the change>
         - event: schema-properties-attributes-updated
-          data: { template_id: template-1, schema_properties_attributes: {}, modified_at: <time of the change> }
+          data: { template_id: template-1, schema_properties_attributes: {} }
 
   - name: update-schema-unchanged
     given:
@@ -1308,7 +1295,7 @@ scenarios:
       data: { template_id: template-1, schema: { type: object, properties: { age: { type: integer } } } }
     then:
       rejection:
-        invariant: deleted-template-final
+        invariant: template-exists
 
   # update-schema-properties-attributes
 
@@ -1328,7 +1315,6 @@ scenarios:
           data:
             template_id: template-1
             schema_properties_attributes: { /name: { selectivelyDisclosable: false, nonRemovable: false, type: skill } }
-            modified_at: <time of the change>
 
   - name: update-attributes-of-open-badges-template
     description: >-
@@ -1349,7 +1335,6 @@ scenarios:
           data:
             template_id: template-1
             schema_properties_attributes: { /achievement/name: { selectivelyDisclosable: true, nonRemovable: true } }
-            modified_at: <time of the change>
 
   - name: clear-attributes
     given:
@@ -1362,7 +1347,7 @@ scenarios:
     then:
       events:
         - event: schema-properties-attributes-updated
-          data: { template_id: template-1, schema_properties_attributes: {}, modified_at: <time of the change> }
+          data: { template_id: template-1, schema_properties_attributes: {} }
 
   - name: update-attributes-unchanged
     given:
@@ -1434,7 +1419,7 @@ scenarios:
       data: { template_id: template-1, schema_properties_attributes: {} }
     then:
       rejection:
-        invariant: deleted-template-final
+        invariant: template-exists
 
   # update-credential-expiration
 
@@ -1452,7 +1437,6 @@ scenarios:
           data:
             template_id: template-1
             credential_expiration: { type: duration, value: P1Y }
-            modified_at: <time of the change>
 
   - name: update-credential-expiration-to-past-date
     description: A date and time in the past is taken.
@@ -1469,7 +1453,6 @@ scenarios:
           data:
             template_id: template-1
             credential_expiration: { type: date-time, value: "2000-01-01T00:00:00Z" }
-            modified_at: <time of the change>
 
   - name: update-credential-expiration-unchanged
     given:
@@ -1512,7 +1495,7 @@ scenarios:
       data: { template_id: template-1, credential_expiration: { type: duration, value: P1Y } }
     then:
       rejection:
-        invariant: deleted-template-final
+        invariant: template-exists
 
   # update-holder-authorization
 
@@ -1527,7 +1510,7 @@ scenarios:
     then:
       events:
         - event: holder-authorization-updated
-          data: { template_id: template-1, holder_authorization: { pre_authorized: false }, modified_at: <time of the change> }
+          data: { template_id: template-1, holder_authorization: { pre_authorized: false } }
 
   - name: update-holder-authorization-unchanged
     given:
@@ -1558,7 +1541,7 @@ scenarios:
       data: { template_id: template-1, holder_authorization: { pre_authorized: false } }
     then:
       rejection:
-        invariant: deleted-template-final
+        invariant: template-exists
 
   # replace-content
 
@@ -1590,11 +1573,11 @@ scenarios:
     then:
       events:
         - event: title-updated
-          data: { template_id: template-1, title: Master diploma, modified_at: <time of the change> }
+          data: { template_id: template-1, title: Master diploma }
         - event: tags-updated
-          data: { template_id: template-1, tags: [degree, master], modified_at: <time of the change> }
+          data: { template_id: template-1, tags: [degree, master] }
         - event: origin-updated
-          data: { template_id: template-1, origin: *new-origin, modified_at: <time of the change> }
+          data: { template_id: template-1, origin: *new-origin }
 
   - name: replace-content-unchanged
     description: No schema keeps the kept one. The origin is published although it does not change.
@@ -1626,7 +1609,7 @@ scenarios:
     then:
       events:
         - event: origin-updated
-          data: { template_id: template-1, origin: *origin, modified_at: <time of the change> }
+          data: { template_id: template-1, origin: *origin }
 
   - name: replace-content-with-blank-title
     given:
@@ -1707,7 +1690,7 @@ scenarios:
       data: { template_id: template-1, content: *content, origin: *new-origin }
     then:
       rejection:
-        invariant: deleted-template-final
+        invariant: template-exists
 
   # update-origin
 
@@ -1722,7 +1705,7 @@ scenarios:
     then:
       events:
         - event: origin-updated
-          data: { template_id: template-1, origin: *new-origin, modified_at: <time of the change> }
+          data: { template_id: template-1, origin: *new-origin }
 
   - name: remove-origin
     given:
@@ -1735,7 +1718,7 @@ scenarios:
     then:
       events:
         - event: origin-updated
-          data: { template_id: template-1, origin: null, modified_at: <time of the change> }
+          data: { template_id: template-1, origin: null }
 
   - name: update-origin-unchanged
     given:
@@ -1778,7 +1761,7 @@ scenarios:
       data: { template_id: template-1, origin: null }
     then:
       rejection:
-        invariant: deleted-template-final
+        invariant: template-exists
 
   # delete-template
 
@@ -1807,16 +1790,15 @@ scenarios:
           data: *deleted
 
   - name: delete-unknown-template
-    description: The aggregate deletes a template that was never created; the API handler reads the template first.
+    description: A template that was never created is not deleted.
     given: []
     when:
       command: delete-template
       actor: api-client
       data: { template_id: template-1 }
     then:
-      events:
-        - event: deleted
-          data: *deleted
+      rejection:
+        invariant: template-exists
 
   - name: delete-published-template
     given:
@@ -1838,18 +1820,106 @@ scenarios:
       data: { template_id: template-1 }
     then:
       rejection:
-        invariant: deleted-template-final
+        invariant: template-exists
 
   - name: delete-template-deleted-by-status
     given:
       - event: created
         data: *draft
       - event: status-updated
-        data: { template_id: template-1, status: deleted, modified_at: "2024-01-02T00:00:00Z" }
+        data: { template_id: template-1, status: deleted }
     when:
       command: delete-template
       actor: api-client
       data: { template_id: template-1 }
     then:
       rejection:
-        invariant: deleted-template-final
+        invariant: template-exists
+
+  # update-template
+
+  - name: update-template-of-several-fields
+    description: >-
+      Each field is decided on the template the fields before it left: the template is published before it is made
+      public, which a draft cannot be.
+    given:
+      - event: created
+        data: *draft
+    when:
+      command: update-template
+      actor: api-client
+      data:
+        template_id: template-1
+        title: Master diploma
+        tags: [degree, master]
+        status: published
+        visibility: public
+    then:
+      events:
+        - event: title-updated
+          data: { template_id: template-1, title: Master diploma }
+        - event: tags-updated
+          data: { template_id: template-1, tags: [degree, master] }
+        - event: status-updated
+          data: { template_id: template-1, status: published }
+        - event: visibility-updated
+          data: { template_id: template-1, visibility: public }
+
+  - name: update-template-refused-in-the-middle
+    description: >-
+      Archiving the template is allowed, but making the archived template public is not. Nothing is written, not even
+      the title and the status that were decided before.
+    given:
+      - event: created
+        data: *published
+    when:
+      command: update-template
+      actor: api-client
+      data:
+        template_id: template-1
+        title: Master diploma
+        status: archived
+        visibility: public
+    then:
+      rejection:
+        invariant: archived-template-unchanged
+
+  - name: update-template-with-invalid-origin
+    description: The origin is checked before the blank title is.
+    given:
+      - event: created
+        data: *draft
+    when:
+      command: update-template
+      actor: api-client
+      data:
+        template_id: template-1
+        title: ""
+        origin:
+          publisherUri: university
+          sourceTemplateId: diploma
+          digest: sha256-1111111111111111111111111111111111111111111111111111111111111111
+    then:
+      rejection:
+        invariant: origin-valid
+
+  - name: update-template-without-fields
+    given:
+      - event: created
+        data: *draft
+    when:
+      command: update-template
+      actor: api-client
+      data: { template_id: template-1 }
+    then:
+      events: []
+
+  - name: update-template-of-unknown-template
+    given: []
+    when:
+      command: update-template
+      actor: api-client
+      data: { template_id: template-1 }
+    then:
+      rejection:
+        invariant: template-exists

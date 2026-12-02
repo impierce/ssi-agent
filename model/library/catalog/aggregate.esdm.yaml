@@ -11,9 +11,13 @@ identifiedBy:
 state:
   type: object
   description: >-
-    What the decisions on a catalog need. A catalog that was never created has no templates and is not deleted.
-    Creating a catalog does not clear `deleted`.
+    What the decisions on a catalog need. A catalog that was never created is neither created nor deleted, and has no
+    templates. An event of more than 64 KiB is refused before anything is written (`CatalogError::CatalogTooLarge`),
+    which no scenario shows.
   properties:
+    created:
+      type: boolean
+      default: false
     template_ids:
       type: array
       items: { type: string }
@@ -21,21 +25,24 @@ state:
     deleted:
       type: boolean
       default: false
-  required: [template_ids, deleted]
+  required: [created, template_ids, deleted]
 invariants:
   - name: catalog-name-present
     rule: >-
       A catalog is created, and its appearance changed, only with a display name that holds more than white space
       (`CatalogError::MissingCatalogName`).
-  - name: deleted-catalog-unchanged
+  - name: catalog-created-once
     rule: >-
-      A deleted catalog is not changed and not deleted again (`CatalogError::CatalogNotFound`). Creating it again is
-      not refused, but it stays deleted.
+      A catalog is created only under an ID that has no events, so neither again nor after its deletion
+      (`CatalogError::CatalogAlreadyCreated`).
+  - name: catalog-exists
+    rule: >-
+      A catalog is changed or deleted only if it was created and is not deleted (`CatalogError::CatalogNotFound`).
   - name: listed-templates-exist
     rule: >-
-      Template IDs are added only if the `templates` read model holds a template for each, so one that is not deleted
-      (`CatalogError::TemplateNotFound`). The error names every missing ID. Draft and archived templates count. IDs
-      the catalog lists already are checked too.
+      Template IDs are added only if each names a template that was created and is not deleted, with `delete-template`
+      or the status `deleted` (`CatalogError::TemplateNotFound`). The error names every missing ID. Draft and archived
+      templates count. IDs the catalog lists already are checked too.
 metadata:
   annotations:
     unicore.rust-type: agent_library::catalog::aggregate::Catalog

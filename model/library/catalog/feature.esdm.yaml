@@ -55,7 +55,7 @@ scenarios:
         invariant: catalog-name-present
 
   - name: create-catalog-again
-    description: A second creation under the same ID is not refused and replaces display and visibility.
+    description: A catalog is created once under its ID.
     given:
       - event: created
         data: *created
@@ -67,12 +67,8 @@ scenarios:
         display: { name: Badges, description: Badges of the faculty, icon: null }
         visibility: Public
     then:
-      events:
-        - event: created
-          data:
-            id: catalog-1
-            display: { name: Badges, description: Badges of the faculty, icon: null }
-            visibility: Public
+      rejection:
+        invariant: catalog-created-once
 
   - name: change-catalog-created-again-after-deletion
     description: A catalog created again after its deletion stays deleted.
@@ -89,7 +85,7 @@ scenarios:
       data: { catalog_id: catalog-1 }
     then:
       rejection:
-        invariant: deleted-catalog-unchanged
+        invariant: catalog-exists
 
   - name: change-catalog-appearance
     given:
@@ -127,7 +123,7 @@ scenarios:
             display: { name: Diplomas, description: Diplomas of the faculty, icon: null }
 
   - name: change-appearance-of-unknown-catalog
-    description: The aggregate takes a catalog that was never created; the API handler reads the catalog first.
+    description: A catalog that was never created is not changed.
     given: []
     when:
       command: change-catalog-appearance
@@ -136,11 +132,8 @@ scenarios:
         catalog_id: catalog-1
         display: { name: Diplomas, description: Diplomas of the faculty, icon: null }
     then:
-      events:
-        - event: appearance-changed
-          data:
-            id: catalog-1
-            display: { name: Diplomas, description: Diplomas of the faculty, icon: null }
+      rejection:
+        invariant: catalog-exists
 
   - name: change-catalog-appearance-to-blank-name
     given:
@@ -170,7 +163,7 @@ scenarios:
         display: { name: Diplomas, description: Diplomas of the faculty, icon: null }
     then:
       rejection:
-        invariant: deleted-catalog-unchanged
+        invariant: catalog-exists
 
   - name: make-catalog-public
     given:
@@ -213,7 +206,7 @@ scenarios:
       data: { catalog_id: catalog-1 }
     then:
       rejection:
-        invariant: deleted-catalog-unchanged
+        invariant: catalog-exists
 
   - name: make-catalog-private
     given:
@@ -242,7 +235,7 @@ scenarios:
       data: { catalog_id: catalog-1 }
     then:
       rejection:
-        invariant: deleted-catalog-unchanged
+        invariant: catalog-exists
 
   - name: add-template-ids
     description: Draft and archived templates are added like published ones.
@@ -347,7 +340,7 @@ scenarios:
       data: { catalog_id: catalog-1, template_ids: [template-1] }
     then:
       rejection:
-        invariant: deleted-catalog-unchanged
+        invariant: catalog-exists
 
   - name: remove-template-ids
     given:
@@ -391,7 +384,7 @@ scenarios:
       data: { catalog_id: catalog-1, template_ids: [template-1] }
     then:
       rejection:
-        invariant: deleted-catalog-unchanged
+        invariant: catalog-exists
 
   - name: delete-catalog
     given:
@@ -407,16 +400,15 @@ scenarios:
           data: *deleted
 
   - name: delete-unknown-catalog
-    description: The aggregate deletes a catalog that was never created; the API handler reads the catalog first.
+    description: A catalog that was never created is not deleted.
     given: []
     when:
       command: delete-catalog
       actor: api-client
       data: { catalog_id: catalog-1 }
     then:
-      events:
-        - event: deleted
-          data: *deleted
+      rejection:
+        invariant: catalog-exists
 
   - name: delete-deleted-catalog
     given:
@@ -430,4 +422,4 @@ scenarios:
       data: { catalog_id: catalog-1 }
     then:
       rejection:
-        invariant: deleted-catalog-unchanged
+        invariant: catalog-exists

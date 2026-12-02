@@ -3,7 +3,10 @@
 //! with the `cqrs-es` test framework, and those of the read models' features (layer 3), answered by the HTTP API of
 //! `agent_api_http` on the views of this crate.
 //!
-//! The model describes this crate as it is, so there are no known differences.
+//! The model describes `bc-library`. Where this crate behaves differently, the scenario is listed as a known
+//! difference with what this crate does instead, documented in `model/library/BEHAVIOUR-CHANGES.md`. Besides, its
+//! template events carry `modified_at`, which the events of the model do not (`L-B-5`): the scenarios run through
+//! [`TimedAdapter`], which adds it to the given events and checks and removes it from the published ones.
 
 use crate::catalog::services::{CatalogServiceImpl, CatalogServices};
 use crate::catalog::{aggregate::Catalog, command::CatalogCommand, event::CatalogEvent};
@@ -19,10 +22,12 @@ use cqrs_es::persist::{ViewContext, ViewRepository as _};
 use cqrs_es::{Aggregate, EventEnvelope, Query as _, View};
 use model_conformance::scenario::tag;
 use model_conformance::{
-    assert_coverage, assert_inventory, assert_scenario_data, run_features, run_read_model_features, Fixtures,
-    Inventory, Message, Model, ReadModelAdapter, ScopedMessage, Tested,
+    assert_coverage, assert_documented, assert_inventory, assert_scenario_data, run_features, run_read_model_features,
+    Fixtures, Inventory, KnownDifference, Message, Model, Outcome, ReadModelAdapter, ScenarioAdapter, ScopedMessage,
+    Tested,
 };
 use serde::de::DeserializeOwned;
+use serde_json::json;
 use serde_json::Value;
 use shared_kernel::test_utils::in_memory::MemViewRepository;
 use std::any::type_name;
@@ -106,7 +111,7 @@ fn template_names_match() {
             command_variants: TemplateCommand::VARIANTS,
             event_enum: type_name::<TemplateEvent>(),
             event_variants: TemplateEvent::VARIANTS,
-            commands_not_in_code: &[],
+            commands_not_in_code: &["update-template"],
         },
     );
 }
@@ -225,20 +230,239 @@ async fn catalog_behaves_as_modelled() {
     let model = model();
     let adapter = CqrsAdapter::<Catalog>::new(&model, LIBRARY, CATALOG, catalog_services().await, catalog_command);
 
-    run_features(&model, LIBRARY, CATALOG, &Fixtures::new(), &[], &adapter)
-        .await
-        .assert_conforms();
+    run_features(
+        &model,
+        LIBRARY,
+        CATALOG,
+        &Fixtures::new(),
+        &known_differences(),
+        &adapter,
+    )
+    .await
+    .assert_conforms();
 }
 
 #[tokio::test]
 async fn template_behaves_as_modelled() {
     let model = model();
-    let adapter = CqrsAdapter::<Template>::new(&model, LIBRARY, TEMPLATE, (), template_command);
-    let fixtures = Fixtures::new().matcher("<time of the change>", rfc_3339);
+    let adapter = TimedAdapter(CqrsAdapter::<Template>::new(
+        &model,
+        LIBRARY,
+        TEMPLATE,
+        (),
+        template_command,
+    ));
 
-    run_features(&model, LIBRARY, TEMPLATE, &fixtures, &[], &adapter)
-        .await
-        .assert_conforms();
+    run_features(
+        &model,
+        LIBRARY,
+        TEMPLATE,
+        &Fixtures::new(),
+        &known_differences(),
+        &adapter,
+    )
+    .await
+    .assert_conforms();
+}
+
+const BEHAVIOUR_CHANGES: &str = "model/library/BEHAVIOUR-CHANGES.md";
+
+/// The scenarios on which this crate does not behave as the model, which describes `bc-library`, says, with the
+/// entry of `model/library/BEHAVIOUR-CHANGES.md` that documents each and what this crate does instead.
+fn known_differences() -> Vec<KnownDifference> {
+    let created_catalog = |name: &str, description: &str, visibility: &str| json!({ "id": "catalog-1", "display": { "name": name, "description": description, "icon": null }, "visibility": visibility });
+    // The template the creation again sends: a public draft without display, tags, description or schema.
+    let again = json!({
+        "template_id": "template-1",
+        "source_template_id": null,
+        "title": "Diploma",
+        "display": null,
+        "data_model": "w3c_vc_data_model_v2-0",
+        "holder_type": "individual",
+        "tags": null,
+        "status": "draft",
+        "visibility": "public",
+        "credential_expiration": { "type": "never" },
+        "description": null,
+        "type": ["VerifiableCredential"],
+        "schema": null,
+        "schema_properties_attributes": null,
+        "holder_authorization": { "pre_authorized": true },
+    });
+    let mut differences = vec![
+        KnownDifference::events(
+            CATALOG,
+            "create-catalog-again",
+            "L-B-1",
+            [("created", created_catalog("Badges", "Badges of the faculty", "Public"))],
+        ),
+        KnownDifference::events(TEMPLATE, "create-template-again", "L-B-1", [("created", again.clone())]),
+        KnownDifference::events(
+            TEMPLATE,
+            "create-template-again-after-deletion",
+            "L-B-1",
+            [("created", again)],
+        ),
+        KnownDifference::events(
+            CATALOG,
+            "change-appearance-of-unknown-catalog",
+            "L-B-2",
+            [(
+                "appearance-changed",
+                json!({ "id": "catalog-1", "display": { "name": "Diplomas", "description": "Diplomas of the faculty", "icon": null } }),
+            )],
+        ),
+        KnownDifference::events(
+            CATALOG,
+            "delete-unknown-catalog",
+            "L-B-2",
+            [("deleted", json!({ "id": "catalog-1" }))],
+        ),
+        KnownDifference::events(
+            TEMPLATE,
+            "update-title-of-unknown-template",
+            "L-B-2",
+            [(
+                "title-updated",
+                json!({ "template_id": "template-1", "title": "Diploma" }),
+            )],
+        ),
+        KnownDifference::events(
+            TEMPLATE,
+            "delete-unknown-template",
+            "L-B-2",
+            [("deleted", json!({ "template_id": "template-1" }))],
+        ),
+    ];
+    differences.extend(
+        [
+            "update-title-of-deleted-template",
+            "update-display-of-deleted-template",
+            "update-tags-of-deleted-template",
+            "update-status-of-deleted-template",
+            "update-visibility-of-deleted-template",
+            "update-description-of-deleted-template",
+            "update-type-of-deleted-template",
+            "update-schema-of-deleted-template",
+            "update-attributes-of-deleted-template",
+            "update-credential-expiration-of-deleted-template",
+            "update-holder-authorization-of-deleted-template",
+            "replace-content-of-deleted-template",
+            "update-origin-of-deleted-template",
+            "delete-deleted-template",
+            "delete-template-deleted-by-status",
+        ]
+        .map(|scenario| {
+            KnownDifference::rejected(TEMPLATE, scenario, "L-B-2", "TemplateError::DeletedTemplateTerminal")
+        }),
+    );
+    differences.extend(
+        [
+            "update-template-of-several-fields",
+            "update-template-refused-in-the-middle",
+            "update-template-with-invalid-origin",
+            "update-template-without-fields",
+            "update-template-of-unknown-template",
+        ]
+        .map(|scenario| {
+            KnownDifference::not_expressible(
+                TEMPLATE,
+                scenario,
+                "L-B-3",
+                "no command `update-template`: `POST /v0/update-template` sends one command per field",
+            )
+        }),
+    );
+    differences.extend(catalog_times());
+    differences
+}
+
+/// The read-model scenarios of catalogs that show `modified_at`: this crate answers with the time at which its view
+/// applied the catalog's last event, not the time of that event (`L-B-4`).
+fn catalog_times() -> Vec<KnownDifference> {
+    fn at_projection(value: &mut Value) {
+        match value {
+            Value::Object(object) => {
+                for (key, member) in object.iter_mut() {
+                    if key == "modified_at" {
+                        *member = json!("<time of projection>");
+                    } else {
+                        at_projection(member);
+                    }
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(at_projection),
+            _ => {}
+        }
+    }
+
+    let model = model();
+    model
+        .read_model_features_of(LIBRARY, "catalogs")
+        .flat_map(|feature| &feature.scenarios)
+        .filter_map(|scenario| {
+            let model_conformance::model::ReadModelThen::Result(result) = &scenario.then else {
+                return None;
+            };
+            let mut deviating = result.clone();
+            at_projection(&mut deviating);
+            (deviating != *result).then(|| {
+                let name: &'static str = Box::leak(scenario.name.clone().into_boxed_str());
+                KnownDifference::result("catalogs", name, "L-B-4", deviating)
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn known_differences_are_those_documented() {
+    let path = Model::default_directory().join("library/BEHAVIOUR-CHANGES.md");
+    let markdown = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    assert_documented(&markdown, BEHAVIOUR_CHANGES, &model(), LIBRARY, &known_differences());
+}
+
+/// The time this crate's template events carry, which the events of the model do not (`L-B-5`).
+const MODIFIED_AT: &str = "modified_at";
+
+/// Whether the template event named `event` in the model carries `modified_at` in this crate: all but `deleted`.
+fn carries_modified_at(event: &str) -> bool {
+    event != "deleted"
+}
+
+/// Runs the scenarios of templates through the adapter on `cqrs-es`, adding `modified_at` to the given events and
+/// checking that every published event carries it as an RFC 3339 time, which it then removes.
+struct TimedAdapter(CqrsAdapter<Template>);
+
+impl ScenarioAdapter for TimedAdapter {
+    async fn run(&self, given: Vec<Message>, when: Message) -> Result<Outcome, String> {
+        let given = given
+            .into_iter()
+            .map(|mut event| {
+                if carries_modified_at(&event.name) {
+                    event.data[MODIFIED_AT] = json!("2024-01-01T00:00:00Z");
+                }
+                event
+            })
+            .collect();
+        match self.0.run(given, when).await? {
+            Outcome::Events(events) => events
+                .into_iter()
+                .map(|mut event| {
+                    if carries_modified_at(&event.name) {
+                        let time = event
+                            .data
+                            .as_object_mut()
+                            .and_then(|data| data.remove(MODIFIED_AT))
+                            .ok_or_else(|| format!("event `{}` without `{MODIFIED_AT}`", event.name))?;
+                        rfc_3339(&time)?;
+                    }
+                    Ok(event)
+                })
+                .collect::<Result<_, String>>()
+                .map(Outcome::Events),
+            rejected => Ok(rejected),
+        }
+    }
 }
 
 /// Answers the queries of a read model through the HTTP API of `agent_api_http`, on the views of this crate fed with
@@ -318,6 +542,17 @@ impl ReadModelAdapter for HttpAdapter {
         let mut state =
             ::agent_library::library_state(&agent_store::in_memory::InMemory, &Default::default(), vec![]).await;
 
+        // The time of a template event is in its data in this crate: the time the features give the event.
+        let given = given
+            .into_iter()
+            .enumerate()
+            .map(|(index, mut scoped)| {
+                if scoped.aggregate.as_deref() == Some(TEMPLATE) && carries_modified_at(&scoped.event.name) {
+                    scoped.event.data[MODIFIED_AT] = json!(time_of_event(index + 1).to_rfc3339());
+                }
+                scoped
+            })
+            .collect::<Vec<_>>();
         let (templates, catalogs): (Vec<_>, Vec<_>) = given
             .into_iter()
             .partition(|event| event.aggregate.as_deref() == Some(TEMPLATE));
@@ -382,14 +617,30 @@ impl ReadModelAdapter for HttpAdapter {
     }
 }
 
+/// The time at which the n-th event of the `given` of a read-model scenario, counting from 1, was stored, as the
+/// features of the read models say: midnight UTC of 1 January 2024 plus n - 1 days.
+fn time_of_event(n: usize) -> chrono::DateTime<chrono::Utc> {
+    let first = chrono::DateTime::parse_from_rfc3339("2024-01-01T00:00:00Z")
+        .unwrap()
+        .to_utc();
+    first + chrono::Days::new(u64::try_from(n - 1).unwrap())
+}
+
 async fn read_model_answers_as_modelled(read_model: &str) {
     let fixtures = match read_model {
         "catalogs" => Fixtures::new().matcher("<time of projection>", rfc_3339),
         _ => Fixtures::new(),
     };
-    run_read_model_features(&model(), LIBRARY, read_model, &fixtures, &[], &HttpAdapter)
-        .await
-        .assert_conforms();
+    run_read_model_features(
+        &model(),
+        LIBRARY,
+        read_model,
+        &fixtures,
+        &known_differences(),
+        &HttpAdapter,
+    )
+    .await
+    .assert_conforms();
 }
 
 #[tokio::test]

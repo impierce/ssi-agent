@@ -24,11 +24,6 @@ publishes:
 actors:
   - api-client
 constraints:
-  - name: not-checked-for-existence
-    rule: >-
-      The catalog is not checked to be new. Created again under its ID, it gets the new display and visibility and
-      keeps its templates; created again after its deletion, it stays deleted. Not reachable through the API, whose
-      handler generates the ID.
   - name: visibility-private-by-default
     rule: The API takes `Private` when the request has no visibility.
 metadata:
@@ -62,10 +57,6 @@ publishes:
 actors:
   - api-client
 constraints:
-  - name: catalog-read-first
-    rule: >-
-      The API handler reads the catalog from the `catalogs` read model first and answers `404` if there is none or it
-      is deleted. The aggregate itself takes a catalog that was never created.
   - name: published-unchanged-too
     rule: The event is published even if the display does not change.
 metadata:
@@ -92,10 +83,6 @@ publishes:
 actors:
   - api-client
 constraints:
-  - name: catalog-read-first
-    rule: >-
-      The API handler reads the catalog from the `catalogs` read model first and answers `404` if there is none or it
-      is deleted. The aggregate itself takes a catalog that was never created.
   - name: published-unchanged-too
     rule: The event is published even if the catalog is public already.
 metadata:
@@ -122,10 +109,6 @@ publishes:
 actors:
   - api-client
 constraints:
-  - name: catalog-read-first
-    rule: >-
-      The API handler reads the catalog from the `catalogs` read model first and answers `404` if there is none or it
-      is deleted. The aggregate itself takes a catalog that was never created.
   - name: published-unchanged-too
     rule: The event is published even if the catalog is private already.
 metadata:
@@ -155,18 +138,16 @@ publishes:
 actors:
   - api-client
 constraints:
-  - name: catalog-read-first
-    rule: >-
-      The API handler reads the catalog from the `catalogs` read model first and answers `404` if there is none or it
-      is deleted. The aggregate itself takes a catalog that was never created.
   - name: only-new-ids
     rule: >-
       The event carries the given IDs the catalog does not list yet, in the given order. An ID given twice is
       carried twice. If no ID is new, nothing is published and the command succeeds.
-  - name: templates-read-from-read-model
+  - name: templates-read-from-their-events
     rule: >-
-      Whether a template exists is read from the `templates` read model of this context
-      (`CatalogServices::check_all_templates_exist`), which may lag behind the template's events.
+      Whether a template exists is read from the events of each listed template before the command is decided, not
+      from the `templates` read model. The events are written only if none of the listed templates has an event
+      newer than the one read (a precondition on the ID of its last event); otherwise the command fails with a
+      conflict.
 metadata:
   annotations:
     unicore.rust-type: agent_library::catalog::command::CatalogCommand::AddTemplateIds
@@ -194,10 +175,6 @@ publishes:
 actors:
   - api-client
 constraints:
-  - name: catalog-read-first
-    rule: >-
-      The API handler reads the catalog from the `catalogs` read model first and answers `404` if there is none or it
-      is deleted. The aggregate itself takes a catalog that was never created.
   - name: only-listed-ids
     rule: >-
       The event carries the given IDs the catalog lists, in the given order. If it lists none of them, nothing is
@@ -225,11 +202,6 @@ publishes:
   - deleted
 actors:
   - api-client
-constraints:
-  - name: catalog-read-first
-    rule: >-
-      The API handler reads the catalog from the `catalogs` read model first and answers `404` if there is none or it
-      is deleted. The aggregate itself takes a catalog that was never created.
 metadata:
   annotations:
     unicore.rust-type: agent_library::catalog::command::CatalogCommand::DeleteCatalog

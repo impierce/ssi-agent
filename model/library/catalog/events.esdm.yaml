@@ -24,6 +24,7 @@ metadata:
     unicore.rust-type: agent_library::catalog::event::CatalogEvent::CatalogCreated
     unicore.event-type: CatalogCreated
     unicore.event-version: "1"
+    cloudevents.type: com.impierce.unicore.library.catalog.created
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -50,6 +51,7 @@ metadata:
     unicore.rust-type: agent_library::catalog::event::CatalogEvent::CatalogAppearanceChanged
     unicore.event-type: CatalogAppearanceChanged
     unicore.event-version: "1"
+    cloudevents.type: com.impierce.unicore.library.catalog.appearance-changed
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -70,6 +72,7 @@ metadata:
     unicore.rust-type: agent_library::catalog::event::CatalogEvent::CatalogMadePublic
     unicore.event-type: CatalogMadePublic
     unicore.event-version: "1"
+    cloudevents.type: com.impierce.unicore.library.catalog.made-public
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -90,6 +93,7 @@ metadata:
     unicore.rust-type: agent_library::catalog::event::CatalogEvent::CatalogMadePrivate
     unicore.event-type: CatalogMadePrivate
     unicore.event-version: "1"
+    cloudevents.type: com.impierce.unicore.library.catalog.made-private
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -113,6 +117,7 @@ metadata:
     unicore.rust-type: agent_library::catalog::event::CatalogEvent::TemplateIdsAdded
     unicore.event-type: TemplateIdsAdded
     unicore.event-version: "1"
+    cloudevents.type: com.impierce.unicore.library.catalog.template-ids-added
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -136,6 +141,7 @@ metadata:
     unicore.rust-type: agent_library::catalog::event::CatalogEvent::TemplateIdsRemoved
     unicore.event-type: TemplateIdsRemoved
     unicore.event-version: "1"
+    cloudevents.type: com.impierce.unicore.library.catalog.template-ids-removed
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -155,3 +161,4 @@ metadata:
     unicore.rust-type: agent_library::catalog::event::CatalogEvent::CatalogDeleted
     unicore.event-type: CatalogDeleted
     unicore.event-version: "1"
+    cloudevents.type: com.impierce.unicore.library.catalog.deleted

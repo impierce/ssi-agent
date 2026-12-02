@@ -118,8 +118,7 @@ result:
 constraints:
   - name: newest-first
     rule: >-
-      Catalogs are listed by when the read model first saw them, the newest first; a later change does not move a
-      catalog.
+      Catalogs are listed by when they were created, the newest first; a later change does not move a catalog.
 actors:
   - api-client
 metadata:

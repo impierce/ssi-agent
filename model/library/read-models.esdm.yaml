@@ -5,8 +5,9 @@ scope:
   domain: unicore
   boundedContext: library
 description: >-
-  Every template that is not deleted, by ID, with the fields of the aggregate. The view by ID keeps a deleted
-  template, which its query treats as missing; the view of all drops it.
+  Every template that is not deleted, by ID, with the fields of the aggregate. A deleted template is kept, and its
+  queries treat it as missing. Every projection that sets `modified_at` sets it to the time EventSourcingDB stored
+  the event at, in RFC 3339.
 paradigm: document
 schema:
   type: object
@@ -104,8 +105,7 @@ scope:
   domain: unicore
   boundedContext: library
 description: >-
-  Every catalog that is not deleted, by ID. The view by ID keeps a deleted catalog, which its query treats as
-  missing; the view of all drops it.
+  Every catalog that is not deleted, by ID. A deleted catalog is kept, and its queries treat it as missing.
 paradigm: document
 schema:
   type: object
@@ -121,7 +121,7 @@ schema:
           icon: { type: [string, "null"] }
       template_ids: { type: array, items: { type: string } }
       visibility: { enum: [Public, Private] }
-      modified_at: { type: string, description: When the read model last applied an event of the catalog. }
+      modified_at: { type: string, description: When the last event of the catalog was stored. }
       deleted: { type: boolean }
     required: [id, display, template_ids, visibility, modified_at, deleted]
 projections:
@@ -130,8 +130,8 @@ projections:
     event: created
     rule: >-
       Add the catalog under its ID with `display`, `visibility` and no templates, or set `display` and `visibility`
-      of an existing one. Every projection of a catalog event sets `modified_at` to the time it runs, not to a time
-      of the event, which has none.
+      of an existing one. Every projection of a catalog event sets `modified_at` to the time EventSourcingDB stored
+      the event at.
   - boundedContext: library
     aggregate: catalog
     event: appearance-changed

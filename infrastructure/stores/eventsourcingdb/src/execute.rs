@@ -51,17 +51,22 @@ where
 }
 
 /// A failure of the store, rather than a refusal of the decider.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum StoreFailure {
     /// A precondition did not hold, for example because the subject changed since its state was read.
+    #[error("the data has changed since it was read")]
     Conflict,
     /// The database could not be reached or did not answer as expected; trying again may help.
+    #[error(transparent)]
     Unavailable(Transient),
     /// An event read failed its verification.
+    #[error(transparent)]
     Unverified(Permanent),
     /// Anything else that wrote nothing, such as data a registered schema refuses.
+    #[error(transparent)]
     Unexpected(Permanent),
     /// The events may have been written; the text is the failure with its causes.
+    #[error("{0}")]
     OutcomeUnknown(String),
 }
 

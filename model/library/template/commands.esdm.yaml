@@ -94,18 +94,12 @@ constraints:
     no attributes are absent. No credential expiration is `P90D`. The schema of an Open Badges 3.0 template, `{type: object}`
     if none is given, gets `type`, `properties` and the `required` lists of the properties the standard requires; its attributes
     get an entry for every leaf property, non-removable for the required ones.
-- name: not-checked-for-existence
-  rule: >-
-    The template is not checked to be new: created again under its ID, also after its deletion, it is replaced. Not reachable
-    through the API, whose handlers generate the ID.
 - name: created-by-api
   rule: >-
     `POST /v0/create-new-template` sends the request's fields, with `nonRemovable` of every attribute set to `false`, and
-    no `source_template_id`. `POST /v0/duplicate-template` reads the source template from the `templates` read model (`422`
-    if it is missing or deleted) and sends a copy: its title followed by ` Copy`, status `draft`, visibility `private`,
+    no `source_template_id`. `POST /v0/duplicate-template` reads the source template from its events (`422` if it was
+    never created or is deleted) and sends a copy: its title followed by ` Copy`, status `draft`, visibility `private`,
     its ID as `source_template_id`, and no origin.
-- name: time-of-change
-  rule: '`modified_at` of the event is the time of the decision, RFC 3339.'
 metadata:
   annotations:
     unicore.rust-type: agent_library::template::command::TemplateCommand::CreateNewTemplate
@@ -131,14 +125,7 @@ actors: [api-client]
 constraints:
 - name: sent-by-update-template
   rule: >-
-    The API handler of `POST /v0/update-template` sends this command for the field `title`, after it read the template from
-    the `templates` read model: no ID answers `400`, a missing or deleted template `404`. The aggregate itself takes a template
-    that was never created, as a draft.
-- name: one-command-per-field
-  rule: >-
-    `POST /v0/update-template` sends one command per field it is given, each on its own, in this order: title, display,
-    tags, status, visibility, credential expiration, description, type, schema, schema properties attributes, holder authorization,
-    origin. A refused command ends the request; the commands before it stay written.
+    `POST /v0/update-template` decides the field `title` as this command does, within `update-template`.
 - name: unchanged-publishes-nothing
   rule: Nothing is published if the value does not change. The title is compared trimmed.
 metadata:
@@ -176,14 +163,7 @@ actors: [api-client]
 constraints:
 - name: sent-by-update-template
   rule: >-
-    The API handler of `POST /v0/update-template` sends this command for the field `display`, after it read the template
-    from the `templates` read model: no ID answers `400`, a missing or deleted template `404`. The aggregate itself takes
-    a template that was never created, as a draft.
-- name: one-command-per-field
-  rule: >-
-    `POST /v0/update-template` sends one command per field it is given, each on its own, in this order: title, display,
-    tags, status, visibility, credential expiration, description, type, schema, schema properties attributes, holder authorization,
-    origin. A refused command ends the request; the commands before it stay written.
+    `POST /v0/update-template` decides the field `display` as this command does, within `update-template`.
 - name: unchanged-publishes-nothing
   rule: Nothing is published if the value does not change.
 - name: empty-name-kept
@@ -215,14 +195,7 @@ actors: [api-client]
 constraints:
 - name: sent-by-update-template
   rule: >-
-    The API handler of `POST /v0/update-template` sends this command for the field `tags`, after it read the template from
-    the `templates` read model: no ID answers `400`, a missing or deleted template `404`. The aggregate itself takes a template
-    that was never created, as a draft.
-- name: one-command-per-field
-  rule: >-
-    `POST /v0/update-template` sends one command per field it is given, each on its own, in this order: title, display,
-    tags, status, visibility, credential expiration, description, type, schema, schema properties attributes, holder authorization,
-    origin. A refused command ends the request; the commands before it stay written.
+    `POST /v0/update-template` decides the field `tags` as this command does, within `update-template`.
 - name: normalized
   rule: Tags are trimmed, without blanks and duplicates; none left clears them.
 - name: unchanged-publishes-nothing
@@ -252,14 +225,7 @@ actors: [api-client]
 constraints:
 - name: sent-by-update-template
   rule: >-
-    The API handler of `POST /v0/update-template` sends this command for the field `status`, after it read the template
-    from the `templates` read model: no ID answers `400`, a missing or deleted template `404`. The aggregate itself takes
-    a template that was never created, as a draft.
-- name: one-command-per-field
-  rule: >-
-    `POST /v0/update-template` sends one command per field it is given, each on its own, in this order: title, display,
-    tags, status, visibility, credential expiration, description, type, schema, schema properties attributes, holder authorization,
-    origin. A refused command ends the request; the commands before it stay written.
+    `POST /v0/update-template` decides the field `status` as this command does, within `update-template`.
 - name: unchanged-publishes-nothing
   rule: Nothing is published if the value does not change.
 - name: deletion-by-status
@@ -289,14 +255,7 @@ actors: [api-client]
 constraints:
 - name: sent-by-update-template
   rule: >-
-    The API handler of `POST /v0/update-template` sends this command for the field `visibility`, after it read the template
-    from the `templates` read model: no ID answers `400`, a missing or deleted template `404`. The aggregate itself takes
-    a template that was never created, as a draft.
-- name: one-command-per-field
-  rule: >-
-    `POST /v0/update-template` sends one command per field it is given, each on its own, in this order: title, display,
-    tags, status, visibility, credential expiration, description, type, schema, schema properties attributes, holder authorization,
-    origin. A refused command ends the request; the commands before it stay written.
+    `POST /v0/update-template` decides the field `visibility` as this command does, within `update-template`.
 - name: unchanged-publishes-nothing
   rule: Nothing is published if the value does not change.
 metadata:
@@ -324,14 +283,7 @@ actors: [api-client]
 constraints:
 - name: sent-by-update-template
   rule: >-
-    The API handler of `POST /v0/update-template` sends this command for the field `description`, after it read the template
-    from the `templates` read model: no ID answers `400`, a missing or deleted template `404`. The aggregate itself takes
-    a template that was never created, as a draft.
-- name: one-command-per-field
-  rule: >-
-    `POST /v0/update-template` sends one command per field it is given, each on its own, in this order: title, display,
-    tags, status, visibility, credential expiration, description, type, schema, schema properties attributes, holder authorization,
-    origin. A refused command ends the request; the commands before it stay written.
+    `POST /v0/update-template` decides the field `description` as this command does, within `update-template`.
 - name: normalized
   rule: The description is trimmed; a blank one clears it, and the event carries an empty string.
 - name: unchanged-publishes-nothing
@@ -363,14 +315,7 @@ actors: [api-client]
 constraints:
 - name: sent-by-update-template
   rule: >-
-    The API handler of `POST /v0/update-template` sends this command for the field `type`, after it read the template from
-    the `templates` read model: no ID answers `400`, a missing or deleted template `404`. The aggregate itself takes a template
-    that was never created, as a draft.
-- name: one-command-per-field
-  rule: >-
-    `POST /v0/update-template` sends one command per field it is given, each on its own, in this order: title, display,
-    tags, status, visibility, credential expiration, description, type, schema, schema properties attributes, holder authorization,
-    origin. A refused command ends the request; the commands before it stay written.
+    `POST /v0/update-template` decides the field `type` as this command does, within `update-template`.
 - name: normalized
   rule: The types are normalized as on creation (`credential-types-valid`).
 - name: unchanged-publishes-nothing
@@ -400,14 +345,7 @@ actors: [api-client]
 constraints:
 - name: sent-by-update-template
   rule: >-
-    The API handler of `POST /v0/update-template` sends this command for the field `schema`, after it read the template
-    from the `templates` read model: no ID answers `400`, a missing or deleted template `404`. The aggregate itself takes
-    a template that was never created, as a draft.
-- name: one-command-per-field
-  rule: >-
-    `POST /v0/update-template` sends one command per field it is given, each on its own, in this order: title, display,
-    tags, status, visibility, credential expiration, description, type, schema, schema properties attributes, holder authorization,
-    origin. A refused command ends the request; the commands before it stay written.
+    `POST /v0/update-template` decides the field `schema` as this command does, within `update-template`.
 - name: open-badges-required-listed
   rule: >-
     The schema of an Open Badges 3.0 template gets the `required` lists of the properties the standard requires.
@@ -451,14 +389,7 @@ actors: [api-client]
 constraints:
 - name: sent-by-update-template
   rule: >-
-    The API handler of `POST /v0/update-template` sends this command for the field `schemaPropertiesAttributes`, after it
-    read the template from the `templates` read model: no ID answers `400`, a missing or deleted template `404`. The aggregate
-    itself takes a template that was never created, as a draft.
-- name: one-command-per-field
-  rule: >-
-    `POST /v0/update-template` sends one command per field it is given, each on its own, in this order: title, display,
-    tags, status, visibility, credential expiration, description, type, schema, schema properties attributes, holder authorization,
-    origin. A refused command ends the request; the commands before it stay written.
+    `POST /v0/update-template` decides the field `schemaPropertiesAttributes` as this command does, within `update-template`.
 - name: non-removable-by-system
   rule: >-
     `nonRemovable` of each attribute is the kept one, or for a new key what the data model gives it; the API also sets it
@@ -505,14 +436,7 @@ actors: [api-client]
 constraints:
 - name: sent-by-update-template
   rule: >-
-    The API handler of `POST /v0/update-template` sends this command for the field `credentialExpiration`, after it read
-    the template from the `templates` read model: no ID answers `400`, a missing or deleted template `404`. The aggregate
-    itself takes a template that was never created, as a draft.
-- name: one-command-per-field
-  rule: >-
-    `POST /v0/update-template` sends one command per field it is given, each on its own, in this order: title, display,
-    tags, status, visibility, credential expiration, description, type, schema, schema properties attributes, holder authorization,
-    origin. A refused command ends the request; the commands before it stay written.
+    `POST /v0/update-template` decides the field `credentialExpiration` as this command does, within `update-template`.
 - name: unchanged-publishes-nothing
   rule: Nothing is published if the value does not change.
 metadata:
@@ -545,14 +469,7 @@ actors: [api-client]
 constraints:
 - name: sent-by-update-template
   rule: >-
-    The API handler of `POST /v0/update-template` sends this command for the field `holderAuthorization`, after it read
-    the template from the `templates` read model: no ID answers `400`, a missing or deleted template `404`. The aggregate
-    itself takes a template that was never created, as a draft.
-- name: one-command-per-field
-  rule: >-
-    `POST /v0/update-template` sends one command per field it is given, each on its own, in this order: title, display,
-    tags, status, visibility, credential expiration, description, type, schema, schema properties attributes, holder authorization,
-    origin. A refused command ends the request; the commands before it stay written.
+    `POST /v0/update-template` decides the field `holderAuthorization` as this command does, within `update-template`.
 - name: unchanged-publishes-nothing
   rule: Nothing is published if the value does not change.
 - name: not-checked
@@ -655,8 +572,6 @@ constraints:
   rule: '`origin-updated` is always published, last, also if the origin does not change.'
 - name: no-route
   rule: No route of the HTTP API of this repository sends it; it is part of the crate's API.
-- name: time-of-change
-  rule: '`modified_at` of the event is the time of the decision, RFC 3339.'
 metadata:
   annotations:
     unicore.rust-type: agent_library::template::command::TemplateCommand::ReplaceContent
@@ -690,16 +605,7 @@ actors: [api-client]
 constraints:
 - name: sent-by-update-template
   rule: >-
-    The API handler of `POST /v0/update-template` sends this command for the field `origin`, after it read the template
-    from the `templates` read model: no ID answers `400`, a missing or deleted template `404`. The aggregate itself takes
-    a template that was never created, as a draft.
-- name: one-command-per-field
-  rule: >-
-    `POST /v0/update-template` sends one command per field it is given, each on its own, in this order: title, display,
-    tags, status, visibility, credential expiration, description, type, schema, schema properties attributes, holder authorization,
-    origin. A refused command ends the request; the commands before it stay written.
-- name: checked-first-by-api
-  rule: The API checks a new origin before it sends any command of the request, and sends this one last.
+    `POST /v0/update-template` decides the field `origin` as this command does, within `update-template`.
 - name: unchanged-publishes-nothing
   rule: Nothing is published if the value does not change.
 metadata:
@@ -724,10 +630,10 @@ data:
 publishes: [deleted]
 actors: [api-client]
 constraints:
-- name: template-read-first
+- name: id-required
   rule: >-
-    The API handler of `POST /v0/delete-template` reads the template from the `templates` read model first: no ID answers
-    `400`, a missing or deleted template `404`. The aggregate itself deletes a template that was never created.
+    The API handler of `POST /v0/delete-template` answers `400` without an ID. Whether the template exists is decided
+    by the aggregate (`template-exists`).
 - name: content-dropped
   rule: The template's state is reset; it keeps only its ID and the status `deleted`.
 metadata:
@@ -735,3 +641,106 @@ metadata:
     unicore.rust-type: agent_library::template::command::TemplateCommand::DeleteTemplate
     unicore.operation: library.templates.delete
     unicore.openapi-operation-id: delete_template_by_id
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: update-template
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: template
+description: >-
+  Updates the given fields of a template in one step: the events of every field are written together, or none of
+  them.
+data:
+  type: object
+  properties:
+    template_id: {type: string}
+    title: {type: string}
+    display:
+      type: object
+      properties:
+        name: {type: string, description: 'Empty means: the title.'}
+        logo:
+          type: object
+          properties:
+            uri: {type: string, description: 'Stored as given; any string, a `data:` URI included.'}
+            alt_text: {type: string}
+          required: [uri]
+      required: [name]
+    tags:
+      type: array
+      items: {type: string}
+    status: {enum: [draft, published, archived, deleted]}
+    visibility: {enum: [private, public]}
+    credential_expiration:
+      oneOf:
+      - type: object
+        properties:
+          type: {const: never}
+        required: [type]
+      - type: object
+        properties:
+          type: {const: duration}
+          value: {type: string, description: An ISO 8601 duration.}
+        required: [type, value]
+      - type: object
+        properties:
+          type: {const: date-time}
+          value: {type: string, description: An RFC 3339 date and time.}
+        required: [type, value]
+    description: {type: string}
+    type:
+      type: array
+      items: {type: string}
+    schema: {description: 'A JSON Schema of the claims, stored as given but for the normalization of Open Badges 3.0.'}
+    schema_properties_attributes:
+      type: object
+      description: By JSON Pointer of a property of the schema.
+      additionalProperties:
+        type: object
+        properties:
+          selectivelyDisclosable: {type: boolean}
+          nonRemovable: {type: boolean}
+          type: {enum: [country, skill], description: 'A rendering hint, stored as given.'}
+        required: [selectivelyDisclosable]
+    holder_authorization:
+      type: object
+      properties:
+        pre_authorized: {type: boolean}
+        tx_code_constraints: {type: object}
+      required: [pre_authorized]
+    origin:
+      description: '`null` removes the origin; an absent one keeps it.'
+      oneOf:
+      - {type: 'null'}
+      - type: object
+        properties:
+          publisherUri: {type: string}
+          sourceTemplateId: {type: string}
+          digest: {type: string}
+          checkForUpdates: {type: boolean, description: Absent means `true`.}
+        required: [publisherUri, sourceTemplateId, digest]
+  required: [template_id]
+publishes: [title-updated, display-updated, tags-updated, status-updated, visibility-updated, credential-expiration-updated,
+  description-updated, type-updated, schema-updated, schema-properties-attributes-updated, holder-authorization-updated,
+  origin-updated]
+actors: [api-client]
+constraints:
+- name: origin-checked-first
+  rule: A new origin is checked before any field is decided (`origin-valid`).
+- name: field-by-field
+  rule: >-
+    Each given field is decided as its own update command decides it, in this order: title, display, tags, status,
+    visibility, credential expiration, description, type, schema, schema properties attributes, holder authorization,
+    origin; each against the template the earlier ones left. A refusal of any field refuses the whole command, and
+    nothing is written. A field that is not given is not decided. Without fields, nothing is published.
+- name: sent-by-api
+  rule: >-
+    `POST /v0/update-template` sends it with the request's fields, with `nonRemovable` of every attribute set to
+    `false`; no ID answers `400`. The caller is authorized for the operation of each update command of a given field,
+    in the order above, before the command is decided.
+metadata:
+  annotations:
+    unicore.rust-type: bc_library::template::UpdateTemplate
+    unicore.openapi-operation-id: update_template

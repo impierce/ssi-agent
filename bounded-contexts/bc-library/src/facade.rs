@@ -1,0 +1,925 @@
+//! The application facade of the library context: executes its commands through an `ArchitectureKit` [`Store`], keeps
+//! the read models up to date with projections, and offers one method per use case of the HTTP handlers and of the
+//! issuance context, with the authorization those handlers ask for today.
+//!
+//! - **Answers:** a command answers from what it wrote, never from a read model: a template or catalog it returns is
+//!   folded from the events of its subject in the database.
+//! - **Read your writes:** a command then waits until the read model shows the events it wrote, up to
+//!   [`READ_YOUR_WRITES`], so that a query after it sees it. A read model that does not catch up in time is logged,
+//!   and the command answers as carried out, which it was.
+//! - **IDs:** an ID that is not a subject segment cannot name anything stored, so a command on it is refused as one
+//!   on an unknown ID.
+//! - **Conflicts:** no command is decided again after a conflict; the store has no conflict retries.
+
+use crate::access::Access;
+use crate::catalog::{
+    add_template_ids, change_catalog_appearance, create_catalog, delete_catalog, make_catalog_private,
+    make_catalog_public, remove_template_ids, AddTemplateIds, CatalogDecider, CatalogEvent, ChangeCatalogAppearance,
+    CreateCatalog, DeleteCatalog, ExistingTemplates, MakeCatalogPrivate, MakeCatalogPublic, RemoveTemplateIds,
+};
+use crate::error::{CatalogError, TemplateError};
+use crate::projections::{CatalogItem, Catalogs, TemplateItem, Templates};
+use crate::subjects::{CATALOGS, TEMPLATES};
+use crate::template::{
+    create_new_template, delete_template, update_template, CreateNewTemplate, DeleteTemplate, TemplateChanges,
+    TemplateDecider, TemplateEvent, UpdateTemplate,
+};
+use crate::{queries, Id};
+use agent_library::catalog::aggregate::{CatalogDisplay, CatalogVisibility};
+use agent_library::catalog::views::view_all_catalogs::AllCatalogsView;
+use agent_library::catalog::views::CatalogView;
+use agent_library::template::aggregate::{
+    DataModel, Display, Expiration, HolderType, PropertyAttribute, Status, Template, Visibility,
+};
+use agent_library::template::origin::TemplateOrigin;
+use agent_library::template::views::all_templates::AllTemplatesView;
+use agent_shared::config::Authorization;
+use architecturekit::eventsourcingdb::Event as StoredEvent;
+use architecturekit::{
+    step_stored, wait_caught_up, CancellationToken, Categorized, Category, CaughtUpError, Command, Envelope,
+    EventSchema, Events, ExecuteError, InMemoryView, Permanent, Projection, ProjectionOptions, ProjectionRun,
+    ReadError, ReadOptions, Reconnect, RegisterSchemasError, ResumableProjection, Revision, Revisioned, State, Store,
+    Subject, Subjects,
+};
+use chrono::{DateTime, Utc};
+use eventsourcingdb::{classify, error_chain, EventSize, StoreFailure};
+use futures::{Stream, StreamExt as _};
+use serde_json::Value;
+use shared_kernel::authorization::{AuthorizationError, CommandOperation};
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::fmt;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use tokio::sync::mpsc;
+use tracing::{error, warn};
+
+/// The client of the database the library context runs on.
+pub use architecturekit::eventsourcingdb::Client;
+/// How long a command waits for its read model to show what it wrote.
+pub use eventsourcingdb::read_your_writes::READ_YOUR_WRITES;
+
+/// The schemas of every event type of the library context, to register with `EventSourcingDB`.
+#[must_use]
+pub fn schemas() -> Vec<EventSchema> {
+    [CatalogEvent::schemas(), TemplateEvent::schemas()].concat()
+}
+
+/// Why the library context did not start. The cause is its [`std::error::Error::source`].
+#[derive(Debug, thiserror::Error)]
+pub enum StartError {
+    #[error("the schemas of the library's event types could not be registered")]
+    RegisterSchemas(#[source] RegisterSchemasError),
+    #[error("a read model of the library context could not be built")]
+    CaughtUp(#[source] CaughtUpError),
+}
+
+/// Why a use case of the library context failed.
+#[derive(Debug, thiserror::Error)]
+pub enum LibraryError {
+    #[error(transparent)]
+    Authorization(AuthorizationError),
+    #[error(transparent)]
+    Template(TemplateError),
+    #[error(transparent)]
+    Catalog(CatalogError),
+    #[error(transparent)]
+    Store(StoreFailure),
+}
+
+impl LibraryError {
+    pub(crate) fn store<D>(error: ExecuteError<D>, decider: impl FnOnce(D) -> Self) -> Self
+    where
+        D: std::error::Error + 'static,
+    {
+        match classify(error) {
+            Ok(refusal) => decider(refusal),
+            Err(failure) => Self::Store(failure),
+        }
+    }
+
+    fn read(error: ReadError) -> Self {
+        Self::Store(match error {
+            ReadError::Transient(error) => StoreFailure::Unavailable(error),
+            ReadError::Permanent(error @ Permanent::Unverified(_)) => StoreFailure::Unverified(error),
+            ReadError::Permanent(error) => StoreFailure::Unexpected(error),
+            ReadError::EmptyRange(range) => StoreFailure::OutcomeUnknown(range.to_string()),
+        })
+    }
+}
+
+/// A refusal is `Domain`; a failure of the store has the category of its kind, none if its outcome is unknown.
+impl Categorized for LibraryError {
+    fn category(&self) -> Option<Category> {
+        match self {
+            Self::Authorization(_) | Self::Template(_) | Self::Catalog(_) => Some(Category::Domain),
+            Self::Store(StoreFailure::Conflict | StoreFailure::Unavailable(_)) => Some(Category::Transient),
+            Self::Store(StoreFailure::Unverified(_) | StoreFailure::Unexpected(_)) => Some(Category::Permanent),
+            Self::Store(StoreFailure::OutcomeUnknown(_)) => None,
+        }
+    }
+}
+
+/// A new template, as `POST /v0/create-new-template` takes it.
+#[derive(Clone, Debug, Default)]
+pub struct NewTemplate {
+    pub title: String,
+    pub display: Option<Display>,
+    pub data_model: DataModel,
+    pub holder_type: HolderType,
+    pub tags: Option<Vec<String>>,
+    pub status: Status,
+    pub visibility: Visibility,
+    pub credential_expiration: Option<Expiration>,
+    pub description: Option<String>,
+    pub r#type: Vec<String>,
+    pub schema: Option<Value>,
+    pub schema_properties_attributes: Option<HashMap<String, PropertyAttribute>>,
+    pub holder_authorization: Authorization,
+    pub origin: Option<TemplateOrigin>,
+}
+
+/// Logs a projection that reads again after reading failed, at `warn`: it may pass, and needs attention if it repeats.
+fn log_reconnect(reconnect: &Reconnect) {
+    warn!(
+        projection = reconnect.projection.as_deref().unwrap_or_default(),
+        attempt = reconnect.attempt,
+        delay_ms = u64::try_from(reconnect.delay.as_millis()).unwrap_or(u64::MAX),
+        error = error_chain(&*reconnect.error),
+        "Library projection reconnects"
+    );
+}
+
+/// Waits until `view` shows `written`, so that a query after the command sees it. A view that does not show it in
+/// time is no failure: the command was carried out, and its answer does not come from the view.
+async fn read_your_writes<V: Revisioned<Error = Infallible>>(view: &V, written: &[StoredEvent], read_model: &str) {
+    if let Err(error) = eventsourcingdb::read_your_writes::wait_for(view, written).await {
+        warn!(read_model, error = %error, "Library read model behind a command");
+    }
+}
+
+/// The ID of `value`, or `not_found` if it is no subject segment and so cannot name anything stored.
+fn id_or<E>(value: &str, not_found: impl FnOnce() -> E) -> Result<Id, E> {
+    Id::new(value).map_err(|_| not_found())
+}
+
+struct Deciders {
+    create_catalog: CatalogDecider<CreateCatalog>,
+    change_catalog_appearance: CatalogDecider<ChangeCatalogAppearance>,
+    make_catalog_public: CatalogDecider<MakeCatalogPublic>,
+    make_catalog_private: CatalogDecider<MakeCatalogPrivate>,
+    add_template_ids: CatalogDecider<AddTemplateIds>,
+    remove_template_ids: CatalogDecider<RemoveTemplateIds>,
+    delete_catalog: CatalogDecider<DeleteCatalog>,
+    create_new_template: TemplateDecider<CreateNewTemplate>,
+    update_template: TemplateDecider<UpdateTemplate>,
+    delete_template: TemplateDecider<DeleteTemplate>,
+}
+
+/// The library context, running.
+pub struct Library {
+    store: Store,
+    deciders: Deciders,
+    pub(crate) templates: Arc<Templates>,
+    pub(crate) catalogs: Arc<Catalogs>,
+    token: CancellationToken,
+    runs: Vec<ProjectionRun>,
+}
+
+impl fmt::Debug for Library {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Library")
+            .field("runs", &self.runs)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Library {
+    /// Starts the library context on the database of `client`: registers the schemas of the events, starts the
+    /// projections, which rebuild the read models from the first event on, and returns once they have caught up.
+    /// Every event is written with `source`, the public URL of the `UniCore` instance. The store has no conflict
+    /// retries, as the store of the holder context.
+    ///
+    /// # Errors
+    ///
+    /// If the schemas cannot be registered, or a projection fails before it has caught up. Wrap the call in
+    /// `tokio::time::timeout` to wait for a limited time only.
+    pub async fn start(client: Client, source: impl Into<String>) -> Result<Self, StartError> {
+        let source = source.into();
+        let size = EventSize::new(&source);
+        let store = Store::builder(client, source).reconnect_observer(log_reconnect).build();
+        store
+            .register_schemas(schemas())
+            .await
+            .map_err(StartError::RegisterSchemas)?;
+
+        let token = CancellationToken::new();
+        let templates = Arc::new(Templates::default());
+        let catalogs = Arc::new(Catalogs::default());
+        let runs = vec![
+            store.start_projection(
+                Subjects::tree(TEMPLATES.root()),
+                Arc::clone(&templates),
+                token.clone(),
+                ProjectionOptions::named("library-templates"),
+            ),
+            store.start_projection(
+                Subjects::tree(CATALOGS.root()),
+                Arc::clone(&catalogs),
+                token.clone(),
+                ProjectionOptions::named("library-catalogs"),
+            ),
+        ];
+        let library = Self {
+            store,
+            deciders: Deciders {
+                create_catalog: create_catalog(size.clone()),
+                change_catalog_appearance: change_catalog_appearance(size.clone()),
+                make_catalog_public: make_catalog_public(),
+                make_catalog_private: make_catalog_private(),
+                add_template_ids: add_template_ids(size.clone()),
+                remove_template_ids: remove_template_ids(),
+                delete_catalog: delete_catalog(),
+                create_new_template: create_new_template(size.clone()),
+                update_template: update_template(size),
+                delete_template: delete_template(),
+            },
+            templates,
+            catalogs,
+            token,
+            runs,
+        };
+        wait_caught_up(&library.runs.iter().collect::<Vec<_>>())
+            .await
+            .map_err(StartError::CaughtUp)?;
+        Ok(library)
+    }
+
+    /// The view of `templates`, to read with the functions of [`crate::queries`].
+    #[must_use]
+    pub fn templates_view(&self) -> &InMemoryView<String, TemplateItem> {
+        &self.templates.view
+    }
+
+    /// The view of `catalogs`, to read with the functions of [`crate::queries`].
+    #[must_use]
+    pub fn catalogs_view(&self) -> &InMemoryView<String, CatalogItem> {
+        &self.catalogs.view
+    }
+
+    /// The runs of the projections, for health checks.
+    #[must_use]
+    pub fn runs(&self) -> &[ProjectionRun] {
+        &self.runs
+    }
+
+    /// Stops the projections and waits until they have stopped. A projection that had stopped before with a failure
+    /// is logged at `error`, with its cause.
+    pub async fn stop(&self) {
+        self.token.cancel();
+        for run in &self.runs {
+            run.done().await;
+            if let Some(failure) = run.error() {
+                error!(
+                    projection = run.name().unwrap_or_default(),
+                    error = error_chain(&*failure),
+                    "Library projection had stopped with a failure"
+                );
+            }
+        }
+    }
+
+    /// Executes `command` with `decider`, logged as the command handler of `cqrs-es` logs it.
+    pub(crate) async fn execute<C, S, D>(
+        &self,
+        decider: &architecturekit::Decider<C, S, D>,
+        command: C,
+    ) -> Result<Vec<StoredEvent>, ExecuteError<D>>
+    where
+        C: Command + CommandOperation + Clone,
+        S: State,
+        D: std::error::Error + 'static,
+    {
+        eventsourcingdb::execute(&self.store, decider, command).await
+    }
+
+    /// Folds the events of `subject` into `item` with `apply`, which gets the time of each event, and returns it with
+    /// the ID of its last event, or `None` for a subject without events.
+    async fn fold<E: Events + Clone + Send + 'static, I>(
+        &self,
+        subject: &Subject,
+        mut item: I,
+        apply: impl Fn(&mut I, &E, DateTime<Utc>),
+    ) -> Result<(I, Option<Revision>), LibraryError> {
+        let subjects = Subjects::exact(subject.clone());
+        let options = ReadOptions::default();
+        let events = self.store.read(&subjects, &options).await.map_err(LibraryError::read)?;
+        let mut events = std::pin::pin!(events);
+        let mut last = None;
+        while let Some(stored) = events.next().await {
+            let stored = stored.map_err(LibraryError::read)?;
+            let decoded =
+                step_stored(&Decoded::<E>(None), &stored).map_err(|error| LibraryError::read(error.into()))?;
+            if let Some(event) = decoded.0 {
+                apply(&mut item, &event, *stored.time());
+            }
+            last = stored.id().parse::<Revision>().ok();
+        }
+        Ok((item, last))
+    }
+
+    /// The template `template_id` as its events say, with the time of its last change: `None` if it was never created
+    /// or is deleted.
+    pub(crate) async fn load_template(&self, template_id: &Id) -> Result<Option<(Template, Revision)>, LibraryError> {
+        let (item, last) = self
+            .fold(
+                &TEMPLATES.build(&[template_id]),
+                TemplateItem::default(),
+                |item, event, time| {
+                    item.apply(event, time);
+                },
+            )
+            .await?;
+        let created = item.changed_at.is_some();
+        Ok(match last {
+            Some(revision) if created && !item.is_deleted() => {
+                let mut template = item.template;
+                template_id.as_str().clone_into(&mut template.template_id);
+                Some((template, revision))
+            }
+            _ => None,
+        })
+    }
+
+    /// The catalog `catalog_id` as its events say: `None` if it was never created or is deleted.
+    async fn load_catalog(&self, catalog_id: &Id) -> Result<Option<CatalogView>, LibraryError> {
+        let (item, last) = self
+            .fold(
+                &CATALOGS.build(&[catalog_id]),
+                CatalogItem::default(),
+                |item, event, time| {
+                    item.apply(event, time);
+                },
+            )
+            .await?;
+        Ok((last.is_some() && !item.catalog.deleted).then(|| {
+            let mut catalog = item.catalog;
+            catalog_id.as_str().clone_into(&mut catalog.catalog_id);
+            catalog
+        }))
+    }
+
+    // Templates.
+
+    /// `POST /v0/create-new-template`: `create-new-template` under a new ID, with `nonRemovable` of every attribute
+    /// set to `false`. Answers with the template.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not, the command is refused, or the store fails.
+    pub async fn create_template(&self, access: &Access, template: NewTemplate) -> Result<Template, LibraryError> {
+        let NewTemplate {
+            title,
+            display,
+            data_model,
+            holder_type,
+            tags,
+            status,
+            visibility,
+            credential_expiration,
+            description,
+            r#type,
+            schema,
+            schema_properties_attributes,
+            holder_authorization,
+            origin,
+        } = template;
+        self.create(
+            access,
+            CreateNewTemplate {
+                template_id: Id::generate(),
+                source_template_id: None,
+                title,
+                display,
+                data_model,
+                holder_type,
+                tags,
+                status,
+                visibility,
+                credential_expiration,
+                description,
+                r#type,
+                schema,
+                schema_properties_attributes: schema_properties_attributes.map(|attributes| {
+                    attributes
+                        .into_iter()
+                        .map(|(key, attribute)| (key, attribute.strip_non_removable()))
+                        .collect()
+                }),
+                holder_authorization,
+                origin,
+            },
+        )
+        .await
+    }
+
+    /// `POST /v0/duplicate-template`: a copy of the template `source_template_id`, as its events say, under a new ID:
+    /// its title followed by ` Copy`, a private draft, without origin. Answers with the copy.
+    ///
+    /// # Errors
+    ///
+    /// [`TemplateError::SourceTemplateNotFound`] if the source was never created or is deleted; if the caller may
+    /// not, the command is refused, or the store fails.
+    pub async fn duplicate_template(
+        &self,
+        access: &Access,
+        source_template_id: &str,
+    ) -> Result<Template, LibraryError> {
+        let not_found =
+            || LibraryError::Template(TemplateError::SourceTemplateNotFound(source_template_id.to_string()));
+        access.authorize_query::<Template>(Some(source_template_id)).await?;
+        let source_id = id_or(source_template_id, not_found)?;
+        let (source, _) = self.load_template(&source_id).await?.ok_or_else(not_found)?;
+        self.create(
+            access,
+            CreateNewTemplate {
+                template_id: Id::generate(),
+                source_template_id: Some(source_template_id.to_string()),
+                title: format!("{} Copy", source.title),
+                display: source.display,
+                data_model: source.data_model,
+                holder_type: source.holder_type,
+                tags: source.tags,
+                status: Status::Draft,
+                visibility: Visibility::Private,
+                credential_expiration: Some(source.credential_expiration),
+                description: source.description,
+                r#type: source.r#type,
+                schema: *source.schema,
+                schema_properties_attributes: source.schema_properties_attributes,
+                holder_authorization: source.holder_authorization,
+                origin: None,
+            },
+        )
+        .await
+    }
+
+    async fn create(&self, access: &Access, command: CreateNewTemplate) -> Result<Template, LibraryError> {
+        let template_id = command.template_id.clone();
+        access
+            .authorize_command(template_id.as_str(), CreateNewTemplate::OPERATION)
+            .await?;
+        let written = self
+            .execute(&self.deciders.create_new_template, command)
+            .await
+            .map_err(|error| LibraryError::store(error, LibraryError::Template))?;
+        read_your_writes(&self.templates.view, &written, "templates").await;
+        access
+            .internal()
+            .authorize_query::<Template>(Some(template_id.as_str()))
+            .await?;
+        // The answer is the template as its events say, which does not lag behind as the read model may.
+        self.load_template(&template_id)
+            .await?
+            .map(|(template, _)| template)
+            .ok_or_else(|| LibraryError::Template(TemplateError::TemplateNotFound(template_id.to_string())))
+    }
+
+    /// `POST /v0/update-template`: `update-template` with the given fields, after authorizing the command of each
+    /// field, in the order in which they are decided.
+    ///
+    /// # Errors
+    ///
+    /// [`TemplateError::TemplateIdMissing`] for an empty ID; if the caller may not, the command is refused, or the
+    /// store fails.
+    pub async fn update_template(
+        &self,
+        access: &Access,
+        template_id: &str,
+        mut changes: TemplateChanges,
+    ) -> Result<(), LibraryError> {
+        if template_id.is_empty() {
+            return Err(LibraryError::Template(TemplateError::TemplateIdMissing));
+        }
+        access.authorize_query::<Template>(Some(template_id)).await?;
+        let id = id_or(template_id, || {
+            LibraryError::Template(TemplateError::TemplateNotFound(template_id.to_string()))
+        })?;
+        // As the handler did: a malformed origin is refused before any command is authorized.
+        if let Some(Some(origin)) = &changes.origin {
+            origin
+                .validate()
+                .map_err(|error| LibraryError::Template(error.into()))?;
+        }
+        for operation in changes.operations() {
+            access.authorize_command(template_id, operation).await?;
+        }
+        changes.schema_properties_attributes = changes.schema_properties_attributes.map(|attributes| {
+            attributes
+                .into_iter()
+                .map(|(key, attribute)| (key, attribute.strip_non_removable()))
+                .collect()
+        });
+        let written = self
+            .execute(
+                &self.deciders.update_template,
+                UpdateTemplate {
+                    template_id: id,
+                    changes,
+                },
+            )
+            .await
+            .map_err(|error| LibraryError::store(error, LibraryError::Template))?;
+        read_your_writes(&self.templates.view, &written, "templates").await;
+        Ok(())
+    }
+
+    /// `POST /v0/delete-template`: `delete-template`.
+    ///
+    /// # Errors
+    ///
+    /// [`TemplateError::TemplateIdMissing`] for an empty ID; if the caller may not, the command is refused, or the
+    /// store fails.
+    pub async fn delete_template(&self, access: &Access, template_id: &str) -> Result<(), LibraryError> {
+        if template_id.is_empty() {
+            return Err(LibraryError::Template(TemplateError::TemplateIdMissing));
+        }
+        access.authorize_query::<Template>(Some(template_id)).await?;
+        access.authorize_command(template_id, DeleteTemplate::OPERATION).await?;
+        let id = id_or(template_id, || {
+            LibraryError::Template(TemplateError::TemplateNotFound(template_id.to_string()))
+        })?;
+        let written = self
+            .execute(&self.deciders.delete_template, DeleteTemplate { template_id: id })
+            .await
+            .map_err(|error| LibraryError::store(error, LibraryError::Template))?;
+        read_your_writes(&self.templates.view, &written, "templates").await;
+        Ok(())
+    }
+
+    /// `get-template-by-id`, for `GET /v0/get-template-by-id/{id}` and for issuing and reissuing credentials:
+    /// `None` for a template that was never created or is deleted.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not.
+    pub async fn template(&self, access: &Access, template_id: &str) -> Result<Option<Template>, LibraryError> {
+        access.authorize_query::<Template>(Some(template_id)).await?;
+        let Ok(template) = queries::template(&self.templates.view, template_id).await;
+        Ok(template)
+    }
+
+    /// `get-all-templates`, newest change first.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not.
+    pub async fn templates(&self, access: &Access) -> Result<Vec<Template>, LibraryError> {
+        access.authorize_query::<AllTemplatesView>(None).await?;
+        let Ok(templates) = queries::templates(&self.templates.view).await;
+        Ok(templates)
+    }
+
+    /// `get-public-templates`, newest change first, without authorization.
+    pub async fn public_templates(&self) -> Vec<Template> {
+        let Ok(templates) = queries::public_templates(&self.templates.view).await;
+        templates
+    }
+
+    // Catalogs.
+
+    /// `POST /v0/create-new-catalog`: `create-catalog` under a new ID. Answers with the catalog.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not, the command is refused, or the store fails.
+    pub async fn create_catalog(
+        &self,
+        access: &Access,
+        display: CatalogDisplay,
+        visibility: CatalogVisibility,
+    ) -> Result<CatalogView, LibraryError> {
+        let catalog_id = Id::generate();
+        access
+            .authorize_command(catalog_id.as_str(), CreateCatalog::OPERATION)
+            .await?;
+        let written = self
+            .execute(
+                &self.deciders.create_catalog,
+                CreateCatalog {
+                    catalog_id: catalog_id.clone(),
+                    display,
+                    visibility,
+                },
+            )
+            .await
+            .map_err(|error| LibraryError::store(error, LibraryError::Catalog))?;
+        read_your_writes(&self.catalogs.view, &written, "catalogs").await;
+        self.answer_catalog(&access.internal(), &catalog_id).await
+    }
+
+    /// Authorizes reading the catalog with `access`, and answers with it as its events say, or
+    /// [`CatalogError::CatalogNotFound`] if it was deleted meanwhile.
+    async fn answer_catalog(&self, access: &Access, catalog_id: &Id) -> Result<CatalogView, LibraryError> {
+        access.authorize_query::<CatalogView>(Some(catalog_id.as_str())).await?;
+        self.load_catalog(catalog_id)
+            .await?
+            .ok_or_else(|| LibraryError::Catalog(CatalogError::CatalogNotFound(catalog_id.to_string())))
+    }
+
+    /// Authorizes the read of the catalog that the handler made first, and the command, and returns the ID.
+    async fn authorize_catalog_command(
+        &self,
+        access: &Access,
+        catalog_id: &str,
+        operation: &'static str,
+    ) -> Result<Id, LibraryError> {
+        access.authorize_query::<CatalogView>(Some(catalog_id)).await?;
+        access.authorize_command(catalog_id, operation).await?;
+        id_or(catalog_id, || {
+            LibraryError::Catalog(CatalogError::CatalogNotFound(catalog_id.to_string()))
+        })
+    }
+
+    async fn execute_on_catalog<C>(&self, decider: &CatalogDecider<C>, command: C) -> Result<(), LibraryError>
+    where
+        C: Command + CommandOperation + Clone,
+    {
+        let written = self
+            .execute(decider, command)
+            .await
+            .map_err(|error| LibraryError::store(error, LibraryError::Catalog))?;
+        read_your_writes(&self.catalogs.view, &written, "catalogs").await;
+        Ok(())
+    }
+
+    /// `POST /v0/add-templates-to-catalog`: `add-template-ids`. Which of the templates exist is read from their events
+    /// first, and the command is written only if none of them has changed since. Answers with the catalog.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not, the command is refused, a template changed meanwhile (a conflict), or the store fails.
+    pub async fn add_templates_to_catalog(
+        &self,
+        access: &Access,
+        catalog_id: &str,
+        template_ids: Vec<String>,
+    ) -> Result<CatalogView, LibraryError> {
+        let catalog_id = self
+            .authorize_catalog_command(access, catalog_id, AddTemplateIds::OPERATION)
+            .await?;
+        let mut existing_templates = ExistingTemplates::new();
+        for template_id in &template_ids {
+            let Ok(id) = Id::new(template_id.as_str()) else {
+                continue;
+            };
+            if existing_templates.contains_key(&id) {
+                continue;
+            }
+            if let Some((_, revision)) = self.load_template(&id).await? {
+                existing_templates.insert(id, revision);
+            }
+        }
+        self.execute_on_catalog(
+            &self.deciders.add_template_ids,
+            AddTemplateIds {
+                catalog_id: catalog_id.clone(),
+                template_ids,
+                existing_templates,
+            },
+        )
+        .await?;
+        self.answer_catalog(&access.internal(), &catalog_id).await
+    }
+
+    /// `POST /v0/remove-templates-from-catalog`: `remove-template-ids`. Answers with the catalog.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not, the command is refused, or the store fails.
+    pub async fn remove_templates_from_catalog(
+        &self,
+        access: &Access,
+        catalog_id: &str,
+        template_ids: Vec<String>,
+    ) -> Result<CatalogView, LibraryError> {
+        let catalog_id = self
+            .authorize_catalog_command(access, catalog_id, RemoveTemplateIds::OPERATION)
+            .await?;
+        self.execute_on_catalog(
+            &self.deciders.remove_template_ids,
+            RemoveTemplateIds {
+                catalog_id: catalog_id.clone(),
+                template_ids,
+            },
+        )
+        .await?;
+        self.answer_catalog(&access.internal(), &catalog_id).await
+    }
+
+    /// `POST /v0/change-catalog-appearance`: `change-catalog-appearance`. Answers with the catalog, read as the
+    /// caller, as the handler did.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not, the command is refused, or the store fails.
+    pub async fn change_catalog_appearance(
+        &self,
+        access: &Access,
+        catalog_id: &str,
+        display: CatalogDisplay,
+    ) -> Result<CatalogView, LibraryError> {
+        let catalog_id = self
+            .authorize_catalog_command(access, catalog_id, ChangeCatalogAppearance::OPERATION)
+            .await?;
+        self.execute_on_catalog(
+            &self.deciders.change_catalog_appearance,
+            ChangeCatalogAppearance {
+                catalog_id: catalog_id.clone(),
+                display,
+            },
+        )
+        .await?;
+        self.answer_catalog(access, &catalog_id).await
+    }
+
+    /// `POST /v0/make-catalog-public`: `make-catalog-public`. Answers with the catalog, read as the caller.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not, the command is refused, or the store fails.
+    pub async fn make_catalog_public(&self, access: &Access, catalog_id: &str) -> Result<CatalogView, LibraryError> {
+        let catalog_id = self
+            .authorize_catalog_command(access, catalog_id, MakeCatalogPublic::OPERATION)
+            .await?;
+        self.execute_on_catalog(
+            &self.deciders.make_catalog_public,
+            MakeCatalogPublic {
+                catalog_id: catalog_id.clone(),
+            },
+        )
+        .await?;
+        self.answer_catalog(access, &catalog_id).await
+    }
+
+    /// `POST /v0/make-catalog-private`: `make-catalog-private`. Answers with the catalog, read as the caller.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not, the command is refused, or the store fails.
+    pub async fn make_catalog_private(&self, access: &Access, catalog_id: &str) -> Result<CatalogView, LibraryError> {
+        let catalog_id = self
+            .authorize_catalog_command(access, catalog_id, MakeCatalogPrivate::OPERATION)
+            .await?;
+        self.execute_on_catalog(
+            &self.deciders.make_catalog_private,
+            MakeCatalogPrivate {
+                catalog_id: catalog_id.clone(),
+            },
+        )
+        .await?;
+        self.answer_catalog(access, &catalog_id).await
+    }
+
+    /// `POST /v0/delete-catalog`: `delete-catalog`.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not, the command is refused, or the store fails.
+    pub async fn delete_catalog(&self, access: &Access, catalog_id: &str) -> Result<(), LibraryError> {
+        let catalog_id = self
+            .authorize_catalog_command(access, catalog_id, DeleteCatalog::OPERATION)
+            .await?;
+        self.execute_on_catalog(&self.deciders.delete_catalog, DeleteCatalog { catalog_id })
+            .await
+    }
+
+    /// `get-catalog-by-id`: `None` for a catalog that was never created or is deleted.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not.
+    pub async fn catalog(&self, access: &Access, catalog_id: &str) -> Result<Option<CatalogView>, LibraryError> {
+        access.authorize_query::<CatalogView>(Some(catalog_id)).await?;
+        let Ok(catalog) = queries::catalog(&self.catalogs.view, catalog_id).await;
+        Ok(catalog)
+    }
+
+    /// `get-all-catalogs`, newest first.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not.
+    pub async fn catalogs(&self, access: &Access) -> Result<Vec<CatalogView>, LibraryError> {
+        access.authorize_query::<AllCatalogsView>(None).await?;
+        let Ok(catalogs) = queries::catalogs(&self.catalogs.view).await;
+        Ok(catalogs)
+    }
+
+    // Template events for other contexts.
+
+    /// The template events of the context, from the first one after `after`, or from the first of all, and then as
+    /// they are written, each with its envelope: ID, time, subject and type. A projection observes the tree of the
+    /// templates, as the read model does; it verifies every event and reconnects after a failure. The stream ends
+    /// when the context stops, or when the projection ends with a failure; dropping it stops the projection.
+    #[must_use]
+    pub fn observe_template_events(&self, after: Option<Revision>) -> TemplateEvents {
+        let (sender, receiver) = mpsc::channel(64);
+        let token = self.token.child_token();
+        let run = self.store.start_resumable_projection(
+            Subjects::tree(TEMPLATES.root()),
+            Arc::new(Forward {
+                sender,
+                after,
+                token: token.clone(),
+            }),
+            token.clone(),
+            ProjectionOptions::named("library-template-events"),
+        );
+        TemplateEvents { receiver, run, token }
+    }
+}
+
+impl Drop for Library {
+    fn drop(&mut self) {
+        self.token.cancel();
+    }
+}
+
+/// One event of `E`, decoded from a stored event as a state decodes it, with its verification and upcasters.
+#[derive(Clone)]
+struct Decoded<E>(Option<E>);
+
+impl<E> Default for Decoded<E> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<E: Events + Clone + Send + 'static> State for Decoded<E> {
+    type Event = E;
+
+    fn evolve(self, event: &E) -> Self {
+        Self(Some(event.clone()))
+    }
+}
+
+/// Hands every event it applies on to a [`TemplateEvents`], and starts after the event it was given.
+struct Forward {
+    sender: mpsc::Sender<Envelope<TemplateEvent>>,
+    after: Option<Revision>,
+    token: CancellationToken,
+}
+
+impl Projection for Forward {
+    type Event = TemplateEvent;
+    type Error = Infallible;
+
+    async fn apply(&self, event: Envelope<TemplateEvent>) -> Result<(), Infallible> {
+        if self.sender.send(event).await.is_err() {
+            // Nobody reads the stream any more.
+            self.token.cancel();
+        }
+        Ok(())
+    }
+}
+
+impl ResumableProjection for Forward {
+    async fn checkpoint(&self) -> Result<Option<Revision>, Infallible> {
+        Ok(self.after)
+    }
+
+    async fn save_checkpoint(&self, _event_id: Revision) -> Result<(), Infallible> {
+        Ok(())
+    }
+}
+
+/// The template events of the context as they are stored, in order (see [`Library::observe_template_events`]).
+pub struct TemplateEvents {
+    receiver: mpsc::Receiver<Envelope<TemplateEvent>>,
+    run: ProjectionRun,
+    token: CancellationToken,
+}
+
+impl TemplateEvents {
+    /// The run of the projection that observes the events, for its status and its failure.
+    #[must_use]
+    pub fn run(&self) -> &ProjectionRun {
+        &self.run
+    }
+}
+
+impl Stream for TemplateEvents {
+    type Item = Envelope<TemplateEvent>;
+
+    fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.receiver.poll_recv(context)
+    }
+}
+
+impl Drop for TemplateEvents {
+    fn drop(&mut self) {
+        self.token.cancel();
+    }
+}

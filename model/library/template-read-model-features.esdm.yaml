@@ -7,7 +7,8 @@ scope:
   readModel: templates
 description: >-
   What the queries of templates answer, as the HTTP API answers them. A query for an ID without a template answers
-  `null`, which the HTTP API answers with `404`.
+  `null`, which the HTTP API answers with `404`. The n-th event of `given` was stored at midnight UTC of 1 January
+  2024 plus n - 1 days, which is the time of the change it records.
 scenarios:
   - name: list-templates-newest-change-first
     description: A template is listed by its last change.
@@ -22,7 +23,6 @@ scenarios:
           display: null
           data_model: w3c_vc_data_model_v2-0
           holder_type: individual
-          modified_at: "2024-01-01T00:00:00Z"
           tags: null
           status: draft
           visibility: private
@@ -39,11 +39,10 @@ scenarios:
           <<: *created-1
           template_id: template-2
           title: Badge
-          modified_at: "2024-01-02T00:00:00Z"
       - boundedContext: library
         aggregate: template
         event: title-updated
-        data: { template_id: template-1, title: Master diploma, modified_at: "2024-01-03T00:00:00+01:00" }
+        data: { template_id: template-1, title: Master diploma }
     when:
       query: get-all-templates
       parameters: {}
@@ -55,7 +54,7 @@ scenarios:
           display: { name: Master diploma }
           dataModel: w3c_vc_data_model_v2-0
           holderType: individual
-          modifiedAt: "2024-01-03T00:00:00+01:00"
+          modifiedAt: "2024-01-03T00:00:00+00:00"
           tags: null
           status: draft
           visibility: private
@@ -71,35 +70,7 @@ scenarios:
           id: template-2
           title: Badge
           display: { name: Badge }
-          modifiedAt: "2024-01-02T00:00:00Z"
-
-  - name: list-templates-changed-at-the-same-time-by-id
-    given:
-      - boundedContext: library
-        aggregate: template
-        event: created
-        data:
-          <<: *created-1
-          template_id: template-2
-          title: Badge
-      - boundedContext: library
-        aggregate: template
-        event: created
-        data: *created-1
-    when:
-      query: get-all-templates
-      parameters: {}
-    then:
-      result:
-        - <<: *template-1
-          title: Diploma
-          display: { name: Diploma }
-          modifiedAt: "2024-01-01T00:00:00Z"
-        - <<: *template-1
-          id: template-2
-          title: Badge
-          display: { name: Badge }
-          modifiedAt: "2024-01-01T00:00:00Z"
+          modifiedAt: "2024-01-02T00:00:00+00:00"
 
   - name: list-without-templates
     given: []
@@ -133,7 +104,7 @@ scenarios:
       - boundedContext: library
         aggregate: template
         event: status-updated
-        data: { template_id: template-3, status: deleted, modified_at: "2024-01-04T00:00:00Z" }
+        data: { template_id: template-3, status: deleted }
     when:
       query: get-all-templates
       parameters: {}
@@ -156,7 +127,6 @@ scenarios:
           display: null
           data_model: open_badges_3-0
           holder_type: organization
-          modified_at: "2024-01-01T00:00:00Z"
           tags: [degree]
           status: published
           visibility: public
@@ -177,7 +147,7 @@ scenarios:
         display: { name: Diploma }
         dataModel: open_badges_3-0
         holderType: organization
-        modifiedAt: "2024-01-01T00:00:00Z"
+        modifiedAt: "2024-01-01T00:00:00+00:00"
         tags: [degree]
         status: published
         visibility: public
@@ -202,23 +172,22 @@ scenarios:
           description: Awarded on graduation
           schema: { type: object, properties: { name: { type: string } } }
           schema_properties_attributes: { /name: { selectivelyDisclosable: true, nonRemovable: false } }
-      - { boundedContext: library, aggregate: template, event: title-updated, data: { template_id: template-1, title: Master diploma, modified_at: "2024-01-02T00:00:00Z" } }
+      - { boundedContext: library, aggregate: template, event: title-updated, data: { template_id: template-1, title: Master diploma } }
       - boundedContext: library
         aggregate: template
         event: display-updated
         data:
           template_id: template-1
           display: { name: "", logo: { uri: "https://university.example/seal.png" } }
-          modified_at: "2024-01-02T00:00:00Z"
-      - { boundedContext: library, aggregate: template, event: tags-updated, data: { template_id: template-1, tags: [], modified_at: "2024-01-02T00:00:00Z" } }
-      - { boundedContext: library, aggregate: template, event: status-updated, data: { template_id: template-1, status: published, modified_at: "2024-01-02T00:00:00Z" } }
-      - { boundedContext: library, aggregate: template, event: visibility-updated, data: { template_id: template-1, visibility: public, modified_at: "2024-01-02T00:00:00Z" } }
-      - { boundedContext: library, aggregate: template, event: description-updated, data: { template_id: template-1, description: "", modified_at: "2024-01-02T00:00:00Z" } }
-      - { boundedContext: library, aggregate: template, event: type-updated, data: { template_id: template-1, type: [VerifiableCredential, Diploma], modified_at: "2024-01-02T00:00:00Z" } }
-      - { boundedContext: library, aggregate: template, event: schema-updated, data: { template_id: template-1, schema: { type: object, properties: { age: { type: integer } } }, modified_at: "2024-01-02T00:00:00Z" } }
-      - { boundedContext: library, aggregate: template, event: schema-properties-attributes-updated, data: { template_id: template-1, schema_properties_attributes: {}, modified_at: "2024-01-02T00:00:00Z" } }
-      - { boundedContext: library, aggregate: template, event: credential-expiration-updated, data: { template_id: template-1, credential_expiration: { type: date-time, value: "2030-12-31T23:59:59Z" }, modified_at: "2024-01-02T00:00:00Z" } }
-      - { boundedContext: library, aggregate: template, event: holder-authorization-updated, data: { template_id: template-1, holder_authorization: { pre_authorized: false }, modified_at: "2024-01-02T00:00:00Z" } }
+      - { boundedContext: library, aggregate: template, event: tags-updated, data: { template_id: template-1, tags: [] } }
+      - { boundedContext: library, aggregate: template, event: status-updated, data: { template_id: template-1, status: published } }
+      - { boundedContext: library, aggregate: template, event: visibility-updated, data: { template_id: template-1, visibility: public } }
+      - { boundedContext: library, aggregate: template, event: description-updated, data: { template_id: template-1, description: "" } }
+      - { boundedContext: library, aggregate: template, event: type-updated, data: { template_id: template-1, type: [VerifiableCredential, Diploma] } }
+      - { boundedContext: library, aggregate: template, event: schema-updated, data: { template_id: template-1, schema: { type: object, properties: { age: { type: integer } } } } }
+      - { boundedContext: library, aggregate: template, event: schema-properties-attributes-updated, data: { template_id: template-1, schema_properties_attributes: {} } }
+      - { boundedContext: library, aggregate: template, event: credential-expiration-updated, data: { template_id: template-1, credential_expiration: { type: date-time, value: "2030-12-31T23:59:59Z" } } }
+      - { boundedContext: library, aggregate: template, event: holder-authorization-updated, data: { template_id: template-1, holder_authorization: { pre_authorized: false } } }
       - boundedContext: library
         aggregate: template
         event: origin-updated
@@ -229,7 +198,6 @@ scenarios:
             sourceTemplateId: diploma
             digest: sha256-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
             checkForUpdates: false
-          modified_at: "2024-01-03T00:00:00Z"
     when:
       query: get-template-by-id
       parameters:
@@ -241,7 +209,7 @@ scenarios:
         display: { name: Master diploma, logo: { uri: "https://university.example/seal.png" } }
         dataModel: w3c_vc_data_model_v2-0
         holderType: individual
-        modifiedAt: "2024-01-03T00:00:00Z"
+        modifiedAt: "2024-01-13T00:00:00+00:00"
         tags: null
         status: published
         visibility: public
@@ -268,13 +236,14 @@ scenarios:
         data:
           <<: *created-1
           title: Master diploma
-          modified_at: "2024-01-03T00:00:00+01:00"
     when:
       query: get-template-by-id
       parameters:
         id: template-1
     then:
-      result: *template-1
+      result:
+        <<: *template-1
+        modifiedAt: "2024-01-02T00:00:00+00:00"
 
   - name: read-deleted-template
     given:
@@ -302,7 +271,7 @@ scenarios:
       - boundedContext: library
         aggregate: template
         event: status-updated
-        data: { template_id: template-1, status: deleted, modified_at: "2024-01-02T00:00:00Z" }
+        data: { template_id: template-1, status: deleted }
     when:
       query: get-template-by-id
       parameters:
@@ -365,7 +334,7 @@ scenarios:
       - boundedContext: library
         aggregate: template
         event: status-updated
-        data: { template_id: template-4, status: archived, modified_at: "2024-01-02T00:00:00Z" }
+        data: { template_id: template-4, status: archived }
     when:
       query: get-public-templates
       parameters: {}
@@ -382,7 +351,7 @@ scenarios:
           credentialExpiration: { type: never }
           schema: null
           schemaPropertiesAttributes: null
-          modifiedAt: "2024-01-01T00:00:00Z"
+          modifiedAt: "2024-01-01T00:00:00+00:00"
 
   - name: list-without-public-templates
     given:

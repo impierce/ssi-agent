@@ -21,6 +21,7 @@ members = [
 
     "bounded-contexts/bc-event-publishing",
     "bounded-contexts/bc-holder",
+    "bounded-contexts/bc-library",
 
     "infrastructure/stores/eventsourcingdb",
     "infrastructure/stores/mongodb",
