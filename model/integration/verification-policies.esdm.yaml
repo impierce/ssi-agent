@@ -1,0 +1,29 @@
+apiVersion: schema.esdm.io/core/v1
+kind: policy
+name: sign-authorization-request-object-after-creation
+scope:
+  domain: unicore
+description: >-
+  As is: not a subscriber to the event. After `create-authorization-request` succeeded at
+  `POST /v0/authorization_requests`, the route sends `sign-authorization-request-object` to the same request as
+  `Caller::Internal`, within the same request, and answers with the request by reference it reads back.
+deliveryGuarantee: at-most-once
+handles:
+  - boundedContext: verification
+    aggregate: authorization-request
+    event: created
+emits:
+  - boundedContext: verification
+    aggregate: authorization-request
+    command: sign-authorization-request-object
+constraints:
+  - name: no-retry
+    rule: >-
+      A failure of signing is a `500`; the request stays created without request object, and `GET /request/<state>`
+      answers `404` for it.
+  - name: not-for-the-authorization-server
+    rule: >-
+      Requests the authorization context creates are not signed; it passes the request by value to the wallet.
+metadata:
+  annotations:
+    unicore.rust-fn: agent_api_http::v0::verification::authorization_requests::authorization_requests

@@ -1,0 +1,39 @@
+apiVersion: schema.esdm.io/core/v1
+kind: bounded-context
+name: verification
+scope:
+  domain: unicore
+description: >-
+  The relying party of the instance: it creates SIOPv2 and OpenID4VP authorization requests, serves them by
+  reference as signed request objects, and verifies the authorization responses wallets post back, an ID token or a
+  VP token. The authorization context uses it for the OpenID4VP presentation of an interactive authorization.
+language: en
+ubiquitousLanguage:
+  - term: Authorization Request
+    definition: >-
+      A SIOPv2 request for an ID token, or, with a DCQL query, an OpenID4VP request for a VP token, kept with its
+      request by reference, its signed request object and the verified response. Its ID is its `state`.
+    avoid:
+      - term: Presentation Request
+        reason: The integration events call it so; the code and the API call it an authorization request.
+      - term: OAuth2 Authorization Request
+        reason: Names the request of the authorization context.
+  - term: Request by Reference
+    definition: >-
+      The `openid://` URL with the client ID and the `request_uri` from which a wallet fetches the signed request
+      object (RFC 9101); the code calls it the form-URL-encoded authorization request.
+  - term: Request Object
+    definition: >-
+      The authorization request as a JWT signed by the instance, served at `/request/<state>` as
+      `application/oauth-authz-req+jwt`.
+  - term: Authorization Response
+    definition: >-
+      What a wallet posts to `/redirect`: a SIOPv2 response with an `id_token`, or an OpenID4VP response with a
+      `vp_token`, each with the `state` of the request.
+  - term: Decoded VP Token
+    definition: >-
+      The claims of the credentials of a verified VP token, by the ID of the credential query of the DCQL query they
+      answer.
+metadata:
+  annotations:
+    unicore.crate: agent_verification

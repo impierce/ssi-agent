@@ -510,11 +510,14 @@ dependencies = [
 name = "agent_verification"
 version = "0.1.0"
 dependencies = [
+ "agent_api_http",
  "agent_secret_manager",
  "agent_shared",
+ "agent_store",
  "agent_verification",
  "anyhow",
  "async-trait",
+ "axum",
  "chrono",
  "cqrs-es",
  "futures",
@@ -522,6 +525,7 @@ dependencies = [
  "indexmap 2.14.2",
  "jsonwebtoken",
  "lazy_static",
+ "model-conformance",
  "oid4vc-core",
  "oid4vc-manager",
  "oid4vci",
@@ -537,6 +541,7 @@ dependencies = [
  "strum_macros 0.26.4",
  "thiserror 1.0.69",
  "tokio",
+ "tower 0.4.13",
  "tracing",
  "url",
 ]

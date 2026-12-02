@@ -1,0 +1,47 @@
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: authorization-request
+scope:
+  domain: unicore
+  boundedContext: verification
+description: >-
+  A SIOPv2 or OpenID4VP authorization request of the instance as relying party, from its creation to the verified
+  authorization response of a wallet. Its ID is the request's `state` parameter: 64 random hexadecimal characters, a
+  `state` the API client chooses, or the issuer state of an interactive authorization of the authorization context.
+identifiedBy:
+  source: generated
+  generator: state-parameter
+state:
+  type: object
+  description: >-
+    What the decisions need: the request, whose kind, DCQL query, nonce and client ID the verification of an OpenID4VP
+    response reads, and whether a response was verified. The aggregate keeps the request by reference, the signed
+    request object, the ID token or decoded VP token and the response's `state` besides; no decision reads them.
+    `created` replaces the request and keeps everything else, `validated` included.
+  properties:
+    authorization_request: { type: [object, "null"], default: null }
+    validated: { type: boolean, default: false }
+  required: [authorization_request, validated]
+invariants:
+  - name: request-created
+    rule: >-
+      A request object is signed, and an OpenID4VP response verified, only for a request that was created
+      (`AuthorizationRequestError::MissingAuthorizationRequest`).
+  - name: request-object-signed
+    rule: >-
+      The request object is signed only if the instance's key for the signing algorithm signs it
+      (`AuthorizationRequestError::AuthorizationRequestSigningError`).
+  - name: id-token-signature-valid
+    rule: >-
+      A SIOPv2 response is taken only if its ID token is a JWT whose signature verifies with the public key of the
+      verification method its `kid` names (`AuthorizationRequestError::InvalidSIOPv2AuthorizationResponse`).
+  - name: verified-once-and-vp-token-valid
+    rule: >-
+      A response is taken only while none was verified, whatever its kind; an OpenID4VP response only for an
+      OpenID4VP request, and only if its VP token answers the request's DCQL query with presentations bound to the
+      request's nonce and client ID, of credentials that are valid
+      (`AuthorizationRequestError::InvalidOID4VPAuthorizationResponse`).
+metadata:
+  annotations:
+    unicore.rust-type: agent_verification::authorization_request::aggregate::AuthorizationRequest
+    unicore.aggregate-type: authorization_request

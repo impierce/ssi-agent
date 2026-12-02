@@ -1,0 +1,266 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: authorization-requests
+scope:
+  domain: unicore
+  boundedContext: verification
+  readModel: authorization-requests
+description: >-
+  What the routes answer of authorization requests. The events of a scenario belong to the request named by the
+  `state` of the `created` event before them.
+scenarios:
+  - name: read-created-request
+    given:
+      - boundedContext: verification
+        aggregate: authorization-request
+        event: created
+        data:
+          authorization_request: &siopv2-request
+            client_id: did:example:verifier
+            redirect_uri: https://my-domain.example.org/redirect
+            state: state-1
+            response_type: id_token
+            scope: openid
+            response_mode: direct_post
+            nonce: example-nonce
+            client_metadata:
+              client_name: UniCore
+              subject_syntax_types_supported: [did:key]
+      - boundedContext: verification
+        aggregate: authorization-request
+        event: form-url-encoded-created
+        data:
+          form_url_encoded_authorization_request: &by-reference openid://?client_id=did%3Aexample%3Averifier&request_uri=https%3A%2F%2Fmy-domain.example.org%2Frequest%2Fstate-1
+    when:
+      query: get-authorization-request
+      parameters: { authorization_request_id: state-1 }
+    then:
+      result:
+        authorization_request: *siopv2-request
+        form_url_encoded_authorization_request: *by-reference
+        signed_authorization_request_object: null
+        id_token: null
+        vp_token: null
+        state: null
+        validated: false
+
+  - name: read-request-verified-by-siopv2
+    given:
+      - boundedContext: verification
+        aggregate: authorization-request
+        event: created
+        data:
+          authorization_request: *siopv2-request
+      - boundedContext: verification
+        aggregate: authorization-request
+        event: form-url-encoded-created
+        data:
+          form_url_encoded_authorization_request: *by-reference
+      - boundedContext: verification
+        aggregate: authorization-request
+        event: object-signed
+        data:
+          signed_authorization_request_object: example-signed-request-object
+      - boundedContext: verification
+        aggregate: authorization-request
+        event: siopv2-authorization-response-verified
+        data:
+          id_token: example-id-token
+          state: state-1
+          validated: true
+    when:
+      query: get-authorization-request
+      parameters: { authorization_request_id: state-1 }
+    then:
+      result:
+        authorization_request: *siopv2-request
+        form_url_encoded_authorization_request: *by-reference
+        signed_authorization_request_object: example-signed-request-object
+        id_token: example-id-token
+        vp_token: null
+        state: state-1
+        validated: true
+
+  - name: read-request-verified-by-oid4vp
+    given:
+      - boundedContext: verification
+        aggregate: authorization-request
+        event: created
+        data:
+          authorization_request: &oid4vp-request
+            client_id: decentralized_identifier:did:example:verifier
+            response_uri: https://my-domain.example.org/redirect
+            state: state-2
+            response_type: vp_token
+            dcql_query:
+              credentials:
+                - id: example-credential
+                  format: jwt_vc_json
+                  meta: { type_values: [[VerifiableCredential, ExampleCredential]] }
+                  require_cryptographic_holder_binding: true
+            response_mode: direct_post
+            scope: openid
+            nonce: example-nonce
+            client_metadata:
+              client_name: UniCore
+              vp_formats_supported:
+                jwt_vc_json: { alg_values: [ES256] }
+      - boundedContext: verification
+        aggregate: authorization-request
+        event: oid4vp-authorization-response-verified
+        data:
+          vp_token: &decoded-vp-token
+            example-credential:
+              - type: [VerifiableCredential, ExampleCredential]
+                credentialSubject: { id: did:example:holder, example_claim: example-value }
+          state: state-2
+          validated: true
+    when:
+      query: get-authorization-request
+      parameters: { authorization_request_id: state-2 }
+    then:
+      result:
+        authorization_request: *oid4vp-request
+        form_url_encoded_authorization_request: null
+        signed_authorization_request_object: null
+        id_token: null
+        vp_token: *decoded-vp-token
+        state: state-2
+        validated: true
+
+  - name: read-request-created-again-after-verification
+    description: Created again, the request is replaced and stays verified with the earlier response.
+    given:
+      - boundedContext: verification
+        aggregate: authorization-request
+        event: created
+        data:
+          authorization_request: *siopv2-request
+      - boundedContext: verification
+        aggregate: authorization-request
+        event: siopv2-authorization-response-verified
+        data:
+          id_token: example-id-token
+          state: state-1
+          validated: true
+      - boundedContext: verification
+        aggregate: authorization-request
+        event: created
+        data:
+          authorization_request: &siopv2-request-again
+            client_id: did:example:verifier
+            redirect_uri: https://my-domain.example.org/redirect
+            state: state-1
+            response_type: id_token
+            scope: openid
+            response_mode: direct_post
+            nonce: example-other-nonce
+            client_metadata:
+              client_name: UniCore
+              subject_syntax_types_supported: [did:key]
+    when:
+      query: get-authorization-request
+      parameters: { authorization_request_id: state-1 }
+    then:
+      result:
+        authorization_request: *siopv2-request-again
+        form_url_encoded_authorization_request: null
+        signed_authorization_request_object: null
+        id_token: example-id-token
+        vp_token: null
+        state: state-1
+        validated: true
+
+  - name: read-unknown-request
+    given: []
+    when:
+      query: get-authorization-request
+      parameters: { authorization_request_id: state-1 }
+    then:
+      result: null
+
+  - name: list-requests-newest-first
+    given:
+      - boundedContext: verification
+        aggregate: authorization-request
+        event: created
+        data:
+          authorization_request: *siopv2-request
+      - boundedContext: verification
+        aggregate: authorization-request
+        event: created
+        data:
+          authorization_request: *oid4vp-request
+    when:
+      query: list-authorization-requests
+      parameters: {}
+    then:
+      result:
+        - authorization_request: *oid4vp-request
+          form_url_encoded_authorization_request: null
+          signed_authorization_request_object: null
+          id_token: null
+          vp_token: null
+          state: null
+          validated: false
+        - authorization_request: *siopv2-request
+          form_url_encoded_authorization_request: null
+          signed_authorization_request_object: null
+          id_token: null
+          vp_token: null
+          state: null
+          validated: false
+
+  - name: list-no-requests
+    given: []
+    when:
+      query: list-authorization-requests
+      parameters: {}
+    then:
+      result: []
+
+  - name: get-request-object
+    given:
+      - boundedContext: verification
+        aggregate: authorization-request
+        event: created
+        data:
+          authorization_request: *siopv2-request
+      - boundedContext: verification
+        aggregate: authorization-request
+        event: object-signed
+        data:
+          signed_authorization_request_object: example-signed-request-object
+      - boundedContext: verification
+        aggregate: authorization-request
+        event: siopv2-authorization-response-verified
+        data:
+          id_token: example-id-token
+          state: state-1
+          validated: true
+    when:
+      query: get-request-object
+      parameters: { request_id: state-1 }
+    then:
+      result: example-signed-request-object
+
+  - name: get-request-object-of-unsigned-request
+    given:
+      - boundedContext: verification
+        aggregate: authorization-request
+        event: created
+        data:
+          authorization_request: *siopv2-request
+    when:
+      query: get-request-object
+      parameters: { request_id: state-1 }
+    then:
+      result: null
+
+  - name: get-request-object-of-unknown-request
+    given: []
+    when:
+      query: get-request-object
+      parameters: { request_id: state-1 }
+    then:
+      result: null

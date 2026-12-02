@@ -1,0 +1,50 @@
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: authorization-requests
+scope:
+  domain: unicore
+  boundedContext: verification
+description: >-
+  Every authorization request, by its ID, with the fields of the aggregate: the request, the request by reference, the
+  signed request object, the ID token or decoded VP token of the verified response, its `state` and whether it was
+  verified. Requests are never taken out. The view of all requests holds the same per ID, in the order of their first
+  event.
+paradigm: document
+schema:
+  type: object
+  additionalProperties:
+    type: object
+    properties:
+      authorization_request: { type: [object, "null"] }
+      form_url_encoded_authorization_request: { type: [string, "null"] }
+      signed_authorization_request_object: { type: [string, "null"] }
+      id_token: { type: [string, "null"] }
+      vp_token: { type: [object, "null"] }
+      state: { type: [string, "null"] }
+      validated: { type: boolean }
+projections:
+  - boundedContext: verification
+    aggregate: authorization-request
+    event: created
+    rule: Set the request, replacing an earlier one; keep everything else.
+  - boundedContext: verification
+    aggregate: authorization-request
+    event: form-url-encoded-created
+    rule: Set the request by reference.
+  - boundedContext: verification
+    aggregate: authorization-request
+    event: object-signed
+    rule: Set the signed request object.
+  - boundedContext: verification
+    aggregate: authorization-request
+    event: siopv2-authorization-response-verified
+    rule: Set the ID token, `state` and `validated`.
+  - boundedContext: verification
+    aggregate: authorization-request
+    event: oid4vp-authorization-response-verified
+    rule: Set the decoded VP token, `state` and `validated`.
+metadata:
+  annotations:
+    unicore.rust-views: >-
+      agent_verification::authorization_request::views::AuthorizationRequestView,
+      agent_verification::authorization_request::views::all_authorization_requests::AllAuthorizationRequestsView

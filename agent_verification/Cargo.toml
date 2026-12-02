@@ -35,17 +35,23 @@ tokio.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+agent_api_http = { path = "../agent_api_http" }
 agent_secret_manager = { path = "../agent_secret_manager", features = [
     "test_utils",
 ] }
 agent_shared = { path = "../agent_shared", features = ["test_utils"] }
+agent_store = { path = "../agent_store" }
 agent_verification = { path = ".", features = ["test_utils"] }
+model-conformance = { path = "../model-conformance" }
+shared-kernel = { workspace = true, features = ["test-utils"] }
 
+axum.workspace = true
 identity-kit = { workspace = true, features = ["in-memory"] }
 lazy_static.workspace = true
 oid4vci.workspace = true
 rstest.workspace = true
 serial_test = "3.0"
+tower.workspace = true
 
 [features]
 test_utils = []
