@@ -365,9 +365,7 @@ impl Holder {
         &self,
         command: ReceiveCredentialOffer,
     ) -> Result<Vec<StoredEvent>, ExecuteError<OfferError>> {
-        self.store
-            .execute(&self.deciders.receive_credential_offer, command)
-            .await
+        self.execute(&self.deciders.receive_credential_offer, command).await
     }
 
     /// `POST /holder/offers/{offer_id}/accept`, as is: accepts the offer, then, within the same call, requests its
@@ -475,12 +473,11 @@ impl Holder {
         &self,
         received_offer_id: Id,
     ) -> Result<Vec<StoredEvent>, ExecuteError<OfferError>> {
-        self.store
-            .execute(
-                &self.deciders.reject_credential_offer,
-                RejectCredentialOffer { received_offer_id },
-            )
-            .await
+        self.execute(
+            &self.deciders.reject_credential_offer,
+            RejectCredentialOffer { received_offer_id },
+        )
+        .await
     }
 
     /// `add-credential`.
