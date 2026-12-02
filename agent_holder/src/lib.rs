@@ -1,6 +1,6 @@
 #[cfg(test)]
 mod conformance;
-mod cqrs_holder;
+mod cqrs_port;
 pub mod credential;
 pub mod offer;
 pub mod port;

@@ -62,27 +62,25 @@ pub enum OfferError {
 /// - `Permanent`: the state of the offer lacks what receiving and accepting it always record.
 impl Categorized for OfferError {
     fn category(&self) -> Option<Category> {
-        #[allow(clippy::enum_glob_use, reason = "an exhaustive match on every variant")]
-        use OfferError::*;
         match self {
-            CredentialOfferStatusNotPendingError
-            | MissingCredentialOfferError
-            | MissingPreAuthorizedCodeError
-            | MissingTokenEndpointError
-            | CredentialOfferStatusNotAcceptedError
-            | UnsupportedDeferredCredentialResponseError
-            | BatchCredentialRequestError
-            | UnsupportedCredentialFormatError
-            | InvalidCredentialError(_)
-            | CredentialOfferAlreadyReceivedError
-            | CredentialOfferNotAcceptableError
-            | CredentialTooLargeError
-            | MissingCredentialConfigurationError => Some(Category::Domain),
-            CredentialOfferByReferenceRetrievalError
-            | CredentialIssuerMetadataRetrievalError
-            | AuthorizationServerMetadataRetrievalError => Some(Category::Transient),
-            TokenResponseError | CredentialResponseError => None,
-            MissingTokenResponseError | MissingCredentialConfigurationsError => Some(Category::Permanent),
+            Self::CredentialOfferStatusNotPendingError
+            | Self::MissingCredentialOfferError
+            | Self::MissingPreAuthorizedCodeError
+            | Self::MissingTokenEndpointError
+            | Self::CredentialOfferStatusNotAcceptedError
+            | Self::UnsupportedDeferredCredentialResponseError
+            | Self::BatchCredentialRequestError
+            | Self::UnsupportedCredentialFormatError
+            | Self::InvalidCredentialError(_)
+            | Self::CredentialOfferAlreadyReceivedError
+            | Self::CredentialOfferNotAcceptableError
+            | Self::CredentialTooLargeError
+            | Self::MissingCredentialConfigurationError => Some(Category::Domain),
+            Self::CredentialOfferByReferenceRetrievalError
+            | Self::CredentialIssuerMetadataRetrievalError
+            | Self::AuthorizationServerMetadataRetrievalError => Some(Category::Transient),
+            Self::TokenResponseError | Self::CredentialResponseError => None,
+            Self::MissingTokenResponseError | Self::MissingCredentialConfigurationsError => Some(Category::Permanent),
         }
     }
 }
@@ -134,16 +132,14 @@ pub enum PresentationError {
 /// remote key manager, which may be reachable later.
 impl Categorized for PresentationError {
     fn category(&self) -> Option<Category> {
-        #[allow(clippy::enum_glob_use, reason = "an exhaustive match on every variant")]
-        use PresentationError::*;
         match self {
-            MixedCredentialFormatsError | PresentationTooLargeError => Some(Category::Domain),
-            SigningError(_) => Some(Category::Transient),
-            SerializationError(_)
-            | PresentationBuilderError(_)
-            | InvalidUrlError(_)
-            | MissingIdentifierError(_)
-            | KeyIdError => Some(Category::Permanent),
+            Self::MixedCredentialFormatsError | Self::PresentationTooLargeError => Some(Category::Domain),
+            Self::SigningError(_) => Some(Category::Transient),
+            Self::SerializationError(_)
+            | Self::PresentationBuilderError(_)
+            | Self::InvalidUrlError(_)
+            | Self::MissingIdentifierError(_)
+            | Self::KeyIdError => Some(Category::Permanent),
         }
     }
 }

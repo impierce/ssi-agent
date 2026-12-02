@@ -32,7 +32,7 @@ use crate::differences::{Deviation, KnownDifference};
 use crate::model::{Command, Feature, Model, Scenario, Then};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::{self, Debug, Write as _};
+use std::fmt::{self, Debug};
 use std::future::Future;
 
 /// A command or event as the model names it, with its data.
@@ -679,9 +679,7 @@ pub fn error_variant<E: Debug>(error: &E) -> String {
         .chars()
         .take_while(|character| character.is_alphanumeric() || *character == '_')
         .collect();
-    let mut name = String::new();
-    let _ = write!(name, "{enum_name}::{variant}");
-    name
+    format!("{enum_name}::{variant}")
 }
 
 /// The variant and data of an externally tagged enum value, `{"Variant": data}`.
@@ -1076,7 +1074,7 @@ scenarios:
     }
 
     #[derive(Debug)]
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "the fields are read through `Debug` only")]
     enum LampError {
         MissingLamp,
         Broken(String),

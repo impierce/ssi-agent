@@ -35,7 +35,9 @@ enum Running {
         data_directory: PathBuf,
     },
     /// The container stops once it is dropped.
-    Container(#[allow(dead_code, reason = "held until the database is dropped")] Box<ContainerAsync<GenericImage>>),
+    Container {
+        _container: Box<ContainerAsync<GenericImage>>,
+    },
 }
 
 /// An `EventSourcingDB` that only one test uses.
@@ -118,7 +120,9 @@ impl Database {
         let port = container.get_host_port_ipv4(3000).await.unwrap();
         Self {
             url: format!("http://127.0.0.1:{port}").parse().unwrap(),
-            running: Running::Container(Box::new(container)),
+            running: Running::Container {
+                _container: Box::new(container),
+            },
         }
     }
 

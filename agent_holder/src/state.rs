@@ -59,7 +59,7 @@ impl HolderState {
 }
 
 /// The holder context on `cqrs-es`: the command handlers and view repositories of its aggregates. It implements
-/// [`HolderPort`] in `crate::cqrs_holder`.
+/// [`HolderPort`] in `crate::cqrs_port`.
 #[derive(Clone)]
 pub struct CqrsHolder {
     pub command: CommandHandlers,

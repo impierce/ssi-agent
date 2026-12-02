@@ -60,13 +60,11 @@ pub mod event_types {
     }
 }
 
-/// The subjects of the holder context: `/holder/<aggregate>/<ID>`, one per aggregate instance, under `/holder` so
-/// that a projection can read the whole context recursively.
+/// The subjects of the holder context: `/holder/<aggregate>/<ID>`, one per aggregate instance. Each projection reads
+/// the tree of one aggregate.
 pub mod subjects {
     use architecturekit::SubjectScheme;
     use std::sync::LazyLock;
-
-    pub const ROOT: &str = "/holder";
 
     pub static RECEIVED_OFFERS: LazyLock<SubjectScheme> =
         LazyLock::new(|| SubjectScheme::new("/holder/received-offer/{received_offer_id}"));
