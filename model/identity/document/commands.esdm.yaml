@@ -31,10 +31,10 @@ constraints:
       A `did:web` is derived from the public URL of the instance (`IdentityServices::public_url`), its host and a port
       other than the default, independent of the path. A `did:key` or `did:jwk` is derived from the public key the
       secret manager holds under the configured issuer key ID of the fixed algorithm.
-  - name: not-checked-for-existence
+  - name: created-once-at-start
     rule: >-
-      The document is not checked to be new. Created again, every field the event carries is replaced; the added keys
-      and the selected signing keys stay.
+      The start creates a document only for a configured DID method, and fixed algorithm, that has none; an existing
+      document is never created again, so its keys, services and selected signing keys stay.
   - name: status-sign-and-validate
     rule: >-
       A new document is always `SignAndValidate`.
@@ -45,7 +45,7 @@ constraints:
       cannot be built (`DocumentError::ProduceDocumentError`).
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::document::command::DocumentCommand::CreateDocument
+    unicore.rust-type: bc_identity::document::CreateDocument
     unicore.operation: identity.documents.create
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -64,26 +64,37 @@ data:
   additionalProperties: false
 publishes:
   - public-key-updated
+  - signing-key-deselected
 actors:
   - instance
 constraints:
-  - name: sent-after-creation
+  - name: sent-at-start
     rule: >-
-      Sent only at start, by the instance, after `create-document`.
+      Sent only at start, by the instance: after `create-document`; for every enabled `did:key` and `did:jwk`
+      document; for an enabled `did:web` document without a verification method of a configured key.
   - name: one-event-per-algorithm
     rule: >-
       The verification methods of every key that is not an added key are taken out; then one is inserted per
       algorithm, the fixed algorithm of the document or else every enabled signing algorithm of the configuration in
       the order `ES256`, `EdDSA`, each with every verification relationship, and an event is published after each
       insertion with the document as it is then. Its fragment is the method-specific ID for `did:key`, `0` for
-      `did:jwk`, the `kid` of the key for `did:web`.
-  - name: signing-cache-filled
+      `did:jwk`, the `kid` of the key for `did:web`. A `did:web` document publishes its events also when nothing
+      changes.
+  - name: did-of-the-configured-key
     rule: >-
-      For each algorithm, the verification method is also written into the signing cache of the secret manager
-      (`Subject::insert_verification_method_id`), before the event is written and whether or not it is.
+      A `did:key` or `did:jwk` document of a fixed algorithm has the DID derived from the configured issuer key of
+      that algorithm. If that DID is the document's and the document has the key's verification method, nothing is
+      published. If it is the document's, one event puts the method in. If it differs, since the configured key
+      changed, the document is replaced by the DID document of the new DID with the key's verification method, in one
+      event, after a `signing-key-deselected` for each signing key selected under the earlier DID. Such a document has
+      no added keys and no services.
+  - name: signing-cache-follows
+    rule: >-
+      The decision writes nothing into the signing cache of the secret manager; the facade lets the cache follow the
+      documents after the events are written.
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::document::command::DocumentCommand::UpdatePublicKeys
+    unicore.rust-type: bc_identity::document::UpdatePublicKeys
     unicore.operation: identity.documents.public_keys.update
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -118,7 +129,7 @@ constraints:
       the event is applied.
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::document::command::DocumentCommand::OverwritePreviousDidWeb
+    unicore.rust-type: bc_identity::document::OverwritePreviousDidWeb
     unicore.operation: identity.documents.previous_did_web.overwrite
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -143,14 +154,14 @@ constraints:
   - name: sent-at-start
     rule: >-
       Sent only at start, by the instance: `Disabled` for a `SignAndValidate` document of a DID method the
-      configuration disables, `SignAndValidate` for a disabled `did:web` document of an enabled one.
-  - name: not-checked
+      configuration disables, `SignAndValidate` for a disabled document of an enabled one.
+  - name: status-not-compared
     rule: >-
-      Neither the document nor the status is checked: the event is published for a document never created, with an
-      empty document ID, and for the status it has.
+      The status is not compared: the event is published for the status the document has. The start sends the command
+      only for a status that differs.
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::document::command::DocumentCommand::UpdateDocumentStatus
+    unicore.rust-type: bc_identity::document::UpdateDocumentStatus
     unicore.operation: identity.documents.status.update
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -190,7 +201,7 @@ constraints:
       it has no scenario. A service may share its fragment with a verification method.
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::document::command::DocumentCommand::AddService
+    unicore.rust-type: bc_identity::document::AddService
     unicore.operation: identity.documents.services.add
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -221,7 +232,7 @@ constraints:
       Nothing is published if the document has no service of the ID.
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::document::command::DocumentCommand::RemoveService
+    unicore.rust-type: bc_identity::document::RemoveService
     unicore.operation: identity.documents.services.remove
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -272,7 +283,7 @@ constraints:
       The aggregate does not check the status of the document; a disabled `did:web` document takes a key.
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::document::command::DocumentCommand::AddPublicKey
+    unicore.rust-type: bc_identity::document::AddPublicKey
     unicore.operation: identity.documents.public_keys.add
     unicore.openapi-operation-id: add_key_to_document
 ---
@@ -302,7 +313,7 @@ constraints:
       exists only with the Key Management System.
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::document::command::DocumentCommand::RemovePublicKey
+    unicore.rust-type: bc_identity::document::RemovePublicKey
     unicore.operation: identity.documents.public_keys.remove
     unicore.openapi-operation-id: remove_key_from_document
 ---
@@ -340,7 +351,7 @@ constraints:
       selected too.
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::document::command::DocumentCommand::SelectSigningKey
+    unicore.rust-type: bc_identity::document::SelectSigningKey
     unicore.operation: identity.documents.signing_keys.select
     unicore.openapi-operation-id: select_signing_key
 ---
@@ -372,6 +383,6 @@ constraints:
       Nothing is published if no verification method is selected for the algorithm.
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::document::command::DocumentCommand::DeselectSigningKey
+    unicore.rust-type: bc_identity::document::DeselectSigningKey
     unicore.operation: identity.documents.signing_keys.deselect
     unicore.openapi-operation-id: deselect_signing_key

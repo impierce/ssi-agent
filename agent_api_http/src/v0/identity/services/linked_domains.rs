@@ -1,11 +1,11 @@
 use crate::extractors::JsonBody;
+use crate::handlers::caller;
+use crate::v0::identity::{error::documents_not_synchronized, IdentityState};
 use crate::{error::IntoApiErrorExt, extractors::RequestActor};
-use agent_identity::{
-    document::web::normalize_origin,
-    service::{command::ServiceCommand, lifecycle},
-    state::{IdentityState, LINKED_DOMAINS_SERVICE_ID},
-};
 use axum::{extract::State, Json};
+use bc_identity::facade::ServiceChange;
+use bc_identity::verification::LinkedDomainsVerification;
+use bc_identity::web::normalize_origin;
 use http_api_problem::ApiError;
 use hyper::StatusCode;
 use serde::Deserialize;
@@ -47,7 +47,9 @@ impl LinkedDomainsRequest {
         (status = 400, description = "No eligible signing DID, or an invalid origin"),
         (status = 401, description = "Authentication required"),
         (status = 403, description = "Operation forbidden"),
+        (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the Domain Linkage Credentials of the linked domains, or a DID document with their service entry, are too large to be kept: an event of them would exceed 64 KiB"),
         (status = 422, description = "Request body does not match the expected schema"),
+        (status = 500, description = "The domains were linked, but the DID documents could not be brought in line with them"),
     )
 )]
 pub(crate) async fn add_linked_domains(
@@ -57,18 +59,12 @@ pub(crate) async fn add_linked_domains(
 ) -> Result<StatusCode, ApiError> {
     let origins = request.origins()?;
 
-    lifecycle::execute(
-        &state,
-        actor,
-        ServiceCommand::AddLinkedDomains {
-            service_id: LINKED_DOMAINS_SERVICE_ID.into(),
-            verification_methods: vec![],
-            origins,
-        },
-    )
-    .await
-    .map_err(|error| error.into_api_error())?;
-    Ok(StatusCode::NO_CONTENT)
+    let change = state
+        .identity
+        .add_linked_domains(&state.access(caller(actor)), origins)
+        .await
+        .map_err(IntoApiErrorExt::into_api_error)?;
+    no_content(change)
 }
 
 /// Unlink domains
@@ -86,7 +82,9 @@ pub(crate) async fn add_linked_domains(
         (status = 400, description = "An invalid origin"),
         (status = 401, description = "Authentication required"),
         (status = 403, description = "Operation forbidden"),
+        (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default)"),
         (status = 422, description = "Request body does not match the expected schema"),
+        (status = 500, description = "The domains were unlinked, but the DID documents could not be brought in line with them"),
     )
 )]
 pub(crate) async fn remove_linked_domains(
@@ -96,17 +94,12 @@ pub(crate) async fn remove_linked_domains(
 ) -> Result<StatusCode, ApiError> {
     let origins = request.origins()?;
 
-    lifecycle::execute(
-        &state,
-        actor,
-        ServiceCommand::RemoveLinkedDomains {
-            service_id: LINKED_DOMAINS_SERVICE_ID.into(),
-            origins,
-        },
-    )
-    .await
-    .map_err(|error| error.into_api_error())?;
-    Ok(StatusCode::NO_CONTENT)
+    let change = state
+        .identity
+        .remove_linked_domains(&state.access(caller(actor)), origins)
+        .await
+        .map_err(IntoApiErrorExt::into_api_error)?;
+    no_content(change)
 }
 
 /// Verify linked domains
@@ -120,7 +113,7 @@ pub(crate) async fn remove_linked_domains(
     operation_id = "verify_linked_domains",
     tags = ["Identity"],
     responses(
-        (status = 200, description = "Verification result per linked domain", body = lifecycle::LinkedDomainsVerification),
+        (status = 200, description = "Verification result per linked domain", body = LinkedDomainsVerification),
         (status = 401, description = "Authentication required"),
         (status = 403, description = "Operation forbidden"),
     )
@@ -128,9 +121,20 @@ pub(crate) async fn remove_linked_domains(
 pub(crate) async fn verify_linked_domains(
     State(state): State<Arc<IdentityState>>,
     RequestActor(actor): RequestActor,
-) -> Result<Json<lifecycle::LinkedDomainsVerification>, ApiError> {
-    lifecycle::verify(&state, actor)
+) -> Result<Json<LinkedDomainsVerification>, ApiError> {
+    state
+        .identity
+        .verify_linked_domains(&state.access(caller(actor)))
         .await
         .map(Json)
-        .map_err(|error| error.into_api_error())
+        .map_err(IntoApiErrorExt::into_api_error)
+}
+
+/// `204`, or the answer to a change whose documents could not be brought in line with it.
+#[allow(clippy::result_large_err)]
+pub(crate) fn no_content(change: ServiceChange) -> Result<StatusCode, ApiError> {
+    match change.documents_not_synchronized {
+        None => Ok(StatusCode::NO_CONTENT),
+        Some(error) => Err(documents_not_synchronized(error)),
+    }
 }

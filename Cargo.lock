@@ -55,7 +55,6 @@ version = "0.1.0"
 dependencies = [
  "agent_api_http",
  "agent_authorization",
- "agent_identity",
  "agent_issuance",
  "agent_secret_manager",
  "agent_shared",
@@ -71,6 +70,7 @@ dependencies = [
  "base64 0.22.1",
  "bc-event-publishing",
  "bc-holder",
+ "bc-identity",
  "bc-key-management",
  "bc-library",
  "chrono",
@@ -123,7 +123,6 @@ version = "0.1.0"
 dependencies = [
  "agent_api_http",
  "agent_authorization",
- "agent_identity",
  "agent_issuance",
  "agent_secret_manager",
  "agent_shared",
@@ -135,6 +134,7 @@ dependencies = [
  "axum",
  "bc-event-publishing",
  "bc-holder",
+ "bc-identity",
  "bc-key-management",
  "bc-library",
  "chrono",
@@ -164,6 +164,7 @@ dependencies = [
  "tracing",
  "tracing-opentelemetry",
  "tracing-subscriber",
+ "tracing-test",
  "utoipa",
  "verification-authorization",
 ]
@@ -206,56 +207,6 @@ dependencies = [
  "url",
  "urlencoding",
  "uuid",
-]
-
-[[package]]
-name = "agent_identity"
-version = "0.1.0"
-dependencies = [
- "agent_api_http",
- "agent_identity",
- "agent_issuance",
- "agent_secret_manager",
- "agent_shared",
- "agent_store",
- "anyhow",
- "async-trait",
- "axum",
- "base64 0.22.1",
- "chrono",
- "cqrs-es",
- "derive_more",
- "futures",
- "hickory-resolver",
- "identity-kit",
- "indexmap 2.14.2",
- "itertools",
- "jsonwebtoken",
- "lazy_static",
- "mime",
- "model-conformance",
- "names",
- "oid4vc-core",
- "oid4vci",
- "rand 0.9.5",
- "reqwest 0.12.28",
- "rstest",
- "serde",
- "serde_json",
- "serial_test",
- "shared-kernel",
- "strum 0.26.3",
- "strum_macros 0.26.4",
- "thiserror 1.0.69",
- "tokio",
- "tower 0.4.13",
- "tracing",
- "tracing-test",
- "url",
- "urlencoding",
- "utoipa",
- "uuid",
- "wiremock",
 ]
 
 [[package]]
@@ -1327,6 +1278,43 @@ dependencies = [
  "url",
  "utoipa",
  "uuid",
+]
+
+[[package]]
+name = "bc-identity"
+version = "0.1.0"
+dependencies = [
+ "agent_secret_manager",
+ "agent_shared",
+ "anyhow",
+ "architecturekit",
+ "async-trait",
+ "base64 0.22.1",
+ "bc-identity",
+ "chrono",
+ "eventsourcingdb 0.1.0",
+ "futures",
+ "hickory-resolver",
+ "identity-kit",
+ "indexmap 2.14.2",
+ "itertools",
+ "jsonwebtoken",
+ "model-conformance",
+ "oid4vc-core",
+ "oid4vci",
+ "reqwest 0.12.28",
+ "rstest",
+ "serde",
+ "serde_json",
+ "serial_test",
+ "shared-kernel",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "tracing-test",
+ "url",
+ "utoipa",
+ "wiremock",
 ]
 
 [[package]]
@@ -4517,15 +4505,6 @@ name = "multiversion_no_op"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
-
-[[package]]
-name = "names"
-version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7bddcd3bf5144b6392de80e04c347cd7fab2508f6df16a85fc496ecd5cec39bc"
-dependencies = [
- "rand 0.8.8",
-]
 
 [[package]]
 name = "ndk-context"

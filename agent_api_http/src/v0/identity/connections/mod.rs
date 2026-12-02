@@ -2,23 +2,21 @@ use std::sync::Arc;
 
 use crate::error::IntoApiErrorExt;
 use crate::extractors::{JsonBody, PathParams, QueryParams, RequestActor};
-use crate::handlers::{caller, command_handler, query_handler};
+use crate::handlers::caller;
+use crate::v0::identity::IdentityState;
 use crate::API_VERSION;
-use agent_identity::{
-    connection::{command::ConnectionCommand, views::ConnectionView},
-    queries,
-    state::IdentityState,
-};
 use axum::{
     extract::State,
     response::{IntoResponse, Response},
     Json,
 };
+use bc_identity::responses::ConnectionDto;
+use bc_identity::values::connection::{ConnectionDisplayProperties, PendingChanges, Validation};
+use chrono::{DateTime, Utc};
 use http_api_problem::ApiError;
 use hyper::{header, StatusCode};
 use identity_kit::did::Did;
 use serde::{Deserialize, Serialize};
-use shared_kernel::authorization::Caller;
 use url::Url;
 
 pub mod openapi;
@@ -39,12 +37,13 @@ pub struct AddConnectionEndpointRequest {
     operation_id = "add_connection",
     tags = ["Connections"],
     responses(
-        (status = 201, description = "Connection added successfully", body = ConnectionView,
+        (status = 201, description = "Connection added successfully", body = ConnectionResponse,
             headers(
                 ("Location" = String, description = "URI of the newly created connection")
             )
         ),
         (status = 400, description = "Malformed JSON request body"),
+        (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the connection is too large to be kept, with what the issuer's DIDs link: an event of it would exceed 64 KiB"),
         (status = 502, description = "The credential issuer metadata of the URL could not be fetched"),
     )
 )]
@@ -54,37 +53,21 @@ pub(crate) async fn post_connection(
     RequestActor(actor): RequestActor,
     JsonBody(AddConnectionEndpointRequest { url }): JsonBody<AddConnectionEndpointRequest>,
 ) -> Result<Response, ApiError> {
-    let connection_id = uuid::Uuid::new_v4().to_string();
+    let connection_id = bc_identity::Id::generate();
 
     let url = parse_url(&url)?;
-    let command = ConnectionCommand::AddConnection {
-        connection_id: connection_id.clone(),
-        url,
-    };
-
-    command_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        &connection_id,
-        &state.command.connection,
-        command,
-    )
-    .await?;
-
-    // Return the connection.
-    queries::get_connection(&state, Caller::Internal, &connection_id)
+    let connection = state
+        .identity
+        .add_connection(&state.access(caller(actor)), connection_id.clone(), url)
         .await
-        .map_err(IntoApiErrorExt::into_api_error)?
-        .map(|connection_view| {
-            (
-                StatusCode::CREATED,
-                [(header::LOCATION, &format!("{API_VERSION}/connections/{connection_id}"))],
-                Json(connection_view),
-            )
-                .into_response()
-        })
-        // TODO: this *should* be an impossible error, what should we return here?
-        .ok_or_else(|| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR))
+        .map_err(IntoApiErrorExt::into_api_error)?;
+
+    Ok((
+        StatusCode::CREATED,
+        [(header::LOCATION, &format!("{API_VERSION}/connections/{connection_id}"))],
+        Json(ConnectionResponse::from(connection)),
+    )
+        .into_response())
 }
 
 /// Filters of `GET /v0/connections`, read from the query string.
@@ -112,7 +95,7 @@ pub struct GetConnectionsEndpointRequest {
     tags = ["Connections"],
     params(GetConnectionsEndpointRequest),
     responses(
-        (status = 200, description = "All connections retrieved successfully", body = [ConnectionView]),
+        (status = 200, description = "All connections retrieved successfully", body = [ConnectionResponse]),
         (status = 400, description = "Invalid query parameter"),
     )
 )]
@@ -122,27 +105,16 @@ pub(crate) async fn get_connections(
     RequestActor(actor): RequestActor,
     QueryParams(GetConnectionsEndpointRequest { url, did }): QueryParams<GetConnectionsEndpointRequest>,
 ) -> Result<Response, ApiError> {
-    let filtered_connections = query_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        "all_connections",
-        None,
-        &state.query.all_connections,
-    )
-    .await?
-    .map(|all_connections_view| {
-        let filtered_connections: Vec<_> = crate::utils::newest_first(all_connections_view.connections)
-            .filter(|connection| {
-                url.as_ref().is_none_or(|url| url.as_str() == connection.url)
-                    && did.as_ref().is_none_or(|did| connection.dids.contains(did))
-            })
-            .collect();
+    let connections: Vec<ConnectionResponse> = state
+        .identity
+        .connections(&state.access(caller(actor)), url.as_ref(), did.as_ref())
+        .await
+        .map_err(IntoApiErrorExt::into_api_error)?
+        .into_iter()
+        .map(ConnectionResponse::from)
+        .collect();
 
-        filtered_connections
-    })
-    .unwrap_or_default();
-
-    Ok((StatusCode::OK, Json(filtered_connections)).into_response())
+    Ok((StatusCode::OK, Json(connections)).into_response())
 }
 
 /// Get connection by ID
@@ -155,7 +127,7 @@ pub(crate) async fn get_connections(
     params(("connection_id" = String, Path, description = "Connection ID")),
     tags = ["Connections"],
     responses(
-        (status = 200, description = "Connection retrieved successfully", body = ConnectionView),
+        (status = 200, description = "Connection retrieved successfully", body = ConnectionResponse),
         (status = 400, description = "Invalid path parameter"),
         (status = 404, description = "Connection not found"),
     )
@@ -166,10 +138,12 @@ pub(crate) async fn get_connection(
     RequestActor(actor): RequestActor,
     PathParams(id): PathParams<String>,
 ) -> Result<Response, ApiError> {
-    queries::get_connection(&state, caller(actor), &id)
+    state
+        .identity
+        .connection(&state.access(caller(actor)), &id)
         .await
         .map_err(IntoApiErrorExt::into_api_error)?
-        .map(|connection_view| (StatusCode::OK, Json(connection_view)).into_response())
+        .map(|connection| (StatusCode::OK, Json(ConnectionResponse::from(connection))).into_response())
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND))
 }
 
@@ -192,6 +166,7 @@ pub struct SyncConnectionRequest {
         (status = 200, description = "Connection synced"),
         (status = 400, description = "Malformed JSON request body"),
         (status = 404, description = "Connection not found"),
+        (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the connection is too large to be kept, with what the issuer's DIDs link: an event of it would exceed 64 KiB"),
         (status = 502, description = "The credential issuer metadata of the connection could not be fetched"),
     )
 )]
@@ -201,17 +176,11 @@ pub(crate) async fn sync_connection(
     RequestActor(actor): RequestActor,
     JsonBody(SyncConnectionRequest { id }): JsonBody<SyncConnectionRequest>,
 ) -> Result<Response, ApiError> {
-    let command = ConnectionCommand::SyncConnection {
-        connection_id: id.clone(),
-    };
-    command_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        &id,
-        &state.command.connection,
-        command,
-    )
-    .await?;
+    state
+        .identity
+        .sync_connection(&state.access(caller(actor)), &id)
+        .await
+        .map_err(IntoApiErrorExt::into_api_error)?;
     Ok(StatusCode::OK.into_response())
 }
 
@@ -242,17 +211,11 @@ pub(crate) async fn accept_connection_changes(
     RequestActor(actor): RequestActor,
     JsonBody(AcceptConnectionChangesRequest { id }): JsonBody<AcceptConnectionChangesRequest>,
 ) -> Result<Response, ApiError> {
-    let command = ConnectionCommand::AcceptConnectionChanges {
-        connection_id: id.clone(),
-    };
-    command_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        &id,
-        &state.command.connection,
-        command,
-    )
-    .await?;
+    state
+        .identity
+        .accept_connection_changes(&state.access(caller(actor)), &id)
+        .await
+        .map_err(IntoApiErrorExt::into_api_error)?;
     Ok(StatusCode::OK.into_response())
 }
 
@@ -283,18 +246,44 @@ pub(crate) async fn remove_connection(
     RequestActor(actor): RequestActor,
     JsonBody(RemoveConnectionRequest { id }): JsonBody<RemoveConnectionRequest>,
 ) -> Result<Response, ApiError> {
-    let command = ConnectionCommand::RemoveConnection {
-        connection_id: id.clone(),
-    };
-    command_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        &id,
-        &state.command.connection,
-        command,
-    )
-    .await?;
+    state
+        .identity
+        .remove_connection(&state.access(caller(actor)), &id)
+        .await
+        .map_err(IntoApiErrorExt::into_api_error)?;
     Ok(StatusCode::OK.into_response())
+}
+
+// A connection, as the routes of connections answer it.
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+#[schema(as = Connection)]
+pub struct ConnectionResponse {
+    #[serde(rename = "id")]
+    pub connection_id: String,
+    #[schema(value_type = url::Url)]
+    pub url: String,
+    #[schema(value_type = Vec<String>)]
+    pub dids: Vec<Did>,
+    pub validations: Vec<Validation>,
+    pub display: Option<ConnectionDisplayProperties>,
+    pub pending_changes: Option<PendingChanges>,
+    pub first_interacted_at: Option<DateTime<Utc>>,
+    pub last_interacted_at: Option<DateTime<Utc>>,
+}
+
+impl From<ConnectionDto> for ConnectionResponse {
+    fn from(connection: ConnectionDto) -> Self {
+        Self {
+            connection_id: connection.id,
+            url: connection.url,
+            dids: connection.dids,
+            validations: connection.validations,
+            display: connection.display,
+            pending_changes: connection.pending_changes,
+            first_interacted_at: connection.first_interacted_at,
+            last_interacted_at: connection.last_interacted_at,
+        }
+    }
 }
 
 // HELPERS
@@ -340,9 +329,8 @@ pub fn parse_url(input: &str) -> Result<Url, ApiError> {
 pub mod tests {
     use super::*;
 
-    use agent_identity::{identity_state, services::IdentityServices};
-    use agent_store::in_memory::InMemory;
-    use cqrs_es::persist::ViewContext;
+    use crate::v0::identity::test_identity::TestIdentity;
+    use bc_identity::services::IdentityServices;
 
     #[test]
     #[cfg(not(feature = "allow-localhost"))]
@@ -377,44 +365,15 @@ pub mod tests {
         assert_eq!(parsed, Url::parse("https://a-via-lactea.example.com/").unwrap());
     }
 
-    #[tokio::test]
-    async fn removed_connection_stays_hidden_after_repository_round_trip() {
-        let event_bus = shared_kernel::EventBusHandle::default();
-        let state = Arc::new(identity_state(&InMemory, IdentityServices::default(), &event_bus).await);
-        let connection_id = "removed-connection";
-
-        state
-            .query
-            .connection
-            .update_view(
-                ConnectionView {
-                    connection_id: connection_id.to_string(),
-                    deleted: true,
-                    ..Default::default()
-                },
-                ViewContext::new(connection_id.to_string(), 0),
-            )
-            .await
-            .unwrap();
-
-        let response = get_connection(State(state), RequestActor(None), PathParams(connection_id.to_string()))
-            .await
-            .unwrap_err()
-            .into_response();
-
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    }
-
     mod endpoints {
         use super::*;
-        use agent_shared::handlers::command_handler as internal_command_handler;
         use axum::{
             body::{to_bytes, Body},
             extract::Request,
             Router,
         };
+        use bc_identity::access::Access;
         use serde_json::{json, Value};
-        use shared_kernel::authorization::Caller;
         use tower::ServiceExt;
         use wiremock::{
             matchers::{method, path},
@@ -443,25 +402,22 @@ pub mod tests {
                 .await;
         }
 
-        /// Adds a connection through the command handler, since `parse_url` only accepts the mock issuer's
-        /// `http://127.0.0.1` address with the `allow-localhost` feature.
-        async fn setup(mock_server: &MockServer) -> Router {
-            let state = Arc::new(identity_state(&InMemory, IdentityServices::default(), &Default::default()).await);
+        /// Adds a connection through the facade, since `parse_url` only accepts the mock issuer's `http://127.0.0.1`
+        /// address with the `allow-localhost` feature. The identity context runs as long as the returned value.
+        async fn setup(mock_server: &MockServer) -> (TestIdentity, Router) {
+            let identity = TestIdentity::start(IdentityServices::default()).await;
+            identity
+                .identity
+                .add_connection(
+                    &Access::internal(),
+                    bc_identity::Id::new(CONNECTION_ID).unwrap(),
+                    mock_server.uri().parse().unwrap(),
+                )
+                .await
+                .unwrap();
 
-            internal_command_handler(
-                state.authorization_checker.clone(),
-                Caller::Internal,
-                CONNECTION_ID,
-                &state.command.connection,
-                ConnectionCommand::AddConnection {
-                    connection_id: CONNECTION_ID.to_string(),
-                    url: mock_server.uri().parse().unwrap(),
-                },
-            )
-            .await
-            .unwrap();
-
-            crate::v0::identity::router(state)
+            let app = crate::v0::identity::router(Arc::new(identity.state()));
+            (identity, app)
         }
 
         async fn get(app: &Router, uri: &str) -> (StatusCode, Value) {
@@ -492,7 +448,7 @@ pub mod tests {
         #[tokio::test]
         async fn connections_can_be_listed_and_filtered() {
             let mock_server = mock_issuer("Issuer").await;
-            let app = setup(&mock_server).await;
+            let (_identity, app) = setup(&mock_server).await;
             let url = format!("{}/", mock_server.uri());
 
             let (status, connections) = get(&app, "/v0/connections").await;
@@ -523,7 +479,7 @@ pub mod tests {
         #[tokio::test]
         async fn a_connection_can_be_retrieved_by_id() {
             let mock_server = mock_issuer("Issuer").await;
-            let app = setup(&mock_server).await;
+            let (_identity, app) = setup(&mock_server).await;
 
             let (status, connection) = get(&app, &format!("/v0/connections/{CONNECTION_ID}")).await;
             assert_eq!(status, StatusCode::OK);
@@ -536,7 +492,7 @@ pub mod tests {
         #[tokio::test]
         async fn synced_changes_are_pending_until_accepted() {
             let mock_server = mock_issuer("Issuer").await;
-            let app = setup(&mock_server).await;
+            let (_identity, app) = setup(&mock_server).await;
             let connection_uri = format!("/v0/connections/{CONNECTION_ID}");
 
             mount_metadata(&mock_server, "Renamed Issuer").await;
@@ -572,7 +528,7 @@ pub mod tests {
         #[tokio::test]
         async fn a_removed_connection_is_no_longer_listed() {
             let mock_server = mock_issuer("Issuer").await;
-            let app = setup(&mock_server).await;
+            let (_identity, app) = setup(&mock_server).await;
 
             let status = post(
                 &app,
@@ -600,7 +556,7 @@ pub mod tests {
         #[tokio::test]
         async fn commands_on_unknown_connections_return_not_found() {
             let mock_server = mock_issuer("Issuer").await;
-            let app = setup(&mock_server).await;
+            let (_identity, app) = setup(&mock_server).await;
 
             for uri in [
                 "/v0/connections/sync-connection",
@@ -616,7 +572,7 @@ pub mod tests {
         #[cfg(not(feature = "allow-localhost"))]
         async fn adding_a_connection_without_a_top_level_domain_is_rejected() {
             let mock_server = mock_issuer("Issuer").await;
-            let app = setup(&mock_server).await;
+            let (_identity, app) = setup(&mock_server).await;
 
             let status = post(&app, "/v0/connections", json!({ "url": "a-via-lactea" })).await;
 
@@ -627,7 +583,7 @@ pub mod tests {
         #[cfg(feature = "allow-localhost")]
         async fn a_connection_can_be_added() {
             let mock_server = mock_issuer("Issuer").await;
-            let app = setup(&mock_server).await;
+            let (_identity, app) = setup(&mock_server).await;
 
             let response = app
                 .clone()

@@ -1,10 +1,9 @@
 use crate::extractors::JsonBody;
 use crate::extractors::PathParams;
+use crate::handlers::caller;
+use crate::v0::identity::services::linked_domains::no_content;
+use crate::v0::identity::IdentityState;
 use crate::{error::IntoApiErrorExt, extractors::RequestActor, v0::openapi::PROTOCOL_TAG};
-use agent_identity::{
-    service::{command::ServiceCommand, lifecycle},
-    state::IdentityState,
-};
 use axum::{
     extract::State,
     response::{IntoResponse, Response},
@@ -38,7 +37,9 @@ pub struct LinkedVerifiablePresentationsRequest {
         (status = 400, description = "Malformed JSON request body"),
         (status = 401, description = "Authentication required"),
         (status = 403, description = "Operation forbidden"),
+        (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the published presentations, or a DID document with their service entry, are too large to be kept: an event of them would exceed 64 KiB"),
         (status = 422, description = "Empty list, missing presentation, or invalid presentation"),
+        (status = 500, description = "The presentations were published, but the DID documents could not be brought in line with them"),
     )
 )]
 pub(crate) async fn add_linked_verifiable_presentations(
@@ -46,18 +47,12 @@ pub(crate) async fn add_linked_verifiable_presentations(
     RequestActor(actor): RequestActor,
     JsonBody(LinkedVerifiablePresentationsRequest { presentation_ids }): JsonBody<LinkedVerifiablePresentationsRequest>,
 ) -> Result<StatusCode, ApiError> {
-    lifecycle::execute(
-        &state,
-        actor,
-        ServiceCommand::AddLinkedVerifiablePresentations {
-            presentation_ids,
-            signed_presentations: Default::default(),
-            linkable_documents: vec![],
-        },
-    )
-    .await
-    .map_err(|error| error.into_api_error())?;
-    Ok(StatusCode::NO_CONTENT)
+    let change = state
+        .identity
+        .add_linked_verifiable_presentations(&state.access(caller(actor)), presentation_ids)
+        .await
+        .map_err(IntoApiErrorExt::into_api_error)?;
+    no_content(change)
 }
 
 /// Remove linked verifiable presentations
@@ -76,6 +71,7 @@ pub(crate) async fn add_linked_verifiable_presentations(
         (status = 401, description = "Authentication required"),
         (status = 403, description = "Operation forbidden"),
         (status = 422, description = "Empty presentation ID list"),
+        (status = 500, description = "The presentations were withdrawn, but the DID documents could not be brought in line with them"),
     )
 )]
 pub(crate) async fn remove_linked_verifiable_presentations(
@@ -83,14 +79,12 @@ pub(crate) async fn remove_linked_verifiable_presentations(
     RequestActor(actor): RequestActor,
     JsonBody(LinkedVerifiablePresentationsRequest { presentation_ids }): JsonBody<LinkedVerifiablePresentationsRequest>,
 ) -> Result<StatusCode, ApiError> {
-    lifecycle::execute(
-        &state,
-        actor,
-        ServiceCommand::RemoveLinkedVerifiablePresentations { presentation_ids },
-    )
-    .await
-    .map_err(|error| error.into_api_error())?;
-    Ok(StatusCode::NO_CONTENT)
+    let change = state
+        .identity
+        .remove_linked_verifiable_presentations(&state.access(caller(actor)), presentation_ids)
+        .await
+        .map_err(IntoApiErrorExt::into_api_error)?;
+    no_content(change)
 }
 
 /// Get a linked verifiable presentation
@@ -116,9 +110,11 @@ pub(crate) async fn get_linked_verifiable_presentation_by_id(
     State(state): State<Arc<IdentityState>>,
     PathParams(presentation_id): PathParams<String>,
 ) -> Result<Response, ApiError> {
-    match lifecycle::published_linked_verifiable_presentation(&state, &presentation_id)
+    match state
+        .identity
+        .published_linked_verifiable_presentation(&presentation_id)
         .await
-        .map_err(|error| error.into_api_error())?
+        .map_err(IntoApiErrorExt::into_api_error)?
     {
         Some(presentation) => Ok((
             StatusCode::OK,

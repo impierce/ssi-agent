@@ -106,7 +106,9 @@ public_url: https://my-domain.example.test
 #### Changing the deployment `did:web`
 
 After the deployment DID has been created, changing `UNICORE__PUBLIC_URL` to an origin that would
-produce a different `did:web` causes startup to fail. The persisted DID is the deployment identity;
+produce a different `did:web` causes startup to fail. The check reads the `did:web` document of the identity context
+in EventSourcingDB; at the first start after the update that moved the identity context there, there is none yet, so
+do not change the public URL in that update. The persisted DID is the deployment identity;
 changing a URL setting alone cannot replace it.
 
 To authorize a deliberate identity migration, set the new public URL and name the currently
@@ -278,7 +280,7 @@ log_format: text
 ### Event store
 
 The event store is used to persist events and serves as UniCore's persistence layer for every context but the holder,
-library and key management contexts, which run on [EventSourcingDB](#eventsourcingdb). UniCore needs both.
+library, key management and identity contexts, which run on [EventSourcingDB](#eventsourcingdb). UniCore needs both.
 
 | Environment variable                      | `config.yaml`                   |
 | ----------------------------------------- | ------------------------------- |
@@ -310,9 +312,10 @@ event_store:
 
 ### EventSourcingDB
 
-The holder context, the credentials and presentations your organisation holds itself, the library context and, with the
-`kms` feature flag, the key management context run on [EventSourcingDB](https://www.eventsourcingdb.io); every other
-context stays on the [event store](#event-store) for now. This section is required: without it, UniCore does not start, and its error names the settings it needs. Neither
+The holder context, the credentials and presentations your organisation holds itself, the library context, the
+identity context (the profile, the DID documents, their services and the connections) and, with the `kms` feature flag,
+the key management context run on [EventSourcingDB](https://www.eventsourcingdb.io); every other context stays on the
+[event store](#event-store) for now. This section is required: without it, UniCore does not start, and its error names the settings it needs. Neither
 profile sets it.
 
 UniCore is tested against EventSourcingDB 1.3.0 (image `thenativeweb/eventsourcingdb:1.3.0`). It runs on
@@ -362,6 +365,14 @@ How long startup waits, in milliseconds, for the holder's read models to catch u
 - The holder's events written by earlier versions, which kept the holder context in the event store, are not carried
   over to EventSourcingDB: offers, credentials and presentations received before the update are no longer listed.
   They stay in the event store, unread; the verification of persisted events accepts them.
+- Likewise the identity context's events of earlier versions: the profile, the documents, the services and the
+  connections are created anew from the configuration at the first start after the update, and what was changed at
+  runtime is gone; see
+  [Migrating the identity context to EventSourcingDB](../migration-guides/Migrating%20the%20identity%20context%20to%20EventSourcingDB.md).
+- At start, the identity context brings the profile in line with the first `display`, the documents with `did_methods`
+  and `signing_algorithms_supported`, and maintains the services, deciding from its events: a start that finds nothing
+  to change writes nothing. It also starts the hourly maintenance, the retry of signing keys that cannot be had and
+  the bridge that publishes the connection integration events of new events to the event bus.
 - The holder routes answer as they did on the event store, with the exceptions listed in `model/BEHAVIOUR-CHANGES.md`
   of the repository: a few new problem types ([holder](../problem-details/holder.md),
   [persistence](../problem-details/persistence.md)); refusals of accepting an offer that has been rejected or

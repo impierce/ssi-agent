@@ -22,8 +22,8 @@ actors:
 constraints:
   - name: id-generated-by-the-api
     rule: >-
-      `POST /v0/connections` generates the ID, a UUID, so the connection is new. The aggregate does not check it:
-      added again under its ID, the connection is replaced, its pending changes kept.
+      `POST /v0/connections` generates the ID, a UUID, so the connection is new. A connection that has an event
+      refuses it, before anything is fetched.
   - name: url-normalized-by-the-api
     rule: >-
       The API trims the URL of the request and makes it `https`: `http://` is replaced, a URL without scheme gets one,
@@ -31,9 +31,10 @@ constraints:
       `http://`.
   - name: fetches-the-issuer
     rule: >-
-      The aggregate fetches, inside the command and without retry: the credential issuer metadata of the URL, the DID
-      configuration of its origin, the DID document of each DID linked there, with the resolver of the secret manager,
-      and each linked verifiable presentation those documents advertise.
+      The facade fetches, before the decision and without retry, once the connection was read from its events and
+      found to allow the command: the credential issuer metadata of the URL, the DID configuration of its origin, the
+      DID document of each DID linked there, with the resolver of the secret manager, and each linked verifiable
+      presentation those documents advertise. The decision takes what was fetched, a failure of the metadata included.
   - name: did-configuration-outcomes
     rule: >-
       A DID configuration that cannot be had does not refuse the command; it is recorded as one invalid domain linkage
@@ -44,14 +45,14 @@ constraints:
       validated, also for a DID whose linkage failed, and recorded with each credential it embeds.
   - name: time-of-the-services
     rule: >-
-      The times of interaction and validation are those of the services (`IdentityServices::now`), fixed to
-      2026-03-04T12:00:00Z when the crate is built with `test_utils`.
+      The times of interaction and validation are those of the clock of the facade, taken before the decision; the
+      validations of linked presentations take the time of `IdentityServices::now`.
   - name: answered-with-the-read-model
     rule: >-
-      The API answers `201` with the connection read from the `connections` read model, or `500` if it is not there.
+      The facade answers with the connection as the event it wrote says, in the shape of the `connections` read model.
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::connection::command::ConnectionCommand::AddConnection
+    unicore.rust-type: bc_identity::connection::AddConnection
     unicore.operation: identity.connections.add
     unicore.openapi-operation-id: add_connection
 ---
@@ -82,9 +83,10 @@ constraints:
       it comes.
   - name: fetches-the-issuer
     rule: >-
-      The aggregate fetches, inside the command and without retry: the credential issuer metadata of the URL, the DID
-      configuration of its origin, the DID document of each DID linked there, with the resolver of the secret manager,
-      and each linked verifiable presentation those documents advertise.
+      The facade fetches, before the decision and without retry, once the connection was read from its events and
+      found to allow the command: the credential issuer metadata of the URL, the DID configuration of its origin, the
+      DID document of each DID linked there, with the resolver of the secret manager, and each linked verifiable
+      presentation those documents advertise. The decision takes what was fetched, a failure of the metadata included.
   - name: did-configuration-outcomes
     rule: >-
       A DID configuration that cannot be had does not refuse the command; it is recorded as one invalid domain linkage
@@ -95,8 +97,8 @@ constraints:
       validated, also for a DID whose linkage failed, and recorded with each credential it embeds.
   - name: time-of-the-services
     rule: >-
-      The times of interaction and validation are those of the services (`IdentityServices::now`), fixed to
-      2026-03-04T12:00:00Z when the crate is built with `test_utils`.
+      The times of interaction and validation are those of the clock of the facade, taken before the decision; the
+      validations of linked presentations take the time of `IdentityServices::now`.
   - name: dids-kept-when-unavailable
     rule: >-
       An unavailable DID configuration proposes the stored DIDs; a missing one proposes none.
@@ -106,7 +108,7 @@ constraints:
       clears earlier pending changes. The validations are replaced either way.
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::connection::command::ConnectionCommand::SyncConnection
+    unicore.rust-type: bc_identity::connection::SyncConnection
     unicore.operation: identity.connections.sync
     unicore.openapi-operation-id: sync_connection_by_id
 ---
@@ -138,14 +140,14 @@ constraints:
       Nothing is published if the connection has no pending changes.
   - name: pending-dids-always-set
     rule: >-
-      Pending changes written by a sync always carry DIDs; pending changes without them would make the command panic.
+      Pending changes written by a sync always carry DIDs; pending changes without them are refused.
   - name: time-of-the-services
     rule: >-
-      The times of interaction and validation are those of the services (`IdentityServices::now`), fixed to
-      2026-03-04T12:00:00Z when the crate is built with `test_utils`.
+      The times of interaction and validation are those of the clock of the facade, taken before the decision; the
+      validations of linked presentations take the time of `IdentityServices::now`.
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::connection::command::ConnectionCommand::AcceptConnectionChanges
+    unicore.rust-type: bc_identity::connection::AcceptConnectionChanges
     unicore.operation: identity.connections.changes.accept
     unicore.openapi-operation-id: accept_connection_changes
 ---
@@ -178,6 +180,6 @@ constraints:
       A removed connection can be added again under its ID.
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::connection::command::ConnectionCommand::RemoveConnection
+    unicore.rust-type: bc_identity::connection::RemoveConnection
     unicore.operation: identity.connections.remove
     unicore.openapi-operation-id: remove_connection

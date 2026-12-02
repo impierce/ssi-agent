@@ -80,9 +80,9 @@ the established pattern (`create_new_catalog`, `get_all_connections`, `send_offe
 `well_known_did_json`, ...). Those files are generated, not hand-edited — after changing an
 `operation_id`, regenerate them with `cargo test generate_openapi_spec`.
 
-Don't confuse this with `ServiceCommand::operation()` in `agent_identity/src/service/command.rs`,
-which returns dotted strings (e.g. `identity.services.linked_domains.add`) for internal CQRS
-command/authorization tracking. That is a separate, legitimate namespace unrelated to HTTP
+Don't confuse this with the operation names of commands, such as `AddLinkedDomains::OPERATION` in
+`bounded-contexts/bc-identity/src/service.rs`, which are dotted strings (e.g. `identity.services.linked_domains.add`)
+for internal command/authorization tracking. That is a separate, legitimate namespace unrelated to HTTP
 `operation_id`s.
 
 ## Files agents should leave alone
@@ -112,7 +112,7 @@ The following commands can be used to assert code quality:
 - `cargo clippy --all-targets --all-features -- -D warnings` (check for code lints, treat all warnings as errors)
 - `cargo test generate_openapi_spec` (generate the OpenAPI specification by executing a test)
 - `cargo test --workspace` (run all tests; the holder, key management and library tests, and the application tests that start UniCore, need EventSourcingDB 1.3.0: the binary that `EVENTSOURCINGDB_BINARY` names, or else a Docker daemon that pulls `thenativeweb/eventsourcingdb:1.3.0`)
-- `cargo test -p agent_application -p bc-event-publishing -p bc-holder -p bc-key-management -p bc-library --features agent_application/docker-tests,bc-event-publishing/docker-tests,bc-holder/docker-tests,bc-key-management/docker-tests,bc-library/docker-tests` (run the integration tests that start PostgreSQL, MongoDB, NATS and `grafana/otel-lgtm` in Docker, and the tests of `bc-holder`, `bc-key-management` and `bc-library` that start EventSourcingDB in a container whatever `EVENTSOURCINGDB_BINARY` says; requires a running Docker daemon; EventSourcingDB otherwise comes from `EVENTSOURCINGDB_BINARY` if set)
+- `cargo test -p agent_application -p bc-event-publishing -p bc-holder -p bc-identity -p bc-key-management -p bc-library --features agent_application/docker-tests,bc-event-publishing/docker-tests,bc-holder/docker-tests,bc-identity/docker-tests,bc-key-management/docker-tests,bc-library/docker-tests` (run the integration tests that start PostgreSQL, MongoDB, NATS and `grafana/otel-lgtm` in Docker, and the tests of `bc-holder`, `bc-identity`, `bc-key-management` and `bc-library` that start EventSourcingDB in a container whatever `EVENTSOURCINGDB_BINARY` says; requires a running Docker daemon; EventSourcingDB otherwise comes from `EVENTSOURCINGDB_BINARY` if set)
 - `cargo llvm-cov clean --workspace && cargo llvm-cov --all-features --workspace --json --output-path coverage.raw.json` (generate code coverage report)
 
 ## Agent skills

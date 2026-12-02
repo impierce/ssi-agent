@@ -716,7 +716,7 @@ paths:
         '409':
           description: There is no enabled `did:web` document to add the key to
         '413':
-          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
+          description: 'Request body larger than `max_request_body_bytes` (2 MiB by default), or the DID document is too large to be kept: an event of it would exceed 64 KiB'
         '415':
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
@@ -763,11 +763,13 @@ paths:
         '403':
           description: Operation forbidden
         '413':
-          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
+          description: 'Request body larger than `max_request_body_bytes` (2 MiB by default), or the Domain Linkage Credentials of the linked domains, or a DID document with their service entry, are too large to be kept: an event of them would exceed 64 KiB'
         '415':
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '500':
+          description: The domains were linked, but the DID documents could not be brought in line with them
   /v0/add-linked-verifiable-presentations:
     post:
       tags:
@@ -794,11 +796,13 @@ paths:
         '403':
           description: Operation forbidden
         '413':
-          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
+          description: 'Request body larger than `max_request_body_bytes` (2 MiB by default), or the published presentations, or a DID document with their service entry, are too large to be kept: an event of them would exceed 64 KiB'
         '415':
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Empty list, missing presentation, or invalid presentation
+        '500':
+          description: The presentations were published, but the DID documents could not be brought in line with them
   /v0/add-templates-to-catalog:
     post:
       tags:
@@ -1055,7 +1059,7 @@ paths:
         '400':
           description: Malformed JSON request body
         '413':
-          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
+          description: 'Request body larger than `max_request_body_bytes` (2 MiB by default), or the connection is too large to be kept, with what the issuer''s DIDs link: an event of it would exceed 64 KiB'
         '415':
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
@@ -1135,7 +1139,7 @@ paths:
         '404':
           description: Connection not found
         '413':
-          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
+          description: 'Request body larger than `max_request_body_bytes` (2 MiB by default), or the connection is too large to be kept, with what the issuer''s DIDs link: an event of it would exceed 64 KiB'
         '415':
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
@@ -2696,10 +2700,12 @@ paths:
           description: Profile updated successfully
         '400':
           description: Malformed JSON request body
+        '404':
+          description: The profile does not exist yet; UniCore creates it when it starts
         '409':
           description: The profile was provisioned through configuration and cannot be modified at runtime
         '413':
-          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
+          description: 'Request body larger than `max_request_body_bytes` (2 MiB by default), or the profile is too large to be kept, such as with a logo embedded as a `data:` URI: an event of it would exceed 64 KiB'
         '415':
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
@@ -2851,6 +2857,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '500':
+          description: The domains were unlinked, but the DID documents could not be brought in line with them
   /v0/remove-linked-verifiable-presentations:
     post:
       tags:
@@ -2881,6 +2889,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Empty presentation ID list
+        '500':
+          description: The presentations were withdrawn, but the DID documents could not be brought in line with them
   /v0/remove-templates-from-catalog:
     post:
       tags:

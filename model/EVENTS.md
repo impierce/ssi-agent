@@ -62,9 +62,9 @@ Listed only in the first pass of `model/FINDINGS.md` section 5, which went over 
 - **Over 64 KiB:** whether the payload can exceed the limit of an event in EventSourcingDB, from the section "Event
   sizes" of the findings. `not listed`: the context's section does not list the event. `not stated`: the context's
   findings have no such section for this event. The rows of `holder` follow B-27 of `model/BEHAVIOUR-CHANGES.md`,
-  which names every event of `bc-holder` whose data has no bound. `bc-holder`, `bc-library` and `bc-key-management`
-  refuse an event over the limit (B-27, L-B-11 in `model/library/BEHAVIOUR-CHANGES.md`, and K-B-6 in
-  `model/key-management/BEHAVIOUR-CHANGES.md`).
+  which names every event of `bc-holder` whose data has no bound. `bc-holder`, `bc-library`, `bc-key-management` and
+  `bc-identity` refuse an event over the limit (B-27, L-B-11 in `model/library/BEHAVIOUR-CHANGES.md`, K-B-6 in
+  `model/key-management/BEHAVIOUR-CHANGES.md`, and I-B-7 in `model/identity/BEHAVIOUR-CHANGES.md`).
 
 ## Events
 
@@ -103,31 +103,31 @@ Listed only in the first pass of `model/FINDINGS.md` section 5, which went over 
 | key-management | `key` | `created` | decisions: status; the facade: the reference, to delete and sign; read models: `keys` | no (first pass) | yes: `reference.settings`, `reference.label` (refused over the limit, K-B-6) |
 | key-management | `key` | `adopted` | decisions: status; the facade: the reference, to delete and sign; read models: `keys` | no (first pass) | yes: `reference.settings` (refused over the limit, K-B-6) |
 | key-management | `key` | `deleted` | decisions: status; read models: `keys` | no (first pass) | no: tiny |
-| identity | `connection` | `added` | decisions: URL, DIDs, display; read models: `connections`; integration event: `connection.invitation.created` | no (first pass) | yes: `validations` |
-| identity | `connection` | `synced` | decisions: pending changes; read models: `connections`; integration event: `connection.established` | first pass only | yes: `validations` |
+| identity | `connection` | `added` | decisions: URL, DIDs, display; read models: `connections`; integration event: `connection.invitation.created` | no (first pass) | yes: `validations` (refused over the limit, I-B-7) |
+| identity | `connection` | `synced` | decisions: pending changes; read models: `connections`; integration event: `connection.established` | first pass only | yes: `validations` (refused over the limit, I-B-7) |
 | identity | `connection` | `changes-accepted` | decisions: DIDs, display, pending changes; read models: `connections`; integration event: `connection.established` | no (first pass) | not listed |
 | identity | `connection` | `removed` | decisions: clears the connection; read models: `connections` | no (first pass) | not listed |
-| identity | `document` | `created` | decisions: DID document, DID method; read models: `documents` | no (first pass) | yes: `document` |
-| identity | `document` | `did-web-overwritten` | decisions: DID document; read models: `documents` | no (first pass) | yes: `document` |
-| identity | `document` | `public-key-updated` | decisions: DID document; read models: `documents` | no (first pass) | yes: `document` |
+| identity | `document` | `created` | decisions: DID document, DID method; read models: `documents` | no (first pass) | yes: `document` (refused over the limit, I-B-7) |
+| identity | `document` | `did-web-overwritten` | decisions: DID document; read models: `documents` | no (first pass) | yes: `document` (refused over the limit, I-B-7) |
+| identity | `document` | `public-key-updated` | decisions: DID document; read models: `documents` | no (first pass) | yes: `document` (refused over the limit, I-B-7) |
 | identity | `document` | `status-updated` | decisions: none; read models: `documents` | no (first pass) | not listed |
-| identity | `document` | `service-added` | decisions: DID document; read models: `documents` | no (first pass) | yes: `document` |
-| identity | `document` | `service-removed` | decisions: DID document; read models: `documents` | no (first pass) | yes: `document` |
-| identity | `document` | `public-key-added` | decisions: added keys, DID document; read models: `documents` | no (first pass) | yes: `document` |
-| identity | `document` | `public-key-removed` | decisions: added keys, DID document; read models: `documents` | no (first pass) | yes: `document` |
+| identity | `document` | `service-added` | decisions: DID document; read models: `documents` | no (first pass) | yes: `document` (refused over the limit, I-B-7) |
+| identity | `document` | `service-removed` | decisions: DID document; read models: `documents` | no (first pass) | yes: `document` (refused over the limit, I-B-7) |
+| identity | `document` | `public-key-added` | decisions: added keys, DID document; read models: `documents` | no (first pass) | yes: `document` (refused over the limit, I-B-7) |
+| identity | `document` | `public-key-removed` | decisions: added keys, DID document; read models: `documents` | no (first pass) | yes: `document` (refused over the limit, I-B-7) |
 | identity | `document` | `signing-key-selected` | decisions: selected signing methods; read models: `documents` | no (first pass) | not listed |
 | identity | `document` | `signing-key-deselected` | decisions: selected signing methods; read models: `documents` | no (first pass) | not listed |
-| identity | `profile` | `created` | decisions: source of the last event; read models: `profiles` | no (first pass) | yes: `logo.uri` |
+| identity | `profile` | `created` | decisions: source of the last event; read models: `profiles` | no (first pass) | yes: `logo.uri` (refused over the limit, I-B-7) |
 | identity | `profile` | `display-name-updated` | decisions: source of the last event; read models: `profiles` | no (first pass) | not listed |
 | identity | `profile` | `description-updated` | decisions: source of the last event; read models: `profiles` | no (first pass) | not listed |
-| identity | `profile` | `logo-updated` | decisions: source of the last event; read models: `profiles` | no (first pass) | yes: `logo.uri` |
+| identity | `profile` | `logo-updated` | decisions: source of the last event; read models: `profiles` | no (first pass) | yes: `logo.uri` (refused over the limit, I-B-7) |
 | identity | `profile` | `country-updated` | decisions: source of the last event; read models: `profiles` | no (first pass) | not listed |
 | identity | `profile` | `source-updated` | decisions: source of the last event; read models: `profiles` | no (first pass) | not listed |
-| identity | `service` | `linked-domains-added` | decisions: origins, resource, presentations; read models: `services`; reactions: `synchronize-document-services` | no (first pass) | yes: `resource` |
-| identity | `service` | `linked-domains-credentials-renewed` | decisions: origins, resource, presentations; read models: `services`; reactions: `synchronize-document-services` | no (first pass) | yes: `resource` |
-| identity | `service` | `linked-domains-removed` | decisions: origins, resource, presentations; read models: `services`; reactions: `synchronize-document-services` | no (first pass) | yes: `resource` |
-| identity | `service` | `linked-verifiable-presentations-added` | decisions: origins, resource, presentations; read models: `services`; reactions: `synchronize-document-services` | no (first pass) | yes: `presentations` or `presentation_ids` |
-| identity | `service` | `linked-verifiable-presentations-removed` | decisions: origins, resource, presentations; read models: `services`; reactions: `synchronize-document-services` | no (first pass) | yes: `presentations` or `presentation_ids` |
+| identity | `service` | `linked-domains-added` | decisions: origins, resource, presentations; read models: `services`; reactions: `synchronize-document-services` | no (first pass) | yes: `resource` (refused over the limit, I-B-7) |
+| identity | `service` | `linked-domains-credentials-renewed` | decisions: origins, resource, presentations; read models: `services`; reactions: `synchronize-document-services` | no (first pass) | yes: `resource` (refused over the limit, I-B-7) |
+| identity | `service` | `linked-domains-removed` | decisions: origins, resource, presentations; read models: `services`; reactions: `synchronize-document-services` | no (first pass) | yes: `resource` (refused over the limit, I-B-7) |
+| identity | `service` | `linked-verifiable-presentations-added` | decisions: origins, resource, presentations; read models: `services`; reactions: `synchronize-document-services` | no (first pass) | yes: `presentations` or `presentation_ids` (refused over the limit, I-B-7) |
+| identity | `service` | `linked-verifiable-presentations-removed` | decisions: origins, resource, presentations; read models: `services`; reactions: `synchronize-document-services` | no (first pass) | yes: `presentations` or `presentation_ids` (refused over the limit, I-B-7) |
 | authorization | `access-token` | `issued` | decisions: none; read models: `access-tokens` | yes (both lists) | yes: `issuer_state` |
 | authorization | `authorization-code` | `created` | decisions: code fields, redeemed flag; read models: `authorization-codes` | first pass only | yes: `redirect_uri`, `code_challenge`, `issuer_state` |
 | authorization | `authorization-code` | `redeemed` | decisions: redeemed flag; read models: `authorization-codes`; reactions: `issue-access-token-after-redemption` | first pass only | not listed |

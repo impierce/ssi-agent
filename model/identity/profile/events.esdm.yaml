@@ -24,9 +24,8 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::profile::event::ProfileEvent::ProfileCreated
-    unicore.event-type: ProfileCreated
-    unicore.event-version: "1"
+    unicore.rust-type: bc_identity::profile::ProfileCreated
+    cloudevents.type: com.impierce.unicore.identity.profile.created
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -45,9 +44,8 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::profile::event::ProfileEvent::DisplayNameUpdated
-    unicore.event-type: DisplayNameUpdated
-    unicore.event-version: "1"
+    unicore.rust-type: bc_identity::profile::DisplayNameUpdated
+    cloudevents.type: com.impierce.unicore.identity.profile.display-name-updated
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -66,9 +64,8 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::profile::event::ProfileEvent::DescriptionUpdated
-    unicore.event-type: DescriptionUpdated
-    unicore.event-version: "1"
+    unicore.rust-type: bc_identity::profile::DescriptionUpdated
+    cloudevents.type: com.impierce.unicore.identity.profile.description-updated
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -92,9 +89,8 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::profile::event::ProfileEvent::LogoUpdated
-    unicore.event-type: LogoUpdated
-    unicore.event-version: "1"
+    unicore.rust-type: bc_identity::profile::LogoUpdated
+    cloudevents.type: com.impierce.unicore.identity.profile.logo-updated
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -113,9 +109,8 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::profile::event::ProfileEvent::CountryUpdated
-    unicore.event-type: CountryUpdated
-    unicore.event-version: "1"
+    unicore.rust-type: bc_identity::profile::CountryUpdated
+    cloudevents.type: com.impierce.unicore.identity.profile.country-updated
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -133,6 +128,5 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::profile::event::ProfileEvent::SourceUpdated
-    unicore.event-type: SourceUpdated
-    unicore.event-version: "1"
+    unicore.rust-type: bc_identity::profile::SourceUpdated
+    cloudevents.type: com.impierce.unicore.identity.profile.source-updated

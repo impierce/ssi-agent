@@ -34,14 +34,20 @@ actors:
 constraints:
   - name: service-lifecycle
     rule: >-
-      `lifecycle::execute` authorizes the caller on the service ID, holds the lock of the service lifecycle, fills in
-      what the command needs from the `documents` read model and the holder, sends the command and then brings the
-      services of every document in line (policy `synchronize-document-services`). A failure there fails the request
-      after the command was written.
+      The facade authorizes the caller on the service ID, holds the lock of the service lifecycle, fills in what the
+      command needs from the `documents` read model and the holder, sends the command and then brings the services of
+      every document in line (policy `synchronize-document-services`). A failure there leaves the command written, and
+      the request answers that it was carried out, with the failure (`500` `identity#documents-not-synchronized`).
   - name: linkable-documents
     rule: >-
       A document can publish services while it has a DID document, is not `Disabled` and its DID method supports
       updates, so only `did:web` documents.
+  - name: documents-take-the-entry
+    rule: >-
+      The facade refuses the command before anything is written if a document could not take the entry of the
+      service its events lead to, since the event of the document would exceed 64 KiB
+      (`ServiceError::DocumentTooLarge`; policy `synchronize-document-services`). A decision that publishes nothing is
+      not checked.
   - name: origins-normalized-by-the-api
     rule: >-
       The API normalizes each origin of the request first (`normalize_origin`): a bare host becomes `https://<host>`;
@@ -58,12 +64,13 @@ constraints:
       its algorithm. The time of issuance is the linkage clock of the services.
   - name: defensive-state-checks
     rule: >-
-      Failures that the canonical origins and the clock rule out have no scenario: a credential that cannot be built
+      A service ID that makes no DID URL as a fragment (`ServiceError::InvalidDidError`) cannot be given: the ID of a
+      service is a segment of its subject. Failures that the canonical origins and the clock rule out have no scenario: a credential that cannot be built
       for an origin (`ServiceError::DomainLinkageCredentialBuilderError`), a service entry that cannot be built
       (`ServiceError::ServiceBuilderError`) and an expiry out of range (`ServiceError::InvalidTimestampError`).
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::service::command::ServiceCommand::AddLinkedDomains
+    unicore.rust-type: bc_identity::service::AddLinkedDomains
     unicore.operation: identity.services.linked_domains.add
     unicore.openapi-operation-id: add_linked_domains
 ---
@@ -107,10 +114,10 @@ constraints:
       overwritten without it. A failure is logged, and the published credentials stay.
   - name: service-lifecycle
     rule: >-
-      `lifecycle::execute` authorizes the caller on the service ID, holds the lock of the service lifecycle, fills in
-      what the command needs from the `documents` read model and the holder, sends the command and then brings the
-      services of every document in line (policy `synchronize-document-services`). A failure there fails the request
-      after the command was written.
+      The facade authorizes the caller on the service ID, holds the lock of the service lifecycle, fills in what the
+      command needs from the `documents` read model and the holder, sends the command and then brings the services of
+      every document in line (policy `synchronize-document-services`). A failure there leaves the command written, and
+      the request answers that it was carried out, with the failure (`500` `identity#documents-not-synchronized`).
   - name: nothing-unless-expiring
     rule: >-
       With `only_if_expiring`, nothing is published unless a credential of the configuration expires within 30 days,
@@ -120,7 +127,7 @@ constraints:
       Signed as for `add-linked-domains`.
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::service::command::ServiceCommand::RenewLinkedDomainsCredentials
+    unicore.rust-type: bc_identity::service::RenewLinkedDomainsCredentials
     unicore.operation: identity.services.linked_domains.renew
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -147,10 +154,10 @@ actors:
 constraints:
   - name: service-lifecycle
     rule: >-
-      `lifecycle::execute` authorizes the caller on the service ID, holds the lock of the service lifecycle, fills in
-      what the command needs from the `documents` read model and the holder, sends the command and then brings the
-      services of every document in line (policy `synchronize-document-services`). A failure there fails the request
-      after the command was written.
+      The facade authorizes the caller on the service ID, holds the lock of the service lifecycle, fills in what the
+      command needs from the `documents` read model and the holder, sends the command and then brings the services of
+      every document in line (policy `synchronize-document-services`). A failure there leaves the command written, and
+      the request answers that it was carried out, with the failure (`500` `identity#documents-not-synchronized`).
   - name: origins-normalized-by-the-api
     rule: >-
       The API normalizes each origin of the request first (`normalize_origin`): a bare host becomes `https://<host>`;
@@ -170,7 +177,7 @@ constraints:
       neither is produced by the commands, and neither has a scenario.
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::service::command::ServiceCommand::RemoveLinkedDomains
+    unicore.rust-type: bc_identity::service::RemoveLinkedDomains
     unicore.operation: identity.services.linked_domains.remove
     unicore.openapi-operation-id: remove_linked_domains
 ---
@@ -204,14 +211,20 @@ actors:
 constraints:
   - name: service-lifecycle
     rule: >-
-      `lifecycle::execute` authorizes the caller on the service ID, holds the lock of the service lifecycle, fills in
-      what the command needs from the `documents` read model and the holder, sends the command and then brings the
-      services of every document in line (policy `synchronize-document-services`). A failure there fails the request
-      after the command was written.
+      The facade authorizes the caller on the service ID, holds the lock of the service lifecycle, fills in what the
+      command needs from the `documents` read model and the holder, sends the command and then brings the services of
+      every document in line (policy `synchronize-document-services`). A failure there leaves the command written, and
+      the request answers that it was carried out, with the failure (`500` `identity#documents-not-synchronized`).
   - name: linkable-documents
     rule: >-
       A document can publish services while it has a DID document, is not `Disabled` and its DID method supports
       updates, so only `did:web` documents.
+  - name: documents-take-the-entry
+    rule: >-
+      The facade refuses the command before anything is written if a document could not take the entry of the
+      service its events lead to, since the event of the document would exceed 64 KiB
+      (`ServiceError::DocumentTooLarge`; policy `synchronize-document-services`). A decision that publishes nothing is
+      not checked.
   - name: presentations-from-the-holder
     rule: >-
       The lifecycle asks the holder context for the signed presentation of each ID
@@ -231,7 +244,7 @@ constraints:
       published.
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::service::command::ServiceCommand::AddLinkedVerifiablePresentations
+    unicore.rust-type: bc_identity::service::AddLinkedVerifiablePresentations
     unicore.operation: identity.services.linked_verifiable_presentations.add
     unicore.openapi-operation-id: add_linked_verifiable_presentations
 ---
@@ -257,16 +270,16 @@ actors:
 constraints:
   - name: service-lifecycle
     rule: >-
-      `lifecycle::execute` authorizes the caller on the service ID, holds the lock of the service lifecycle, fills in
-      what the command needs from the `documents` read model and the holder, sends the command and then brings the
-      services of every document in line (policy `synchronize-document-services`). A failure there fails the request
-      after the command was written.
+      The facade authorizes the caller on the service ID, holds the lock of the service lifecycle, fills in what the
+      command needs from the `documents` read model and the holder, sends the command and then brings the services of
+      every document in line (policy `synchronize-document-services`). A failure there leaves the command written, and
+      the request answers that it was carried out, with the failure (`500` `identity#documents-not-synchronized`).
   - name: nothing-for-unpublished-presentations
     rule: >-
       Nothing is published if none of the IDs is published; IDs given twice count once, in the order of the published
       presentations.
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::service::command::ServiceCommand::RemoveLinkedVerifiablePresentations
+    unicore.rust-type: bc_identity::service::RemoveLinkedVerifiablePresentations
     unicore.operation: identity.services.linked_verifiable_presentations.remove
     unicore.openapi-operation-id: remove_linked_verifiable_presentations

@@ -55,6 +55,11 @@ KMS refused Ed25519 keys from the first release that recorded keys on.
 
 ## 4. After updating: the identity context
 
+If you update to a release in which the identity context runs on EventSourcingDB as well, skip this section: the
+identity context's events are not carried over either, and
+[Migrating the identity context to EventSourcingDB](./Migrating%20the%20identity%20context%20to%20EventSourcingDB.md)
+says how to add the keys to the `did:web` document again.
+
 The identity context keeps its events and names the keys of the `did:web` document by the `id` the earlier release gave
 them. After the update, no key has such an `id`:
 
