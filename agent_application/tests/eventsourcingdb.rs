@@ -4,6 +4,7 @@
 use agent_application::{router, state_with_holder_services};
 use agent_secret_manager::{service::Service as _, subject::Subject};
 use agent_shared::config::{config_mut, EventSourcingDbConfig, EventStoreConfig, EventStoreType};
+use architecturekit::eventsourcingdb::event::EventCandidate;
 use axum::{body::Body, extract::Request, http::StatusCode, Router};
 use bc_holder::facade::Holder;
 use bc_holder::services::HolderServices;
@@ -264,16 +265,15 @@ async fn the_application_runs_the_library_context_on_eventsourcingdb() {
     let state = state_with_holder_services(Arc::new(Subject::test_subject().await), HolderServices::default().await)
         .await
         .unwrap();
+    // The bridge had caught up when the state was built: whatever it published is in the history of the bus.
+    assert!(
+        state.event_bus().history(&templates(), 100).is_empty(),
+        "no event from before the start is published"
+    );
     let mut events = state.event_bus().subscribe(templates());
     let app = router(state);
-    let resynced = async {
-        while !advertised(&app, &template_id).await {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(10), resynced)
-        .await
-        .expect("the template is advertised again after the start");
+    // The reaction had converged the configurations before the application serves.
+    assert!(advertised(&app, &template_id).await);
     let (status, _) = post(
         &app,
         "/v0/update-template",
@@ -288,6 +288,35 @@ async fn the_application_runs_the_library_context_on_eventsourcingdb() {
         .unwrap();
     assert_eq!(updated.event_type, "com.impierce.unicore.template.title_updated");
     assert_eq!(updated.id, format!("template:{template_id}:2"));
+
+    // An event written to EventSourcingDB by other means than the routes is reacted to and bridged as well.
+    database
+        .client()
+        .write_events(
+            vec![EventCandidate::builder()
+                .source(SOURCE.to_string())
+                .subject(format!("/library/template/{template_id}"))
+                .ty("com.impierce.unicore.library.template.status-updated".to_string())
+                .data(json!({ "template_id": template_id, "status": "archived" }))
+                .build()],
+            vec![],
+        )
+        .await
+        .unwrap();
+    let archived = tokio::time::timeout(Duration::from_secs(10), events.next())
+        .await
+        .expect("the integration event of the written event reaches the event bus")
+        .unwrap()
+        .unwrap();
+    assert_eq!(archived.id, format!("template:{template_id}:3"));
+    let withdrawn = async {
+        while advertised(&app, &template_id).await {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), withdrawn)
+        .await
+        .expect("the archived template is no longer advertised");
 }
 
 /// With an `eventsourcingdb` section without an API token, the application does not start, and names the setting.

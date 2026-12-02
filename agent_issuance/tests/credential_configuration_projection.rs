@@ -554,8 +554,12 @@ async fn test_resync_derives_configurations_of_published_templates() {
     assert!(claim.mandatory);
     assert!(!derived.contains_key("draft-template"));
 
-    // A later start on the same issuer: nothing changes.
-    let again = TemplateReaction::new(templates.issuance.clone(), Some(Revision::from(1)));
+    // A later start on the same issuer: nothing changes, and no command of the server config is sent, neither for the
+    // events up to the start nor by the resync.
+    let commands = Arc::new(CountingCommands::default());
+    let mut counted = (*templates.issuance).clone();
+    counted.authorization_checker = commands.clone();
+    let again = TemplateReaction::new(Arc::new(counted), Some(Revision::from(1)));
     for (index, (template_id, event)) in [
         (
             "published-template",
@@ -587,6 +591,42 @@ async fn test_resync_derives_configurations_of_published_templates() {
         templates.server_config().await.unwrap().credential_configurations,
         derived
     );
+    assert_eq!(commands.count(), 0);
+    // An event after the start is reacted to, with a command.
+    again
+        .handle(Envelope::new(
+            TEMPLATES.build(&["draft-template"]),
+            2u32,
+            status_updated("draft-template", Status::Published),
+        ))
+        .await;
+    assert_eq!(commands.count(), 1);
+}
+
+/// Counts the commands an issuance state sends, by the authorization each asks for, and allows all of them.
+#[derive(Default)]
+struct CountingCommands(std::sync::atomic::AtomicUsize);
+
+impl CountingCommands {
+    fn count(&self) -> usize {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[async_trait::async_trait]
+impl shared_kernel::authorization::AuthorizationChecker for CountingCommands {
+    async fn is_authorized(
+        &self,
+        request: &shared_kernel::authorization::AuthorizationRequest,
+    ) -> Result<(), shared_kernel::authorization::AuthorizationError> {
+        if matches!(
+            request.operation,
+            shared_kernel::authorization::AuthorizationOperation::Command { .. }
+        ) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        Ok(())
+    }
 }
 
 /// Puts a configuration under `credential_configuration_id` into the server config, as a template of an earlier start
