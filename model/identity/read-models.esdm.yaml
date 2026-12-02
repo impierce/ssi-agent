@@ -1,0 +1,50 @@
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: profiles
+scope:
+  domain: unicore
+  boundedContext: identity
+description: >-
+  The profile, under its ID `PROFILE-001`, with every field of its events. The view of all profiles is the same view;
+  nothing reads it.
+paradigm: document
+schema:
+  type: object
+  additionalProperties:
+    type: object
+    properties:
+      id: { type: string }
+      display_name: { type: [string, "null"] }
+      description: { type: [string, "null"] }
+      logo: { type: [object, "null"] }
+      country: { type: [string, "null"] }
+      source: { enum: [Provisioned, Default, Runtime, None] }
+    required: [id, display_name, description, logo, country, source]
+projections:
+  - boundedContext: identity
+    aggregate: profile
+    event: created
+    rule: Set every field from the event.
+  - boundedContext: identity
+    aggregate: profile
+    event: display-name-updated
+    rule: Set `display_name` and `source`.
+  - boundedContext: identity
+    aggregate: profile
+    event: description-updated
+    rule: Set `description` and `source`.
+  - boundedContext: identity
+    aggregate: profile
+    event: logo-updated
+    rule: Set `logo` and `source`.
+  - boundedContext: identity
+    aggregate: profile
+    event: country-updated
+    rule: Set `country` and `source`.
+  - boundedContext: identity
+    aggregate: profile
+    event: source-updated
+    rule: Set `source`.
+metadata:
+  annotations:
+    unicore.rust-views: agent_identity::profile::views::ProfileView

@@ -6,7 +6,7 @@ use jsonwebtoken::Algorithm;
 use serde::{Deserialize, Serialize};
 use strum::Display;
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Display)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Display, strum::VariantNames)]
 pub enum DocumentEvent {
     DocumentCreated {
         document_id: String,

@@ -10,5 +10,8 @@ pub mod queries;
 pub mod services;
 pub mod state;
 
+#[cfg(test)]
+mod conformance;
+
 pub use integration_events::ConnectionIntegrationEvent;
 pub use state::identity_state;

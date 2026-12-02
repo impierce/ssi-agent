@@ -1,0 +1,138 @@
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: created
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: profile
+description: The profile was created, or every field of it replaced.
+data:
+  type: object
+  properties:
+    profile_id: { type: string }
+    display_name: { type: [string, "null"] }
+    description: { type: [string, "null"] }
+    logo:
+      type: [object, "null"]
+      properties:
+        uri: { type: string, description: A URL; a `data:` URI is taken as well. }
+        alt_text: { type: string }
+      additionalProperties: false
+    country: { type: [string, "null"] }
+    source: { enum: [Provisioned, Default, Runtime, None] }
+  required: [profile_id, display_name, description, logo, country, source]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::profile::event::ProfileEvent::ProfileCreated
+    unicore.event-type: ProfileCreated
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: display-name-updated
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: profile
+description: The display name was set.
+data:
+  type: object
+  properties:
+    display_name: { type: string }
+    source: { enum: [Provisioned, Default, Runtime, None] }
+  required: [display_name, source]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::profile::event::ProfileEvent::DisplayNameUpdated
+    unicore.event-type: DisplayNameUpdated
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: description-updated
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: profile
+description: The description was set or cleared.
+data:
+  type: object
+  properties:
+    description: { type: [string, "null"] }
+    source: { enum: [Provisioned, Default, Runtime, None] }
+  required: [description, source]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::profile::event::ProfileEvent::DescriptionUpdated
+    unicore.event-type: DescriptionUpdated
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: logo-updated
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: profile
+description: The logo was set or cleared.
+data:
+  type: object
+  properties:
+    logo:
+      type: [object, "null"]
+      properties:
+        uri: { type: string, description: A URL; a `data:` URI is taken as well. }
+        alt_text: { type: string }
+      additionalProperties: false
+    source: { enum: [Provisioned, Default, Runtime, None] }
+  required: [logo, source]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::profile::event::ProfileEvent::LogoUpdated
+    unicore.event-type: LogoUpdated
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: country-updated
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: profile
+description: The country was set or cleared.
+data:
+  type: object
+  properties:
+    country: { type: [string, "null"] }
+    source: { enum: [Provisioned, Default, Runtime, None] }
+  required: [country, source]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::profile::event::ProfileEvent::CountryUpdated
+    unicore.event-type: CountryUpdated
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: source-updated
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: profile
+description: The source of the profile was set.
+data:
+  type: object
+  properties:
+    source: { enum: [Provisioned, Default, Runtime, None] }
+  required: [source]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::profile::event::ProfileEvent::SourceUpdated
+    unicore.event-type: SourceUpdated
+    unicore.event-version: "1"

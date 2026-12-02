@@ -1,0 +1,25 @@
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-profile
+scope:
+  domain: unicore
+  boundedContext: identity
+description: Reads the profile of the organisation, as the management API shows it.
+readModel: profiles
+result:
+  type: [object, "null"]
+  description: >-
+    The profile in camelCase, without its ID; fields without a value are left out, `source` is always there. `null`
+    if there is no profile (`404` in the HTTP API).
+  properties:
+    displayName: { type: string }
+    description: { type: string }
+    logo: { type: object }
+    country: { type: string }
+    source: { enum: [Provisioned, Default, Runtime, None] }
+actors:
+  - api-client
+metadata:
+  annotations:
+    unicore.operation: identity.profile.get
+    unicore.openapi-operation-id: get_profile
