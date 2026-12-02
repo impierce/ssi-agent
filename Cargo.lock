@@ -267,6 +267,7 @@ dependencies = [
  "bc-library",
  "chrono",
  "cqrs-es",
+ "eventsourcingdb 0.1.0",
  "futures",
  "identity-kit",
  "indexmap 2.14.2",

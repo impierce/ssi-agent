@@ -1,12 +1,12 @@
 //! What the HTTP API holds of the library context: the facade it calls, the checker that authorizes each call, and the
 //! progress of the reactions to template events that a handler which changed a template waits for.
 
-use architecturekit::{Revision, Revisioned as _};
+use architecturekit::Revisioned as _;
 use bc_library::access::Access;
 use bc_library::facade::{Library, READ_YOUR_WRITES};
+use eventsourcingdb::Progress;
 use shared_kernel::authorization::{AllowAllAuthorizationChecker, AuthorizationChecker, Caller};
 use std::sync::Arc;
-use tokio::sync::watch;
 use tracing::warn;
 
 /// The library context as the routes serve it. A deployment replaces the checker after start by cloning the state and
@@ -18,7 +18,7 @@ pub struct LibraryState {
     /// The IDs of the last template events that each reaction of another context has handled, such as the credential
     /// configurations of issuance. A handler that changed a template waits for them (see
     /// [`LibraryState::wait_for_template_reactions`]).
-    pub template_reactions: Vec<watch::Receiver<Option<Revision>>>,
+    pub template_reactions: Vec<Progress>,
 }
 
 impl LibraryState {
@@ -52,11 +52,7 @@ impl LibraryState {
         };
         let wait = async {
             for reaction in &self.template_reactions {
-                let mut reaction = reaction.clone();
-                // A reaction that stopped for good has nothing more to wait for.
-                let _ = reaction
-                    .wait_for(|handled| handled.is_some_and(|handled| handled >= written))
-                    .await;
+                let Ok(()) = reaction.wait_for(written).await;
             }
         };
         if tokio::time::timeout(READ_YOUR_WRITES, wait).await.is_err() {

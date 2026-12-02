@@ -12,6 +12,7 @@ publish.workspace = true
 agent_secret_manager = { path = "../agent_secret_manager" }
 agent_shared = { path = "../agent_shared" }
 bc-library = { path = "../bounded-contexts/bc-library" }
+eventsourcingdb = { path = "../infrastructure/stores/eventsourcingdb" }
 shared-kernel.workspace = true
 
 anyhow.workspace = true
@@ -57,6 +58,7 @@ bc-library = { path = "../bounded-contexts/bc-library", features = ["test_utils"
 
 identity-kit = { workspace = true, features = ["in-memory"] }
 
+architecturekit = { version = "1.0.2", features = ["testing"] }
 serial_test = "3.0"
 tracing-test.workspace = true
 

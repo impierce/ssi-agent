@@ -1,7 +1,7 @@
 //! The credential configurations of the issuer follow the events of templates, fed to the reaction of issuance as
 //! the library context writes them (`TemplateReaction`), each event decided on the template as its events say after it.
 
-use agent_issuance::application::template_reaction::{Processed, TemplateReaction};
+use agent_issuance::application::template_reaction::TemplateReaction;
 use agent_issuance::issuance_state;
 use agent_issuance::server_config::command::ServerConfigCommand;
 use agent_issuance::server_config::views::ServerConfigView;
@@ -11,7 +11,8 @@ use agent_secret_manager::service::Service;
 use agent_shared::config::Authorization;
 use agent_shared::handlers::{public_command_handler as command_handler, public_query_handler as query_handler};
 use agent_store::in_memory::InMemory;
-use architecturekit::{Envelope, Revision};
+use architecturekit::testing::{project, StoredEvent as TestEvent};
+use architecturekit::{Envelope, Revision, Subject};
 use bc_library::origin::TemplateOrigin;
 use bc_library::subjects::TEMPLATES;
 use bc_library::template::{
@@ -21,6 +22,7 @@ use bc_library::template::{
 use bc_library::values::{
     DataModel, Display, Expiration, FormFieldType, HolderType, Logo, PropertyAttribute, Status, Visibility,
 };
+use eventsourcingdb::Progress;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -32,11 +34,12 @@ struct Templates {
 }
 
 impl Templates {
-    async fn new(start: Option<Revision>) -> (Self, Processed) {
+    async fn new(start: Option<Revision>) -> (Self, Progress) {
         let bus = shared_kernel::event_bus::EventBusHandle::default();
         let issuance = Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &bus).await);
-        let (mut reaction, processed) = TemplateReaction::new(issuance.clone(), start);
+        let reaction = TemplateReaction::new(issuance.clone(), start);
         reaction.begin().await;
+        let processed = reaction.progress();
         (
             Self {
                 issuance,
@@ -526,7 +529,7 @@ async fn test_resync_derives_configurations_of_published_templates() {
         )
         .await;
     assert!(!templates.advertises("published-template").await);
-    assert_eq!(*processed.borrow(), None);
+    assert_eq!(processed.current(), None);
     templates
         .feed(
             "draft-template",
@@ -536,7 +539,7 @@ async fn test_resync_derives_configurations_of_published_templates() {
             ),
         )
         .await;
-    assert_eq!(*processed.borrow(), Some(Revision::from(1)));
+    assert_eq!(processed.current(), Some(Revision::from(1)));
 
     let derived = templates.server_config().await.unwrap().credential_configurations;
     let (_, published, _) = derived
@@ -552,7 +555,7 @@ async fn test_resync_derives_configurations_of_published_templates() {
     assert!(!derived.contains_key("draft-template"));
 
     // A later start on the same issuer: nothing changes.
-    let (mut again, _) = TemplateReaction::new(templates.issuance.clone(), Some(Revision::from(1)));
+    let again = TemplateReaction::new(templates.issuance.clone(), Some(Revision::from(1)));
     for (index, (template_id, event)) in [
         (
             "published-template",
@@ -649,7 +652,7 @@ async fn test_resync_removes_configurations_of_templates_that_are_not_published(
             }),
         )
         .await;
-    assert_eq!(*processed.borrow(), Some(Revision::from(4)));
+    assert_eq!(processed.current(), Some(Revision::from(4)));
 
     assert!(!templates.advertises("archived").await);
     assert!(!templates.advertises("deleted").await);
@@ -657,7 +660,7 @@ async fn test_resync_removes_configurations_of_templates_that_are_not_published(
     assert!(templates.advertises("of-no-template").await);
 
     // A provisioned configuration under the ID of a template that is not published stays.
-    let (mut again, _) = TemplateReaction::new(templates.issuance.clone(), Some(Revision::from(0)));
+    let again = TemplateReaction::new(templates.issuance.clone(), Some(Revision::from(0)));
     again
         .handle(Envelope::new(
             TEMPLATES.build(&["provisioned-draft"]),
@@ -675,12 +678,12 @@ async fn test_events_after_the_start_are_reacted_to() {
     templates
         .feed("draft", created("draft", "Draft", None, Status::Draft))
         .await;
-    assert_eq!(*processed.borrow(), Some(Revision::from(0)));
+    assert_eq!(processed.current(), Some(Revision::from(0)));
     templates
         .feed("draft", status_updated("draft", Status::Published))
         .await;
     assert!(templates.advertises("draft").await);
-    assert_eq!(*processed.borrow(), Some(Revision::from(1)));
+    assert_eq!(processed.current(), Some(Revision::from(1)));
 }
 
 #[tokio::test]
@@ -760,4 +763,88 @@ async fn test_display_update_with_empty_name_then_title_update_uses_new_title() 
         display.logo.map(|logo| logo.uri.to_string()),
         Some("https://example.com/logo.png".to_string())
     );
+}
+
+/// Applies one stored event to the reaction, as its run does.
+trait ProjectOne {
+    async fn project(&self, event: TestEvent) -> Result<(), architecturekit::ProjectionError>;
+}
+
+impl ProjectOne for TemplateReaction {
+    async fn project(&self, event: TestEvent) -> Result<(), architecturekit::ProjectionError> {
+        project(self, [event]).await
+    }
+}
+
+/// A stored event of `event_type` with `data`, as the projection of the reaction reads it.
+fn stored(id: u32, subject: &str, event_type: &str, data: serde_json::Value) -> TestEvent {
+    TestEvent::raw(Subject::new(subject), id, event_type, data)
+}
+
+/// An event at the start that the reaction does not know, or on a subject that names no template, still resyncs and
+/// moves the progress on, so that nobody waits for it.
+#[tokio::test]
+async fn test_events_the_reaction_skips_move_its_progress_on() {
+    let bus = shared_kernel::event_bus::EventBusHandle::default();
+    let issuance = Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &bus).await);
+    configure(&issuance, "archived", false).await;
+    let reaction = TemplateReaction::new(issuance.clone(), Some(Revision::from(1)));
+    reaction.begin().await;
+    let progress = reaction.progress();
+
+    reaction
+        .handle(Envelope::new(
+            TEMPLATES.build(&["archived"]),
+            0u32,
+            created("archived", "Archived", None, Status::Archived),
+        ))
+        .await;
+    assert_eq!(progress.current(), None);
+    reaction
+        .project(stored(
+            1,
+            "/library/template/archived",
+            "com.impierce.unicore.library.template.renamed-in-a-later-version",
+            serde_json::json!({}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(progress.current(), Some(Revision::from(1)));
+    let server_config = query_handler(SERVER_CONFIG_ID, &issuance.query.server_config)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!server_config.credential_configurations.contains_key("archived"));
+
+    reaction
+        .project(stored(
+            2,
+            "/library/template",
+            "com.impierce.unicore.library.template.renamed-in-a-later-version",
+            serde_json::json!({}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(progress.current(), Some(Revision::from(2)));
+}
+
+/// A stored template event whose data does not match its type ends the run of the reaction: the error is permanent,
+/// and the progress stays.
+#[tokio::test]
+async fn test_an_undecodable_template_event_ends_the_reaction() {
+    use architecturekit::{Categorized as _, Category};
+
+    let (templates, progress) = Templates::new(None).await;
+    let error = templates
+        .reaction
+        .project(stored(
+            0,
+            "/library/template/broken",
+            "com.impierce.unicore.library.template.title-updated",
+            serde_json::json!({ "title": 42 }),
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(error.category(), Some(Category::Permanent));
+    assert_eq!(progress.current(), None);
 }

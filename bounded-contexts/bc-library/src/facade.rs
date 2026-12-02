@@ -36,23 +36,19 @@ use crate::{queries, Id};
 use agent_shared::config::Authorization;
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use architecturekit::{
-    step_stored, wait_caught_up, CancellationToken, Categorized, Category, CaughtUpError, Command, Envelope,
-    EventSchema, Events, ExecuteError, InMemoryView, Permanent, Projection, ProjectionOptions, ProjectionRun,
-    ReadError, ReadOptions, Reconnect, RegisterSchemasError, ResumableProjection, Revision, Revisioned, State, Store,
-    Subject, Subjects,
+    step_stored, wait_caught_up, CancellationToken, Categorized, Category, CaughtUpError, Command, EventSchema, Events,
+    ExecuteError, InMemoryView, Permanent, Projection, ProjectionOptions, ProjectionRun, ReadError, ReadOptions,
+    Reconnect, RegisterSchemasError, Revision, Revisioned, State, Store, Subject, Subjects,
 };
 use chrono::{DateTime, Utc};
 use eventsourcingdb::{classify, error_chain, EventSize, StoreFailure, Supervision};
-use futures::{Stream, StreamExt as _};
+use futures::StreamExt as _;
 use serde_json::Value;
 use shared_kernel::authorization::{AuthorizationError, CommandOperation};
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::fmt;
-use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context, Poll};
-use tokio::sync::mpsc;
 use tracing::warn;
 
 /// The client of the database the library context runs on.
@@ -886,25 +882,30 @@ impl Library {
 
     // Template events for other contexts.
 
-    /// The template events of the context, from the first one after `after`, or from the first of all, and then as
-    /// they are written, each with its envelope: ID, time, subject and type. A projection observes the tree of the
-    /// templates, as the read model does; it verifies every event and reconnects after a failure. The stream ends
-    /// when the context stops, or when the projection ends with a failure; dropping it stops the projection.
-    #[must_use]
-    pub fn observe_template_events(&self, after: Option<Revision>) -> TemplateEvents {
-        let (sender, receiver) = mpsc::channel(64);
-        let token = self.token.child_token();
-        let run = self.store.start_resumable_projection(
+    /// Starts `projection` on the template events of the context, from the first one on, as a projection of the store
+    /// of the context named `name`: the kit verifies every event, reconnects after a failure that may pass, from the
+    /// last event applied, and ends the run after one that will not. It stops when `token` is cancelled; take it from
+    /// [`Library::child_token`] to stop it with the context too. A consumer of another context, such as the reaction
+    /// of issuance, is such a projection.
+    pub fn start_template_projection<P: Projection>(
+        &self,
+        projection: Arc<P>,
+        name: &str,
+        token: CancellationToken,
+    ) -> ProjectionRun {
+        self.store.start_projection(
             Subjects::tree(TEMPLATES.root()),
-            Arc::new(Forward {
-                sender,
-                after,
-                token: token.clone(),
-            }),
-            token.clone(),
-            ProjectionOptions::named("library-template-events"),
-        );
-        TemplateEvents { receiver, run, token }
+            projection,
+            token,
+            ProjectionOptions::named(name),
+        )
+    }
+
+    /// A token that is cancelled when the context stops, for what runs on the context, such as the projections of
+    /// [`Library::start_template_projection`].
+    #[must_use]
+    pub fn child_token(&self) -> CancellationToken {
+        self.token.child_token()
     }
 }
 
@@ -929,64 +930,5 @@ impl<E: Events + Clone + Send + 'static> State for Decoded<E> {
 
     fn evolve(self, event: &E) -> Self {
         Self(Some(event.clone()))
-    }
-}
-
-/// Hands every event it applies on to a [`TemplateEvents`], and starts after the event it was given.
-struct Forward {
-    sender: mpsc::Sender<Envelope<TemplateEvent>>,
-    after: Option<Revision>,
-    token: CancellationToken,
-}
-
-impl Projection for Forward {
-    type Event = TemplateEvent;
-    type Error = Infallible;
-
-    async fn apply(&self, event: Envelope<TemplateEvent>) -> Result<(), Infallible> {
-        if self.sender.send(event).await.is_err() {
-            // Nobody reads the stream any more.
-            self.token.cancel();
-        }
-        Ok(())
-    }
-}
-
-impl ResumableProjection for Forward {
-    async fn checkpoint(&self) -> Result<Option<Revision>, Infallible> {
-        Ok(self.after)
-    }
-
-    async fn save_checkpoint(&self, _event_id: Revision) -> Result<(), Infallible> {
-        Ok(())
-    }
-}
-
-/// The template events of the context as they are stored, in order (see [`Library::observe_template_events`]).
-pub struct TemplateEvents {
-    receiver: mpsc::Receiver<Envelope<TemplateEvent>>,
-    run: ProjectionRun,
-    token: CancellationToken,
-}
-
-impl TemplateEvents {
-    /// The run of the projection that observes the events, for its status and its failure.
-    #[must_use]
-    pub fn run(&self) -> &ProjectionRun {
-        &self.run
-    }
-}
-
-impl Stream for TemplateEvents {
-    type Item = Envelope<TemplateEvent>;
-
-    fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.receiver.poll_recv(context)
-    }
-}
-
-impl Drop for TemplateEvents {
-    fn drop(&mut self) {
-        self.token.cancel();
     }
 }

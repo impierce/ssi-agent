@@ -16,7 +16,7 @@ use crate::Id;
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use architecturekit::{Decider, EventOn, Precondition, Store};
 use eventsourcingdb::StoreFailure;
-use futures::{StreamExt as _, TryStreamExt as _};
+use futures::TryStreamExt as _;
 use serde_json::json;
 use shared_kernel::async_trait;
 use shared_kernel::authorization::{
@@ -447,14 +447,32 @@ async fn refuses_events_too_large_before_anything_is_written() {
         .unwrap();
 }
 
+/// Records the template events it applies, as a consumer of another context would get them.
+#[derive(Default)]
+struct Recorded(std::sync::Mutex<Vec<architecturekit::Envelope<TemplateEvent>>>);
+
+impl architecturekit::Projection for Recorded {
+    type Event = TemplateEvent;
+    type Error = std::convert::Infallible;
+
+    async fn apply(&self, event: architecturekit::Envelope<TemplateEvent>) -> Result<(), std::convert::Infallible> {
+        self.0.lock().unwrap().push(event);
+        Ok(())
+    }
+}
+
+/// A projection started on the template events gets every one of them from the first on, with its envelope, also
+/// those written before it started, and stops with its token.
 #[tokio::test]
-async fn observes_the_template_events() {
+async fn starts_projections_on_the_template_events() {
     let database = Database::start().await;
     let library = start(&database).await;
     let access = public();
     let first = library.create_template(&access, new_template("Diploma")).await.unwrap();
 
-    let mut events = library.observe_template_events(None);
+    let recorded = Arc::new(Recorded::default());
+    let token = library.child_token();
+    let run = library.start_template_projection(Arc::clone(&recorded), "test-recorded", token.clone());
     let second = library.create_template(&access, new_template("Badge")).await.unwrap();
     library
         .update_template(
@@ -468,9 +486,14 @@ async fn observes_the_template_events() {
         .await
         .unwrap();
 
-    let observed: Vec<_> = tokio::time::timeout(Duration::from_secs(10), (&mut events).take(3).collect::<Vec<_>>())
-        .await
-        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while recorded.0.lock().unwrap().len() < 3 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let observed = recorded.0.lock().unwrap().clone();
     let seen: Vec<(String, &str)> = observed
         .iter()
         .map(|event| (event.subject.as_str().to_string(), event.event_type.as_str()))
@@ -493,15 +516,11 @@ async fn observes_the_template_events() {
         ]
     );
     assert!(matches!(&observed[2].data, TemplateEvent::TitleUpdated(updated) if updated.title == "Master diploma"));
+    assert_eq!(run.name(), Some("test-recorded"));
 
-    let mut later = library.observe_template_events(Some(observed[1].id));
-    let next = tokio::time::timeout(Duration::from_secs(10), later.next())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(next.id, observed[2].id);
-    drop(events);
-    drop(later);
+    library.stop().await;
+    tokio::time::timeout(Duration::from_secs(10), run.done()).await.unwrap();
+    assert!(run.error().is_none());
 }
 
 #[tokio::test]
