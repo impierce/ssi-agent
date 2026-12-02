@@ -67,7 +67,7 @@ switches the handlers and the issuance context to it and removes `agent_library`
 
 | # | Context | Crate today | Aggregates | Commands | State |
 | --- | --- | --- | --- | --- | --- |
-| 1 | holder | `bc-holder` (was `agent_holder`) | 3 | 6 | cut over: `bc-holder` only, `agent_holder` removed; step 4 for the cut-over open |
+| 1 | holder | `bc-holder` (was `agent_holder`) | 3 | 6 | cut over: `bc-holder` only, `agent_holder` removed; step 4: review of the cut-over worked off |
 | 2 | library | `agent_library` | 2 | 23 | steps 1 and 2 done; `bc-library` next to `agent_library`, not called by the application; cut-over open |
 | 3 | key management | `agent_kms` | 2 | 5 | not started |
 | 4 | identity | `agent_identity` | 4 | 25 | not started |
@@ -110,7 +110,9 @@ event publishing shares.
   tests of other contexts that create templates through `agent_library` change with it.
 - Each context on EventSourcingDB has an authorization helper of its own (`bc_holder::access::Access`, `Access` of
   `bc-library`), as long as their errors differ.
-- `/readyz` does not show the projections of a context on EventSourcingDB, and the application does not stop them on
-  shutdown (`model/FINDINGS.md`, section 7).
+- `/readyz` shows the projections of the holder context through `eventsourcingdb::Supervision`
+  (`model/BEHAVIOUR-CHANGES.md`, B-34); every context on EventSourcingDB adds its own to `ReadinessState`. The
+  application does not stop the projections on shutdown, since it has no graceful shutdown (`model/FINDINGS.md`,
+  section 7).
 - The design questions of section 3 of `model/library/FINDINGS.md` (two ways to delete a template, the lifecycle
   against the glossary, public drafts, duplicate IDs in a catalog, events published for no change) are open.
