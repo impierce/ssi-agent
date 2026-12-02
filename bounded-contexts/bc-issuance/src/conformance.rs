@@ -7,16 +7,18 @@
 //! aggregates `credential` and `offer` are not in this crate yet; [`NOT_YET_HERE`] lists what of the model they hold
 //! back, and the coverage check leaves it out.
 
-use crate::error::{NonceError, PublicOfferError};
+use crate::error::{NonceError, PublicOfferError, ReissuanceError};
 use crate::event_types;
 use crate::nonce::{generate_nonce, redeem_nonce, GenerateNonce, Nonce, NonceEvent, RedeemNonce};
-use crate::projections::PublicOffers;
+use crate::projections::{PublicOffers, Reissuances};
 use crate::public_offer::{
     change_public_offer, create_public_offer, Change, ChangePublicOffer, CreatePublicOffer, PublicOffer,
     PublicOfferEvent,
 };
 use crate::queries;
+use crate::reissuance::{create_reissuance, CreateReissuance, NewReissuance, Reissuance, ReissuanceEvent};
 use crate::services::Services;
+use crate::subjects::ReissuanceId;
 use crate::test_utils::{counted_ids, SeededRandomness};
 use architecturekit::testing::{given, project, stored_events_at};
 use architecturekit::{replay, Command, Decider, Events, ExecuteError, State};
@@ -39,29 +41,28 @@ pub(crate) const ISSUANCE: &str = "issuance";
 const CLOUDEVENTS_TYPE: &str = "cloudevents.type";
 const NONCE: &str = "nonce";
 const PUBLIC_OFFER: &str = "public-offer";
-const AGGREGATES: [&str; 2] = [NONCE, PUBLIC_OFFER];
-const READ_MODELS: [&str; 2] = ["nonces", "public-offers"];
+const REISSUANCE: &str = "reissuance";
+const AGGREGATES: [&str; 3] = [NONCE, PUBLIC_OFFER, REISSUANCE];
+const READ_MODELS: [&str; 3] = ["nonces", "public-offers", "reissuances"];
 
 /// The scenarios of read models that need the events of an aggregate not in this crate yet, by read model.
 const SCENARIOS_NOT_YET_HERE: [(&str, &str); 1] = [("public-offers", "list-public-offer-with-issuances")];
 
 /// What the model holds that this crate does not decide or answer yet: the aggregates `credential` and `offer` and
 /// their read models, which later steps of the migration bring, and those of this step not built yet.
-const NOT_YET_HERE: [&str; 10] = [
+const NOT_YET_HERE: [&str; 8] = [
     "`credential`",
     "`offer`",
     "`credentials`",
     "`offers`",
     "`status-list`",
     "`status-lists`",
-    "`reissuance`",
-    "`reissuances`",
     "`server-config`",
     "`server-configs`",
 ];
 
 /// The commands this crate decides, by aggregate, as the model names them.
-const COMMANDS: [(&str, &[&str]); 2] = [
+const COMMANDS: [(&str, &[&str]); 3] = [
     (NONCE, &["generate-nonce", "redeem-nonce"]),
     (
         PUBLIC_OFFER,
@@ -72,6 +73,7 @@ const COMMANDS: [(&str, &[&str]); 2] = [
             "delete-public-offer",
         ],
     ),
+    (REISSUANCE, &["create-reissuance"]),
 ];
 
 pub(crate) fn model() -> Model {
@@ -182,6 +184,19 @@ struct PublicOfferData {
     offer_id: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateReissuanceData {
+    reissuance_id: String,
+    original_credential_id: String,
+    new_credential_id: String,
+    offer_id: String,
+    credential_configuration_id: String,
+    reason: Option<String>,
+    trigger_type: Option<String>,
+    triggered_by: Option<String>,
+}
+
 /// Runs the scenarios of one aggregate, by the names of the model.
 pub(crate) struct Adapter {
     pub(crate) aggregate: &'static str,
@@ -218,6 +233,32 @@ impl ScenarioAdapter for Adapter {
                 let PublicOfferData { offer_id } = data(when)?;
                 let command = ChangePublicOffer { offer_id, change };
                 decide(&change_public_offer(size(), services()), history, command).await
+            }
+            (REISSUANCE, "create-reissuance") => {
+                let history = typed_events::<ReissuanceEvent>(REISSUANCE, history)?;
+                let CreateReissuanceData {
+                    reissuance_id,
+                    original_credential_id,
+                    new_credential_id,
+                    offer_id,
+                    credential_configuration_id,
+                    reason,
+                    trigger_type,
+                    triggered_by,
+                } = data(when)?;
+                let command = CreateReissuance {
+                    reissuance_id: ReissuanceId::new(reissuance_id).map_err(|error| error.to_string())?,
+                    reissuance: NewReissuance {
+                        original_credential_id,
+                        new_credential_id,
+                        offer_id,
+                        credential_configuration_id,
+                        reason,
+                        trigger_type,
+                        triggered_by,
+                    },
+                };
+                decide(&create_reissuance(size(), services()), history, command).await
             }
             (aggregate, other) => Err(format!("no command `{other}` of `{aggregate}`")),
         }
@@ -289,6 +330,27 @@ impl ReadModelAdapter for ReadModelsAdapter {
                 }
                 to_json(queries::list_public_offers(&public_offers.view).await)
             }
+            "get-credential-reissuance" => {
+                let events = by_id(given, REISSUANCE, "reissuance_id")?;
+                let state: Reissuance = state_of(REISSUANCE, &events, &parameter(&query, "id")?)?;
+                to_json(queries::reissuance(&state))
+            }
+            "list-credential-reissuances" => {
+                let reissuances = Reissuances::default();
+                for (index, (id, event)) in by_id(given, REISSUANCE, "reissuance_id")?.into_iter().enumerate() {
+                    let events = typed_events::<ReissuanceEvent>(REISSUANCE, vec![event])?;
+                    let subject =
+                        crate::subjects::reissuance(&ReissuanceId::new(id).map_err(|error| error.to_string())?);
+                    let event_id = u32::try_from(index).map_err(|error| error.to_string())?;
+                    project(
+                        &reissuances,
+                        stored_events_at(&subject, event_id, chrono::Utc::now(), events),
+                    )
+                    .await
+                    .map_err(|error| format!("{error:?}"))?;
+                }
+                to_json(queries::list_reissuances(&reissuances.view).await)
+            }
             other => Err(format!("no query `{other}`")),
         }
     }
@@ -336,6 +398,7 @@ fn names_are_those_of_the_model() {
     };
     check_events(NONCE, NonceEvent::EVENT_TYPES);
     check_events(PUBLIC_OFFER, PublicOfferEvent::EVENT_TYPES);
+    check_events(REISSUANCE, ReissuanceEvent::EVENT_TYPES);
 
     for (aggregate, commands) in COMMANDS {
         let modelled: BTreeSet<&str> = model
@@ -390,6 +453,7 @@ fn every_refusal_is_named_by_one_invariant() {
 
     assert_one_invariant_per_error(NONCE, "NonceError", NonceError::VARIANTS);
     assert_one_invariant_per_error(PUBLIC_OFFER, "PublicOfferError", PublicOfferError::VARIANTS);
+    assert_one_invariant_per_error(REISSUANCE, "ReissuanceError", ReissuanceError::VARIANTS);
 }
 
 /// The schemas the store registers are the data schemas of the events of the model.
@@ -520,6 +584,17 @@ async fn public_offer_behaves_as_modelled() {
 #[tokio::test]
 async fn public_offers_answer_as_modelled() {
     read_model_answers_as_modelled("public-offers", &Fixtures::new()).await;
+}
+
+#[tokio::test]
+async fn reissuance_behaves_as_modelled() {
+    let fixtures = Fixtures::new().matcher("<time of the command>", time_of_the_command());
+    aggregate_behaves_as_modelled(REISSUANCE, &fixtures).await;
+}
+
+#[tokio::test]
+async fn reissuances_answer_as_modelled() {
+    read_model_answers_as_modelled("reissuances", &Fixtures::new()).await;
 }
 
 #[tokio::test]

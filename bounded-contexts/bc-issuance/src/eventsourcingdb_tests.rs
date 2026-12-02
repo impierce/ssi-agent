@@ -348,3 +348,73 @@ mod public_offers {
         assert!(again.supervision().is_ready());
     }
 }
+
+mod reissuances {
+    use super::*;
+    use crate::error::ReissuanceError;
+    use crate::reissuance::NewReissuance;
+
+    fn new_reissuance(reason: Option<String>) -> NewReissuance {
+        NewReissuance {
+            original_credential_id: "credential-1".to_string(),
+            new_credential_id: "credential-2".to_string(),
+            offer_id: "offer-2".to_string(),
+            credential_configuration_id: "template-1".to_string(),
+            reason,
+            trigger_type: Some("manual".to_string()),
+            triggered_by: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reissuance_is_recorded_under_a_new_id_and_listed() {
+        let database = Database::start().await;
+        let clock = ManualClock::default();
+        let issuance = start_with(&database, fixed_services(&clock)).await;
+        let access = Access::internal();
+
+        let first = issuance
+            .create_reissuance(&access, new_reissuance(Some("Name changed".to_string())))
+            .await
+            .unwrap();
+        assert_eq!(first.id, "00000000-0000-0000-0000-000000000001");
+        assert_eq!(first.created_at, Some(clock.now()));
+        let second = issuance.create_reissuance(&access, new_reissuance(None)).await.unwrap();
+        assert_eq!(second.id, "00000000-0000-0000-0000-000000000002");
+
+        assert_eq!(
+            issuance.list_reissuances(&access).await.unwrap(),
+            [first.clone(), second]
+        );
+        assert_eq!(
+            issuance.reissuance(&access, &first.id).await.unwrap(),
+            Some(first.clone())
+        );
+        assert_eq!(issuance.reissuance(&access, "unknown").await.unwrap(), None);
+        assert_eq!(issuance.reissuance(&access, "no/id").await.unwrap(), None);
+
+        let stored = stored(&database).await;
+        assert_eq!(stored[0].subject(), format!("/issuance/reissuance/{}", first.id));
+        assert_eq!(stored[0].ty(), "com.impierce.unicore.issuance.reissuance.created");
+    }
+
+    #[tokio::test]
+    async fn a_reissuance_is_created_once() {
+        let database = Database::start().await;
+        // Two contexts whose ID sources count from 1 both choose the first ID.
+        let first = start(&database).await;
+        let second = start(&database).await;
+        first
+            .create_reissuance(&Access::internal(), new_reissuance(None))
+            .await
+            .unwrap();
+        assert!(matches!(
+            second
+                .create_reissuance(&Access::internal(), new_reissuance(None))
+                .await,
+            Err(Failure::Refused(ReissuanceError::AlreadyExists))
+        ));
+        assert_eq!(stored_types(&database).await, ["reissuance.created"]);
+        assert_eq!(second.list_reissuances(&Access::internal()).await.unwrap().len(), 1);
+    }
+}

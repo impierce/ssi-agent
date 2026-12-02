@@ -5,7 +5,8 @@
 //! section 8.
 
 use crate::public_offer::PublicOfferEvent;
-use crate::queries::PublicOfferItem;
+use crate::queries::{PublicOfferItem, ReissuanceItem};
+use crate::reissuance::ReissuanceEvent;
 use architecturekit::{Envelope, InMemoryView, Projection, Revision, ViewError};
 
 /// `public-offers`, for `list-public-offers`: every public offer by its offer ID, deleted ones included, which the
@@ -47,6 +48,37 @@ impl Projection for PublicOffers {
             PublicOfferEvent::TakenOnline(_) => item.active = true,
             PublicOfferEvent::Deleted(_) => item.deleted = true,
             PublicOfferEvent::Created(_) => {}
+        })?;
+        Ok(())
+    }
+
+    fn seen(&self, event_id: Revision) {
+        self.view.seen(event_id);
+    }
+}
+
+/// `reissuances`, for `list-credential-reissuances`: every reissuance by its ID.
+#[derive(Debug)]
+pub struct Reissuances {
+    pub(crate) view: InMemoryView<String, ReissuanceItem>,
+}
+
+impl Default for Reissuances {
+    fn default() -> Self {
+        Self {
+            view: InMemoryView::new(|item: &ReissuanceItem| item.id.clone()),
+        }
+    }
+}
+
+impl Projection for Reissuances {
+    type Event = ReissuanceEvent;
+    type Error = ViewError;
+
+    async fn apply(&self, event: Envelope<ReissuanceEvent>) -> Result<(), ViewError> {
+        let ReissuanceEvent::Created(created) = &event.data;
+        self.view.upsert(&created.reissuance_id, &event, |item| {
+            *item = ReissuanceItem::from(created);
         })?;
         Ok(())
     }

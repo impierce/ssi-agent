@@ -117,8 +117,9 @@ scope:
   domain: unicore
   boundedContext: issuance
 description: >-
-  Every reissuance, by its ID, with the fields of its event. The view of all reissuances holds the same per ID in a map
-  without order.
+  Every reissuance, by its ID, with the fields of its event, in the order of their creation; `get-credential-reissuance`
+  is answered from the state of the reissuance's subject instead. `agent_issuance` keeps a view per reissuance and a
+  view of all in a map without order.
 paradigm: document
 schema:
   type: object

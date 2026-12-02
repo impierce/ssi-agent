@@ -4,6 +4,7 @@
 
 use crate::nonce::Nonce;
 use crate::public_offer::PublicOffer;
+use crate::reissuance::{Reissuance, ReissuanceCreated};
 use architecturekit::View;
 use chrono::{DateTime, Utc};
 use futures::TryStreamExt as _;
@@ -87,4 +88,47 @@ pub async fn list_public_offers<V: View<PublicOfferItem, Error = Infallible>>(vi
             amount_issued: 0,
         })
         .collect()
+}
+
+/// The answer of `get-credential-reissuance`, and an item of the `reissuances` read model: the fields of a
+/// reissuance, its ID as `id`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ReissuanceItem {
+    pub id: String,
+    pub original_credential_id: String,
+    pub new_credential_id: String,
+    pub offer_id: String,
+    pub credential_configuration_id: String,
+    pub reason: Option<String>,
+    pub trigger_type: Option<String>,
+    pub triggered_by: Option<String>,
+    pub created_at: Option<DateTime<Utc>>,
+}
+
+impl From<&ReissuanceCreated> for ReissuanceItem {
+    fn from(created: &ReissuanceCreated) -> Self {
+        Self {
+            id: created.reissuance_id.clone(),
+            original_credential_id: created.original_credential_id.clone(),
+            new_credential_id: created.new_credential_id.clone(),
+            offer_id: created.offer_id.clone(),
+            credential_configuration_id: created.credential_configuration_id.clone(),
+            reason: created.reason.clone(),
+            trigger_type: created.trigger_type.clone(),
+            triggered_by: created.triggered_by.clone(),
+            created_at: Some(created.created_at),
+        }
+    }
+}
+
+/// `get-credential-reissuance`, from the state of the reissuance's subject: `None` for one never created.
+#[must_use]
+pub fn reissuance(state: &Reissuance) -> Option<ReissuanceItem> {
+    state.record.as_ref().map(ReissuanceItem::from)
+}
+
+/// `list-credential-reissuances`: every reissuance, in the order of their creation.
+pub async fn list_reissuances<V: View<ReissuanceItem, Error = Infallible>>(view: &V) -> Vec<ReissuanceItem> {
+    let Ok(items) = view.all().try_collect::<Vec<_>>().await;
+    items
 }

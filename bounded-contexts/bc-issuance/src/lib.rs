@@ -27,6 +27,7 @@ pub mod nonce;
 pub mod projections;
 pub mod public_offer;
 pub mod queries;
+pub mod reissuance;
 mod schemas;
 pub mod services;
 #[cfg(feature = "test_utils")]

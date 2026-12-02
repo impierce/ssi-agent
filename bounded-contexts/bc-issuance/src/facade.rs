@@ -15,16 +15,20 @@
 //!   offers, never the nonce or the offer ID.
 
 use crate::access::Access;
-use crate::error::{NonceError, PublicOfferError};
+use crate::error::{NonceError, PublicOfferError, ReissuanceError};
 use crate::nonce::{generate_nonce, redeem_nonce, GenerateNonce, NonceDecider, NonceEvent, RedeemNonce};
 use crate::projections;
 use crate::public_offer::{
     self, change_public_offer, create_public_offer, Change, ChangePublicOffer, CreatePublicOffer, PublicOffer,
     PublicOfferDecider, PublicOfferEvent,
 };
-use crate::queries::{self, PublicOfferItem, PublicOfferSummary};
+use crate::queries::{self, PublicOfferItem, PublicOfferSummary, ReissuanceItem};
+use crate::reissuance::{
+    create_reissuance, CreateReissuance, NewReissuance, Reissuance, ReissuanceCreated, ReissuanceDecider,
+    ReissuanceEvent,
+};
 use crate::services::Services;
-use crate::subjects::{self, Aggregate};
+use crate::subjects::{self, Aggregate, ReissuanceId};
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use architecturekit::{
     wait_caught_up, CancellationToken, CaughtUpError, Command, EventSchema, Events, ExecuteError, LoadError, Permanent,
@@ -46,7 +50,12 @@ pub use eventsourcingdb::read_your_writes::READ_YOUR_WRITES;
 /// The schemas of every event type of the issuance context, to register with `EventSourcingDB`.
 #[must_use]
 pub fn schemas() -> Vec<EventSchema> {
-    [NonceEvent::schemas(), PublicOfferEvent::schemas()].concat()
+    [
+        NonceEvent::schemas(),
+        PublicOfferEvent::schemas(),
+        ReissuanceEvent::schemas(),
+    ]
+    .concat()
 }
 
 /// Why the issuance context did not start. The cause is its [`std::error::Error::source`].
@@ -114,6 +123,7 @@ pub(crate) struct Deciders {
     pub(crate) redeem_nonce: NonceDecider<RedeemNonce>,
     pub(crate) create_public_offer: PublicOfferDecider<CreatePublicOffer>,
     pub(crate) change_public_offer: PublicOfferDecider<ChangePublicOffer>,
+    pub(crate) create_reissuance: ReissuanceDecider<CreateReissuance>,
 }
 
 impl Deciders {
@@ -123,6 +133,7 @@ impl Deciders {
             redeem_nonce: redeem_nonce(size.clone(), services.clone()),
             create_public_offer: create_public_offer(size.clone(), services.clone()),
             change_public_offer: change_public_offer(size.clone(), services.clone()),
+            create_reissuance: create_reissuance(size.clone(), services.clone()),
         }
     }
 }
@@ -134,6 +145,8 @@ pub(crate) struct Inner {
     pub(crate) services: Services,
     pub(crate) public_offers: Arc<projections::PublicOffers>,
     pub(crate) public_offers_run: ProjectionRun,
+    pub(crate) reissuances: Arc<projections::Reissuances>,
+    pub(crate) reissuances_run: ProjectionRun,
 }
 
 impl Inner {
@@ -225,7 +238,14 @@ impl Issuance {
             token.clone(),
             ProjectionOptions::named("issuance-public-offers"),
         );
-        let runs: Vec<ProjectionRun> = vec![public_offers_run.clone()];
+        let reissuances = Arc::new(projections::Reissuances::default());
+        let reissuances_run = store.start_projection(
+            Subjects::tree(Aggregate::Reissuance.root()),
+            Arc::clone(&reissuances),
+            token.clone(),
+            ProjectionOptions::named("issuance-reissuances"),
+        );
+        let runs: Vec<ProjectionRun> = vec![public_offers_run.clone(), reissuances_run.clone()];
         let Settings { services } = settings;
         let issuance = Self {
             inner: Arc::new(Inner {
@@ -234,6 +254,8 @@ impl Issuance {
                 services,
                 public_offers,
                 public_offers_run,
+                reissuances,
+                reissuances_run,
             }),
             token,
             supervision: Supervision::start("issuance", runs),
@@ -406,5 +428,76 @@ impl Issuance {
     pub async fn list_public_offers(&self, access: &Access) -> Result<Vec<PublicOfferSummary>, AuthorizationError> {
         access.authorize_query(None, "issuance.public_offers.list").await?;
         Ok(queries::list_public_offers(&self.inner.public_offers.view).await)
+    }
+
+    /// `POST /v0/reissue-credential`, once the credential and the template are checked: records the reissuance under a
+    /// new ID of the ID source, at the time of the clock, waits for the `reissuances` read model and answers with the
+    /// record written. The new credential and offer are created after it.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not, the reissuance is too large ([`ReissuanceError::TooLarge`]), or the store fails.
+    pub async fn create_reissuance(
+        &self,
+        access: &Access,
+        reissuance: NewReissuance,
+    ) -> Result<ReissuanceItem, Failure<ReissuanceError>> {
+        let deadline = deadline();
+        let reissuance_id = ReissuanceId::new(self.inner.services.new_id().to_string())
+            .map_err(|error| Failure::Store(StoreFailure::Unexpected(Box::new(error))))?;
+        access
+            .authorize_command(reissuance_id.as_str(), CreateReissuance::OPERATION)
+            .await?;
+        let written = self
+            .inner
+            .execute(
+                &self.inner.deciders.create_reissuance,
+                CreateReissuance {
+                    reissuance_id,
+                    reissuance,
+                },
+            )
+            .await?;
+        read_your_writes(
+            &self.inner.reissuances.view,
+            &self.inner.reissuances_run,
+            &written,
+            deadline,
+            "reissuances",
+        )
+        .await;
+        let created = eventsourcingdb::read_your_writes::written_event::<ReissuanceCreated>(&written)
+            .map_err(|error| Failure::Store(StoreFailure::Unexpected(Box::new(error))))?
+            .ok_or_else(|| Failure::Store(StoreFailure::OutcomeUnknown("no reissuance was written".to_string())))?;
+        Ok(ReissuanceItem::from(&created.data))
+    }
+
+    /// `GET /v0/get-credential-reissuance/<id>`: the reissuance `id`, from the state of its subject; `None` for one
+    /// never created, and for an ID that is no ID of a reissuance.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not, or the store fails.
+    pub async fn reissuance(&self, access: &Access, id: &str) -> Result<Option<ReissuanceItem>, Failure<Infallible>> {
+        access
+            .authorize_query(Some(id), "issuance.credential_reissuances.get")
+            .await?;
+        let Ok(id) = ReissuanceId::new(id) else {
+            return Ok(None);
+        };
+        let state: Reissuance = self.inner.load(&subjects::reissuance(&id)).await?;
+        Ok(queries::reissuance(&state))
+    }
+
+    /// `GET /v0/list-all-credential-reissuances`: every reissuance, in the order of their creation.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not.
+    pub async fn list_reissuances(&self, access: &Access) -> Result<Vec<ReissuanceItem>, AuthorizationError> {
+        access
+            .authorize_query(None, "issuance.credential_reissuances.list")
+            .await?;
+        Ok(queries::list_reissuances(&self.inner.reissuances.view).await)
     }
 }

@@ -91,5 +91,60 @@
       "offer_id"
     ],
     "type": "object"
+  },
+  "com.impierce.unicore.issuance.reissuance.created": {
+    "additionalProperties": false,
+    "properties": {
+      "created_at": {
+        "description": "RFC 3339, the time of the command, by the clock of the context (`agent_issuance` records `2010-01-01T00:00:00Z` under its feature `test_utils`). A placeholder in scenarios.",
+        "type": "string"
+      },
+      "credential_configuration_id": {
+        "description": "The ID of the template of the new credential.",
+        "type": "string"
+      },
+      "new_credential_id": {
+        "type": "string"
+      },
+      "offer_id": {
+        "type": "string"
+      },
+      "original_credential_id": {
+        "type": "string"
+      },
+      "reason": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "reissuance_id": {
+        "type": "string"
+      },
+      "trigger_type": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "triggered_by": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "reissuance_id",
+      "original_credential_id",
+      "new_credential_id",
+      "offer_id",
+      "credential_configuration_id",
+      "reason",
+      "trigger_type",
+      "triggered_by",
+      "created_at"
+    ],
+    "type": "object"
   }
 }

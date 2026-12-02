@@ -184,7 +184,7 @@ parameters:
   additionalProperties: false
 result:
   type: array
-  description: The reissuances, in no defined order; empty without any.
+  description: The reissuances, in the order of their creation (`agent_issuance`, in no defined order); empty without any.
   items: { type: object }
 actors:
   - api-client
