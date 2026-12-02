@@ -32,3 +32,18 @@ responsibilities:
   - keeps the credential configurations in line with published templates
   - creates status lists and adds and updates their indices
   - redeems nonces and signs credentials for the credential endpoint
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: verifier
+scope:
+  domain: unicore
+  boundedContext: issuance
+type: system
+description: >-
+  Any party checking a credential the instance signed: it fetches the status list token at
+  `GET /ietf-oauth-token-status-list/<id>` and the SD-JWT VC type metadata at `GET /vct/<id>/<version>`. The routes
+  are public.
+responsibilities:
+  - fetches status list tokens
+  - fetches SD-JWT VC type metadata

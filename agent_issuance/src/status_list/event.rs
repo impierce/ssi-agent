@@ -5,7 +5,7 @@ use strum::Display;
 
 use identity_kit::status_list::StatusType;
 
-#[derive(Clone, Debug, Deserialize, Display, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Display, PartialEq, Serialize, strum::VariantNames)]
 pub enum StatusListEvent {
     StatusListCreated {
         id: String,

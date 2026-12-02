@@ -11,6 +11,7 @@
 //! accept what this build produces. One module per aggregate.
 
 mod nonce;
+mod status_list;
 
 use agent_shared::conformance::from_data;
 use cqrs_es::{Aggregate, EventEnvelope, Query as _, View};
@@ -25,10 +26,10 @@ use std::sync::Arc;
 const ISSUANCE: &str = "issuance";
 
 /// The aggregates of the `issuance` bounded context, by their name in the model. Each has a module below.
-const AGGREGATES: [&str; 1] = [nonce::NONCE];
+const AGGREGATES: [&str; 2] = [nonce::NONCE, status_list::STATUS_LIST];
 
 /// The read models of the `issuance` bounded context, by their name in the model.
-const READ_MODELS: [&str; 1] = [nonce::NONCES];
+const READ_MODELS: [&str; 2] = [nonce::NONCES, status_list::STATUS_LISTS];
 
 fn model() -> Model {
     Model::load().unwrap()
@@ -195,4 +196,42 @@ async fn issuance_state() -> ::agent_issuance::state::IssuanceState {
         &Default::default(),
     )
     .await
+}
+
+/// The answer of the routes of `agent_api_http` for `state` to `GET path`: the JSON of the body, or the body as a
+/// string if it is no JSON; `404` is `null`.
+async fn get(state: Arc<::agent_issuance::state::IssuanceState>, path: &str) -> Result<serde_json::Value, String> {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt as _;
+
+    let library_state = Arc::new(
+        agent_library::library_state(
+            &agent_store::in_memory::InMemory,
+            &shared_kernel::event_bus::EventBusHandle::default(),
+            vec![],
+        )
+        .await,
+    );
+    let response = agent_api_http::v0::issuance::router((state, library_state))
+        .oneshot(
+            Request::get(path)
+                .body(Body::empty())
+                .map_err(|error| error.to_string())?,
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .map_err(|error| error.to_string())?;
+    match status {
+        StatusCode::OK => Ok(serde_json::from_slice(&body)
+            .unwrap_or_else(|_| serde_json::Value::String(String::from_utf8_lossy(&body).into_owned()))),
+        StatusCode::NOT_FOUND => Ok(serde_json::Value::Null),
+        other => Err(format!(
+            "`GET {path}` answered {other}: {}",
+            String::from_utf8_lossy(&body)
+        )),
+    }
 }

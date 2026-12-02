@@ -1,0 +1,116 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: status-lists
+scope:
+  domain: unicore
+  boundedContext: issuance
+  readModel: status-lists
+description: >-
+  What the index allocation and the status list route read of status lists. The events of a scenario belong to the
+  list their `id` names. `<empty status list>` is a list of 8192 `VALID` entries, `<list with 123 INVALID>` one with
+  that entry `INVALID` and every other `VALID`.
+scenarios:
+  - name: read-status-list
+    given:
+      - boundedContext: issuance
+        aggregate: status-list
+        event: created
+        data: { id: status-list-1, status_list: <empty status list>, used_indices: [] }
+      - boundedContext: issuance
+        aggregate: status-list
+        event: index-added
+        data: { id: status-list-1, status_list: <empty status list>, used_indices: [123], index: 123, status: VALID }
+    when:
+      query: get-status-list
+      parameters: { status_list_id: status-list-1 }
+    then:
+      result:
+        id: status-list-1
+        list: <empty status list>
+        used_indices: [123]
+
+  - name: read-updated-status-list
+    given:
+      - boundedContext: issuance
+        aggregate: status-list
+        event: created
+        data: { id: status-list-1, status_list: <empty status list>, used_indices: [] }
+      - boundedContext: issuance
+        aggregate: status-list
+        event: index-added
+        data: { id: status-list-1, status_list: <empty status list>, used_indices: [123], index: 123, status: VALID }
+      - boundedContext: issuance
+        aggregate: status-list
+        event: index-updated
+        data: { id: status-list-1, status_list: <list with 123 INVALID>, index: 123, status: INVALID }
+    when:
+      query: get-status-list
+      parameters: { status_list_id: status-list-1 }
+    then:
+      result:
+        id: status-list-1
+        list: <list with 123 INVALID>
+        used_indices: [123]
+
+  - name: read-unknown-status-list
+    given: []
+    when:
+      query: get-status-list
+      parameters: { status_list_id: status-list-1 }
+    then:
+      result: null
+
+  - name: list-status-lists
+    given:
+      - boundedContext: issuance
+        aggregate: status-list
+        event: created
+        data: { id: status-list-1, status_list: <empty status list>, used_indices: [] }
+      - boundedContext: issuance
+        aggregate: status-list
+        event: created
+        data: { id: status-list-2, status_list: <empty status list>, used_indices: [] }
+      - boundedContext: issuance
+        aggregate: status-list
+        event: index-added
+        data: { id: status-list-2, status_list: <empty status list>, used_indices: [7], index: 7, status: VALID }
+    when:
+      query: list-status-lists
+      parameters: {}
+    then:
+      result:
+        status-list-1: { id: status-list-1, list: <empty status list>, used_indices: [] }
+        status-list-2: { id: status-list-2, list: <empty status list>, used_indices: [7] }
+
+  - name: list-no-status-lists
+    given: []
+    when:
+      query: list-status-lists
+      parameters: {}
+    then:
+      result: null
+
+  - name: get-status-list-token
+    description: The token carries the list as stored.
+    given:
+      - boundedContext: issuance
+        aggregate: status-list
+        event: created
+        data: { id: status-list-1, status_list: <empty status list>, used_indices: [] }
+      - boundedContext: issuance
+        aggregate: status-list
+        event: index-updated
+        data: { id: status-list-1, status_list: <list with 123 INVALID>, index: 123, status: INVALID }
+    when:
+      query: get-status-list-token
+      parameters: { status_list_id: status-list-1 }
+    then:
+      result: <status list token of status-list-1 with 123 INVALID signed by the instance>
+
+  - name: get-token-of-unknown-status-list
+    given: []
+    when:
+      query: get-status-list-token
+      parameters: { status_list_id: status-list-1 }
+    then:
+      result: null

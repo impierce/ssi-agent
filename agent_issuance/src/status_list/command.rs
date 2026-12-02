@@ -3,7 +3,7 @@ use shared_kernel::authorization::CommandOperation;
 
 use identity_kit::status_list::StatusType;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, strum::VariantNames)]
 pub enum StatusListCommand {
     CreateStatusList { id: String },
     AddIndex { index: usize, status: StatusType },

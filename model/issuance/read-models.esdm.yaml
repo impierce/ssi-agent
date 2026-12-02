@@ -27,3 +27,40 @@ projections:
 metadata:
   annotations:
     unicore.rust-views: agent_issuance::nonce::views::NonceView
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: status-lists
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  Every status list, by its ID, with its entries and the indices in use. The view of all status lists holds the same
+  per ID, in the order of their first event.
+paradigm: document
+schema:
+  type: object
+  additionalProperties:
+    type: object
+    properties:
+      id: { type: string }
+      list: { type: object }
+      used_indices: { type: array, items: { type: integer } }
+projections:
+  - boundedContext: issuance
+    aggregate: status-list
+    event: created
+    rule: Set the ID, the list and the indices in use, replacing earlier ones.
+  - boundedContext: issuance
+    aggregate: status-list
+    event: index-added
+    rule: Set the ID, the list and the indices in use.
+  - boundedContext: issuance
+    aggregate: status-list
+    event: index-updated
+    rule: Set the ID and the list.
+metadata:
+  annotations:
+    unicore.rust-views: >-
+      agent_issuance::status_list::views::StatusListView,
+      agent_issuance::status_list::views::all_status_lists::AllStatusListsView

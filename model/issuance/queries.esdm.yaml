@@ -21,3 +21,77 @@ actors:
 metadata:
   annotations:
     unicore.operation: issuance.nonces.get
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-status-list
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  Reads one status list, as `add_index` does to choose an unused index. No route reads it.
+readModel: status-lists
+parameters:
+  type: object
+  properties:
+    status_list_id: { type: string }
+  required: [status_list_id]
+result:
+  type: [object, "null"]
+  description: The ID, the list and the indices in use; `null` for a list never created.
+actors:
+  - instance
+metadata:
+  annotations:
+    unicore.operation: issuance.status_lists.get
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-status-lists
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  Reads every status list, as `status_list_with_room` does to find one with room. No route reads it.
+readModel: status-lists
+parameters:
+  type: object
+  additionalProperties: false
+result:
+  type: [object, "null"]
+  description: The status lists by ID, in the order of their first event; `null` without any.
+actors:
+  - instance
+metadata:
+  annotations:
+    unicore.operation: issuance.status_lists.list
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-status-list-token
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  Serves a status list as a Status List Token: `GET /ietf-oauth-token-status-list/<status_list_id>`, as
+  `application/statuslist+jwt`, gzip-encoded if the request allows it. Public and not authorized.
+readModel: status-lists
+parameters:
+  type: object
+  properties:
+    status_list_id: { type: string }
+  required: [status_list_id]
+result:
+  type: [string, "null"]
+  description: >-
+    A JWT of type `statuslist+jwt` with `sub`, the status list URL, `iat`, the time of the request, and the list as
+    stored, signed with the preferred signing algorithm by the instance's key for the preferred DID method; without
+    `iss`, `exp` and `ttl`. `null` for a list never created, which the route answers with `404`.
+constraints:
+  - name: signed-on-every-request
+    rule: The token is signed again on every request; a failure of signing is a `500`.
+actors:
+  - verifier
+metadata:
+  annotations:
+    unicore.openapi-operation-id: token_status_list

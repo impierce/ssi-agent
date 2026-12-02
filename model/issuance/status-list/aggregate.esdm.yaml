@@ -1,0 +1,42 @@
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: status-list
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  A Token Status List of 8192 entries of two bits (2048 bytes), whose entries the instance gives the credentials it
+  signs. Its ID is a UUID v4 the index allocation generates when no list has room (`"0"` under the feature
+  `test_utils`); it is the last path segment of the status list URL. Entries not in use hold random values, `VALID` or
+  `INVALID`, drawn again on every change.
+identifiedBy:
+  source: generated
+  generator: uuid
+state:
+  type: object
+  description: >-
+    The ID, which `created` sets and the other commands require, the list and the indices in use. `created` replaces
+    all three.
+  properties:
+    id: { type: string, default: "" }
+    list: { type: object, description: The list as `bits` and `lst`. }
+    used_indices: { type: array, items: { type: integer }, default: [] }
+  required: [id, list, used_indices]
+invariants:
+  - name: status-list-created
+    rule: >-
+      An index is added or updated only on a status list that was created
+      (`StatusListError::AggregateNotFound`).
+  - name: index-in-range
+    rule: >-
+      An index is added only below 8192, the number of entries of the list (`StatusListError::IndexOutOfRange`).
+  - name: index-unused
+    rule: An index is added only if it is not in use (`StatusListError::IndexAlreadyUsed`).
+  - name: status-settable
+    rule: >-
+      An index is updated only below 8192, and a status is set only if it fits two bits, 0 to 3
+      (`StatusListError::FailedToSetIndex`).
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::status_list::aggregate::StatusListAggregate
+    unicore.aggregate-type: status_list
