@@ -21,6 +21,7 @@ agent_issuance = { path = "../../../agent_issuance", features = ["test_utils"] }
 agent_secret_manager = { path = "../../../agent_secret_manager", features = ["test_utils"] }
 agent_shared = { path = "../../../agent_shared", features = ["test_utils"] }
 agent_store = { path = "../../../agent_store" }
+shared-kernel.workspace = true
 
 oid4vci.workspace = true
 

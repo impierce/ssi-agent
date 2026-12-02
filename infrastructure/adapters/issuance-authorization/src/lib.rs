@@ -50,11 +50,12 @@ mod tests {
     use agent_shared::handlers::public_command_handler;
     use agent_store::in_memory::InMemory;
     use oid4vci::credential_offer::{GrantType, InputMode, TxCodeConstraints};
+    use shared_kernel::event_bus::EventBusHandle;
 
     const OFFER_ID: &str = "example-offer";
 
     async fn offers() -> IssuanceOffers {
-        let state = issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await;
+        let state = issuance_state(&InMemory, IssuanceServices::default().await, &EventBusHandle::default()).await;
         IssuanceOffers(Arc::new(state))
     }
 

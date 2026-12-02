@@ -745,24 +745,21 @@ impl Authorization {
             ConsentStatus::Expired => Err(OAuth2AuthorizationError::ExpiredAuthorizationRequestError),
             ConsentStatus::Granted => {
                 let redirect_uri = self.inner.registered_redirect_uri(&record).await?;
-                match self.inner.create_code(&record, Some(redirect_uri.clone())).await {
-                    Ok(code) => Ok(AuthorizationRedirect::ToClient(redirect_to_client(
+                if let Ok(code) = self.inner.create_code(&record, Some(redirect_uri.clone())).await {
+                    return Ok(AuthorizationRedirect::ToClient(redirect_to_client(
                         redirect_uri,
                         ("code", &code),
                         &record.state,
-                    ))),
-                    // The redirect URI is validated, so the failure is reported to the client (RFC 6749, section
-                    // 4.1.2.1).
-                    // `eventsourcingdb::execute` has logged the refusal or the failure.
-                    Err(_) => {
-                        debug!("Authorization code not created; redirecting to the client with `server_error`");
-                        Ok(AuthorizationRedirect::ToClient(redirect_to_client(
-                            redirect_uri,
-                            ("error", "server_error"),
-                            &record.state,
-                        )))
-                    }
+                    )));
                 }
+                // The redirect URI is validated, so the failure is reported to the client (RFC 6749, section
+                // 4.1.2.1). `eventsourcingdb::execute` has logged the refusal or the failure.
+                debug!("Authorization code not created; redirecting to the client with `server_error`");
+                Ok(AuthorizationRedirect::ToClient(redirect_to_client(
+                    redirect_uri,
+                    ("error", "server_error"),
+                    &record.state,
+                )))
             }
             ConsentStatus::Rejected => {
                 let redirect_uri = self.inner.registered_redirect_uri(&record).await?;
