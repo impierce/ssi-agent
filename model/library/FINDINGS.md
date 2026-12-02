@@ -42,7 +42,8 @@ code, as in the holder model.
 | Annotation | On | Names | Checked by |
 | --- | --- | --- | --- |
 | `unicore.rust-type` | aggregates, commands, events | the types and enum variants of `agent_library` | the name inventory |
-| `unicore.event-type`, `unicore.event-version`, `unicore.aggregate-type` | events, aggregates | the names `agent_library` stores its events under | the name inventory |
+| `unicore.event-type`, `unicore.aggregate-type` | events, aggregates | the names `agent_library` stores its events under | the name inventory |
+| `unicore.event-version` | events | the version `"1"` of each event | none |
 | `unicore.rust-views`, `unicore.crate`, `unicore.rust-fn` | read models, the bounded context, the event handler | views, crate and functions of the code | none |
 | `unicore.operation`, `unicore.openapi-operation-id` | commands, queries | the operation name of authorization and the `operation_id` of the HTTP API | none |
 
@@ -50,7 +51,8 @@ Not in the model:
 
 - the requests of the HTTP API beyond their `operation_id` and what the constraints say;
 - result shapes of the queries, which are only outlined; the read-model features state them by example;
-- the reaction of the issuance context to template events (section 7).
+- the reaction of the issuance context to template events (section 7), which the issuance model has since modelled as
+  the policy `derive-credential-configurations-from-templates`.
 
 ## 2. Where the first draft of the model was wrong
 
@@ -155,7 +157,7 @@ of up to 2 MiB (`max_request_body_bytes`), and no field below is limited in leng
 | Which rules are invariants? | Every refusal of the aggregates, one invariant per error variant, phrased over the kept template or catalog. | Constraints for input rules | As in the holder model: a scenario can only expect a rejection by an invariant. |
 | How is a no-op modelled? | A scenario whose `then` publishes no events. | Leave it out | Most template updates and two catalog commands end so; it is behaviour. |
 | How are the integration events modelled? | An event handler, `at-most-once`, with a side effect of type `other`. | A policy; leaving them out | They leave the model and emit no command. The bus in the process is at most once; the change stream of MongoDB is described in prose. |
-| How is the reaction of the issuance context to template events modelled? | Not; it is recorded in section 7. | A policy or event handler in this model | The issuance context is not modelled, so its commands cannot be named. |
+| How is the reaction of the issuance context to template events modelled? | Not in this model; it is recorded in section 7. Since the issuance context was modelled, it is the policy `derive-credential-configurations-from-templates` of issuance, across the context mapping `issuance-conforms-to-library-templates`. | A policy or event handler in this model | The issuance context was not modelled then, so its commands could not be named; the policy belongs to the context that reacts. |
 | How is `modified_at` compared? | A matcher that accepts any RFC 3339 time. | The fixed value of `#[cfg(test)]` | The scenarios should not depend on a test switch in production code. |
 | How are commands built in the tests? | Per variant, from a struct with exactly the variant's fields (`command_of!`). | Deserializing the command enum | It deserializes untagged and cannot tell variants of the same fields apart. |
 | Where does the adapter on `cqrs-es` live? | In `agent_shared::conformance` behind `test_utils`, taking the bounded context as a parameter; `agent_holder` re-exports it. | A dependency of `agent_library` on `agent_holder`; a copy | Both contexts run on `cqrs-es`; `agent_shared` already depends on it. |
@@ -166,7 +168,9 @@ of up to 2 MiB (`max_request_body_bytes`), and no field below is limited in leng
 
 ## 7. Relations to other contexts
 
-None of the other sides is modelled yet, so there is no context mapping.
+The other sides are modelled in their contexts: the reaction of issuance to template events is the policy
+`derive-credential-configurations-from-templates`, across the context mapping `issuance-conforms-to-library-templates`;
+event publishing forwards the template integration events with the event handler `forward-library-integration-events`.
 
 | Context | Use of the library | Where | Kind |
 | --- | --- | --- | --- |
