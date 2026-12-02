@@ -71,6 +71,23 @@ pub fn cloud_event(
     Some(cloud_event)
 }
 
+/// The integration events of the identity context (its connections), for the integration event stream of the
+/// application.
+pub const INTEGRATION_EVENTS: shared_kernel::ContextIntegrationEvents = shared_kernel::ContextIntegrationEvents {
+    docs: <ConnectionIntegrationEvent as shared_kernel::IntegrationEvent>::DOCS,
+    integration_event: stored_integration_event,
+};
+
+/// The integration event of a stored connection event, by its type and data, with the payload, type and subject of
+/// [`integration_event`]; the stream sets its ID and time. `None` for an event of another aggregate or context, of a
+/// type without integration event, or whose data does not decode.
+#[must_use]
+pub fn stored_integration_event(event_type: &str, data: &serde_json::Value) -> Option<CloudEvent> {
+    use architecturekit::Events as _;
+    let event = ConnectionEvent::from_data(event_type, data.clone())?.ok()?;
+    integration_event(&event)?.into_cloud_event(None, None).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,5 +154,33 @@ mod tests {
             connection_id: "conn-2".to_string(),
         });
         assert_eq!(integration_event(&removed), None);
+    }
+
+    /// The pure function of the stream gives the integration event of a stored connection event, and none for a removal
+    /// or an event of another aggregate.
+    #[test]
+    fn the_integration_event_of_a_stored_event_is_that_of_its_typed_event() {
+        use architecturekit::Events as _;
+        let projected = stored_integration_event(added().event_type(), &added().to_data().unwrap()).unwrap();
+        assert_eq!(
+            projected.event_type,
+            "com.impierce.unicore.connection.invitation.created"
+        );
+        assert_eq!(projected.subject.as_deref(), Some("conn-1"));
+        assert_eq!(
+            projected.data,
+            Some(json!({ "connection_id": "conn-1", "url": "https://example.com/invite" }))
+        );
+        let removed = ConnectionEvent::Removed(ConnectionRemoved {
+            connection_id: "conn-1".to_string(),
+        });
+        assert_eq!(
+            stored_integration_event(removed.event_type(), &removed.to_data().unwrap()),
+            None
+        );
+        assert_eq!(
+            stored_integration_event("com.impierce.unicore.identity.profile.created", &json!({})),
+            None
+        );
     }
 }

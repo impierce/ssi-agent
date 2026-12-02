@@ -226,6 +226,27 @@ pub trait IntegrationEvent: Serialize + Send + Sync + 'static {
     }
 }
 
+/// The integration events of a bounded context on `EventSourcingDB`, for the integration event stream of the
+/// application: the documentation of its [`IntegrationEvent`] enum, whose variants list its types, and the pure function
+/// that turns a domain event of the context, as stored (its type and data), into zero or one integration event.
+///
+/// The function sets everything but the `id` and the `time`, which the stream takes from the stored event.
+#[derive(Debug, Clone, Copy)]
+pub struct ContextIntegrationEvents {
+    /// The documentation of the integration events, with their types and their `source`.
+    pub docs: IntegrationEventGroupDoc,
+    /// The integration event of a stored domain event of the context, given its event type and data; `None` for an
+    /// event of another context, of a type without integration event, or whose data the context cannot read.
+    pub integration_event: fn(event_type: &str, data: &serde_json::Value) -> Option<CloudEvent>,
+}
+
+impl ContextIntegrationEvents {
+    /// The integration event types of the context.
+    pub fn event_types(&self) -> impl Iterator<Item = &'static str> {
+        self.docs.variants.iter().map(|variant| variant.event_type)
+    }
+}
+
 /// Implemented by [`Aggregate`]s whose domain events project into public [`IntegrationEvent`]s.
 ///
 /// Aggregates that only emit private internal domain events do not implement this trait.

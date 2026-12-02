@@ -156,6 +156,34 @@ impl IntegrationEvents {
 }
 
 /// Ported from `agent_verification`: the integration events of the verified events, under the IDs of the context before.
+/// The integration events of the verification context, for the integration event stream of the application.
+pub const INTEGRATION_EVENTS: shared_kernel::ContextIntegrationEvents = shared_kernel::ContextIntegrationEvents {
+    docs: <VerificationIntegrationEvent as shared_kernel::IntegrationEvent>::DOCS,
+    integration_event: stored_integration_event,
+};
+
+/// The integration event of a stored request event, by its type and data, with the payload, type and subject of
+/// [`integration_event`]; the stream sets its ID and time. The ID of the request is the `state` of the request of
+/// `created`, and the `state` of a verified response, which the facade requires and by which it found the request.
+/// `None` for an event of another aggregate or context, of a type without integration event, without `state`, or whose
+/// data does not decode.
+#[must_use]
+pub fn stored_integration_event(event_type: &str, data: &serde_json::Value) -> Option<CloudEvent> {
+    use architecturekit::Events as _;
+    let event = AuthorizationRequestEvent::from_data(event_type, data.clone())?.ok()?;
+    let request_id = match &event {
+        AuthorizationRequestEvent::Created(created) => state_of(&created.authorization_request)?.to_string(),
+        AuthorizationRequestEvent::SIOPv2ResponseVerified(verified) => verified.state.clone()?,
+        AuthorizationRequestEvent::OID4VPResponseVerified(verified) => verified.state.clone()?,
+        AuthorizationRequestEvent::FormUrlEncodedCreated(_) | AuthorizationRequestEvent::ObjectSigned(_) => {
+            return None
+        }
+    };
+    integration_event(&event, &request_id)?
+        .into_cloud_event(None, None)
+        .ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -237,6 +265,36 @@ mod tests {
                 request_id: "req-1".to_string(),
                 reason: Some("Verification failed".to_string()),
             })
+        );
+    }
+
+    /// The pure function of the stream gives the integration event of a stored verified response under the request
+    /// its `state` names, and none for a response without `state`.
+    #[test]
+    fn the_integration_event_of_a_stored_event_is_that_of_its_typed_event() {
+        use architecturekit::Events as _;
+        let verified = |state: Option<&str>| {
+            AuthorizationRequestEvent::SIOPv2ResponseVerified(SIOPv2AuthorizationResponseVerified {
+                id_token: "jwt".to_string(),
+                state: state.map(ToString::to_string),
+                validated: true,
+            })
+        };
+        let event = verified(Some("req-1"));
+        let projected = stored_integration_event(event.event_type(), &event.to_data().unwrap()).unwrap();
+        assert_eq!(
+            projected.event_type,
+            "com.impierce.unicore.verification.presentation.verified"
+        );
+        assert_eq!(projected.subject.as_deref(), Some("req-1"));
+        assert_eq!(
+            projected.data,
+            Some(json!({ "request_id": "req-1", "validated": true, "state": "req-1" }))
+        );
+        let event = verified(None);
+        assert_eq!(
+            stored_integration_event(event.event_type(), &event.to_data().unwrap()),
+            None
         );
     }
 }

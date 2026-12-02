@@ -12,8 +12,11 @@ pub mod infrastructure;
 pub mod publisher;
 pub mod read_model;
 mod schemas;
+pub mod stream;
 
 #[cfg(test)]
 mod conformance;
 #[cfg(test)]
 mod eventsourcingdb_tests;
+#[cfg(test)]
+mod stream_tests;

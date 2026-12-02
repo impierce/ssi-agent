@@ -61,6 +61,16 @@ impl KnownEventTypes {
         registry
     }
 
+    /// Creates a `KnownEventTypes` registry populated with the integration event types of `contexts`.
+    #[must_use]
+    pub fn from_contexts(contexts: &[shared_kernel::ContextIntegrationEvents]) -> Self {
+        Self::with_event_types(
+            contexts
+                .iter()
+                .flat_map(shared_kernel::ContextIntegrationEvents::event_types),
+        )
+    }
+
     /// Adds all integration event types documented by `projectors` into this registry.
     pub fn extend_from_projectors(&self, projectors: &[EventProjector]) {
         let mut guard = self.inner.write().unwrap_or_else(PoisonError::into_inner);
