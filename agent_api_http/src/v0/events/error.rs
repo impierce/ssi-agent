@@ -1,12 +1,7 @@
 use crate::error::{type_url, IntoApiErrorExt};
 use bc_event_publishing::{
-    application::{command::EventPublishingCommandError, query::EventPublishingQueryError},
-    domain::event_publisher::{
-        command::handle::{
-            create_event_publisher::CreateEventPublisherError, update_event_publisher::UpdateEventPublisherError,
-        },
-        error::EventPublisherError,
-    },
+    domain::event_publisher::error::{CreateEventPublisherError, EventPublisherError, UpdateEventPublisherError},
+    facade::EventPublishingError,
 };
 use http_api_problem::ApiError;
 use hyper::StatusCode;
@@ -60,23 +55,12 @@ impl IntoApiErrorExt for EventPublisherError {
     }
 }
 
-impl IntoApiErrorExt for EventPublishingCommandError {
+impl IntoApiErrorExt for EventPublishingError {
     fn into_api_error(self) -> ApiError {
         match self {
-            EventPublishingCommandError::EventPublisherError(err) => err.into_api_error(),
-        }
-    }
-}
-
-impl IntoApiErrorExt for EventPublishingQueryError {
-    fn into_api_error(self) -> ApiError {
-        match self {
-            EventPublishingQueryError::PersistenceError(err) => err.into_api_error(),
-            EventPublishingQueryError::NotFound(id) => ApiError::builder(StatusCode::NOT_FOUND)
-                .title("Event Publisher Not Found")
-                .type_url(type_url("events#event-publisher-not-found"))
-                .message(format!("Event publisher `{id}` not found"))
-                .finish(),
+            EventPublishingError::Authorization(error) => error.into_api_error(),
+            EventPublishingError::Refused(refusal) => refusal.into_api_error(),
+            EventPublishingError::Store(failure) => failure.into_api_error(),
         }
     }
 }

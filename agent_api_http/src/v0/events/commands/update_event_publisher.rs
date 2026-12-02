@@ -1,9 +1,11 @@
 use crate::{
+    error::IntoApiErrorExt,
     extractors::{JsonBody, RequestActor},
     v0::events::{config::EventPublisherConfigDto, queries::get_event_publisher_by_id::EventPublisherDto, EventsState},
 };
 use axum::{extract::State, http::StatusCode, Json};
-use bc_event_publishing::domain::event_publisher::{command::EventPublisherCommand, config::EventPublisherFilter};
+use bc_event_publishing::domain::event_publisher::config::EventPublisherFilter;
+use bc_event_publishing::facade::PublisherChanges;
 use http_api_problem::ApiError;
 use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
@@ -76,24 +78,21 @@ pub async fn update_event_publisher(
     RequestActor(actor): RequestActor,
     JsonBody(payload): JsonBody<UpdateEventPublisherRequest>,
 ) -> Result<(StatusCode, Json<EventPublisherDto>), ApiError> {
-    let caller = actor.map_or(Caller::Anonymous, Caller::Actor);
-    let id = payload.id;
-
-    let id = state
-        .dispatch_command(
-            caller,
-            id,
-            EventPublisherCommand::UpdateEventPublisher {
+    let access = state.access(actor.map_or(Caller::Anonymous, Caller::Actor));
+    let updated = state
+        .event_publishing()?
+        .update_event_publisher(
+            &access,
+            &payload.id,
+            PublisherChanges {
                 name: payload.name,
                 description: payload.description,
                 filter: payload.filter,
                 config: payload.config.map(Into::into),
-            }
-            .into(),
+            },
         )
-        .await?;
+        .await
+        .map_err(IntoApiErrorExt::into_api_error)?;
 
-    let view = state.query_committed_publisher(id).await?;
-
-    Ok((StatusCode::OK, Json(EventPublisherDto::try_from(view)?)))
+    Ok((StatusCode::OK, Json(EventPublisherDto::try_from(updated)?)))
 }

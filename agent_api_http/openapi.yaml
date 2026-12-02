@@ -1332,8 +1332,9 @@ paths:
       - Events
       summary: Stream integration events as CloudEvents via SSE.
       description: |-
-        Streams CloudEvents v1.0 carrying Published Language integration events (`com.impierce.unicore.*`)
-        and caller provenance extensions (`callerid`, `callertype`).
+        Streams CloudEvents v1.0 carrying Published Language integration events (`com.impierce.unicore.*`), read from
+        EventSourcingDB: the catch-up from the events stored, then the live events. The `id` of an event is its position
+        in EventSourcingDB, a decimal number, which `Last-Event-ID` resumes after.
 
         # Note on delivery guarantee
 
@@ -1511,8 +1512,6 @@ paths:
     get:
       tags:
       - Events
-      summary: Get Event Publisher by ID
-      description: Retrieves a single configured event publisher by its identifier, with HTTP header values redacted.
       operationId: get_event_publisher_by_id
       parameters:
       - name: id

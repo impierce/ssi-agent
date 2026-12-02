@@ -175,47 +175,19 @@ pub(crate) async fn indices_added(issuance: &TestIssuance) -> usize {
         .count()
 }
 
-/// Publishes the integration events of the offers of `issuance` to `event_bus`, as the bridge of the application does,
-/// from the first event on, until the test drops the returned token.
-pub(crate) fn bridge_offer_events(
+/// The integration event stream on the database of `issuance`, with the integration events of the issuance context,
+/// from now on.
+pub(crate) async fn integration_event_stream(
     issuance: &TestIssuance,
-    event_bus: shared_kernel::event_bus::EventBusHandle,
-) -> architecturekit::CancellationToken {
-    use architecturekit::{Envelope, Projection};
-    use bc_issuance::integration_events::IntegrationEvents;
-    use bc_issuance::offer::OfferEvent;
-
-    struct Bridge {
-        event_bus: shared_kernel::event_bus::EventBusHandle,
-        numbering: std::sync::Mutex<IntegrationEvents>,
-    }
-
-    impl Projection for Bridge {
-        type Event = OfferEvent;
-        type Error = std::convert::Infallible;
-
-        async fn apply(&self, event: Envelope<OfferEvent>) -> Result<(), std::convert::Infallible> {
-            let cloud_event = self
-                .numbering
-                .lock()
-                .unwrap()
-                .next(event.subject.as_str(), &event.data, event.time);
-            if let Some(cloud_event) = cloud_event {
-                self.event_bus.publish(cloud_event);
-            }
-            Ok(())
-        }
-    }
-
-    let token = issuance.issuance().child_token();
-    let _run = issuance.issuance().start_projection_of(
-        bc_issuance::subjects::Aggregate::Offer,
-        Arc::new(Bridge {
-            event_bus,
-            numbering: std::sync::Mutex::default(),
-        }),
-        "test-offer-bridge",
-        token.clone(),
-    );
-    token
+) -> Arc<bc_event_publishing::stream::IntegrationEventStream> {
+    Arc::new(
+        bc_event_publishing::stream::IntegrationEventStream::start(
+            issuance.database.client(),
+            "https://unicore.test",
+            vec![bc_issuance::integration_events::INTEGRATION_EVENTS],
+            architecturekit::CancellationToken::new(),
+        )
+        .await
+        .unwrap(),
+    )
 }

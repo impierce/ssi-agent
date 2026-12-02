@@ -1,16 +1,15 @@
 //! An event publisher on `ArchitectureKit`: a configured forwarder of integration events, from its creation to its
 //! deletion. Subject `/event-publishing/event-publisher/<ID>`, the ID a UUID the facade generates.
 //!
-//! The deciders port the command handlers of the aggregate on `cqrs-es` (`domain::event_publisher::command::handle`)
-//! with the same rules and refusals; the time of an event comes from the clock of the settings. Every command declares
+//! The deciders port the command handlers of the aggregate on `cqrs-es` with the same rules and refusals; the time of
+//! an event comes from the clock of the settings. Every command declares
 //! "state as read", so that of two commands at the same time on one publisher one meets a conflict, which the store
 //! decides again (`facade`). An event that would not fit into an event of 64 KiB is refused with
 //! [`EventPublisherError::TooLarge`].
 
-use crate::domain::event_publisher::command::handle::create_event_publisher::CreateEventPublisherError;
-use crate::domain::event_publisher::command::handle::update_event_publisher::UpdateEventPublisherError;
 use crate::domain::event_publisher::config::{EventPublisherConfig, EventPublisherFilter};
 use crate::domain::event_publisher::error::EventPublisherError;
+use crate::domain::event_publisher::error::{CreateEventPublisherError, UpdateEventPublisherError};
 use crate::domain::event_publisher::services::KnownEventTypes;
 use crate::schemas::event;
 use architecturekit::{Command, Decider, Events, Precondition, State, Subject};
@@ -288,26 +287,11 @@ macro_rules! publisher_command {
     };
 }
 
-publisher_command!(
-    CreateEventPublisher,
-    crate::application::access::CREATE_PUBLISHER_OPERATION
-);
-publisher_command!(
-    UpdateEventPublisher,
-    crate::application::access::UPDATE_PUBLISHER_OPERATION
-);
-publisher_command!(
-    ActivateEventPublisher,
-    crate::application::access::ACTIVATE_PUBLISHER_OPERATION
-);
-publisher_command!(
-    DeactivateEventPublisher,
-    crate::application::access::DEACTIVATE_PUBLISHER_OPERATION
-);
-publisher_command!(
-    DeleteEventPublisher,
-    crate::application::access::DELETE_PUBLISHER_OPERATION
-);
+publisher_command!(CreateEventPublisher, crate::access::CREATE_PUBLISHER_OPERATION);
+publisher_command!(UpdateEventPublisher, crate::access::UPDATE_PUBLISHER_OPERATION);
+publisher_command!(ActivateEventPublisher, crate::access::ACTIVATE_PUBLISHER_OPERATION);
+publisher_command!(DeactivateEventPublisher, crate::access::DEACTIVATE_PUBLISHER_OPERATION);
+publisher_command!(DeleteEventPublisher, crate::access::DELETE_PUBLISHER_OPERATION);
 
 /// The time now.
 pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;

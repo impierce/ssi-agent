@@ -92,5 +92,5 @@ invariants:
       token between dots (`InvalidPublisherConfig::InvalidNatsSubject`).
 metadata:
   annotations:
-    unicore.rust-type: bc_event_publishing::domain::event_publisher::aggregate::EventPublisher
+    unicore.rust-type: bc_event_publishing::publisher::Publisher
     unicore.aggregate-type: event_publisher

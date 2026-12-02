@@ -4,10 +4,10 @@ name: supervise-event-publisher-workers
 scope:
   domain: unicore
 description: >-
-  Keeps one worker per enabled event publisher in the process that handled the command, as a query of the `cqrs-es`
-  framework that runs before the read models are updated. `created` and `updated` start or replace the worker of an
-  enabled publisher and stop that of a disabled one; `activated` starts or replaces it; `deactivated` and `deleted`
-  stop it. A worker whose filter and configuration are unchanged and that still runs is kept.
+  Keeps one worker per enabled event publisher on every instance, following the publisher events the instance observes
+  in EventSourcingDB, whichever instance wrote them. `created` and `updated` start or replace the worker of an enabled
+  publisher and stop that of a disabled one; `activated` starts or replaces it; `deactivated` and `deleted` stop it. A
+  worker whose filter and configuration are unchanged and that still runs is kept.
 deliveryGuarantee: at-most-once
 handles:
   - { boundedContext: event-publishing, aggregate: event-publisher, event: created }
@@ -18,23 +18,21 @@ handles:
 sideEffects:
   - type: other
     rule: >-
-      Starts a worker that subscribes to the event bus with the publisher's filter from the moment it starts, or
+      Starts a worker that subscribes to the integration event stream with the publisher's filter from the moment it
+      starts, or
       aborts the running one first. An HTTP worker that cannot be built (more headers than allowed, no HTTP client) is
       not started, and the command still succeeds. A NATS worker connects in the background, retrying every 1 to 30
       seconds; events it receives meanwhile wait in its subscription.
 constraints:
-  - name: per-process
+  - name: every-instance
     rule: >-
-      Workers live in the process that handled the command; another instance on the same event store starts them only
-      at its next start, from the read model, and stops none. At start, every enabled publisher of the read model gets
-      a worker.
-  - name: after-commit-in-process
-    rule: >-
-      Runs after the events are committed, in the same process; a command whose process stops before the query runs
-      leaves the worker as it was until the next start.
+      At start, the events of every publisher are read and every enabled one gets a worker; afterwards a projection of
+      the publishers' subjects, from the last event read on, follows the changes, also those another instance wrote,
+      without a restart. A publisher enabled while two instances run delivers on both. The position lives in memory; no
+      event is written for it.
 metadata:
   annotations:
-    unicore.rust-fn: bc_event_publishing::application::supervisor::EventPublisherSupervisor::dispatch, bc_event_publishing::application::builder::EventPublishingContextBuilder::build
+    unicore.rust-fn: bc_event_publishing::workers::PublisherWorkers::start
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event-handler
@@ -42,7 +40,8 @@ name: forward-library-integration-events
 scope:
   domain: unicore
 description: >-
-  Forwards the integration events that `publish-template-integration-events` publishes on the event bus for these
+  Forwards the integration events that `publish-template-integration-events` publishes on the integration event
+  stream for these
   events to the enabled event publishers whose filter matches their type, and to the open streams of `GET /v0/events`
   whose filter matches them. The handlers `forward-library-integration-events`, `forward-identity-integration-events`,
   `forward-verification-integration-events` and `forward-issuance-integration-events` do this for one source context
@@ -79,17 +78,18 @@ sideEffects:
   - type: other
     rule: >-
       Each open stream of `GET /v0/events` whose filter (`types`, `sources`, `subject`, `since`, `until`) matches sends
-      a frame with the CloudEvent's ID (`%`, CR and LF percent-encoded) and type, and the CloudEvent as JSON, unless it
-      sent the same ID in its catch-up.
+      a frame with the CloudEvent's ID (`%`, CR and LF percent-encoded) and type, and the CloudEvent as JSON, unless the
+      event is at or before the last event its catch-up read.
 constraints:
   - name: live-only
     rule: >-
-      A worker or stream receives only events published on the bus after it subscribed. Events published while no
-      worker ran are not delivered later; a stream catches up from the bus's history instead (event handler
-      `stream-integration-events-as-server-sent-events`).
+      A worker or stream receives only events the integration event stream publishes after it subscribed. Events
+      published while no worker ran are not delivered later; a stream catches up from EventSourcingDB instead (event
+      handler `stream-integration-events-as-server-sent-events`).
   - name: one-at-a-time
     rule: >-
-      A worker sends events one after another in the order the bus delivers them; a slow target delays the next ones.
+      A worker sends events one after another in the order the stream delivers them, the order they were stored in; a
+      slow target delays the next ones.
       A worker or stream more than 1024 events behind loses the oldest ones; a worker logs how many, a stream sends a
       `lagged` frame with the number.
 metadata:
@@ -103,7 +103,7 @@ name: forward-identity-integration-events
 scope:
   domain: unicore
 description: >-
-  Forwards the integration events that `publish-connection-integration-events` publishes on the event bus for these
+  Forwards the integration events that `publish-connection-integration-events` publishes on the integration event stream for these
   events to the enabled event publishers whose filter matches their type, and to the open streams of `GET /v0/events`
   whose filter matches them. The handlers `forward-library-integration-events`, `forward-identity-integration-events`,
   `forward-verification-integration-events` and `forward-issuance-integration-events` do this for one source context
@@ -129,17 +129,18 @@ sideEffects:
   - type: other
     rule: >-
       Each open stream of `GET /v0/events` whose filter (`types`, `sources`, `subject`, `since`, `until`) matches sends
-      a frame with the CloudEvent's ID (`%`, CR and LF percent-encoded) and type, and the CloudEvent as JSON, unless it
-      sent the same ID in its catch-up.
+      a frame with the CloudEvent's ID (`%`, CR and LF percent-encoded) and type, and the CloudEvent as JSON, unless the
+      event is at or before the last event its catch-up read.
 constraints:
   - name: live-only
     rule: >-
-      A worker or stream receives only events published on the bus after it subscribed. Events published while no
-      worker ran are not delivered later; a stream catches up from the bus's history instead (event handler
-      `stream-integration-events-as-server-sent-events`).
+      A worker or stream receives only events the integration event stream publishes after it subscribed. Events
+      published while no worker ran are not delivered later; a stream catches up from EventSourcingDB instead (event
+      handler `stream-integration-events-as-server-sent-events`).
   - name: one-at-a-time
     rule: >-
-      A worker sends events one after another in the order the bus delivers them; a slow target delays the next ones.
+      A worker sends events one after another in the order the stream delivers them, the order they were stored in; a
+      slow target delays the next ones.
       A worker or stream more than 1024 events behind loses the oldest ones; a worker logs how many, a stream sends a
       `lagged` frame with the number.
 metadata:
@@ -153,7 +154,7 @@ name: forward-verification-integration-events
 scope:
   domain: unicore
 description: >-
-  Forwards the integration events that `publish-verification-integration-events` publishes on the event bus for these
+  Forwards the integration events that `publish-verification-integration-events` publishes on the integration event stream for these
   events to the enabled event publishers whose filter matches their type, and to the open streams of `GET /v0/events`
   whose filter matches them. The handlers `forward-library-integration-events`, `forward-identity-integration-events`,
   `forward-verification-integration-events` and `forward-issuance-integration-events` do this for one source context
@@ -179,17 +180,18 @@ sideEffects:
   - type: other
     rule: >-
       Each open stream of `GET /v0/events` whose filter (`types`, `sources`, `subject`, `since`, `until`) matches sends
-      a frame with the CloudEvent's ID (`%`, CR and LF percent-encoded) and type, and the CloudEvent as JSON, unless it
-      sent the same ID in its catch-up.
+      a frame with the CloudEvent's ID (`%`, CR and LF percent-encoded) and type, and the CloudEvent as JSON, unless the
+      event is at or before the last event its catch-up read.
 constraints:
   - name: live-only
     rule: >-
-      A worker or stream receives only events published on the bus after it subscribed. Events published while no
-      worker ran are not delivered later; a stream catches up from the bus's history instead (event handler
-      `stream-integration-events-as-server-sent-events`).
+      A worker or stream receives only events the integration event stream publishes after it subscribed. Events
+      published while no worker ran are not delivered later; a stream catches up from EventSourcingDB instead (event
+      handler `stream-integration-events-as-server-sent-events`).
   - name: one-at-a-time
     rule: >-
-      A worker sends events one after another in the order the bus delivers them; a slow target delays the next ones.
+      A worker sends events one after another in the order the stream delivers them, the order they were stored in; a
+      slow target delays the next ones.
       A worker or stream more than 1024 events behind loses the oldest ones; a worker logs how many, a stream sends a
       `lagged` frame with the number.
 metadata:
@@ -203,7 +205,7 @@ name: forward-issuance-integration-events
 scope:
   domain: unicore
 description: >-
-  Forwards the integration events that `publish-issuance-integration-events` publishes on the event bus for these
+  Forwards the integration events that `publish-issuance-integration-events` publishes on the integration event stream for these
   events to the enabled event publishers whose filter matches their type, and to the open streams of `GET /v0/events`
   whose filter matches them. The handlers `forward-library-integration-events`, `forward-identity-integration-events`,
   `forward-verification-integration-events` and `forward-issuance-integration-events` do this for one source context
@@ -234,17 +236,18 @@ sideEffects:
   - type: other
     rule: >-
       Each open stream of `GET /v0/events` whose filter (`types`, `sources`, `subject`, `since`, `until`) matches sends
-      a frame with the CloudEvent's ID (`%`, CR and LF percent-encoded) and type, and the CloudEvent as JSON, unless it
-      sent the same ID in its catch-up.
+      a frame with the CloudEvent's ID (`%`, CR and LF percent-encoded) and type, and the CloudEvent as JSON, unless the
+      event is at or before the last event its catch-up read.
 constraints:
   - name: live-only
     rule: >-
-      A worker or stream receives only events published on the bus after it subscribed. Events published while no
-      worker ran are not delivered later; a stream catches up from the bus's history instead (event handler
-      `stream-integration-events-as-server-sent-events`).
+      A worker or stream receives only events the integration event stream publishes after it subscribed. Events
+      published while no worker ran are not delivered later; a stream catches up from EventSourcingDB instead (event
+      handler `stream-integration-events-as-server-sent-events`).
   - name: one-at-a-time
     rule: >-
-      A worker sends events one after another in the order the bus delivers them; a slow target delays the next ones.
+      A worker sends events one after another in the order the stream delivers them, the order they were stored in; a
+      slow target delays the next ones.
       A worker or stream more than 1024 events behind loses the oldest ones; a worker logs how many, a stream sends a
       `lagged` frame with the number.
 metadata:
@@ -258,9 +261,10 @@ name: stream-integration-events-as-server-sent-events
 scope:
   domain: unicore
 description: >-
-  `GET /v0/events` streams the integration events of the event bus as server-sent events, filtered by the query
-  parameters `types`, `sources`, `subject`, `since` and `until`: first a catch-up from the bus's history, then the live
-  events. Each frame has the CloudEvent's ID (`%`, CR and LF percent-encoded) and type, and the CloudEvent as JSON. It
+  `GET /v0/events` streams integration events as server-sent events, filtered by the query parameters `types`,
+  `sources`, `subject`, `since` and `until`: first a catch-up read from EventSourcingDB, then the live events of the
+  integration event stream. Each frame has the CloudEvent's ID, the position of its stored event (`%`, CR and LF
+  percent-encoded), and type, and the CloudEvent as JSON. It
   reads the integration events of every context that publishes them (library, identity, verification and issuance);
   `handles` lists those of the verification context only, as the linter refuses an event handler across contexts
   without a context mapping.
@@ -272,22 +276,20 @@ handles:
 sideEffects:
   - type: other
     rule: >-
-      Subscribes to the live events first, then reads up to `limit` events of the history (default 100, at most 1000,
-      0 for none): those after the event named by the header `Last-Event-ID`, or the latest ones. A `lagged` frame
-      reports a `Last-Event-ID` not found in the history, or live events the stream fell behind by; a `truncated`
-      frame, with the ID to resume after, reports a catch-up cut short by the limit. Live events already sent in the
-      catch-up are skipped. A keep-alive comment is sent every 15 seconds.
+      Subscribes to the live events first, then reads up to `limit` events stored before (default 100, at most 1000,
+      0 for none): those after the position the header `Last-Event-ID` names, or the latest ones. A `lagged` frame
+      reports a `Last-Event-ID` that is no position of the database (not a decimal number, or after its last event),
+      or live events the stream fell behind by; a `truncated` frame, with the ID to resume after, reports a catch-up cut
+      short by the limit. Live events at or before the last event the catch-up read are skipped. A keep-alive comment is
+      sent every 15 seconds.
 constraints:
   - name: history
     rule: >-
-      With a MongoDB event store, the history is read from the stored events of the aggregates that have integration
-      events, at most 10000 documents per request, with types, `since` and `until` filtered after reading and
-      `subject` as the aggregate ID; a read failure answers `500`. Template events are not stored there, so with
-      MongoDB the history holds none (`publish-template-integration-events`), and a `Last-Event-ID` of a template event
-      is not found. With any other event store, the history is the last 500 events this process published, template
-      events included, lost at restart.
+      The catch-up reads every stored event, of every context, up to the last one stored when it starts, and turns
+      each into its integration event with the pure functions of the contexts; the filters apply after that. No history
+      is kept in memory. A read failure answers `500`.
   - name: authorized
     rule: The route asks the authorization checker of `EventsState` for the operation `events.stream`.
 metadata:
   annotations:
-    unicore.rust-fn: agent_api_http::v0::events::events_sse_handler, shared_kernel::event_bus::EventBusHandle::history_ascending
+    unicore.rust-fn: agent_api_http::v0::events::events_sse_handler, bc_event_publishing::stream::IntegrationEventStream::catch_up

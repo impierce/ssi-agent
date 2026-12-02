@@ -66,7 +66,7 @@ constraints:
       time in a process.
 metadata:
   annotations:
-    unicore.rust-type: bc_event_publishing::domain::event_publisher::command::EventPublisherCommand::CreateEventPublisher
+    unicore.rust-type: bc_event_publishing::publisher::CreateEventPublisher
     unicore.operation: event_publishing.publishers.create
     unicore.openapi-operation-id: create_event_publisher
 ---
@@ -131,7 +131,7 @@ constraints:
       configuration changed, and kept otherwise.
 metadata:
   annotations:
-    unicore.rust-type: bc_event_publishing::domain::event_publisher::command::EventPublisherCommand::UpdateEventPublisher
+    unicore.rust-type: bc_event_publishing::publisher::UpdateEventPublisher
     unicore.operation: event_publishing.publishers.update
     unicore.openapi-operation-id: update_event_publisher
 ---
@@ -161,7 +161,7 @@ constraints:
       the event.
 metadata:
   annotations:
-    unicore.rust-type: bc_event_publishing::domain::event_publisher::command::EventPublisherCommand::ActivateEventPublisher
+    unicore.rust-type: bc_event_publishing::publisher::ActivateEventPublisher
     unicore.operation: event_publishing.publishers.activate
     unicore.openapi-operation-id: activate_event_publisher
 ---
@@ -191,7 +191,7 @@ constraints:
       when nothing was published.
 metadata:
   annotations:
-    unicore.rust-type: bc_event_publishing::domain::event_publisher::command::EventPublisherCommand::DeactivateEventPublisher
+    unicore.rust-type: bc_event_publishing::publisher::DeactivateEventPublisher
     unicore.operation: event_publishing.publishers.deactivate
     unicore.openapi-operation-id: deactivate_event_publisher
 ---
@@ -221,6 +221,6 @@ constraints:
       because the publisher does not exist.
 metadata:
   annotations:
-    unicore.rust-type: bc_event_publishing::domain::event_publisher::command::EventPublisherCommand::DeleteEventPublisher
+    unicore.rust-type: bc_event_publishing::publisher::DeleteEventPublisher
     unicore.operation: event_publishing.publishers.delete
     unicore.openapi-operation-id: delete_event_publisher

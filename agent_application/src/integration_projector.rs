@@ -1,170 +1,56 @@
-use bc_identity::integration_events::{ConnectionIntegrationEvent, AGGREGATE_TYPE as CONNECTION};
-use bc_issuance::integration_events::{IssuanceIntegrationEvent, CREDENTIAL, OFFER, REISSUANCE};
-use bc_library::integration_events::{TemplateIntegrationEvent, AGGREGATE_TYPE as TEMPLATE};
-use bc_verification::integration_events::{VerificationIntegrationEvent, AGGREGATE_TYPE as AUTHORIZATION_REQUEST};
-pub use shared_kernel::{EventProjector, IntegrationEventGroupDoc};
-use std::sync::LazyLock;
+//! The integration events of the core contexts: each context's pure function from a stored domain event to its
+//! integration event, and the list of its types, for the integration event stream, the filters of the event
+//! publishers, and `docs/integration-events.md`.
+//!
+//! The holder, key management, authorization and event publishing contexts publish no integration events.
 
-/// Statically initialized list of integration event projectors for all core aggregates
-/// that emit public integration events.
-///
-/// Used by persistent event sources (e.g. MongoDB Change Streams and catch-up queries)
-/// to deserialize stored domain events into `cqrs_es::EventEnvelope<A>` and project them
-/// into public `CloudEvent`s.
-static CORE_EVENT_PROJECTORS: LazyLock<[EventProjector; 6]> = LazyLock::new(|| {
-    [
-        // The issuance, identity, library and verification contexts run on EventSourcingDB: their integration events reach
-        // the bus through the bridges of `issuance`, `identity`, `library` and `verification`, not from an event store of
-        // `cqrs-es`.
-        EventProjector::documented::<IssuanceIntegrationEvent>(OFFER),
-        EventProjector::documented::<IssuanceIntegrationEvent>(CREDENTIAL),
-        EventProjector::documented::<IssuanceIntegrationEvent>(REISSUANCE),
-        EventProjector::documented::<VerificationIntegrationEvent>(AUTHORIZATION_REQUEST),
-        EventProjector::documented::<ConnectionIntegrationEvent>(CONNECTION),
-        EventProjector::documented::<TemplateIntegrationEvent>(TEMPLATE),
-    ]
-});
+pub use shared_kernel::{ContextIntegrationEvents, IntegrationEventGroupDoc};
 
-/// Returns a slice of all registered core aggregate integration event projectors.
+/// The contexts whose domain events have integration events, in the order `docs/integration-events.md` lists them.
+const CORE_INTEGRATION_EVENTS: [ContextIntegrationEvents; 4] = [
+    bc_issuance::integration_events::INTEGRATION_EVENTS,
+    bc_verification::integration_events::INTEGRATION_EVENTS,
+    bc_identity::integration_events::INTEGRATION_EVENTS,
+    bc_library::integration_events::INTEGRATION_EVENTS,
+];
+
+/// The integration events of the core contexts.
 #[must_use]
-pub fn core_event_projectors() -> &'static [EventProjector] {
-    &CORE_EVENT_PROJECTORS[..]
+pub fn core_integration_events() -> &'static [ContextIntegrationEvents] {
+    &CORE_INTEGRATION_EVENTS
 }
 
-/// Returns documentation metadata for all core integration event groups, derived directly from
-/// [`core_event_projectors`].
+/// The documentation of the integration events of the core contexts, one group per context.
 #[must_use]
 pub fn core_integration_event_docs() -> Vec<IntegrationEventGroupDoc> {
-    shared_kernel::collect_projector_docs(core_event_projectors())
+    core_integration_events().iter().map(|context| context.docs).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
 
-    /// The issuance integration events are documented and known, and none is projected from an event store of
-    /// `cqrs-es`, which holds no events of offers, credentials and reissuances since the issuance context moved to
-    /// EventSourcingDB.
+    /// Each context is listed with its `source` and its types, which the filters of the publishers may name.
     #[test]
-    fn issuance_events_are_documented_and_not_projected_from_the_event_store() {
-        for aggregate_type in ["offer", "credential", "reissuance"] {
-            let projector = core_event_projectors()
-                .iter()
-                .find(|projector| projector.aggregate_type() == aggregate_type)
-                .expect("the issuance projectors are registered");
-
-            assert_eq!(projector.source(), "/services/issuance");
-            assert!(projector
-                .docs()
-                .variants
-                .iter()
-                .any(|variant| variant.event_type == "com.impierce.unicore.issuance.credential.issued"));
-            assert_eq!(
-                projector.project(
-                    "offer-123",
-                    1,
-                    serde_json::json!({
-                        "CredentialRequestVerified": { "offer_id": "offer-123", "subject_id": "did:example:holder" }
-                    }),
-                    HashMap::default()
+    fn the_contexts_with_integration_events_are_listed_with_their_types() {
+        let listed: Vec<(&str, &str)> = core_integration_events()
+            .iter()
+            .map(|context| (context.docs.source, context.event_types().next().unwrap()))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("/services/issuance", "com.impierce.unicore.issuance.credential.offered"),
+                (
+                    "/services/verification",
+                    "com.impierce.unicore.verification.presentation.requested"
                 ),
-                None
-            );
-        }
-    }
-
-    /// The verification integration events are documented and known, and none is projected from an event store of
-    /// `cqrs-es`, which holds no request events read since the verification context moved to EventSourcingDB.
-    #[test]
-    fn verification_events_are_documented_and_not_projected_from_the_event_store() {
-        let projector = core_event_projectors()
-            .iter()
-            .find(|projector| projector.aggregate_type() == "authorization_request")
-            .expect("the verification projector is registered");
-
-        assert_eq!(projector.source(), "/services/verification");
-        assert!(projector
-            .docs()
-            .variants
-            .iter()
-            .any(|variant| variant.event_type == "com.impierce.unicore.verification.presentation.verified"));
-        assert_eq!(
-            projector.project(
-                "req-123",
-                2,
-                serde_json::json!({
-                    "SIOPv2AuthorizationResponseVerified": {
-                        "id_token": "jwt",
-                        "state": "state-1",
-                        "validated": true
-                    }
-                }),
-                HashMap::default()
-            ),
-            None
-        );
-    }
-
-    /// The connection integration events are documented and known, and none is projected from an event store of
-    /// `cqrs-es`, which holds no connection events read since the identity context moved to EventSourcingDB.
-    #[test]
-    fn connection_events_are_documented_and_not_projected_from_the_event_store() {
-        let projector = core_event_projectors()
-            .iter()
-            .find(|projector| projector.aggregate_type() == "connection")
-            .expect("the connection projector is registered");
-
-        assert_eq!(projector.source(), "/services/connection");
-        assert!(projector
-            .docs()
-            .variants
-            .iter()
-            .any(|variant| variant.event_type == "com.impierce.unicore.connection.invitation.created"));
-        assert_eq!(
-            projector.project(
-                "conn-1",
-                1,
-                serde_json::json!({
-                    "ConnectionAdded": {
-                        "connection_id": "conn-1",
-                        "display": null,
-                        "url": "https://example.com/invitation",
-                        "dids": [],
-                        "first_interacted_at": null,
-                        "last_interacted_at": null,
-                        "validations": []
-                    }
-                }),
-                HashMap::default()
-            ),
-            None
-        );
-    }
-
-    /// The template integration events are documented and known, and none is projected from an event store of
-    /// `cqrs-es`, which holds no template events since the library context moved to EventSourcingDB.
-    #[test]
-    fn template_events_are_documented_and_not_projected_from_the_event_store() {
-        let projector = core_event_projectors()
-            .iter()
-            .find(|projector| projector.aggregate_type() == "template")
-            .expect("the template projector is registered");
-
-        assert_eq!(projector.source(), "/services/template");
-        assert!(projector
-            .docs()
-            .variants
-            .iter()
-            .any(|variant| variant.event_type == "com.impierce.unicore.template.created"));
-        assert_eq!(
-            projector.project(
-                "tmpl-1",
-                1,
-                serde_json::json!({ "TemplateCreated": { "template_id": "tmpl-1" } }),
-                HashMap::default()
-            ),
-            None
+                (
+                    "/services/connection",
+                    "com.impierce.unicore.connection.invitation.created"
+                ),
+                ("/services/template", "com.impierce.unicore.template.created"),
+            ]
         );
     }
 

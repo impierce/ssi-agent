@@ -49,6 +49,4 @@ projections:
       drops the publisher.
 metadata:
   annotations:
-    unicore.rust-views: >-
-      bc_event_publishing::application::views::event_publisher::EventPublisherView,
-      bc_event_publishing::application::views::event_publisher_list::EventPublisherListView
+    unicore.rust-views: bc_event_publishing::read_model::EventPublishers

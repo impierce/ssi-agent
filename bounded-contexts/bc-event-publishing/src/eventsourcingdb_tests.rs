@@ -2,10 +2,10 @@
 //! (`eventsourcingdb::test_database`): the binary that `EVENTSOURCINGDB_BINARY` names, or else a container.
 
 use crate::access::Access;
-use crate::domain::event_publisher::command::handle::create_event_publisher::CreateEventPublisherError;
 use crate::domain::event_publisher::config::{
     EventPublisherConfig, EventPublisherFilter, HttpPublisherConfig, REDACTED_HEADER_VALUE,
 };
+use crate::domain::event_publisher::error::CreateEventPublisherError;
 use crate::domain::event_publisher::error::EventPublisherError;
 use crate::domain::event_publisher::services::KnownEventTypes;
 use crate::facade::{EventPublishing, EventPublishingError, NewPublisher, PublisherChanges, Settings};

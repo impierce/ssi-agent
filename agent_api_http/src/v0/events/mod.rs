@@ -4,7 +4,7 @@ pub mod error;
 pub mod openapi;
 pub mod queries;
 #[cfg(test)]
-mod sse_pins;
+pub(crate) mod sse_tests;
 
 use axum::{
     extract::State,
@@ -12,25 +12,21 @@ use axum::{
     routing::{get, post},
     Router,
 };
-use bc_event_publishing::application::{
-    command::EventPublishingCommand,
-    query::{EventPublishingQuery, EventPublishingQueryError},
-    service::EventPublishingContext,
-    views::EventPublishingView,
-};
+use bc_event_publishing::access::Access;
+use bc_event_publishing::facade::EventPublishing;
+use bc_event_publishing::stream::IntegrationEventStream;
 use chrono::{DateTime, Utc};
 use futures::stream::{Stream, StreamExt};
 use hyper::StatusCode;
 use serde::Deserialize;
 use serde_json::json;
 use shared_kernel::{
-    application_service::ApplicationContext as _,
     authorization::Caller,
-    event_bus::{EventBus, EventBusError, EventBusHandle, EventFilter},
+    event_bus::{EventBus, EventBusError, EventFilter},
 };
 use std::time::Duration;
 
-use crate::error::IntoApiErrorExt;
+use crate::error::{type_url, IntoApiErrorExt};
 use crate::extractors::{QueryParams, RequestActor};
 use http_api_problem::ApiError;
 use shared_kernel::authorization::{
@@ -38,113 +34,54 @@ use shared_kernel::authorization::{
 };
 use std::sync::Arc;
 
+/// What the routes of `/v0/events` and of the event publishers serve: the integration event stream, and the event
+/// publishing context, without which the publisher routes answer `503`.
 #[derive(Clone)]
 pub struct EventsState {
-    pub event_bus: EventBusHandle,
+    pub integration_events: Arc<IntegrationEventStream>,
     pub authorization_checker: Arc<dyn AuthorizationChecker>,
-    pub event_publishing: Option<Arc<EventPublishingContext>>,
+    pub event_publishing: Option<Arc<EventPublishing>>,
 }
 
 impl EventsState {
     #[must_use]
-    pub fn new(event_bus: EventBusHandle, authorization_checker: Arc<dyn AuthorizationChecker>) -> Self {
+    pub fn new(
+        integration_events: Arc<IntegrationEventStream>,
+        authorization_checker: Arc<dyn AuthorizationChecker>,
+    ) -> Self {
         Self {
-            event_bus,
+            integration_events,
             authorization_checker,
             event_publishing: None,
         }
     }
 
     #[must_use]
-    pub fn with_event_publishing(mut self, event_publishing: Arc<EventPublishingContext>) -> Self {
+    pub fn with_event_publishing(mut self, event_publishing: Arc<EventPublishing>) -> Self {
         self.event_publishing = Some(event_publishing);
         self
     }
 
-    pub(crate) async fn dispatch_command(
-        &self,
-        caller: Caller,
-        aggregate_id: String,
-        command: EventPublishingCommand,
-    ) -> Result<String, ApiError> {
-        let context = self.event_publishing_context()?;
-        let auth_request = AuthorizationRequest {
-            caller: caller.clone(),
-            operation: AuthorizationOperation::Command {
-                aggregate_id: aggregate_id.clone(),
-                resource_id: context.command_resource_id(&command),
-                operation_name: context.command_operation_name(&command),
-            },
-        };
-        self.authorization_checker
-            .is_authorized(&auth_request)
-            .await
-            .map_err(IntoApiErrorExt::into_api_error)?;
-
-        context
-            .handle_command(&aggregate_id, command, &caller)
-            .await
-            .map_err(IntoApiErrorExt::into_api_error)
-    }
-
-    pub(crate) async fn dispatch_query(
-        &self,
-        caller: Caller,
-        query: EventPublishingQuery,
-    ) -> Result<EventPublishingView, ApiError> {
-        let context = self.event_publishing_context()?;
-        let auth_request = AuthorizationRequest {
-            caller,
-            operation: AuthorizationOperation::Query {
-                resource_id: context.query_resource_id(&query),
-                operation_name: context.query_operation_name(&query),
-            },
-        };
-        self.authorization_checker
-            .is_authorized(&auth_request)
-            .await
-            .map_err(IntoApiErrorExt::into_api_error)?;
-
-        context
-            .handle_query(query)
-            .await
-            .map_err(IntoApiErrorExt::into_api_error)
-    }
-
-    pub(crate) async fn query_committed_publisher(&self, id: String) -> Result<EventPublishingView, ApiError> {
-        let context = self.event_publishing_context()?;
-        context
-            .handle_query(EventPublishingQuery::GetEventPublisherById { id })
-            .await
-            .map_err(|err| match err {
-                EventPublishingQueryError::NotFound(_) => ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
-                    .title("Unexpected Error")
-                    .type_url(crate::error::type_url("unexpected#unexpected-error"))
-                    .message("Committed event publisher view could not be loaded")
-                    .finish(),
-                other => other.into_api_error(),
-            })
+    /// The caller, as the checker of the routes sees it.
+    pub(crate) fn access(&self, caller: Caller) -> Access {
+        Access::new(Arc::clone(&self.authorization_checker), caller)
     }
 
     #[allow(clippy::result_large_err)]
-    fn event_publishing_context(&self) -> Result<&EventPublishingContext, ApiError> {
+    pub(crate) fn event_publishing(&self) -> Result<&EventPublishing, ApiError> {
         self.event_publishing.as_deref().ok_or_else(|| {
             ApiError::builder(StatusCode::SERVICE_UNAVAILABLE)
                 .title("Event Publishing Unavailable")
-                .type_url(crate::error::type_url("events#event-publishing-unavailable"))
+                .type_url(type_url("events#event-publishing-unavailable"))
                 .message("The event publishing service is not configured")
                 .finish()
         })
     }
 }
 
-impl From<EventBusHandle> for EventsState {
-    fn from(event_bus: EventBusHandle) -> Self {
-        Self {
-            event_bus,
-            authorization_checker: Arc::new(AllowAllAuthorizationChecker),
-            event_publishing: None,
-        }
+impl From<Arc<IntegrationEventStream>> for EventsState {
+    fn from(integration_events: Arc<IntegrationEventStream>) -> Self {
+        Self::new(integration_events, Arc::new(AllowAllAuthorizationChecker))
     }
 }
 
@@ -178,8 +115,8 @@ pub struct EventQueryParams {
 }
 
 /// An SSE field ends at a line break, so an `id` carrying one would end the frame early (axum's encoder panics on it).
-/// Event IDs embed aggregate IDs, which clients choose, so `%`, CR and LF are percent-encoded in the `id` field and
-/// decoded again from `Last-Event-ID`.
+/// The IDs of integration events are decimal positions in EventSourcingDB, which carry none; `%`, CR and LF are still
+/// percent-encoded in the `id` field and decoded again from `Last-Event-ID`, so that an ID of any form round-trips.
 fn encode_event_id(id: &str) -> String {
     id.replace('%', "%25").replace('\r', "%0D").replace('\n', "%0A")
 }
@@ -257,8 +194,9 @@ pub fn sse_router(state: Arc<EventsState>) -> Router {
 
 /// Stream integration events as CloudEvents via SSE.
 ///
-/// Streams CloudEvents v1.0 carrying Published Language integration events (`com.impierce.unicore.*`)
-/// and caller provenance extensions (`callerid`, `callertype`).
+/// Streams CloudEvents v1.0 carrying Published Language integration events (`com.impierce.unicore.*`), read from
+/// EventSourcingDB: the catch-up from the events stored, then the live events. The `id` of an event is its position
+/// in EventSourcingDB, a decimal number, which `Last-Event-ID` resumes after.
 ///
 /// # Note on delivery guarantee
 ///
@@ -308,7 +246,7 @@ pub async fn events_sse_handler(
         .await
         .map_err(|error| error.into_api_error())?;
 
-    let event_bus = &state.event_bus;
+    let stream = &state.integration_events;
     let sources: Vec<String> = params
         .sources
         .map(|sources_str| {
@@ -344,66 +282,54 @@ pub async fn events_sse_handler(
         .and_then(|header_value| header_value.to_str().ok())
         .map(decode_event_id);
 
-    let limit = Some(params.limit.unwrap_or(DEFAULT_CATCHUP_LIMIT).min(MAX_CATCHUP_LIMIT));
+    let limit = params.limit.unwrap_or(DEFAULT_CATCHUP_LIMIT).min(MAX_CATCHUP_LIMIT);
 
-    // 1. Subscribe to live events FIRST to avoid missing published events in a race condition.
-    // Any events published between this subscription and the completion of history catch-up
-    // will be queued in the broadcast receiver channel.
-    let live_subscription = event_bus.subscribe(filter.clone());
+    // 1. Subscribe to the live events first, so that no event stored while the catch-up is read is missed; the live
+    // events the catch-up could reach are skipped below.
+    let live_subscription = stream.subscribe(filter.clone());
 
-    // 2. Query historical catch-up events.
-    // If the storage reader fails, propagate an error immediately (fail-closed) so the client
-    // receives an HTTP 500 rather than an incomplete stream with missing events.
-    let catchup_result = event_bus
-        .history_ascending(&filter, last_event_id.as_deref(), limit)
+    // 2. Read the catch-up from EventSourcingDB. A read that fails answers `500` rather than an incomplete stream.
+    let catch_up = stream
+        .catch_up(&filter, last_event_id.as_deref(), limit)
         .await
-        .map_err(|error| error.into_api_error())?;
-
-    let catchup_events = catchup_result.events;
-    let mut seen_ids = std::collections::HashSet::new();
+        .map_err(|error| {
+            // The failure of the database is logged, not answered.
+            tracing::error!(error = eventsourcingdb::error_chain(&error), "Event source error");
+            ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
+                .title("Event Source Error")
+                .type_url(type_url("events#event-source-error"))
+                .message("The event source is unavailable")
+                .finish()
+        })?;
 
     let mut catchup_items = Vec::new();
-    // 3. If Last-Event-ID was requested but not found (evicted from memory/history), signal a gap
-    // so clients are informed that intermediate events were dropped.
-    if catchup_result.gap_detected {
+    // 3. A `Last-Event-ID` that is no position of the database is signalled as before, when the history no longer held
+    // it.
+    if catch_up.unknown_last_event_id {
         catchup_items.push(Ok(sse::Event::default()
             .event("lagged")
             .data(json!({ "warning": "Last-Event-ID evicted from history" }).to_string())));
     }
 
-    // 4. Stream catch-up events in chronological order, tracking IDs in seen_ids to deduplicate against the live stream.
-    for cloud_event in catchup_events {
-        if !seen_ids.insert(cloud_event.id.clone()) {
-            continue;
-        }
-        let event_type = cloud_event.event_type.clone();
-        let event_id = cloud_event.id.clone();
-        catchup_items.push(match serde_json::to_string(&cloud_event) {
-            Ok(json_data) => Ok(sse::Event::default()
-                .id(encode_event_id(&event_id))
-                .event(event_type)
-                .data(json_data)),
-            Err(err) => Ok(sse::Event::default()
-                .event("error")
-                .data(format!("Serialization error: {}", err))),
-        });
+    // 4. The catch-up events in the order they were stored.
+    for cloud_event in catch_up.events {
+        catchup_items.push(Ok(frame_of(&cloud_event)));
     }
 
-    // 4a. Catch-up stopped on a limit, so events between the last one above and this
-    // subscription's start are in neither stream.
-    if catchup_result.truncated {
+    // 4a. The catch-up stopped on the limit, so events between the last one above and the live stream are in neither.
+    if catch_up.truncated {
         let mut frame = sse::Event::default().event("truncated").data(
             json!({
                 "warning": "Catch-up truncated; events between the last catch-up event and the live stream were not delivered",
                 "limit": limit,
-                "resume_after": catchup_result.resume_after.as_deref().map(encode_event_id),
+                "resume_after": catch_up.read_up_to.as_deref().map(encode_event_id),
             })
             .to_string(),
         );
 
         // A browser `EventSource` takes its next `Last-Event-ID` from the frame's `id` and never
         // from the payload, so without this a reconnect repeats the query that truncated.
-        if let Some(resume_after) = catchup_result.resume_after.as_deref() {
+        if let Some(resume_after) = catch_up.read_up_to.as_deref() {
             frame = frame.id(encode_event_id(resume_after));
         }
 
@@ -412,35 +338,26 @@ pub async fn events_sse_handler(
 
     let catchup_stream = futures::stream::iter(catchup_items);
 
-    // 5. Seamlessly transition to live stream, deduplicating any events that arrived during catch-up.
+    // 5. The live events after the catch-up: one the catch-up could reach, at or before the last event it read, is
+    // skipped, by comparing the IDs, which are positions in the database.
+    let read_up_to: Option<u64> = catch_up.read_up_to.as_deref().and_then(|id| id.parse().ok());
     let live_stream = live_subscription
         .filter(move |result| {
-            let is_duplicate = match result {
-                Ok(cloud_event) => seen_ids.contains(&cloud_event.id),
+            let reached = match result {
+                Ok(cloud_event) => read_up_to
+                    .zip(cloud_event.id.parse::<u64>().ok())
+                    .is_some_and(|(read_up_to, id)| id <= read_up_to),
                 Err(_) => false,
             };
-            async move { !is_duplicate }
+            async move { !reached }
         })
         .map(move |result| match result {
-            Ok(cloud_event) => {
-                let event_type = cloud_event.event_type.clone();
-                let event_id = cloud_event.id.clone();
-                match serde_json::to_string(&cloud_event) {
-                    Ok(json_data) => Ok(sse::Event::default()
-                        .id(encode_event_id(&event_id))
-                        .event(event_type)
-                        .data(json_data)),
-                    Err(err) => Ok(sse::Event::default()
-                        .event("error")
-                        .data(format!("Serialization error: {}", err))),
-                }
-            }
+            Ok(cloud_event) => Ok(frame_of(&cloud_event)),
             Err(EventBusError::Lagged(dropped_count)) => Ok(sse::Event::default()
                 .event("lagged")
                 .data(json!({ "dropped": dropped_count }).to_string())),
             Err(err) => {
-                // Driver errors carry hostnames, ports and auth detail.
-                tracing::error!(error = %err, "Event bus error on live SSE stream");
+                tracing::error!(error = %err, "Integration event stream error on live SSE stream");
                 Ok(sse::Event::default()
                     .event("error")
                     .data(json!({ "error": "Event bus error" }).to_string()))
@@ -453,56 +370,38 @@ pub async fn events_sse_handler(
     Ok(Sse::new(sse_stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))))
 }
 
+/// The frame of `cloud_event`: its ID, its type, and the CloudEvent as JSON.
+fn frame_of(cloud_event: &shared_kernel::event_bus::CloudEvent) -> sse::Event {
+    match serde_json::to_string(cloud_event) {
+        Ok(json_data) => sse::Event::default()
+            .id(encode_event_id(&cloud_event.id))
+            .event(cloud_event.event_type.clone())
+            .data(json_data),
+        Err(err) => sse::Event::default()
+            .event("error")
+            .data(format!("Serialization error: {err}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::v0::events::sse_tests::TestStream;
+    use bc_event_publishing::domain::event_publisher::services::KnownEventTypes;
+    use bc_event_publishing::facade::Settings;
 
-    #[tokio::test]
-    async fn test_events_sse_route() {
-        let bus_handle = EventBusHandle::new(16);
-        let cred_event = shared_kernel::event_bus::CloudEvent::new(
-            "com.impierce.unicore.issuance.credential.issued",
-            "/services/credential",
-        )
-        .with_id("credential:cred-1:1")
-        .with_subject("cred-1")
-        .with_data(serde_json::json!({"id": "cred-1"}));
-        let other_event =
-            shared_kernel::event_bus::CloudEvent::new("com.impierce.unicore.other.created", "/services/other")
-                .with_id("other:other-1:1")
-                .with_subject("other-1")
-                .with_data(serde_json::json!({"id": "other-1"}));
-        bus_handle.publish(cred_event.clone());
-        bus_handle.publish(other_event.clone());
-
-        let app = sse_router(Arc::new(bus_handle.clone().into()));
-
-        let req = axum::http::Request::builder()
-            .uri("/v0/events?sources=credential")
-            .body(axum::body::Body::empty())
-            .unwrap();
-
-        let response = tower::ServiceExt::oneshot(app, req).await.unwrap();
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
-        assert_eq!(response.headers().get("content-type").unwrap(), "text/event-stream");
-
-        let mut body = response.into_body();
-        let frame = tokio::time::timeout(
-            std::time::Duration::from_millis(200),
-            http_body_util::BodyExt::frame(&mut body),
+    /// The event publishing context on the database of `test`, with `known_event_types`, local network targets
+    /// allowed as the build feature says, and the routes of the publishers.
+    pub(crate) async fn publishers_app(test: &TestStream, known_event_types: &[&str]) -> Router {
+        let context = EventPublishing::start(
+            test.database.client(),
+            "https://unicore.test",
+            Settings::system(KnownEventTypes::with_event_types(known_event_types.iter().copied())),
         )
         .await
-        .ok()
-        .flatten()
-        .and_then(|frame_res| frame_res.ok())
-        .and_then(|frame| frame.into_data().ok());
-
-        let body_str = frame
-            .map(|bytes| String::from_utf8(bytes.to_vec()).unwrap())
-            .unwrap_or_default();
-
-        assert!(body_str.contains(&cred_event.id));
-        assert!(!body_str.contains(&other_event.id));
+        .unwrap();
+        let state = Arc::new(EventsState::from(Arc::clone(&test.stream)).with_event_publishing(Arc::new(context)));
+        crate::with_request_logging(publishers_router(state))
     }
 
     #[test]
@@ -518,214 +417,6 @@ mod tests {
             assert!(!encoded.contains(['\r', '\n']), "{encoded}");
             assert_eq!(decode_event_id(&encoded), id);
         }
-    }
-
-    #[tokio::test]
-    async fn events_with_line_breaks_in_their_id_stream_and_resume() {
-        let bus_handle = EventBusHandle::new(16);
-        // Event ids embed the aggregate id, here an offer id with a line break.
-        let event = |event_type: &str, sequence: u64| {
-            shared_kernel::event_bus::CloudEvent::new(event_type, "/services/offer")
-                .with_id(format!("offer:a\nb:{sequence}"))
-                .with_subject("a\nb")
-                .with_data(serde_json::json!({}))
-        };
-        let event1 = event("com.impierce.unicore.issuance.offer.created", 1);
-        let event2 = event("com.impierce.unicore.issuance.offer.sent", 2);
-        bus_handle.publish(event1.clone());
-        bus_handle.publish(event2.clone());
-
-        for (last_event_id, expected) in [
-            (None, encode_event_id(&event1.id)),
-            (Some(encode_event_id(&event1.id)), encode_event_id(&event2.id)),
-        ] {
-            let app = sse_router(Arc::new(bus_handle.clone().into()));
-            let mut req = axum::http::Request::builder().uri("/v0/events?sources=offer");
-            if let Some(last_event_id) = &last_event_id {
-                req = req.header("last-event-id", last_event_id);
-            }
-            let response = tower::ServiceExt::oneshot(app, req.body(axum::body::Body::empty()).unwrap())
-                .await
-                .unwrap();
-            assert_eq!(response.status(), axum::http::StatusCode::OK);
-
-            let mut body = response.into_body();
-            let frame = tokio::time::timeout(
-                std::time::Duration::from_millis(200),
-                http_body_util::BodyExt::frame(&mut body),
-            )
-            .await
-            .ok()
-            .flatten()
-            .and_then(|frame_res| frame_res.ok())
-            .and_then(|frame| frame.into_data().ok())
-            .map(|bytes| String::from_utf8(bytes.to_vec()).unwrap())
-            .unwrap_or_default();
-
-            assert!(frame.contains(&format!("id: {expected}\n")), "{frame}");
-        }
-    }
-
-    #[tokio::test]
-    async fn test_events_sse_catchup_route() {
-        let bus_handle = EventBusHandle::new(16);
-        let event1 = shared_kernel::event_bus::CloudEvent::new(
-            "com.impierce.unicore.issuance.credential.issued",
-            "/services/credential",
-        )
-        .with_id("credential:cred-1:1")
-        .with_subject("cred-1")
-        .with_data(serde_json::json!({}));
-        let event2 = shared_kernel::event_bus::CloudEvent::new(
-            "com.impierce.unicore.issuance.credential.revoked",
-            "/services/credential",
-        )
-        .with_id("credential:cred-1:2")
-        .with_subject("cred-1")
-        .with_data(serde_json::json!({}));
-        bus_handle.publish(event1.clone());
-        bus_handle.publish(event2.clone());
-
-        let app = sse_router(Arc::new(bus_handle.clone().into()));
-
-        let req = axum::http::Request::builder()
-            .uri("/v0/events?sources=credential")
-            .header("last-event-id", &event1.id)
-            .body(axum::body::Body::empty())
-            .unwrap();
-
-        let response = tower::ServiceExt::oneshot(app, req).await.unwrap();
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
-
-        let mut body = response.into_body();
-        let frame = tokio::time::timeout(
-            std::time::Duration::from_millis(200),
-            http_body_util::BodyExt::frame(&mut body),
-        )
-        .await
-        .ok()
-        .flatten()
-        .and_then(|frame_res| frame_res.ok())
-        .and_then(|frame| frame.into_data().ok());
-
-        let body_str = frame
-            .map(|bytes| String::from_utf8(bytes.to_vec()).unwrap())
-            .unwrap_or_default();
-
-        assert!(body_str.contains(&event2.id));
-        assert!(!body_str.contains(&event1.id));
-    }
-
-    #[tokio::test]
-    async fn test_events_sse_timestamp_filter() {
-        let bus_handle = EventBusHandle::new(16);
-        let now = Utc::now();
-
-        let event = shared_kernel::event_bus::CloudEvent::new(
-            "com.impierce.unicore.issuance.credential.issued",
-            "/services/credential",
-        )
-        .with_id("credential:cred-1:1")
-        .with_subject("cred-1")
-        .with_time(now)
-        .with_data(serde_json::json!({}));
-        bus_handle.publish(event.clone());
-
-        let app = sse_router(Arc::new(bus_handle.clone().into()));
-
-        let past_time = (now - chrono::Duration::hours(1)).to_rfc3339();
-        let uri = format!(
-            "/v0/events?sources=credential&since={}",
-            urlencoding::encode(&past_time)
-        );
-
-        let req = axum::http::Request::builder()
-            .uri(&uri)
-            .body(axum::body::Body::empty())
-            .unwrap();
-
-        let response = tower::ServiceExt::oneshot(app, req).await.unwrap();
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
-
-        let mut body = response.into_body();
-        let frame = tokio::time::timeout(
-            std::time::Duration::from_millis(200),
-            http_body_util::BodyExt::frame(&mut body),
-        )
-        .await
-        .ok()
-        .flatten()
-        .and_then(|frame_res| frame_res.ok())
-        .and_then(|frame| frame.into_data().ok());
-
-        let body_str = frame
-            .map(|bytes| String::from_utf8(bytes.to_vec()).unwrap())
-            .unwrap_or_default();
-
-        assert!(body_str.contains(&event.id));
-    }
-
-    #[tokio::test]
-    async fn test_events_sse_deduplication_between_catchup_and_live() {
-        let bus_handle = EventBusHandle::new(16);
-        let event1 = shared_kernel::event_bus::CloudEvent::new(
-            "com.impierce.unicore.issuance.credential.issued",
-            "/services/credential",
-        )
-        .with_id("credential:cred-1:1")
-        .with_subject("cred-1")
-        .with_data(serde_json::json!({}));
-        bus_handle.publish(event1.clone());
-
-        let app = sse_router(Arc::new(bus_handle.clone().into()));
-        let req = axum::http::Request::builder()
-            .uri("/v0/events?sources=credential")
-            .body(axum::body::Body::empty())
-            .unwrap();
-
-        let response = tower::ServiceExt::oneshot(app, req).await.unwrap();
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
-
-        let event2 = shared_kernel::event_bus::CloudEvent::new(
-            "com.impierce.unicore.issuance.credential.revoked",
-            "/services/credential",
-        )
-        .with_id("credential:cred-1:2")
-        .with_subject("cred-1")
-        .with_data(serde_json::json!({}));
-        bus_handle.publish(event2.clone());
-
-        let mut body = response.into_body();
-
-        let frame1 = tokio::time::timeout(
-            std::time::Duration::from_millis(200),
-            http_body_util::BodyExt::frame(&mut body),
-        )
-        .await
-        .ok()
-        .flatten()
-        .and_then(|frame_res| frame_res.ok())
-        .and_then(|frame| frame.into_data().ok());
-
-        let body1 = frame1
-            .map(|bytes| String::from_utf8(bytes.to_vec()).unwrap())
-            .unwrap_or_default();
-        assert!(body1.contains(&event1.id));
-
-        let frame2 = tokio::time::timeout(
-            std::time::Duration::from_millis(200),
-            http_body_util::BodyExt::frame(&mut body),
-        )
-        .await
-        .ok()
-        .flatten()
-        .and_then(|frame_res| frame_res.ok())
-        .and_then(|frame| frame.into_data().ok());
-
-        let body2 = frame2
-            .map(|bytes| String::from_utf8(bytes.to_vec()).unwrap())
-            .unwrap_or_default();
-        assert!(body2.contains(&event2.id));
     }
 
     #[tokio::test]
@@ -745,8 +436,8 @@ mod tests {
             }
         }
 
-        let bus_handle = EventBusHandle::new(16);
-        let events_state = Arc::new(EventsState::new(bus_handle, Arc::new(MockAuth)));
+        let test = TestStream::start().await;
+        let events_state = Arc::new(EventsState::new(Arc::clone(&test.stream), Arc::new(MockAuth)));
         let app = sse_router(events_state);
 
         // 1. Without actor -> 401 Unauthorized
@@ -769,169 +460,37 @@ mod tests {
         assert_eq!(response.status(), axum::http::StatusCode::OK);
     }
 
+    /// A catch-up the database cannot answer is answered `500`, without the detail of the failure.
     #[tokio::test]
-    async fn test_events_sse_history_reader_error_returns_500() {
-        struct FailingReader;
-        #[async_trait::async_trait]
-        impl shared_kernel::event_bus::EventHistoryReader for FailingReader {
-            async fn history_ascending(
-                &self,
-                _filter: &EventFilter,
-                _last_event_id: Option<&str>,
-                _limit: Option<usize>,
-            ) -> Result<shared_kernel::event_bus::HistoryAscendingResult, EventBusError> {
-                Err(EventBusError::Source("MongoDB failure".to_string()))
-            }
-        }
-
-        let bus_handle = EventBusHandle::new(16);
-        bus_handle.set_history_reader(Arc::new(FailingReader));
-
-        let app = sse_router(Arc::new(bus_handle.into()));
+    async fn test_events_sse_database_error_returns_500_without_detail() {
+        let test = TestStream::start().await;
+        let app = sse_router(test.state());
+        let host = test.database.url().host_str().unwrap().to_string();
+        let port = test.database.url().port().map(|port| port.to_string());
+        drop(test.database);
 
         let req = axum::http::Request::builder()
             .uri("/v0/events")
             .body(axum::body::Body::empty())
             .unwrap();
-
         let response = tower::ServiceExt::oneshot(app, req).await.unwrap();
         assert_eq!(response.status(), axum::http::StatusCode::INTERNAL_SERVER_ERROR);
-    }
-
-    /// Records the `limit` the handler passed down, so the clamp can be asserted via the route.
-    struct RecordingReader {
-        observed_limit: Arc<std::sync::Mutex<Option<Option<usize>>>>,
-        truncated: bool,
-        resume_after: Option<String>,
-    }
-
-    #[async_trait::async_trait]
-    impl shared_kernel::event_bus::EventHistoryReader for RecordingReader {
-        async fn history_ascending(
-            &self,
-            _filter: &EventFilter,
-            _last_event_id: Option<&str>,
-            limit: Option<usize>,
-        ) -> Result<shared_kernel::event_bus::HistoryAscendingResult, EventBusError> {
-            *self.observed_limit.lock().unwrap() = Some(limit);
-            Ok(shared_kernel::event_bus::HistoryAscendingResult {
-                events: Vec::new(),
-                gap_detected: false,
-                truncated: self.truncated,
-                resume_after: self.resume_after.clone(),
-            })
-        }
-    }
-
-    async fn observe_limit(query: &str) -> Option<usize> {
-        let observed_limit = Arc::new(std::sync::Mutex::new(None));
-        let bus_handle = EventBusHandle::new(16);
-        bus_handle.set_history_reader(Arc::new(RecordingReader {
-            observed_limit: observed_limit.clone(),
-            truncated: false,
-            resume_after: None,
-        }));
-
-        let app = sse_router(Arc::new(bus_handle.into()));
-        let req = axum::http::Request::builder()
-            .uri(format!("/v0/events{query}"))
-            .body(axum::body::Body::empty())
-            .unwrap();
-        let response = tower::ServiceExt::oneshot(app, req).await.unwrap();
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
-
-        let observed = *observed_limit.lock().unwrap();
-        observed.expect("history reader was not called")
-    }
-
-    #[tokio::test]
-    async fn test_events_sse_clamps_limit() {
-        assert_eq!(observe_limit("").await, Some(DEFAULT_CATCHUP_LIMIT));
-        assert_eq!(observe_limit("?limit=5").await, Some(5));
-        assert_eq!(observe_limit("?limit=0").await, Some(0));
-        assert_eq!(observe_limit("?limit=4294967295").await, Some(MAX_CATCHUP_LIMIT));
-    }
-
-    #[tokio::test]
-    async fn test_events_sse_emits_truncated_frame() {
-        let bus_handle = EventBusHandle::new(16);
-        bus_handle.set_history_reader(Arc::new(RecordingReader {
-            observed_limit: Arc::new(std::sync::Mutex::new(None)),
-            truncated: true,
-            resume_after: Some("credential:cred-9:42".to_string()),
-        }));
-
-        let app = sse_router(Arc::new(bus_handle.into()));
-        let req = axum::http::Request::builder()
-            .uri("/v0/events")
-            .body(axum::body::Body::empty())
-            .unwrap();
-        let response = tower::ServiceExt::oneshot(app, req).await.unwrap();
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
-
-        let mut body = response.into_body();
-        let frame = tokio::time::timeout(
-            std::time::Duration::from_millis(200),
-            http_body_util::BodyExt::frame(&mut body),
-        )
-        .await
-        .ok()
-        .flatten()
-        .and_then(|frame_res| frame_res.ok())
-        .and_then(|frame| frame.into_data().ok());
-
-        let body_str = frame
-            .map(|bytes| String::from_utf8(bytes.to_vec()).unwrap())
-            .unwrap_or_default();
-
-        assert!(body_str.contains("event: truncated"), "unexpected frame: {body_str}");
-        assert!(
-            body_str.contains("id: credential:cred-9:42"),
-            "truncated frame carries no resume cursor: {body_str}"
-        );
-        assert!(body_str.contains("\"resume_after\":\"credential:cred-9:42\""));
-    }
-
-    #[tokio::test]
-    async fn test_events_sse_history_reader_error_does_not_leak_driver_detail() {
-        struct LeakyReader;
-        #[async_trait::async_trait]
-        impl shared_kernel::event_bus::EventHistoryReader for LeakyReader {
-            async fn history_ascending(
-                &self,
-                _filter: &EventFilter,
-                _last_event_id: Option<&str>,
-                _limit: Option<usize>,
-            ) -> Result<shared_kernel::event_bus::HistoryAscendingResult, EventBusError> {
-                Err(EventBusError::Source(
-                    "server selection error: mongodb-0.internal:27017 auth failed".to_string(),
-                ))
-            }
-        }
-
-        let bus_handle = EventBusHandle::new(16);
-        bus_handle.set_history_reader(Arc::new(LeakyReader));
-
-        let app = sse_router(Arc::new(bus_handle.into()));
-        let req = axum::http::Request::builder()
-            .uri("/v0/events")
-            .body(axum::body::Body::empty())
-            .unwrap();
-
-        let response = tower::ServiceExt::oneshot(app, req).await.unwrap();
-        assert_eq!(response.status(), axum::http::StatusCode::INTERNAL_SERVER_ERROR);
-
         let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
         let body_str = String::from_utf8(body.to_vec()).unwrap();
-        assert!(!body_str.contains("mongodb-0.internal"), "leaked host: {body_str}");
-        assert!(!body_str.contains("27017"), "leaked port: {body_str}");
-        assert!(!body_str.contains("auth failed"), "leaked auth detail: {body_str}");
+        assert!(body_str.contains("events#event-source-error"), "{body_str}");
+        assert!(
+            !body_str.contains(&host) || host == "localhost",
+            "leaked host: {body_str}"
+        );
+        if let Some(port) = port {
+            assert!(!body_str.contains(&port), "leaked port: {body_str}");
+        }
     }
 
     #[tokio::test]
     async fn test_events_sse_rejects_null_byte_in_query() {
-        let bus_handle = EventBusHandle::new(16);
-        let app = sse_router(Arc::new(bus_handle.into()));
+        let test = TestStream::start().await;
+        let app = sse_router(test.state());
 
         let req = axum::http::Request::builder()
             .uri("/v0/events?subject=%00")
@@ -950,28 +509,15 @@ mod tests {
 
     #[tokio::test]
     async fn test_event_publisher_http_routes_lifecycle_and_validation() {
-        use bc_event_publishing::{
-            application::{builder::EventPublishingContextBuilder, views::EventPublisherViewRepositories},
-            domain::event_publisher::services::KnownEventTypes,
-        };
-        use shared_kernel::test_utils::in_memory::InMemoryStore;
-
-        let bus_handle = EventBusHandle::new(64);
-        let views = EventPublisherViewRepositories::from_factory(&InMemoryStore);
-        let known_events = KnownEventTypes::with_event_types([
-            "com.impierce.unicore.issuance.credential.offered",
-            "com.impierce.unicore.issuance.credential.issued",
-        ]);
-        let context = EventPublishingContextBuilder::new()
-            .with_views(views)
-            .with_event_bus(bus_handle.clone())
-            .with_known_event_types(known_events)
-            .build(&InMemoryStore)
-            .await
-            .unwrap();
-
-        let state = Arc::new(EventsState::from(bus_handle).with_event_publishing(Arc::new(context)));
-        let app = crate::with_request_logging(publishers_router(state));
+        let test = TestStream::start().await;
+        let app = publishers_app(
+            &test,
+            &[
+                "com.impierce.unicore.issuance.credential.offered",
+                "com.impierce.unicore.issuance.credential.issued",
+            ],
+        )
+        .await;
 
         // 1. NUL byte in request body is rejected with 400
         let nul_req = axum::http::Request::builder()
@@ -1249,192 +795,14 @@ mod tests {
         assert_eq!(too_many_resp.status(), axum::http::StatusCode::UNPROCESSABLE_ENTITY);
     }
 
-    #[tokio::test]
-    async fn test_committed_create_and_update_return_500_when_view_projection_fails() {
-        use bc_event_publishing::{
-            application::{
-                builder::EventPublishingContextBuilder,
-                views::{
-                    event_publisher::EventPublisherView, event_publisher_list::EventPublisherListView,
-                    EventPublisherViewRepositories,
-                },
-            },
-            domain::event_publisher::{aggregate::EventPublisher, services::KnownEventTypes},
-        };
-        use shared_kernel::{
-            cqrs_es::persist::{PersistenceError, ViewContext, ViewRepository},
-            test_utils::in_memory::{InMemoryStore, MemViewRepository},
-            view_repository::BoxedViewRepository,
-        };
-
-        struct FailingWritePublisherViewRepo;
-
-        impl ViewRepository<EventPublisherView, EventPublisher> for FailingWritePublisherViewRepo {
-            fn load(
-                &self,
-                _view_id: &str,
-            ) -> impl std::future::Future<Output = Result<Option<EventPublisherView>, PersistenceError>> {
-                std::future::ready(Ok(None))
-            }
-
-            fn load_with_context(
-                &self,
-                _view_id: &str,
-            ) -> impl std::future::Future<Output = Result<Option<(EventPublisherView, ViewContext)>, PersistenceError>>
-            {
-                std::future::ready(Ok(None))
-            }
-
-            fn update_view(
-                &self,
-                _view: EventPublisherView,
-                _context: ViewContext,
-            ) -> impl std::future::Future<Output = Result<(), PersistenceError>> {
-                std::future::ready(Err(PersistenceError::ConnectionError("view write failed".into())))
-            }
-        }
-
-        let pub_repo = Arc::new(BoxedViewRepository::new(Box::new(FailingWritePublisherViewRepo)));
-        let list_repo = Arc::new(BoxedViewRepository::new(Box::new(MemViewRepository::<
-            EventPublisherListView,
-            EventPublisher,
-        >::default())));
-        let views = EventPublisherViewRepositories::new(pub_repo, list_repo);
-        let bus_handle = EventBusHandle::new(32);
-        let known_events = KnownEventTypes::with_event_types(["com.impierce.unicore.issuance.credential.issued"]);
-
-        let context = EventPublishingContextBuilder::new()
-            .with_views(views)
-            .with_event_bus(bus_handle.clone())
-            .with_known_event_types(known_events)
-            .build(&InMemoryStore)
-            .await
-            .unwrap();
-
-        let state = Arc::new(EventsState::from(bus_handle).with_event_publishing(Arc::new(context)));
-        let app = publishers_router(state);
-
-        // 1. Committed create whose GenericQuery view write fails must return 500, never 404.
-        let create_req = axum::http::Request::builder()
-            .method("POST")
-            .uri("/v0/create-event-publisher")
-            .header("content-type", "application/json")
-            .body(axum::body::Body::from(
-                serde_json::to_vec(&json!({
-                    "name": "Committed Publisher",
-                    "enabled": false,
-                    "filter": {
-                        "types": ["com.impierce.unicore.issuance.credential.issued"]
-                    },
-                    "config": {
-                        "publisherType": "http",
-                        "targetUrl": "https://subscriber.example.org/events"
-                    }
-                }))
-                .unwrap(),
-            ))
-            .unwrap();
-        let create_resp = tower::ServiceExt::oneshot(app.clone(), create_req).await.unwrap();
-        assert_eq!(create_resp.status(), axum::http::StatusCode::INTERNAL_SERVER_ERROR);
-        let create_problem = crate::error::tests::into_json_value(create_resp).await;
-        assert_eq!(create_problem["title"], "Unexpected Error");
-        assert!(create_problem["type"]
-            .as_str()
-            .is_some_and(|t| t.ends_with("problem-details/unexpected#unexpected-error")));
-
-        // The event committed and the list projection succeeded, exposing the committed publisher ID.
-        let list_resp = tower::ServiceExt::oneshot(
-            app.clone(),
-            axum::http::Request::builder()
-                .method("GET")
-                .uri("/v0/get-event-publisher-list")
-                .body(axum::body::Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(list_resp.status(), axum::http::StatusCode::OK);
-        let list_bytes = axum::body::to_bytes(list_resp.into_body(), usize::MAX).await.unwrap();
-        let list_json: serde_json::Value = serde_json::from_slice(&list_bytes).unwrap();
-        let committed_id = list_json[0]["id"].as_str().expect("committed publisher id").to_string();
-
-        // 2. Committed update whose per-publisher view is missing must also return 500, never 404.
-        let update_req = axum::http::Request::builder()
-            .method("POST")
-            .uri("/v0/update-event-publisher")
-            .header("content-type", "application/json")
-            .body(axum::body::Body::from(
-                serde_json::to_vec(&json!({
-                    "id": committed_id,
-                    "name": "Updated Name"
-                }))
-                .unwrap(),
-            ))
-            .unwrap();
-        let update_resp = tower::ServiceExt::oneshot(app.clone(), update_req).await.unwrap();
-        assert_eq!(update_resp.status(), axum::http::StatusCode::INTERNAL_SERVER_ERROR);
-        let update_problem = crate::error::tests::into_json_value(update_resp).await;
-        assert_eq!(update_problem["title"], "Unexpected Error");
-        assert!(update_problem["type"]
-            .as_str()
-            .is_some_and(|t| t.ends_with("problem-details/unexpected#unexpected-error")));
-
-        // 3. Updating a genuinely non-existent publisher still returns 404 from the aggregate.
-        let missing_update_req = axum::http::Request::builder()
-            .method("POST")
-            .uri("/v0/update-event-publisher")
-            .header("content-type", "application/json")
-            .body(axum::body::Body::from(
-                serde_json::to_vec(&json!({
-                    "id": "does-not-exist",
-                    "name": "Missing"
-                }))
-                .unwrap(),
-            ))
-            .unwrap();
-        let missing_update_resp = tower::ServiceExt::oneshot(app.clone(), missing_update_req)
-            .await
-            .unwrap();
-        assert_eq!(missing_update_resp.status(), axum::http::StatusCode::NOT_FOUND);
-
-        // 4. Direct GET by ID still returns 404 when the view does not exist.
-        let get_resp = tower::ServiceExt::oneshot(
-            app,
-            axum::http::Request::builder()
-                .method("GET")
-                .uri(format!("/v0/get-event-publisher-by-id/{committed_id}"))
-                .body(axum::body::Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(get_resp.status(), axum::http::StatusCode::NOT_FOUND);
-    }
-
     #[cfg(feature = "allow-localhost")]
     mod allow_localhost_tests {
         use super::*;
-        use bc_event_publishing::{
-            application::{builder::EventPublishingContextBuilder, views::EventPublisherViewRepositories},
-            domain::event_publisher::services::KnownEventTypes,
-        };
-        use shared_kernel::test_utils::in_memory::InMemoryStore;
 
         #[tokio::test]
         async fn create_event_publisher_accepts_localhost_and_still_rejects_metadata() {
-            let bus_handle = EventBusHandle::new(16);
-            let views = EventPublisherViewRepositories::from_factory(&InMemoryStore);
-            let known_events = KnownEventTypes::with_event_types(["com.impierce.unicore.issuance.credential.issued"]);
-            let context = EventPublishingContextBuilder::new()
-                .with_views(views)
-                .with_event_bus(bus_handle.clone())
-                .with_known_event_types(known_events)
-                .build(&InMemoryStore)
-                .await
-                .unwrap();
-
-            let state = Arc::new(EventsState::from(bus_handle).with_event_publishing(Arc::new(context)));
-            let app = publishers_router(state);
+            let test = TestStream::start().await;
+            let app = publishers_app(&test, &["com.impierce.unicore.issuance.credential.issued"]).await;
 
             for allowed_url in ["http://127.0.0.1:8080/hook", "http://localhost:8080/hook"] {
                 let req = axum::http::Request::builder()

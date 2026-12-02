@@ -9,7 +9,13 @@ use shared_kernel::authorization::{
 use std::sync::Arc;
 
 /// The operation name of reading one or every publisher, as published before.
-pub use crate::application::access::READ_PUBLISHERS_OPERATION as READ_OPERATION;
+pub const READ_OPERATION: &str = "event_publishing.publishers.read";
+/// The operation names of the commands, as published before.
+pub const CREATE_PUBLISHER_OPERATION: &str = "event_publishing.publishers.create";
+pub const UPDATE_PUBLISHER_OPERATION: &str = "event_publishing.publishers.update";
+pub const ACTIVATE_PUBLISHER_OPERATION: &str = "event_publishing.publishers.activate";
+pub const DEACTIVATE_PUBLISHER_OPERATION: &str = "event_publishing.publishers.deactivate";
+pub const DELETE_PUBLISHER_OPERATION: &str = "event_publishing.publishers.delete";
 
 #[derive(Clone)]
 pub struct Access {

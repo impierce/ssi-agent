@@ -64,7 +64,7 @@ pub mod tests {
     use crate::v0::authorization;
     use crate::v0::authorization::authorization_server::token::tests::token;
     use crate::v0::issuance::test_utils::{
-        bridge_offer_events, generate_nonce, indices_added, initialize, issuance_state, issuance_state_with,
+        generate_nonce, indices_added, initialize, integration_event_stream, issuance_state, issuance_state_with,
         stable_claims, TestIssuance,
     };
     use crate::v0::issuance::{
@@ -284,7 +284,14 @@ pub mod tests {
         #[case] delay: u64,
         #[case] signs_at_creation: bool,
     ) {
-        let event_bus = shared_kernel::event_bus::EventBusHandle::new(1024);
+        let issuance_state = issuance_state_with(|settings| {
+            if signs_at_creation {
+                settings.signing_at_creation = Arc::new(SignsEveryTemplateAtCreation);
+            }
+        })
+        .await;
+        initialize(&issuance_state).await;
+        let stream = integration_event_stream(&issuance_state).await;
         let external_server = if with_external_server {
             let external_server = MockServer::start().await;
 
@@ -300,7 +307,7 @@ pub mod tests {
                         target_url,
                         headers: None,
                     },
-                    &event_bus,
+                    stream.as_ref(),
                 )
                 .unwrap()
                 .spawn(),
@@ -309,15 +316,6 @@ pub mod tests {
         } else {
             None
         };
-
-        let issuance_state = issuance_state_with(|settings| {
-            if signs_at_creation {
-                settings.signing_at_creation = Arc::new(SignsEveryTemplateAtCreation);
-            }
-        })
-        .await;
-        initialize(&issuance_state).await;
-        let _bridge = bridge_offer_events(&issuance_state, event_bus.clone());
 
         let library_state = setup_library_state(&issuance_state).await;
         let template_id = create_test_template_with_auth(&library_state, is_pre_authorized).await;

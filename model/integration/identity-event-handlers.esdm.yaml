@@ -5,11 +5,10 @@ scope:
   domain: unicore
 description: >-
   Turns connection events into public integration events (`ConnectionIntegrationEvent`, source `/services/connection`)
-  and publishes them on the in-process event bus, from which server-sent events and event publishing read. `added`
+  and publishes them on the integration event stream, from which server-sent events and event publishing read. `added`
   becomes `com.impierce.unicore.connection.invitation.created`, with the connection ID as subject and the URL;
   `synced` and `changes-accepted` become `com.impierce.unicore.connection.established`, with the connection ID. The
-  events of documents, the profile and the services have no integration events. With a MongoDB event store, a change
-  stream of the stored events feeds the same bus as well.
+  events of documents, the profile and the services have no integration events.
 deliveryGuarantee: at-most-once
 handles:
   - { boundedContext: identity, aggregate: connection, event: added }
@@ -18,13 +17,15 @@ handles:
 sideEffects:
   - type: other
     rule: >-
-      Publishes an integration event whose ID is `connection:<connection ID>:<sequence>`. A sync publishes
+      Publishes an integration event whose ID is the ID of the stored event, with its time and no caller. A sync publishes
       `established` whether or not it found changes, and an acceptance again. `removed` publishes nothing.
 constraints:
-  - name: after-commit-in-process
+  - name: after-start-of-the-instance
     rule: >-
-      Runs as a query of the `cqrs-es` framework after the events are committed, in the same process. Events
-      committed by a process that stops before the query runs are not published by it.
+      Every instance observes every event stored in EventSourcingDB from the last event stored when it started, and
+      publishes the integration events of those after it, whichever instance wrote them, to its own subscribers. Events
+      stored before the start, also those stored while no instance ran, are not published live; the catch-up of
+      server-sent events reads them from EventSourcingDB.
 metadata:
   annotations:
-    unicore.rust-fn: shared_kernel::event_bus::EventBusHandle::dispatch, bc_identity::integration_events::ConnectionIntegrationEvent
+    unicore.rust-fn: bc_identity::integration_events::stored_integration_event, bc_event_publishing::stream::IntegrationEventStream
