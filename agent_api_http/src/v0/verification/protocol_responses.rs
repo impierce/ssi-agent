@@ -3,24 +3,19 @@
 //! the routes keeps them. The requests are created through the management route, as an API client creates them; the
 //! wallet is that of the tests of `bc-verification`.
 
-use crate::v0::verification::router;
-use agent_secret_manager::service::Service as _;
-use agent_store::in_memory::InMemory;
-use agent_verification::services::VerificationServices;
+use crate::v0::verification::authorization_requests::tests;
 use axum::body::Body;
 use axum::http::{self, Request, StatusCode};
 use axum::Router;
+use bc_verification::test_database::Database;
 use bc_verification::test_utils::Wallet;
 use serde_json::{json, Value};
-use std::sync::Arc;
 use tower::ServiceExt as _;
 
-/// The routes of the verification context, as the application serves them.
-async fn verification_app() -> Router {
-    let state =
-        agent_verification::verification_state(&InMemory, VerificationServices::default().await, &Default::default())
-            .await;
-    router(Arc::new(state))
+/// The routes of the verification context, as the application serves them, on a database of their own.
+async fn verification_app() -> (Router, Database) {
+    let database = Database::start().await;
+    (tests::verification_app(&database).await, database)
 }
 
 /// The answer to a request: its status, its content type, and its body as JSON, as a string if it is no JSON, `null`
@@ -166,7 +161,7 @@ fn assert_request_object(answer: &Answer, state: &str, response_type: &str) {
 
 #[tokio::test]
 async fn the_protocol_routes_answer_as_before() {
-    let app = verification_app().await;
+    let (app, _database) = verification_app().await;
     let wallet = Wallet::new().await;
     let siopv2 = create(&app, "siopv2", false).await;
     let oid4vp = create(&app, "oid4vp", true).await;
@@ -218,16 +213,17 @@ async fn the_protocol_routes_answer_as_before() {
     assert_request_object(&request_object(&app, "siopv2").await, "siopv2", "id_token");
 }
 
-/// The outcomes the recorded bug fixes change, with what `agent_verification` answered.
+/// The outcomes the recorded bug fixes change. `agent_verification` answered `200` to the SIOPv2 response to an
+/// OpenID4VP request, and `400` to the response to a request created again after a verified one.
 #[tokio::test]
 async fn the_protocol_routes_answer_the_recorded_bug_fixes() {
-    let app = verification_app().await;
+    let (app, _database) = verification_app().await;
     let wallet = Wallet::new().await;
 
     // V-B-3: a SIOPv2 response to an OpenID4VP request.
     let oid4vp = create(&app, "oid4vp", true).await;
     let siopv2_to_oid4vp = siopv2_form(&wallet, &oid4vp, "oid4vp").await;
-    assert_eq!(redirect(&app, &siopv2_to_oid4vp).await, ok());
+    assert_eq!(redirect(&app, &siopv2_to_oid4vp).await, bare(StatusCode::BAD_REQUEST));
 
     // V-B-1: a response to a request created again after a verified response.
     let siopv2 = create(&app, "again", false).await;
@@ -235,5 +231,5 @@ async fn the_protocol_routes_answer_the_recorded_bug_fixes() {
     assert_eq!(redirect(&app, &response).await, ok());
     let siopv2 = create(&app, "again", false).await;
     let response = siopv2_form(&wallet, &siopv2, "again").await;
-    assert_eq!(redirect(&app, &response).await, bare(StatusCode::BAD_REQUEST));
+    assert_eq!(redirect(&app, &response).await, ok());
 }

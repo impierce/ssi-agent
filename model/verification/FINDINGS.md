@@ -9,14 +9,15 @@ behaviour turned out to be. The layout follows `model/authorization/FINDINGS.md`
   the flow of the route that signs a request right after creating it (policy in
   `model/integration/verification-policies.esdm.yaml`).
 - **How the model is checked:** `bounded-contexts/bc-verification/src/conformance.rs` runs every scenario against the
-  deciders, projection and queries of `bc-verification` (section 8); `agent_verification/src/conformance.rs` compares
-  names with the code, checks that each error variant a command returns is named by exactly one invariant, runs every
+  deciders, projection and queries of `bc-verification` (section 8), and `agent_api_http/tests/verification.rs` the
+  read-model scenarios through the routes (section 9). Until the cut-over, `agent_verification/src/conformance.rs`
+  compared names with the code, checks that each error variant a command returns is named by exactly one invariant, runs every
   scenario of the aggregate with the `cqrs-es` test framework, with the test subject of the secret manager as the
   instance and keys of an in-memory key store as wallet and credential issuer, answers every read-model scenario
   through the routes of `agent_api_http`, validates the scenario data against the model's schemas, and fails on an
   aggregate, read model, invariant, command, event or query that no test runs.
-- **Rule:** since step 2, the model describes `bc-verification`; `agent_verification` passes it with the known
-  differences of `BEHAVIOUR-CHANGES.md`. Sections 1 to 7 record the model as it was written for `agent_verification`;
+- **Rule:** since step 2, the model describes `bc-verification`; until the cut-over, `agent_verification` passed it
+  with the known differences of `BEHAVIOUR-CHANGES.md`. Sections 1 to 7 record the model as it was written for `agent_verification`;
   a finding listed there is not fixed by changing the model.
 - **Size:** 1 aggregate, 3 commands, 5 events, 4 invariants, 22 aggregate scenarios (20 of step 1, two added in step
   2), 1 read model, 3 queries, 10 read-model scenarios, 1 event handler, 1 policy.
@@ -196,11 +197,11 @@ What verification uses of other contexts:
 ## 8. The new implementation: `bc-verification`
 
 `bounded-contexts/bc-verification` implements the verification context a second time, on ArchitectureKit 1.0.2 and
-EventSourcingDB 1.3.0, next to `agent_verification`, which the application keeps running until the cut-over (step 2 of
-`model/MIGRATION.md`). The model describes it. Its behaviour is the as-is behaviour, findings of section 3 included,
+EventSourcingDB 1.3.0, next to `agent_verification`, which the application kept running until the cut-over (step 2 of
+`model/MIGRATION.md`; section 9 says how the cut-over went). The model describes it. Its behaviour is the as-is behaviour, findings of section 3 included,
 but for what `BEHAVIOUR-CHANGES.md` lists; `agent_verification` passes the model with the known differences listed
 there (`known_differences` in `agent_verification/src/conformance.rs`). Both pass at commit `5386bdda`. What it shares with the other contexts is in the
-crate `eventsourcingdb` (`infrastructure/stores/eventsourcingdb`). Until the cut-over it takes the protocol types
+crate `eventsourcingdb` (`infrastructure/stores/eventsourcingdb`). Until the cut-over it took the protocol types
 (`generic_oid4vc`) and the services of the instance (`VerificationServices`) from `agent_verification`.
 
 - **Size:** 1 aggregate, 3 commands, 5 events, 4 invariants, 22 aggregate scenarios (two added:
@@ -270,7 +271,7 @@ the 376 per credential; (4) leaving out `state` and `validated`, which follow fr
 | Hand-written `Event` and `Schema` implementations, the event type prefix repeated. | `schemas.rs`, `schemas.json` | As in the other contexts. | An event type prefix on the `Events` enum and a schema for a foreign type at its use site. |
 | The log lines of executing a command take the last segment of the subject as aggregate ID. | `eventsourcingdb::execute` | It has no other ID; here that is the segment, not the `state`. | None needed. |
 | The token validator logs the client ID of a request at `info` (`Validating VP token against DCQL query`). | `oid4vp` | Outside this repository; the client ID is the DID of the instance. | A `debug` line in `oid4vp`. |
-| `bc-verification` depends on `agent_verification` for the protocol types and the services of the instance until the cut-over. | `Cargo.toml` | They move with the cut-over. | The cut-over. |
+| `bc-verification` depended on `agent_verification` for the protocol types and the services of the instance until the cut-over. | `Cargo.toml` | They moved with the cut-over. | Done (section 9). |
 
 ### What is verified
 
@@ -301,3 +302,92 @@ OpenID4VP) and the client metadata from the configuration; `alternative_response
 `state` recorded in the verified events and `validated` always `true`; the request URI of the empty `state`; the
 request object answered after a response was verified; the second response refused with the error of an OpenID4VP
 response whatever its kind; the management routes answering requests without their IDs.
+
+## 9. Cut-over
+
+Step 3 of `model/MIGRATION.md`: the routes `/v0/authorization_requests`, `/request/<request_id>` and `/redirect` in
+`agent_api_http` call `bc_verification::facade::Verification` through `VerificationState`
+(`agent_api_http/src/v0/verification/state.rs`); the application starts the context on EventSourcingDB before the
+authorization context and runs the bridge of its integration events (`agent_application/src/verification.rs`); the
+authorization context reaches it through its port `OpenId4VpPresentationService`, implemented by
+`verification-authorization` over the facade; `agent_verification` (the `cqrs-es` aggregate, command, events, views,
+state, integration events and its conformance tests) is deleted. The last commit at which both implementations passed is
+`5386bdda`; the `beta` branch is the reference for the behaviour before. What a wallet, client or operator observes
+differently is in `BEHAVIOUR-CHANGES.md`, section "Cut-over".
+
+### Decisions
+
+| Question | Decision | Alternative not taken | Why |
+| --- | --- | --- | --- |
+| Were the responses of the protocol routes kept? | Yes: a test written against `agent_verification` before the handlers changed pins the status code, content type and body of every answer of `GET /request/<request_id>` and `POST /redirect` it could be brought to give (`protocol_responses.rs`, `the_protocol_routes_answer_as_before`), and passes unchanged; a second test pins the two outcomes V-B-1 and V-B-3 change, with what `agent_verification` answered. | Map anew | The routes are part of the protocol. |
+| How do the new failures map? | A request or request object too large: `413` `verification#authorization-request-too-large` at `POST /v0/authorization_requests`; a response too large: `400` without detail at `/redirect`, as any refused response; a request never created at `/redirect`: `404`, as the route answered after reading its view; a failure of the store: as the library and identity routes answer it (`StoreFailure`), a conflict `503` `persistence#aggregate-conflict` (V-B-13, V-B-14). | `400` for too large at the management route | The management route is no protocol route; `413` is what the other contexts answer. |
+| Where do the routes' types go? | `VerificationState` in `agent_api_http`, holding the facade and the checker of the management routes, which a deployment may replace; the response type `AuthorizationRequestResponse` stays in `agent_api_http`, built from `projections::AuthorizationRequestItem`, so the OpenAPI schema keeps its name. | The item as the OpenAPI schema | The schema names and descriptions are those of the routes. |
+| Where do the code that reaches outside and the protocol types go? | Into `bc-verification`, with `git mv`: `services.rs` (`VerificationServices`), `generic_oid4vc.rs`; changed where the lints of the workspace asked (`#[must_use]`, no wildcard arms, backticks). | A crate of their own | One crate per bounded context. |
+| How do the integration events reach the event bus? | `VerificationBridge`, a projection of ArchitectureKit on the request events (`Verification::start_request_projection`) in the application, as `ConnectionBridge` and `TemplateBridge`: it numbers every event of a request from the first and learns the request's ID from its `created` (`IntegrationEvents`), and publishes those after the revision of the read model at start. The event projector of `authorization_request` only documents them (`EventProjector::documented`). | A projection inside the facade | One bridge per context, in the application, which owns the event bus. |
+| When does the context start? | After the holder context, before the authorization context, which asks it for OpenID4VP requests; the bridge starts right after it. | With the contexts on the event store | It needs no event store any more. |
+| What becomes of the stored events of `agent_verification`? | They stay in the event store, unread; the verification of persisted events accepts `authorization_request` unread (`retired`). | Carry them over | By decision of the team for every context; requests are answered within minutes (V-B-15). |
+| What do the model's annotations name? | `unicore.rust-type`, `unicore.rust-views`, `unicore.rust-fn` and `unicore.crate` name `bc-verification` and the bridge of the application; `unicore.event-type` and `unicore.event-version` are removed; `unicore.aggregate-type` stays, as the retired aggregate type. | Keep the names of `agent_verification` | As for the other contexts. |
+| Which tests need a database? | All database tests of `bc-verification`, the routes in `agent_api_http` (one database per test; the interactive authorization tests run the verification and authorization contexts on one database), the read-model scenarios through HTTP (`agent_api_http/tests/verification.rs`) and the application tests run in every test run; `docker-tests` of `bc-verification` keeps `runs_on_a_database_in_a_container`. | Behind `docker-tests` | As decided for the other contexts. |
+
+### Workarounds and findings
+
+| What | Where | Why | What would remove it |
+| --- | --- | --- | --- |
+| The bridge reads every request event from the first at every start. | `agent_application/src/verification.rs` | The IDs of the integration events need the sequence of each request and its `state`, which only `created` carries. | A position of the bridge kept in EventSourcingDB. |
+| A request event written but not yet bridged when a process stops is published by no instance; with several instances each publishes every event (V-B-17). | `agent_application/src/verification.rs` | As for the identity and library bridges. | The event bus served from EventSourcingDB (step 8), or a bridge with a position kept in EventSourcingDB that one instance runs. |
+| `test_redirect_endpoint` of `agent_api_http` answered the OpenID4VP request of the management route with a SIOPv2 response, which V-B-3 refuses; ported with a SIOPv2 request. Its check that the integration event reaches an event publisher waited 100 ms; the bridge is tested in the application, waiting for the event on the bus with a timeout. | `relying_party/redirect.rs`, `agent_application/tests/eventsourcingdb.rs` | The test showed the behaviour V-B-3 changes. | None needed. |
+| The aggregate tests of `agent_verification` set the preferred DID method of the global configuration and left it set; their variants for a verifier on `did:jwk` are not ported, since no test may change the configuration without restoring it. The holder on `did:key` and `did:jwk` is ported. | `relying_party.rs` tests | ADR 0003. | A relying party built with a DID method of its own instead of the global configuration. |
+| `CONTEXT.md` named the aggregates `Presentation` and `VerificationRequest` (finding of section 3). Resolved: it names `bc-verification` with `AuthorizationRequest`. | `CONTEXT.md` | The crate moved. | Done. |
+| `src/authorization_request/queries.rs` of `agent_verification`, which no `mod` declared (finding of section 3), is deleted with the crate. | | | Done. |
+
+### Ported tests
+
+The tests of `agent_verification` that the cut-over deleted, gone through one by one, and those of the other crates that
+used it. Each is (a) covered by a scenario of the model or a test of `bc-verification`, (b) ported, or (c) no longer
+applicable.
+
+| Group of tests | Tests | (a) covered | (b) ported | (c) not applicable | Covered by, ported to, or why not applicable |
+| --- | --- | --- | --- | --- | --- |
+| `authorization_request/aggregate.rs` | 5 (16 cases) | 2 | 3 | 0 | (a) `test_create_authorization_request` by `create-siopv2-request`, `test_sign_authorization_request_object` by `sign-siopv2-request`, both for the DID method of the test configuration; (b) `test_verify_siopv2_authorization_response` to `verifies_siopv2_responses_of_did_key_and_did_jwk_holders`, `test_verify_oid4vp_authorization_response` and `test_verify_oid4vp_authorization_response_nonce_mismatch` to `verifies_oid4vp_responses_of_did_key_and_did_jwk_holders_and_refuses_another_nonce` (the message of the validator is the detail of the refusal now, V-B-8), in `relying_party.rs`; the variants for a verifier on `did:jwk` are not ported (see above) |
+| `integration_events.rs` | 3 | 0 | 3 | 0 | `a_verified_siopv2_response_is_presentation_verified_without_its_id_token`, `a_verified_oid4vp_response_carries_its_presentations`, `a_response_not_validated_would_be_presentation_failed` in `integration_events.rs`, on the events of `bc-verification` |
+| `conformance.rs` | 9 | 7 | 1 | 1 | the tests of `bc-verification/src/conformance.rs` (`every_feature_of_authorization_request_is_run`, `every_verification_aggregate_and_read_model_is_tested`, `scenario_data_match_the_schemas`, `names_are_those_of_the_model`, `every_refusal_is_named_by_one_invariant`, `authorization_request_behaves_as_modelled`, `..._without_signing_key`); (b) the read-model test through HTTP in `agent_api_http/tests/verification.rs`; (c) `known_differences_are_documented` compared `agent_verification` with the model |
+| **`agent_verification`, all** | **17** | **9** | **7** | **1** | |
+| `agent_api_http` `v0/verification/authorization_requests.rs` | 2 | 0 | 2 | 0 | the same requests and assertions, on the facade with a database of its own |
+| `agent_api_http` `v0/verification/relying_party/request.rs` | 1 | 0 | 1 | 0 | the same, on the facade |
+| `agent_api_http` `v0/verification/relying_party/redirect.rs` | 2 (4 cases) | 0 | 2 | 0 | `invalid_authorization_responses_are_client_errors` unchanged on the facade; `test_redirect_endpoint` with a SIOPv2 request (see above), its event delivery in `the_application_bridges_the_verification_events_after_its_start` |
+| `agent_api_http` `v0/verification/error.rs` | 2 | 0 | 2 | 0 | the same mappings, on the errors of `bc-verification`, with `TooLarge`; one test added for `VerificationError` |
+| `agent_api_http` `v0/authorization/authorization_server/par.rs` | 5 | 0 | 5 | 0 | the interactive tests with the adapter over the facade, the verification and authorization contexts on one database; `test_interactive_authorization_request_flow` stays ignored, as before |
+| `agent_application` `integration_projector.rs` | 1 | 0 | 1 | 0 | `projects_verification_events` became `verification_events_are_documented_and_not_projected_from_the_event_store` |
+| `agent_application` `event_verification.rs` | 0 | | | | `retired_verification_events_are_accepted_unread`, new |
+
+The `README.md` of the aggregate of `agent_verification`, which listed its fields, is not moved: the model describes
+them.
+
+Unrecorded differences found by the ported tests: none.
+
+New tests at the cut-over: `the_protocol_routes_answer_as_before` and `the_protocol_routes_answer_the_recorded_bug_fixes`
+(written against `agent_verification` first), `the_bridge_publishes_the_events_after_its_start_numbered_per_request`,
+`the_application_bridges_the_verification_events_after_its_start`, `retired_verification_events_are_accepted_unread`,
+`every_verification_error_maps_to_a_problem_type`, the read-model scenarios through HTTP.
+
+Verified: `cargo test --workspace` with the binary of EventSourcingDB 1.3.0; clippy of the workspace; the OpenAPI
+documents regenerated (one change: the description of the `413` of `POST /v0/authorization_requests` names a request or
+request object too large to be kept); the integration events
+documentation unchanged; the interactive authorization flow through the routes with the adapter over the facade.
+
+Not verified:
+
+- the container path of the database tests, and the restart flow of the application with the event stores Postgres and
+  MongoDB (Docker only, not available where this was written);
+- several instances on one EventSourcingDB, and a reconnect of the bridge after EventSourcingDB went away;
+- the status check of presented credentials with a status (no fake serves a status list);
+- a wallet in a flow at the moment of an update; it follows from V-B-15.
+
+### TODOs
+
+Moved with code, unchanged: `TODO(oid4vc)` in `generic_oid4vc.rs` and before signing in `relying_party.rs`; the TODO on
+the display data of the identity context, which the aggregate had twice, once per kind of request, and which is once in
+`with_display` of `relying_party.rs`, the function both kinds share now; the TODOs of the response schemas and
+of the standardized error in `agent_api_http`; the TODOs of the adapter (configurable claims, invalidating `state`).
+Deleted with code: the TODO of `agent_verification`'s aggregate tests to add `did:web` ("Probably should be moved to E2E
+test"), twice. None names a deleted file.

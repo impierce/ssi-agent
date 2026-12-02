@@ -436,3 +436,119 @@ async fn the_application_bridges_the_connection_events_after_its_start() {
     let (status, _) = get(&app, "/readyz").await;
     assert_eq!(status, StatusCode::OK);
 }
+
+/// The verification context on EventSourcingDB, with the bridge to the event bus: a request created before the start
+/// is not published, one created after it is, through the routes, as `presentation.requested`, and its verified
+/// response as `presentation.verified`, with the IDs of the event store before, counted from the first event of the
+/// request. The routes serve the context, and `/readyz` shows its projections.
+#[tokio::test]
+#[serial]
+async fn the_application_bridges_the_verification_events_after_its_start() {
+    use futures::StreamExt as _;
+    use shared_kernel::event_bus::{EventBus as _, EventFilter};
+
+    let database = Database::start().await;
+    config_mut().event_store = EventStoreConfig {
+        type_: EventStoreType::InMemory,
+        connection_string: None,
+    };
+    config_mut().eventsourcingdb = Some(EventSourcingDbConfig {
+        url: database.url().clone(),
+        api_token: database.api_token().to_string(),
+        source: Some(SOURCE.to_string()),
+        start_timeout_ms: None,
+    });
+    let presentations = || EventFilter {
+        sources: vec!["/services/verification".to_string()],
+        ..EventFilter::default()
+    };
+    database
+        .client()
+        .write_events(
+            vec![EventCandidate::builder()
+                .source(SOURCE.to_string())
+                .subject(bc_verification::subjects::of("before").as_str().to_string())
+                .ty("com.impierce.unicore.verification.authorization-request.created".to_string())
+                .data(json!({ "authorization_request": {
+                    "client_id": "did:example:verifier",
+                    "redirect_uri": "https://my-domain.example.org/redirect",
+                    "state": "before",
+                    "response_type": "id_token",
+                    "scope": "openid",
+                    "response_mode": "direct_post",
+                    "nonce": "example-nonce",
+                    "client_metadata": { "subject_syntax_types_supported": ["did:key"] }
+                } }))
+                .build()],
+            vec![],
+        )
+        .await
+        .unwrap();
+
+    let state = state_with_holder_services(Arc::new(Subject::test_subject().await), HolderServices::default().await)
+        .await
+        .unwrap();
+    assert!(
+        state.event_bus().history(&presentations(), 100).is_empty(),
+        "no event from before the start is published"
+    );
+    let mut events = state.event_bus().subscribe(presentations());
+    state.verify_persisted_events().await;
+    let app = router(state);
+    let (status, before) = get(&app, "/v0/authorization_requests/before").await;
+    assert_eq!(
+        (status, &before["authorization_request"]["state"]),
+        (StatusCode::OK, &json!("before"))
+    );
+
+    let (status, _) = post(&app, "/v0/authorization_requests", json!({ "state": "after" })).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (_, after) = get(&app, "/v0/authorization_requests/after").await;
+    let request = &after["authorization_request"];
+    let id_token = bc_verification::test_utils::Wallet::new()
+        .await
+        .id_token(
+            request["client_id"].as_str().unwrap(),
+            request["nonce"].as_str().unwrap(),
+        )
+        .await;
+    let response = app
+        .clone()
+        .oneshot(
+            Request::post("/redirect")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(format!("id_token={id_token}&state=after")))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let mut published = Vec::new();
+    for _ in 0..2 {
+        let event = tokio::time::timeout(Duration::from_secs(10), events.next())
+            .await
+            .expect("the integration event reaches the event bus")
+            .unwrap()
+            .unwrap();
+        published.push((event.id, event.event_type, event.subject));
+    }
+    assert_eq!(
+        published,
+        [
+            (
+                "authorization_request:after:1".to_string(),
+                "com.impierce.unicore.verification.presentation.requested".to_string(),
+                Some("after".to_string())
+            ),
+            (
+                "authorization_request:after:4".to_string(),
+                "com.impierce.unicore.verification.presentation.verified".to_string(),
+                Some("after".to_string())
+            ),
+        ]
+    );
+
+    let (status, _) = get(&app, "/readyz").await;
+    assert_eq!(status, StatusCode::OK);
+}

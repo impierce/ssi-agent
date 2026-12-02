@@ -42,9 +42,7 @@ data:
 metadata:
   annotations:
     cloudevents.type: com.impierce.unicore.verification.authorization-request.created
-    unicore.rust-type: agent_verification::authorization_request::event::AuthorizationRequestEvent::AuthorizationRequestCreated
-    unicore.event-type: AuthorizationRequestCreated
-    unicore.event-version: "1"
+    unicore.rust-type: bc_verification::request::AuthorizationRequestCreated
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -65,9 +63,7 @@ data:
 metadata:
   annotations:
     cloudevents.type: com.impierce.unicore.verification.authorization-request.form-url-encoded-created
-    unicore.rust-type: agent_verification::authorization_request::event::AuthorizationRequestEvent::FormUrlEncodedAuthorizationRequestCreated
-    unicore.event-type: FormUrlEncodedAuthorizationRequestCreated
-    unicore.event-version: "1"
+    unicore.rust-type: bc_verification::request::FormUrlEncodedAuthorizationRequestCreated
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -86,9 +82,7 @@ data:
 metadata:
   annotations:
     cloudevents.type: com.impierce.unicore.verification.authorization-request.object-signed
-    unicore.rust-type: agent_verification::authorization_request::event::AuthorizationRequestEvent::AuthorizationRequestObjectSigned
-    unicore.event-type: AuthorizationRequestObjectSigned
-    unicore.event-version: "1"
+    unicore.rust-type: bc_verification::request::AuthorizationRequestObjectSigned
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -109,9 +103,7 @@ data:
 metadata:
   annotations:
     cloudevents.type: com.impierce.unicore.verification.authorization-request.siopv2-authorization-response-verified
-    unicore.rust-type: agent_verification::authorization_request::event::AuthorizationRequestEvent::SIOPv2AuthorizationResponseVerified
-    unicore.event-type: SIOPv2AuthorizationResponseVerified
-    unicore.event-version: "1"
+    unicore.rust-type: bc_verification::request::SIOPv2AuthorizationResponseVerified
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -137,6 +129,4 @@ data:
 metadata:
   annotations:
     cloudevents.type: com.impierce.unicore.verification.authorization-request.oid4vp-authorization-response-verified
-    unicore.rust-type: agent_verification::authorization_request::event::AuthorizationRequestEvent::OID4VPAuthorizationResponseVerified
-    unicore.event-type: OID4VPAuthorizationResponseVerified
-    unicore.event-version: "1"
+    unicore.rust-type: bc_verification::request::OID4VPAuthorizationResponseVerified

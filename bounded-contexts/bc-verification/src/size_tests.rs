@@ -7,10 +7,10 @@ use crate::generic_oid4vc::{GenericAuthorizationRequest, GenericAuthorizationRes
 use crate::ports::RelyingParty as _;
 use crate::relying_party::ServicesRelyingParty;
 use crate::request::OID4VPAuthorizationResponseVerified;
+use crate::services::VerificationServices;
 use crate::subjects;
 use crate::test_utils::{dcql_query, Wallet};
 use agent_secret_manager::service::Service as _;
-use agent_verification::services::VerificationServices;
 use eventsourcingdb::size::MAX_EVENT_BYTES;
 use serde_json::json;
 

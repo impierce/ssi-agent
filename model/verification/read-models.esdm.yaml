@@ -47,6 +47,4 @@ projections:
     rule: Set the decoded VP token, `state` and `validated`.
 metadata:
   annotations:
-    unicore.rust-views: >-
-      agent_verification::authorization_request::views::AuthorizationRequestView,
-      agent_verification::authorization_request::views::all_authorization_requests::AllAuthorizationRequestsView
+    unicore.rust-views: bc_verification::projections::AuthorizationRequests

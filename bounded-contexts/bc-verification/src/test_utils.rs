@@ -132,7 +132,7 @@ impl RelyingParty for RecordingRelyingParty {
     }
 }
 
-/// A `did:key` subject over the Ed25519 key an in-memory key store generates from `seed`.
+/// A subject over the Ed25519 key an in-memory key store generates from `seed`, as `did:key` or `did:jwk`.
 pub async fn key_subject(seed: [u8; 32]) -> Arc<KeySubject> {
     let store = InMemoryKeyStore::with_seed(seed);
     let key = store
@@ -142,14 +142,14 @@ pub async fn key_subject(seed: [u8; 32]) -> Arc<KeySubject> {
     Arc::new(KeySubject::from_key_store(Arc::new(store), key, None).await.unwrap())
 }
 
-/// The DID of `subject` as `did:key` with `EdDSA`.
-pub async fn did_of(subject: &KeySubject) -> String {
-    subject.identifier("did:key", Algorithm::EdDSA).await.unwrap()
+/// The DID of `subject` as `did_method` with `EdDSA`.
+pub async fn did_of(subject: &KeySubject, did_method: &str) -> String {
+    subject.identifier(did_method, Algorithm::EdDSA).await.unwrap()
 }
 
-/// A JWT with `claims`, signed by `subject` with `EdDSA` under its `did:key` verification method.
-pub async fn signed_by(subject: &Arc<KeySubject>, claims: Value) -> String {
-    oid4vc_core::jwt::encode(subject.clone(), Header::new(Algorithm::EdDSA), claims, "did:key")
+/// A JWT with `claims`, signed by `subject` with `EdDSA` under its verification method of `did_method`.
+pub async fn signed_by(subject: &Arc<KeySubject>, claims: Value, did_method: &str) -> String {
+    oid4vc_core::jwt::encode(subject.clone(), Header::new(Algorithm::EdDSA), claims, did_method)
         .await
         .unwrap()
 }
@@ -162,45 +162,54 @@ pub fn with_signature_of(jwt: &str, other: &str) -> String {
 }
 
 /// A wallet, its holder, and a credential issuer, each on a key of an in-memory key store from a fixed seed, as
-/// `did:key`. The credentials have no status, so no status list is fetched.
+/// `did:key` or `did:jwk`. The credentials have no status, so no status list is fetched.
 pub struct Wallet {
     pub holder: Arc<KeySubject>,
     pub issuer: Arc<KeySubject>,
+    /// The DID method of the holder and the issuer.
+    pub did_method: &'static str,
 }
 
 impl Wallet {
-    /// The wallet of the conformance tests.
+    /// The wallet of the conformance tests, as `did:key`.
     pub async fn new() -> Self {
+        Self::with_did_method("did:key").await
+    }
+
+    /// The wallet of the conformance tests, as `did_method`.
+    pub async fn with_did_method(did_method: &'static str) -> Self {
         Self {
             holder: key_subject(*b"conformance-holder-key..........").await,
             issuer: key_subject(*b"conformance-issuer-key..........").await,
+            did_method,
         }
     }
 
     pub async fn holder_did(&self) -> String {
-        did_of(&self.holder).await
+        did_of(&self.holder, self.did_method).await
     }
 
     pub async fn issuer_did(&self) -> String {
-        did_of(&self.issuer).await
+        did_of(&self.issuer, self.did_method).await
     }
 
     /// The holder's ID token for a request of `client_id` with `nonce`, as a `SIOPv2` provider makes it.
     pub async fn id_token(&self, client_id: &str, nonce: &str) -> String {
-        Self::id_token_of(&self.holder, client_id, nonce).await
+        self.id_token_of(&self.holder, client_id, nonce).await
     }
 
     /// The issuer's ID token, of another key than the holder's.
     pub async fn other_id_token(&self, client_id: &str, nonce: &str) -> String {
-        Self::id_token_of(&self.issuer, client_id, nonce).await
+        self.id_token_of(&self.issuer, client_id, nonce).await
     }
 
-    async fn id_token_of(subject: &Arc<KeySubject>, client_id: &str, nonce: &str) -> String {
-        let did = did_of(subject).await;
+    async fn id_token_of(&self, subject: &Arc<KeySubject>, client_id: &str, nonce: &str) -> String {
+        let did = did_of(subject, self.did_method).await;
         let now = chrono::Utc::now().timestamp();
         signed_by(
             subject,
             json!({ "iss": did, "sub": did, "aud": client_id, "nonce": nonce, "exp": now + 600, "iat": now }),
+            self.did_method,
         )
         .await
     }
@@ -245,6 +254,7 @@ impl Wallet {
                         "credentialSubject": { "id": holder_did, "example_claim": value },
                     },
                 }),
+                self.did_method,
             )
             .await;
             let presentation = VerifiablePresentationJwt::builder()
@@ -261,7 +271,12 @@ impl Wallet {
                 )
                 .build()
                 .unwrap();
-            let presentation = signed_by(&self.holder, serde_json::to_value(presentation).unwrap()).await;
+            let presentation = signed_by(
+                &self.holder,
+                serde_json::to_value(presentation).unwrap(),
+                self.did_method,
+            )
+            .await;
             builder = builder.add_presentations(
                 CredentialQueryId::try_new((*query_id).to_string()).unwrap(),
                 Presentations::try_new(vec![StringOrObject::from(presentation)]).unwrap(),

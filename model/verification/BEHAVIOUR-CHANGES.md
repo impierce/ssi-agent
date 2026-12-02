@@ -2,22 +2,26 @@
 
 Where the verification context on `bounded-contexts/bc-verification` behaves differently from the context before, on
 `agent_verification` and `cqrs-es`, as a wallet, a client or an operator would observe it. The decisions behind them
-are in `FINDINGS.md`, section 8.
+are in `FINDINGS.md`, sections 8 and 9.
 
-- **Both pass:** `agent_verification` passes the model with the known differences of the entries V-B-1 to V-B-3; both
-  implementations pass at commit `5386bdda` (branch `claude/foundation-verification`).
+- **Cut over:** `agent_verification` was removed at the cut-over (step 3 of `model/MIGRATION.md`). The last commit at
+  which both implementations passed the model, `agent_verification` with the known differences of the entries V-B-1 to
+  V-B-3, is `5386bdda` (branch `claude/foundation-verification`). The `beta` branch is the reference for the behaviour
+  before.
 - **Scope:** the commands, events, read model and queries of the context, the facade
-  (`bc-verification/src/facade.rs`) with what it asks of the relying party of the instance, and the integration events
-  of the context.
+  (`bc-verification/src/facade.rs`) with what it asks of the relying party of the instance, the integration events of
+  the context, and, since the cut-over, the routes `/v0/authorization_requests`, `/request/<request_id>` and
+  `/redirect`, the use of the context by the authorization context and the start of the application (section
+  "Cut-over").
 - **Type of an entry:** "bug fix" where `bc-verification` fixes a bug of `agent_verification`; "foundation
   (ArchitectureKit)" or "foundation (EventSourcingDB)" where the change follows from the new stack; "choice" where it
   was decided while building `bc-verification`.
 - **What the model describes:** the behaviour of `bc-verification`. Its aggregate and read-model scenarios pass against
-  `bc-verification`.
+  `bc-verification`, the read-model scenarios also through the HTTP API (`agent_api_http/tests/verification.rs`).
 - **Kept in step by a test:** an entry with a heading of its own names the scenarios that show it, and each is a
   scenario of the model (`behaviour_changes_with_a_heading_name_scenarios_of_the_model` in
-  `bc-verification/src/conformance.rs`). `agent_verification` lists exactly those scenarios as known differences
-  (`known_differences_are_documented` in `agent_verification/src/conformance.rs`).
+  `bc-verification/src/conformance.rs`). Until the cut-over, `agent_verification` listed exactly those scenarios as
+  known differences.
 - **Unchanged as-is behaviour:** the findings of section 3 of `FINDINGS.md` hold, unless an entry here says otherwise.
   What is checked inside a response of the right kind, how responses are told apart when parsed, which key signs a
   request object and what the client ID is are kept.
@@ -79,6 +83,25 @@ are in `FINDINGS.md`, section 8.
 | --- | --- | --- | --- | --- |
 | V-B-12 | The views by ID and of all are kept by the event store's view repository; a command answers after its views are updated. | The read model is in memory, rebuilt from all events at every start; `Verification::start` returns once it has caught up. Each instance has a read model of its own (test `rebuilds_the_read_model_on_a_new_start`). EventSourcingDB keeps the members of objects in lexicographic order, so the members of the decoded VP token and of the open objects of a request (client metadata) come back so; arrays keep their order. | `facade.rs`, `projections.rs` | foundation (ArchitectureKit) |
 
-Apart from V-B-1, no difference was found in what the queries answer: the read-model scenarios pass against the
-projection and queries of `bc-verification` and, but for `read-request-created-again-after-verification`, against the
-views of `agent_verification` behind the routes.
+Apart from V-B-1, no difference was found in what the queries answer: until the cut-over, the read-model scenarios
+passed against the projection and queries of `bc-verification` and, but for
+`read-request-created-again-after-verification`, against the views of `agent_verification` behind the routes. Since the
+cut-over they run on `bc-verification` behind the routes.
+
+## Cut-over
+
+What a wallet, a client or an operator observes differently since the routes of the verification context, the
+authorization context and the start of the application use `bc-verification`, and `agent_verification` is gone. The
+protocol routes keep their paths, requests, answers and error responses: the status codes, content types and bodies of
+`GET /request/<request_id>` and `POST /redirect` are pinned by `the_protocol_routes_answer_as_before`
+(`agent_api_http/src/v0/verification/protocol_responses.rs`), written against `agent_verification` and passing unchanged
+on `bc-verification`; `the_protocol_routes_answer_the_recorded_bug_fixes` pins the two outcomes V-B-1 and V-B-3 change.
+
+| ID | Before (`agent_verification`) | After (`bc-verification`) | Where | Type |
+| --- | --- | --- | --- | --- |
+| V-B-13 | Requests and responses of any size are recorded. | `POST /v0/authorization_requests` answers a request, or a request object, too large to be kept (V-B-5) with `413` `verification#authorization-request-too-large`; the description of its `413` in the OpenAPI documents says so. `POST /redirect` answers a response too large to be kept with `400` without detail, as any refused response; the authorization context refuses it as an invalid presentation (`400` `invalid_request` at `/auth/par`). | `agent_api_http/src/v0/verification/error.rs`, `relying_party/redirect.rs` | choice |
+| V-B-14 | A command that loses a race fails with `AggregateConflict` with the event stores Postgres and MongoDB, answered `503` `persistence#aggregate-conflict`; a failure of the event store is answered as the routes answer it. | With every configuration (V-B-6): a conflict is answered `503` `persistence#aggregate-conflict` at `POST /v0/authorization_requests` and `POST /redirect`, a failure of EventSourcingDB as the other contexts answer it (`persistence#database-connection-error`, `persistence#outcome-unknown`, ...). The read routes read the read model in memory and do not fail on the store. | `error.rs` | foundation (EventSourcingDB) |
+| V-B-15 | Authorization requests and responses are events of the aggregate type `authorization_request` in the event store. | They are events of EventSourcingDB. Those recorded before the update are not carried over: a request created before is unknown afterwards (`404` at `GET /v0/authorization_requests/<id>`, `GET /request/<id>` and `POST /redirect`, missing from the list), so a client waiting for a response creates the request again, and an interactive authorization in progress starts again. The earlier events stay in the event store, unread; the verification of persisted events accepts them unread (test `retired_verification_events_are_accepted_unread`). There is no way back: an earlier release reads none of what is recorded after the update. | `agent_application/src/event_verification.rs` | choice |
+| V-B-16 | The context is built with the other contexts on the event store. | UniCore starts the verification context on EventSourcingDB after the holder context and before the authorization context, and does not start without it (`Failed to start the verification context ...`). It logs `Verification context runs on EventSourcingDB` at `info`. `/readyz` answers `503` while the projection of its read model (`verification-authorization-requests`) or the bridge of its integration events (`event-bus-verification-bridge`) has not caught up or has stopped; one that stops with a failure is logged once at `error` with `context` `verification` or `verification-consumers`. | `agent_application/src/verification.rs`, `lib.rs` | foundation (EventSourcingDB) |
+| V-B-17 | The integration events `presentation.requested` and `presentation.verified` are published by a query of `cqrs-es` after the events are committed, in the writing process, with the caller; with the event store MongoDB also from its change stream, and the catch-up of server-sent events reads them from MongoDB. | A bridge of the application, a projection of the request events, publishes them to the event bus with the same types, payloads and IDs (`authorization_request:<state>:<sequence>`), the time of the event and no caller (V-B-7), for the events written after the start of the process. An event written but not yet bridged when a process stops is published by no instance; with several instances on one database, each publishes every event to its own event bus. The MongoDB change stream and its catch-up no longer carry them (test `the_bridge_publishes_the_events_after_its_start_numbered_per_request`, `the_application_bridges_the_verification_events_after_its_start`). | `agent_application/src/verification.rs` | foundation (EventSourcingDB) |
+| V-B-18 | The authorization context's interactive authorization creates and verifies its OpenID4VP request through the command handlers and views of `agent_verification`. | Through the facade, with the outcomes V-B-1 to V-B-3 and V-B-13 change: a second interactive authorization with the issuer state of an earlier one, or a second without issuer state, after the earlier presentation was verified, completes with a code; a follow-up whose `openid4vp_response` is a SIOPv2 response, or whose `state` names no request of the verification context, is refused with `400` `invalid_request`, as is one with a presentation too large to be kept. The follow-ups that completed before with an OpenID4VP presentation complete as before (tests of `agent_api_http/src/v0/authorization/authorization_server/par.rs`). | `infrastructure/adapters/verification-authorization` | bug fix |

@@ -47,5 +47,5 @@ invariants:
       (`AuthorizationRequestError::InvalidOID4VPAuthorizationResponse`).
 metadata:
   annotations:
-    unicore.rust-type: agent_verification::authorization_request::aggregate::AuthorizationRequest
+    unicore.rust-type: bc_verification::request::AuthorizationRequest
     unicore.aggregate-type: authorization_request

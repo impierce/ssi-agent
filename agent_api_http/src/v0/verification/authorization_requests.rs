@@ -1,20 +1,15 @@
+use crate::error::IntoApiErrorExt;
 use crate::extractors::{JsonBody, PathParams, RequestActor};
-use crate::{
-    handlers::{command_handler, internal_command_handler, internal_query_handler, query_handler},
-    API_VERSION,
-};
-use agent_shared::generate_random_string;
-use agent_verification::{
-    authorization_request::{aggregate::AuthorizationRequest, command::AuthorizationRequestCommand},
-    generic_oid4vc::GenericAuthorizationRequest,
-    state::VerificationState,
-};
+use crate::v0::verification::VerificationState;
+use crate::API_VERSION;
 use axum::{
     extract::State,
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
 };
+use bc_verification::generic_oid4vc::GenericAuthorizationRequest;
+use bc_verification::projections::AuthorizationRequestItem;
 use http_api_problem::ApiError;
 use hyper::header;
 use oid4vp::{dcql::dcql_query::DcqlQuery, token::vp_token_validator::DecodedVpToken};
@@ -37,8 +32,8 @@ struct AuthorizationRequestResponse {
     validated: bool,
 }
 
-impl From<AuthorizationRequest> for AuthorizationRequestResponse {
-    fn from(authorization_request: AuthorizationRequest) -> Self {
+impl From<AuthorizationRequestItem> for AuthorizationRequestResponse {
+    fn from(authorization_request: AuthorizationRequestItem) -> Self {
         Self {
             authorization_request: authorization_request.authorization_request,
             form_url_encoded_authorization_request: authorization_request.form_url_encoded_authorization_request,
@@ -66,20 +61,14 @@ pub(crate) async fn all_authorization_requests(
     State(state): State<Arc<VerificationState>>,
     RequestActor(actor): RequestActor,
 ) -> Result<Response, ApiError> {
-    let all_authorization_requests = query_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        "all_authorization_requests",
-        None,
-        &state.query.all_authorization_requests,
-    )
-    .await?
-    .map(|all_authorization_requests_view| {
-        crate::utils::newest_first(all_authorization_requests_view.authorization_requests)
-            .map(AuthorizationRequestResponse::from)
-            .collect::<Vec<_>>()
-    })
-    .unwrap_or_default();
+    let all_authorization_requests = state
+        .verification
+        .authorization_requests(&state.access(actor))
+        .await
+        .map_err(IntoApiErrorExt::into_api_error)?
+        .into_iter()
+        .map(AuthorizationRequestResponse::from)
+        .collect::<Vec<_>>();
 
     Ok((StatusCode::OK, Json(all_authorization_requests)).into_response())
 }
@@ -105,22 +94,13 @@ pub(crate) async fn authorization_request(
     RequestActor(actor): RequestActor,
     PathParams(authorization_request_id): PathParams<String>,
 ) -> Result<Response, ApiError> {
-    query_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        &authorization_request_id,
-        Some(&authorization_request_id),
-        &state.query.authorization_request,
-    )
-    .await?
-    .map(|authorization_request_view| {
-        (
-            StatusCode::OK,
-            Json(AuthorizationRequestResponse::from(authorization_request_view)),
-        )
-            .into_response()
-    })
-    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND))
+    state
+        .verification
+        .authorization_request(&state.access(actor), &authorization_request_id)
+        .await
+        .map_err(IntoApiErrorExt::into_api_error)?
+        .map(|item| (StatusCode::OK, Json(AuthorizationRequestResponse::from(item))).into_response())
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND))
 }
 
 #[derive(Deserialize, Serialize, utoipa::ToSchema)]
@@ -150,6 +130,7 @@ pub struct AuthorizationRequestsEndpointRequest {
             content_type = "application/x-www-form-urlencoded"
         ),
         (status = 400, description = "Malformed JSON request body"),
+        (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the authorization request or its request object is too large to be kept: an event of it would exceed 64 KiB"),
         (status = 422, description = "Request body does not match the expected schema"),
     )
 )]
@@ -161,65 +142,31 @@ pub(crate) async fn authorization_requests(
         AuthorizationRequestsEndpointRequest,
     >,
 ) -> Result<Response, ApiError> {
-    let state = state.unwrap_or(generate_random_string());
-    let nonce = generate_random_string();
+    // Creates the authorization request, signs its request object and answers with the request by reference.
+    let created = verification_state
+        .verification
+        .create_authorization_request(&verification_state.access(actor), state, dcql_query)
+        .await
+        .map_err(IntoApiErrorExt::into_api_error)?;
 
-    let command = AuthorizationRequestCommand::CreateAuthorizationRequest {
-        nonce: nonce.clone(),
-        state: state.clone(),
-        dcql_query: dcql_query.clone(),
-        alternative_response_mode: None,
-    };
-
-    // Create the authorization request.
-    command_handler(
-        verification_state.authorization_checker.clone(),
-        actor.clone(),
-        &state,
-        &verification_state.command.authorization_request,
-        command,
+    Ok((
+        StatusCode::CREATED,
+        [
+            (
+                header::LOCATION,
+                // `state` is caller-supplied and lands in a header here. Left raw, a control
+                // character in it makes the header value unparsable and axum answers 500.
+                format!(
+                    "{API_VERSION}/authorization_requests/{}",
+                    utf8_percent_encode(&created.state, NON_ALPHANUMERIC)
+                )
+                .as_str(),
+            ),
+            (header::CONTENT_TYPE, "application/x-www-form-urlencoded"),
+        ],
+        created.form_url_encoded_authorization_request,
     )
-    .await?;
-
-    // Sign the authorization request object.
-    internal_command_handler(
-        verification_state.authorization_checker.clone(),
-        &state,
-        &verification_state.command.authorization_request,
-        AuthorizationRequestCommand::SignAuthorizationRequestObject,
-    )
-    .await?;
-
-    // Return the authorization_request.
-    internal_query_handler(
-        verification_state.authorization_checker.clone(),
-        &state,
-        Some(&state),
-        &verification_state.query.authorization_request,
-    )
-    .await?
-    .and_then(|authorization_request_view| authorization_request_view.form_url_encoded_authorization_request)
-    .map(|form_url_encoded_authorization_request| {
-        (
-            StatusCode::CREATED,
-            [
-                (
-                    header::LOCATION,
-                    // `state` is caller-supplied and lands in a header here. Left raw, a control
-                    // character in it makes the header value unparsable and axum answers 500.
-                    format!(
-                        "{API_VERSION}/authorization_requests/{}",
-                        utf8_percent_encode(&state, NON_ALPHANUMERIC)
-                    )
-                    .as_str(),
-                ),
-                (header::CONTENT_TYPE, "application/x-www-form-urlencoded"),
-            ],
-            form_url_encoded_authorization_request,
-        )
-            .into_response()
-    })
-    .ok_or_else(|| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR))
+        .into_response())
 }
 
 #[cfg(test)]
@@ -227,17 +174,39 @@ pub mod tests {
     use super::*;
     use crate::v0::verification::router;
     use agent_secret_manager::service::Service;
-    use agent_store::in_memory::InMemory;
-    use agent_verification::services::VerificationServices;
-    use agent_verification::verification_state;
     use axum::{
         body::Body,
         http::{self, Request},
         Router,
     };
+    use bc_verification::facade::{Settings, Verification};
+    use bc_verification::relying_party::ServicesRelyingParty;
+    use bc_verification::services::VerificationServices;
+    use bc_verification::test_database::Database;
     use lazy_static::lazy_static;
     use serde_json::json;
     use tower::Service as _;
+
+    /// The verification context on `database`, with the relying party of the test subject, as the application starts
+    /// it.
+    pub async fn verification(database: &Database) -> Arc<Verification> {
+        Arc::new(
+            Verification::start(
+                database.client(),
+                "https://my-domain.example.org",
+                Settings {
+                    relying_party: Arc::new(ServicesRelyingParty(VerificationServices::default().await)),
+                },
+            )
+            .await
+            .unwrap(),
+        )
+    }
+
+    /// The routes of the verification context on `database`.
+    pub async fn verification_app(database: &Database) -> Router {
+        router(Arc::new(VerificationState::new(verification(database).await)))
+    }
 
     lazy_static! {
         pub static ref DCQL_QUERY: DcqlQuery = serde_json::from_value(json!({
@@ -317,9 +286,8 @@ pub mod tests {
     #[tracing_test::traced_test]
     #[tokio::test]
     async fn test_authorization_requests_endpoint() {
-        let verification_state =
-            Arc::new(verification_state(&InMemory, VerificationServices::default().await, &Default::default()).await);
-        let mut app = router(verification_state);
+        let database = Database::start().await;
+        let mut app = verification_app(&database).await;
 
         let result = authorization_requests(&mut app).await;
         assert!(!result.is_empty());
@@ -327,9 +295,8 @@ pub mod tests {
 
     #[tokio::test]
     async fn test_all_authorization_requests_endpoint() {
-        let verification_state =
-            Arc::new(verification_state(&InMemory, VerificationServices::default().await, &Default::default()).await);
-        let mut app = router(verification_state);
+        let database = Database::start().await;
+        let mut app = verification_app(&database).await;
 
         async fn all_authorization_requests(app: &mut Router) -> Vec<serde_json::Value> {
             let response = app

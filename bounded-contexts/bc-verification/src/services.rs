@@ -38,7 +38,7 @@ impl Service for VerificationServices {
                     .iter()
                     .map(|method| oid4vc_core::SubjectSyntaxType::from_str(&method.to_string()).unwrap())
                     .collect(),
-                id_token_signed_response_alg: signing_algorithms_supported.first().cloned(),
+                id_token_signed_response_alg: signing_algorithms_supported.first().copied(),
             },
             other: HashMap::from_iter([(
                 "id_token_signing_alg_values_supported".to_string(),

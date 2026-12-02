@@ -5,7 +5,6 @@ use agent_issuance::{
 };
 use agent_store::event_verification::RawStoredEvent;
 pub use agent_store::event_verification::{EventVerificationError, EventVerificationReport, EventVerifier};
-use agent_verification::authorization_request::aggregate::AuthorizationRequest;
 use bc_event_publishing::domain::event_publisher::aggregate::EventPublisher;
 use std::sync::LazyLock;
 
@@ -36,7 +35,7 @@ static CORE_EVENT_VERIFIERS: LazyLock<[EventVerifier; 24]> = LazyLock::new(|| {
         EventVerifier::new("holder_credential", retired),
         EventVerifier::new("presentation", retired),
         EventVerifier::new("received_offer", retired),
-        EventVerifier::for_aggregate::<AuthorizationRequest>(),
+        EventVerifier::new("authorization_request", retired),
         EventVerifier::for_aggregate::<EventPublisher>(),
         EventVerifier::new("key_providers", retired),
         EventVerifier::new("key", retired),
@@ -45,10 +44,11 @@ static CORE_EVENT_VERIFIERS: LazyLock<[EventVerifier; 24]> = LazyLock::new(|| {
 
 /// Accepts an event of an aggregate type no context reads any more: the events of the `cqrs-es` implementations of the
 /// holder context (`holder_credential`, `presentation`, `received_offer`), of the library context (`template`,
-/// `catalog`), of the key management context (`key_providers`, `key`) and of the identity context (`connection`,
-/// `document`, `profile`, `service`), which stay in an event store written before the context moved to
-/// EventSourcingDB. They are neither read nor carried over, so they cannot be incompatible, and
-/// an event store that holds them still becomes ready.
+/// `catalog`), of the key management context (`key_providers`, `key`), of the identity context (`connection`,
+/// `document`, `profile`, `service`), of the authorization context (`access_token`, `authorization_code`, `client`,
+/// `oauth2_authorization_request`) and of the verification context (`authorization_request`), which stay in an event
+/// store written before the context moved to EventSourcingDB. They are neither read nor carried over, so they cannot be
+/// incompatible, and an event store that holds them still becomes ready.
 fn retired(_: &RawStoredEvent) -> Result<(), String> {
     Ok(())
 }
@@ -147,6 +147,32 @@ mod tests {
 
         let report = verify_events_with(events, core_event_verifiers());
 
+        assert!(report.is_compatible(), "{:?}", report.incompatible);
+    }
+
+    /// The verification context's events of its `cqrs-es` implementation, left in an event store, are accepted unread,
+    /// whatever their payload.
+    #[test]
+    fn retired_verification_events_are_accepted_unread() {
+        let events = [
+            "AuthorizationRequestCreated",
+            "FormUrlEncodedAuthorizationRequestCreated",
+            "AuthorizationRequestObjectSigned",
+            "SIOPv2AuthorizationResponseVerified",
+            "OID4VPAuthorizationResponseVerified",
+        ]
+        .map(|event_type| RawStoredEvent {
+            aggregate_type: "authorization_request".to_string(),
+            aggregate_id: "example-state".to_string(),
+            sequence: 1,
+            event_type: event_type.to_string(),
+            event_version: "1".to_string(),
+            payload: serde_json::json!({ event_type: { "unknown": true } }),
+        });
+
+        let report = verify_events_with(events, core_event_verifiers());
+
+        assert_eq!(report.checked, 5);
         assert!(report.is_compatible(), "{:?}", report.incompatible);
     }
 

@@ -394,7 +394,7 @@ paths:
         '400':
           description: Malformed JSON request body
         '413':
-          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
+          description: 'Request body larger than `max_request_body_bytes` (2 MiB by default), or the authorization request or its request object is too large to be kept: an event of it would exceed 64 KiB'
         '415':
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':

@@ -113,7 +113,7 @@ pub(crate) async fn par(
 pub mod tests {
     use super::*;
     use crate::tests::TEMPLATE_ID;
-    use crate::v0::authorization::tests::{authorization_app, authorization_state_with, code_challenge};
+    use crate::v0::authorization::tests::{authorization_app, code_challenge};
     use crate::v0::issuance::router;
     use crate::v0::{
         authorization,
@@ -126,7 +126,6 @@ pub mod tests {
     use agent_issuance::services::IssuanceServices;
     use agent_secret_manager::service::Service;
     use agent_store::in_memory::InMemory;
-    use agent_verification::{services::VerificationServices, verification_state};
     use axum::{
         body::Body,
         http::{self, Request},
@@ -318,12 +317,12 @@ pub mod tests {
         let AuthorizationCode { issuer_state, .. } = authorization_code.unwrap();
         let issuer_state = issuer_state.unwrap();
 
-        let verification_state =
-            Arc::new(verification_state(&InMemory, VerificationServices::default().await, &Default::default()).await);
-
-        let (authorization_state, _database) = authorization_state_with(
+        let database = bc_authorization::test_database::Database::start().await;
+        let verification = crate::v0::verification::authorization_requests::tests::verification(&database).await;
+        let authorization_state = crate::v0::authorization::tests::authorization_state_on(
+            &database,
             &issuance_state,
-            Arc::new(VerificationAuthorizationAdapter::new(verification_state.clone())),
+            Arc::new(VerificationAuthorizationAdapter::new(verification)),
         )
         .await;
         let mut app = authorization::router(authorization_state);
@@ -341,6 +340,7 @@ pub mod tests {
         use super::*;
         use bc_authorization::ports::OpenId4VpPresentationService;
         use bc_authorization::test_database::Database;
+        use bc_verification::facade::Verification;
         use serde_json::Value;
         use tower::ServiceExt as _;
 
@@ -348,18 +348,21 @@ pub mod tests {
             app_with(|verification_state| Arc::new(VerificationAuthorizationAdapter::new(verification_state))).await
         }
 
+        /// The routes of the authorization context with the presentation service `presentation_service` makes of the
+        /// verification context, both on one database.
         async fn app_with(
-            presentation_service: impl FnOnce(
-                Arc<agent_verification::state::VerificationState>,
-            ) -> Arc<dyn OpenId4VpPresentationService>,
+            presentation_service: impl FnOnce(Arc<Verification>) -> Arc<dyn OpenId4VpPresentationService>,
         ) -> (Router, Database) {
             let issuance_state =
                 Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
-            let verification_state = Arc::new(
-                verification_state(&InMemory, VerificationServices::default().await, &Default::default()).await,
-            );
-            let (authorization_state, database) =
-                authorization_state_with(&issuance_state, presentation_service(verification_state)).await;
+            let database = Database::start().await;
+            let verification = crate::v0::verification::authorization_requests::tests::verification(&database).await;
+            let authorization_state = crate::v0::authorization::tests::authorization_state_on(
+                &database,
+                &issuance_state,
+                presentation_service(verification),
+            )
+            .await;
             (authorization::router(authorization_state), database)
         }
 

@@ -6,8 +6,8 @@ use crate::generic_oid4vc::{
     SIOPv2AuthorizationResponse,
 };
 use crate::ports::{BuiltRequest, RelyingParty};
+use crate::services::VerificationServices;
 use agent_shared::config::{config, get_preferred_signing_algorithm};
-use agent_verification::services::VerificationServices;
 use async_trait::async_trait;
 use oid4vc_core::client_metadata::ClientMetadataResource;
 use oid4vc_core::{authorization_request::ByReference, scope::Scope, Subject as _};
@@ -142,5 +142,95 @@ impl RelyingParty for ServicesRelyingParty {
             )
             .await
             .map_err(|error| error.to_string())
+    }
+}
+
+/// Ported from the aggregate tests of `agent_verification`: the verification of responses of holders on `did:key` and
+/// `did:jwk`, which the scenarios of the model run on `did:key` only. The instance is the test subject with the DID
+/// method of the test configuration; the tests change no configuration.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::generic_oid4vc::GenericAuthorizationResponse;
+    use crate::test_utils::{dcql_query, Wallet};
+    use agent_secret_manager::service::Service as _;
+    use serde_json::json;
+
+    async fn relying_party() -> ServicesRelyingParty {
+        ServicesRelyingParty(VerificationServices::default().await)
+    }
+
+    #[tokio::test]
+    async fn verifies_siopv2_responses_of_did_key_and_did_jwk_holders() {
+        let relying_party = relying_party().await;
+        for did_method in ["did:key", "did:jwk"] {
+            let built = relying_party.build_request("state", "nonce", None, None).await.unwrap();
+            let client_id = built.authorization_request.client_id();
+            let id_token = Wallet::with_did_method(did_method)
+                .await
+                .id_token(&client_id, "nonce")
+                .await;
+            let GenericAuthorizationResponse::SIOPv2(response) =
+                serde_json::from_value(json!({ "id_token": id_token, "state": "state" })).unwrap()
+            else {
+                panic!("no SIOPv2 response");
+            };
+            relying_party
+                .verify_siopv2_response(&response)
+                .await
+                .unwrap_or_else(|error| panic!("{did_method}: {error}"));
+        }
+    }
+
+    /// The decoded VP token holds the claims of the credential with its dates; a presentation for another nonce is
+    /// refused with the detail of the token validator.
+    #[tokio::test]
+    async fn verifies_oid4vp_responses_of_did_key_and_did_jwk_holders_and_refuses_another_nonce() {
+        let relying_party = relying_party().await;
+        for did_method in ["did:key", "did:jwk"] {
+            let wallet = Wallet::with_did_method(did_method).await;
+            let built = relying_party
+                .build_request("state", "nonce", Some(dcql_query(&["example-credential"])), None)
+                .await
+                .unwrap();
+            let GenericAuthorizationRequest::OID4VP(request) = built.authorization_request else {
+                panic!("no OpenID4VP request");
+            };
+            let response = |vp_token: serde_json::Value| -> OID4VPAuthorizationResponse {
+                serde_json::from_value(json!({ "vp_token": vp_token, "state": "state" })).unwrap()
+            };
+
+            let verified = relying_party
+                .verify_oid4vp_response(
+                    &request,
+                    &response(wallet.vp_token("nonce", &request.body.client_id).await),
+                )
+                .await
+                .unwrap_or_else(|error| panic!("{did_method}: {error}"));
+            assert_eq!(
+                serde_json::to_value(verified).unwrap(),
+                json!({ "example-credential": [{
+                    "@context": ["https://www.w3.org/2018/credentials/v1"],
+                    "type": ["VerifiableCredential", "ExampleCredential"],
+                    "issuanceDate": "2026-01-01T00:00:00Z",
+                    "issuer": wallet.issuer_did().await,
+                    "credentialSubject": { "id": wallet.holder_did().await, "example_claim": "example-value" },
+                    "expirationDate": "2100-01-01T00:00:00Z",
+                }] }),
+                "{did_method}"
+            );
+
+            let refused = relying_party
+                .verify_oid4vp_response(
+                    &request,
+                    &response(wallet.vp_token("mismatched-nonce", &request.body.client_id).await),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(
+                refused,
+                "Presentation validation error: presentation: nonce Some(\"mismatched-nonce\") is not \"nonce\""
+            );
+        }
     }
 }

@@ -19,12 +19,12 @@ use crate::request::{
     create_authorization_request, sign_authorization_request_object, verify_authorization_response,
     AuthorizationRequestEvent, CreateAuthorizationRequest, SignAuthorizationRequestObject, VerifyAuthorizationResponse,
 };
+use crate::services::VerificationServices;
 use crate::subjects;
 use crate::test_utils::{with_signature_of, Wallet};
 use agent_secret_manager::service::Service as _;
 use agent_secret_manager::subject::{MethodKey, StorageKey, Subject};
 use agent_shared::config::{get_preferred_signing_algorithm, SupportedDidMethod};
-use agent_verification::services::VerificationServices;
 use architecturekit::testing::{given, project, stored_events_at};
 use architecturekit::{Command, Decider, Events, ExecuteError, State};
 use eventsourcingdb::EventSize;

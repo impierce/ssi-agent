@@ -11,13 +11,14 @@ publish = false
 [dependencies]
 agent_secret_manager = { path = "../../agent_secret_manager" }
 agent_shared = { path = "../../agent_shared" }
-agent_verification = { path = "../../agent_verification" }
 eventsourcingdb = { path = "../../infrastructure/stores/eventsourcingdb" }
 shared-kernel.workspace = true
 
 identity-kit = { workspace = true, optional = true }
 oid4vc-core.workspace = true
+oid4vc-manager.workspace = true
 oid4vp.workspace = true
+siopv2.workspace = true
 
 architecturekit = "1.0.2"
 async-trait.workspace = true
@@ -32,7 +33,6 @@ tracing.workspace = true
 
 # `test_utils` dependencies
 jsonwebtoken = { workspace = true, optional = true }
-oid4vc-manager = { workspace = true, optional = true }
 
 [dev-dependencies]
 agent_secret_manager = { path = "../../agent_secret_manager", features = ["test_utils"] }
@@ -55,7 +55,6 @@ test_utils = [
     "agent_secret_manager/test_utils",
     "dep:identity-kit",
     "dep:jsonwebtoken",
-    "dep:oid4vc-manager",
     "eventsourcingdb/test_utils",
     "identity-kit/in-memory",
 ]

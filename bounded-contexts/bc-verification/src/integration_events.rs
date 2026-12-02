@@ -62,14 +62,6 @@ pub enum VerificationIntegrationEvent {
 /// the context before names its events.
 pub const AGGREGATE_TYPE: &str = "authorization_request";
 
-/// The client ID of `request`.
-fn client_id(request: &GenericAuthorizationRequest) -> String {
-    match request {
-        GenericAuthorizationRequest::SIOPv2(request) => request.body.client_id.clone(),
-        GenericAuthorizationRequest::OID4VP(request) => request.body.client_id.clone(),
-    }
-}
-
 /// The `state` of `request`, which is its ID.
 fn state_of(request: &GenericAuthorizationRequest) -> Option<&str> {
     match request {
@@ -91,7 +83,7 @@ pub fn integration_event(event: &AuthorizationRequestEvent, request_id: &str) ->
     match event {
         AuthorizationRequestEvent::Created(created) => Some(VerificationIntegrationEvent::PresentationRequested {
             request_id: request_id.to_string(),
-            client_id: Some(client_id(&created.authorization_request)),
+            client_id: Some(created.authorization_request.client_id()),
         }),
         AuthorizationRequestEvent::SIOPv2ResponseVerified(verified) => Some(if verified.validated {
             VerificationIntegrationEvent::PresentationVerified {
@@ -160,5 +152,91 @@ impl IntegrationEvents {
             *request_id = state_of(&created.authorization_request).map(ToString::to_string);
         }
         cloud_event(event, request_id.as_deref()?, *sequence, time)
+    }
+}
+
+/// Ported from `agent_verification`: the integration events of the verified events, under the IDs of the context before.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::request::{OID4VPAuthorizationResponseVerified, SIOPv2AuthorizationResponseVerified};
+    use serde_json::json;
+
+    fn time() -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z").unwrap().to_utc()
+    }
+
+    #[test]
+    fn a_verified_siopv2_response_is_presentation_verified_without_its_id_token() {
+        let event = AuthorizationRequestEvent::SIOPv2ResponseVerified(SIOPv2AuthorizationResponseVerified {
+            id_token: "jwt".to_string(),
+            state: None,
+            validated: true,
+        });
+        assert_eq!(
+            integration_event(&event, "req-1"),
+            Some(VerificationIntegrationEvent::PresentationVerified {
+                request_id: "req-1".to_string(),
+                validated: true,
+                state: None,
+                presentations: None,
+            })
+        );
+        let projected = cloud_event(&event, "req-1", 3, time()).unwrap();
+        assert_eq!(projected.id, "authorization_request:req-1:3");
+        assert_eq!(
+            projected.event_type,
+            "com.impierce.unicore.verification.presentation.verified"
+        );
+        assert_eq!(projected.source, "/services/verification");
+        assert_eq!(projected.subject.as_deref(), Some("req-1"));
+        assert_eq!(projected.time, Some(time()));
+        assert_eq!(projected.extension.callerid, None);
+    }
+
+    #[test]
+    fn a_verified_oid4vp_response_carries_its_presentations() {
+        let vp_token: DecodedVpToken = serde_json::from_value(json!({
+            "verified-email": [{
+                "issuer": "did:web:issuer.example.com",
+                "credentialSubject": { "email": "user@example.com" }
+            }]
+        }))
+        .unwrap();
+        let event = AuthorizationRequestEvent::OID4VPResponseVerified(OID4VPAuthorizationResponseVerified {
+            vp_token: vp_token.clone(),
+            state: Some("state-123".to_string()),
+            validated: true,
+        });
+        assert_eq!(
+            integration_event(&event, "req-1"),
+            Some(VerificationIntegrationEvent::PresentationVerified {
+                request_id: "req-1".to_string(),
+                validated: true,
+                state: Some("state-123".to_string()),
+                presentations: Some(vp_token),
+            })
+        );
+        let projected = cloud_event(&event, "req-1", 2, time()).unwrap();
+        assert_eq!(
+            projected.data.as_ref().unwrap()["presentations"]["verified-email"][0]["credentialSubject"]["email"],
+            "user@example.com"
+        );
+    }
+
+    #[test]
+    fn a_response_not_validated_would_be_presentation_failed() {
+        let event = AuthorizationRequestEvent::SIOPv2ResponseVerified(SIOPv2AuthorizationResponseVerified {
+            id_token: "jwt".to_string(),
+            state: None,
+            validated: false,
+        });
+        assert_eq!(
+            integration_event(&event, "req-1"),
+            Some(VerificationIntegrationEvent::PresentationFailed {
+                request_id: "req-1".to_string(),
+                reason: Some("Verification failed".to_string()),
+            })
+        );
     }
 }

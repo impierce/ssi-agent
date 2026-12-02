@@ -6,8 +6,8 @@ pub mod relying_party;
 pub mod error;
 #[cfg(test)]
 mod protocol_responses;
+pub mod state;
 
-use agent_verification::state::VerificationState;
 use authorization_requests::all_authorization_requests;
 use axum::routing::get;
 use axum::{routing::post, Router};
@@ -18,6 +18,7 @@ use crate::v0::verification::{
     relying_party::redirect::redirect, relying_party::request::request,
 };
 use crate::API_VERSION;
+pub use state::VerificationState;
 
 pub fn router(verification_state: Arc<VerificationState>) -> Router {
     Router::new()

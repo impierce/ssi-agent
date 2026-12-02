@@ -3,8 +3,8 @@
 //! responses of wallets, an ID token or a VP token. The authorization context uses it for the `OpenID4VP` presentation
 //! of an interactive authorization.
 //!
-//! Built next to `agent_verification`, which the application keeps running until the cut-over. Where `agent_verification`
-//! behaves differently is listed in `model/verification/BEHAVIOUR-CHANGES.md`.
+//! It replaced `agent_verification` at the cut-over; what it does differently is listed in
+//! `model/verification/BEHAVIOUR-CHANGES.md`.
 //!
 //! # Decisions
 //!
@@ -26,8 +26,7 @@
 pub mod access;
 pub mod error;
 pub mod facade;
-/// The protocol types of the requests and responses, of `agent_verification` until the cut-over.
-pub use agent_verification::generic_oid4vc;
+pub mod generic_oid4vc;
 pub mod integration_events;
 pub mod ports;
 pub mod projections;
@@ -35,6 +34,7 @@ pub mod queries;
 pub mod relying_party;
 pub mod request;
 mod schemas;
+pub mod services;
 #[cfg(feature = "test_utils")]
 pub mod test_utils;
 
