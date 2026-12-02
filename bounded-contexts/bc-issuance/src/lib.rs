@@ -1,7 +1,7 @@
 //! The `issuance` bounded context on `ArchitectureKit` and `EventSourcingDB`: the `OpenID4VCI` credential issuer of the
-//! instance. This crate grows next to `agent_issuance`, which the application still runs, one aggregate after the
-//! other (`model/MIGRATION.md`, step 2): the nonces, status lists, public offers, reissuances, the server config, the
-//! credentials and the offers. What it does differently from `agent_issuance` is listed in `model/issuance/BEHAVIOUR-CHANGES.md`.
+//! instance, with its nonces, status lists, public offers, reissuances, server config, credentials and offers. It took
+//! the place of `agent_issuance` on `cqrs-es` (`model/MIGRATION.md`, step 3); what it does differently is listed in
+//! `model/issuance/BEHAVIOUR-CHANGES.md`.
 //!
 //! # Decisions
 //!

@@ -68,5 +68,5 @@ invariants:
     rule: A credential response is created only with a credential (`OfferError::MissingCredentialError`).
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::offer::aggregate::Offer
+    unicore.rust-type: bc_issuance::offer::Offer
     unicore.aggregate-type: offer

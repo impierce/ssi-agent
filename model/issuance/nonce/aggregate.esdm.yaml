@@ -32,5 +32,5 @@ invariants:
       written and the other refused so.
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::nonce::aggregate::Nonce
+    unicore.rust-type: bc_issuance::nonce::Nonce
     unicore.aggregate-type: nonce

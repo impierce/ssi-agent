@@ -35,5 +35,5 @@ invariants:
       not deleted (`PublicOfferError::NotFound`).
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::public_offer::aggregate::PublicOffer
+    unicore.rust-type: bc_issuance::public_offer::PublicOffer
     unicore.aggregate-type: public_offer

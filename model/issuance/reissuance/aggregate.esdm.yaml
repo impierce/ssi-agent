@@ -23,5 +23,5 @@ invariants:
     rule: A reissuance is created only once (`ReissuanceError::AlreadyExists`).
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::reissuance::aggregate::Reissuance
+    unicore.rust-type: bc_issuance::reissuance::Reissuance
     unicore.aggregate-type: reissuance

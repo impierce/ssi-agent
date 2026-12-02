@@ -49,9 +49,7 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::server_config::event::ServerConfigEvent::ServerMetadataInitialized
-    unicore.event-type: ServerMetadataInitialized
-    unicore.event-version: '1'
+    unicore.rust-type: bc_issuance::server_config::ServerMetadataInitialized
     cloudevents.type: com.impierce.unicore.issuance.server-config.server-metadata-initialized
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -76,9 +74,7 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::server_config::event::ServerConfigEvent::IssuerUrlUpdated
-    unicore.event-type: IssuerUrlUpdated
-    unicore.event-version: '1'
+    unicore.rust-type: bc_issuance::server_config::IssuerUrlUpdated
     cloudevents.type: com.impierce.unicore.issuance.server-config.issuer-url-updated
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -104,9 +100,7 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::server_config::event::ServerConfigEvent::IssuerDisplayUpdated
-    unicore.event-type: IssuerDisplayUpdated
-    unicore.event-version: '1'
+    unicore.rust-type: bc_issuance::server_config::IssuerDisplayUpdated
     cloudevents.type: com.impierce.unicore.issuance.server-config.issuer-display-updated
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -130,9 +124,7 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::server_config::event::ServerConfigEvent::CryptographicBindingMethodsUpdated
-    unicore.event-type: CryptographicBindingMethodsUpdated
-    unicore.event-version: '1'
+    unicore.rust-type: bc_issuance::server_config::CryptographicBindingMethodsUpdated
     cloudevents.type: com.impierce.unicore.issuance.server-config.cryptographic-binding-methods-updated
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -163,9 +155,7 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::server_config::event::ServerConfigEvent::SigningAlgorithmsUpdated
-    unicore.event-type: SigningAlgorithmsUpdated
-    unicore.event-version: '1'
+    unicore.rust-type: bc_issuance::server_config::SigningAlgorithmsUpdated
     cloudevents.type: com.impierce.unicore.issuance.server-config.signing-algorithms-updated
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -202,9 +192,7 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::server_config::event::ServerConfigEvent::CredentialConfigurationUpdated
-    unicore.event-type: CredentialConfigurationUpdated
-    unicore.event-version: '1'
+    unicore.rust-type: bc_issuance::server_config::CredentialConfigurationUpdated
     cloudevents.type: com.impierce.unicore.issuance.server-config.credential-configuration-updated
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -226,7 +214,5 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::server_config::event::ServerConfigEvent::CredentialConfigurationRemoved
-    unicore.event-type: CredentialConfigurationRemoved
-    unicore.event-version: '1'
+    unicore.rust-type: bc_issuance::server_config::CredentialConfigurationRemoved
     cloudevents.type: com.impierce.unicore.issuance.server-config.credential-configuration-removed

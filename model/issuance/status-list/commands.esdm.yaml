@@ -25,7 +25,7 @@ constraints:
       credential endpoint calls it for every credential it signs on a new entry, signing at creation for one.
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::status_list::command::StatusListCommand::CreateStatusList
+    unicore.rust-type: bc_issuance::status_list::CreateStatusList
     unicore.operation: issuance.status_lists.create
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -56,7 +56,7 @@ constraints:
       failure of the last one fails the caller.
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::status_list::command::StatusListCommand::AddIndex
+    unicore.rust-type: bc_issuance::status_list::AddIndex
     unicore.operation: issuance.status_lists.indices.add
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -87,6 +87,6 @@ constraints:
       changed.
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::status_list::command::StatusListCommand::UpdateIndex
+    unicore.rust-type: bc_issuance::status_list::UpdateIndex
     unicore.operation: issuance.status_lists.indices.update
     unicore.openapi-operation-id: update_credential_status

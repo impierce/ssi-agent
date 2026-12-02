@@ -44,4 +44,4 @@ constraints:
       config, have no integration events.
 metadata:
   annotations:
-    unicore.rust-fn: shared_kernel::event_bus::EventBusHandle::dispatch, agent_issuance::integration_events::IssuanceIntegrationEvent
+    unicore.rust-fn: agent_application::issuance::IssuanceTasks::start, bc_issuance::integration_events::IntegrationEvents::next

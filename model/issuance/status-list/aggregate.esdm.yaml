@@ -49,5 +49,5 @@ invariants:
       (`StatusListError::FailedToSetIndex`).
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::status_list::aggregate::StatusListAggregate
+    unicore.rust-type: bc_issuance::status_list::StatusListState
     unicore.aggregate-type: status_list

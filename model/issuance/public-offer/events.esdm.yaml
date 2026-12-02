@@ -16,9 +16,7 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::public_offer::event::PublicOfferEvent::Created
-    unicore.event-type: Created
-    unicore.event-version: "1"
+    unicore.rust-type: bc_issuance::public_offer::PublicOfferCreated
     cloudevents.type: com.impierce.unicore.issuance.public-offer.created
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -37,9 +35,7 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::public_offer::event::PublicOfferEvent::TakenOffline
-    unicore.event-type: TakenOffline
-    unicore.event-version: "1"
+    unicore.rust-type: bc_issuance::public_offer::PublicOfferTakenOffline
     cloudevents.type: com.impierce.unicore.issuance.public-offer.taken-offline
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -58,9 +54,7 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::public_offer::event::PublicOfferEvent::TakenOnline
-    unicore.event-type: TakenOnline
-    unicore.event-version: "1"
+    unicore.rust-type: bc_issuance::public_offer::PublicOfferTakenOnline
     cloudevents.type: com.impierce.unicore.issuance.public-offer.taken-online
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -79,7 +73,5 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::public_offer::event::PublicOfferEvent::Deleted
-    unicore.event-type: Deleted
-    unicore.event-version: "1"
+    unicore.rust-type: bc_issuance::public_offer::PublicOfferDeleted
     cloudevents.type: com.impierce.unicore.issuance.public-offer.deleted

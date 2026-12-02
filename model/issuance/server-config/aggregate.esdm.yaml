@@ -54,5 +54,5 @@ invariants:
       (`ServerConfigError::RemoveProvisionedCredentialConfigurationError`).
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::server_config::aggregate::ServerConfig
+    unicore.rust-type: bc_issuance::server_config::ServerConfig
     unicore.aggregate-type: server_config

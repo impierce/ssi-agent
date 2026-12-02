@@ -24,9 +24,7 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::status_list::event::StatusListEvent::StatusListCreated
-    unicore.event-type: StatusListCreated
-    unicore.event-version: "1"
+    unicore.rust-type: bc_issuance::status_list::StatusListCreated
     cloudevents.type: com.impierce.unicore.issuance.status-list.created
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -57,9 +55,7 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::status_list::event::StatusListEvent::IndexAdded
-    unicore.event-type: IndexAdded
-    unicore.event-version: "1"
+    unicore.rust-type: bc_issuance::status_list::IndexAdded
     cloudevents.type: com.impierce.unicore.issuance.status-list.index-added
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -86,7 +82,5 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::status_list::event::StatusListEvent::IndexUpdated
-    unicore.event-type: IndexUpdated
-    unicore.event-version: "1"
+    unicore.rust-type: bc_issuance::status_list::IndexUpdated
     cloudevents.type: com.impierce.unicore.issuance.status-list.index-updated

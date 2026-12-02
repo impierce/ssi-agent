@@ -24,7 +24,7 @@ constraints:
       `{"c_nonce": ...}` and `Cache-Control: no-store`. A failure is a `500` without body.
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::nonce::command::NonceCommand::GenerateNonce
+    unicore.rust-type: bc_issuance::nonce::GenerateNonce
     unicore.operation: issuance.nonces.generate
     unicore.openapi-operation-id: openid4vci_nonce
 ---
@@ -60,6 +60,6 @@ constraints:
       the nonce up.
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::nonce::command::NonceCommand::RedeemNonce
+    unicore.rust-type: bc_issuance::nonce::RedeemNonce
     unicore.operation: issuance.nonces.redeem
     unicore.openapi-operation-id: openid4vci_credential

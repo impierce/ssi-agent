@@ -56,7 +56,7 @@ constraints:
       exists ask the decider to write nothing then, on the state it reads.
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::offer::command::OfferCommand::CreateCredentialOffer
+    unicore.rust-type: bc_issuance::offer::CreateCredentialOffer
     unicore.operation: issuance.offers.create
     unicore.openapi-operation-id: create_offer
 ---
@@ -96,7 +96,7 @@ constraints:
       change.
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::offer::command::OfferCommand::AddCredentials
+    unicore.rust-type: bc_issuance::offer::AddCredentials
     unicore.operation: issuance.offers.credentials.add
     unicore.openapi-operation-id: create_credential
 ---
@@ -145,7 +145,7 @@ constraints:
       `<public URL>public/offers/<offer ID>`, and its integration event asks a subscriber to send the email.
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::offer::command::OfferCommand::SendCredentialOffer
+    unicore.rust-type: bc_issuance::offer::SendCredentialOffer
     unicore.operation: issuance.offers.send
     unicore.openapi-operation-id: send_offer_to_organization
 ---
@@ -187,7 +187,7 @@ constraints:
       (policy `sign-credentials-after-credential-request`).
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::offer::command::OfferCommand::VerifyCredentialRequest
+    unicore.rust-type: bc_issuance::offer::VerifyCredentialRequest
     unicore.operation: issuance.offers.credential_request.verify
     unicore.openapi-operation-id: openid4vci_credential
 ---
@@ -223,6 +223,6 @@ constraints:
     rule: The response holds the last credential of the command only, with its notification ID.
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::offer::command::OfferCommand::CreateCredentialResponse
+    unicore.rust-type: bc_issuance::offer::CreateCredentialResponse
     unicore.operation: issuance.offers.credential_response.create
     unicore.openapi-operation-id: openid4vci_credential

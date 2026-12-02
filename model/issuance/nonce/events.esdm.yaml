@@ -15,9 +15,7 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::nonce::event::NonceEvent::NonceGenerated
-    unicore.event-type: NonceGenerated
-    unicore.event-version: "1"
+    unicore.rust-type: bc_issuance::nonce::NonceGenerated
     cloudevents.type: com.impierce.unicore.issuance.nonce.generated
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -37,7 +35,5 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::nonce::event::NonceEvent::NonceRedeemed
-    unicore.event-type: NonceRedeemed
-    unicore.event-version: "1"
+    unicore.rust-type: bc_issuance::nonce::NonceRedeemed
     cloudevents.type: com.impierce.unicore.issuance.nonce.redeemed

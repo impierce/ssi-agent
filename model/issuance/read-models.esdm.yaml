@@ -27,7 +27,7 @@ projections:
     rule: Set `is_redeemed` `true`; the nonce stays that of `generated`.
 metadata:
   annotations:
-    unicore.rust-views: agent_issuance::nonce::views::NonceView
+    unicore.rust-views: bc_issuance::queries::nonce
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: read-model
@@ -63,9 +63,7 @@ projections:
     rule: Set the ID and the list.
 metadata:
   annotations:
-    unicore.rust-views: >-
-      agent_issuance::status_list::views::StatusListView,
-      agent_issuance::status_list::views::all_status_lists::AllStatusListsView
+    unicore.rust-views: bc_issuance::projections::StatusLists, bc_issuance::queries::status_list
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: read-model
@@ -108,8 +106,7 @@ projections:
     rule: Set deleted.
 metadata:
   annotations:
-    unicore.rust-views: >-
-      agent_issuance::public_offer::views::PublicOfferView, agent_issuance::public_offer::views::AllPublicOffersView
+    unicore.rust-views: bc_issuance::projections::PublicOffers, bc_issuance::queries::public_offer
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: read-model
@@ -143,9 +140,7 @@ projections:
     rule: Set every field of the event; the reissuance ID as `id`.
 metadata:
   annotations:
-    unicore.rust-views: >-
-      agent_issuance::reissuance::views::ReissuanceView,
-      agent_issuance::reissuance::views::all_reissuances::AllReissuancesView
+    unicore.rust-views: bc_issuance::projections::Reissuances, bc_issuance::queries::reissuance
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: read-model
@@ -200,7 +195,7 @@ projections:
     rule: Remove the configuration and its advertisement.
 metadata:
   annotations:
-    unicore.rust-views: agent_issuance::server_config::views::ServerConfigView
+    unicore.rust-views: bc_issuance::projections::ServerConfigs, bc_issuance::queries::server_config
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: read-model
@@ -254,9 +249,7 @@ projections:
     rule: Set the entry.
 metadata:
   annotations:
-    unicore.rust-views: >-
-      agent_issuance::credential::views::CredentialView,
-      agent_issuance::credential::views::all_credentials::AllCredentialsView
+    unicore.rust-views: bc_issuance::projections::Credentials, bc_issuance::queries::credential
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: read-model
@@ -327,4 +320,4 @@ projections:
     rule: Set the transaction code and the delivery options.
 metadata:
   annotations:
-    unicore.rust-views: agent_issuance::offer::views::OfferView, agent_issuance::offer::views::all_offers::AllOffersView
+    unicore.rust-views: bc_issuance::projections::Offers, bc_issuance::queries::offer
