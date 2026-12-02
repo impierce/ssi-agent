@@ -814,3 +814,93 @@ async fn a_reissuance_records_the_relation_then_the_credential_and_its_offer() {
         ))
     ));
 }
+
+/// No offer ID, pre-authorized code, transaction code, nonce, access token, claim, signed credential or email reaches a
+/// log line of this crate or of the crates it runs on, at any level, through the flows of an offer from its creation to
+/// a notification; the refusal of a key proof is logged once, without its detail.
+#[tokio::test]
+#[serial_test::serial]
+async fn the_flows_log_no_secret_and_no_personal_data() {
+    use crate::eventsourcingdb_tests::logs::lines_of;
+
+    let database = Database::start().await;
+    let issuance = start(&database).await;
+    let offer_id = "example-secret-offer-id";
+    let claim = "Example Secret Claim";
+    let email = "holder-secret@example.org";
+    let (logs, (nonce, token, response, offer)) = lines_of(async {
+        let (_, nonce) = offered(&issuance, TEMPLATE, offer_id, json!({ "name": claim })).await;
+        issuance
+            .send_offer(
+                &Access::internal(),
+                offer_id,
+                DeliveryMethod::Email {
+                    recipient_email: email.to_string(),
+                },
+            )
+            .await
+            .unwrap();
+        let token = access_token(offer_id).await;
+        let refused_nonce = issuance.generate_nonce(&Access::public()).await.unwrap();
+        assert!(issuance
+            .issue_credentials(&token, credential_request(SD_JWT_TEMPLATE, &refused_nonce).await)
+            .await
+            .is_err());
+        let response = issuance
+            .issue_credentials(&token, credential_request(TEMPLATE, &nonce).await)
+            .await
+            .unwrap();
+        let response = serde_json::to_value(response).unwrap();
+        issuance
+            .notify(
+                &token,
+                json!({ "notification_id": response["notification_id"], "event": "credential_accepted" }),
+            )
+            .await
+            .unwrap();
+        let offer = issuance.offer(&Access::internal(), offer_id).await.unwrap().unwrap();
+        (nonce, token, response, offer)
+    })
+    .await;
+
+    let signed = response["credentials"][0]["credential"].as_str().unwrap().to_string();
+    let secrets = [
+        offer_id,
+        claim,
+        email,
+        nonce.as_str(),
+        token.as_str(),
+        signed.as_str(),
+        offer.pre_authorized_code.as_str(),
+    ];
+    for line in logs.lines() {
+        for secret in secrets {
+            assert!(!line.contains(secret), "a secret is logged: {line}");
+        }
+    }
+    let rejected: Vec<&str> = logs.lines().filter(|line| line.contains("Command rejected")).collect();
+    assert_eq!(rejected.len(), 1, "{logs}");
+    assert!(
+        logs.lines()
+            .any(|line| line.contains("Executing command") && line.contains("issuance.offers.create")),
+        "{logs}"
+    );
+}
+
+/// An offer whose events would exceed the size limit of an event is refused before anything is written.
+#[tokio::test]
+#[serial_test::serial]
+async fn an_offer_too_large_to_be_kept_is_refused() {
+    let database = Database::start().await;
+    let issuance = start(&database).await;
+    let before = stored(&database).await.len();
+    let offer_id = "o".repeat(crate::size_tests::LONGEST_OFFER_ID_OF_AN_OFFER * 2);
+
+    assert!(matches!(
+        issuance
+            .create_offer(&Access::internal(), &offer_id, vec![TEMPLATE.to_string()], None)
+            .await,
+        Err(IssueError::Offer(OfferError::TooLarge))
+    ));
+    assert_eq!(stored(&database).await.len(), before);
+}

@@ -899,7 +899,7 @@ async fn runs_on_a_database_in_a_container() {
     issuance.redeem_nonce(&Access::public(), &c_nonce).await.unwrap();
 }
 
-mod logs {
+pub(crate) mod logs {
     use super::*;
     use crate::public_offer::Change;
 
@@ -954,7 +954,7 @@ mod logs {
     }
 
     /// The lines `future` writes while it is polled, and its output.
-    async fn lines_of<T>(future: impl std::future::Future<Output = T>) -> (String, T) {
+    pub(crate) async fn lines_of<T>(future: impl std::future::Future<Output = T>) -> (String, T) {
         use tracing::instrument::WithSubscriber as _;
         captured();
         let local = Captured::default();

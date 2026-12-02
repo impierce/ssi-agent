@@ -92,7 +92,8 @@
         ]
       },
       "signed_credential": {
-        "description": "The signed credential as the API client gave it; a placeholder in scenarios."
+        "description": "The signed credential as the API client gave it; a placeholder in scenarios.",
+        "type": "string"
       },
       "template_id": {
         "type": [
@@ -786,10 +787,7 @@
           "bits",
           "lst"
         ],
-        "type": [
-          "object",
-          "string"
-        ]
+        "type": "object"
       },
       "used_indices": {
         "items": {
@@ -824,20 +822,14 @@
       },
       "status_list": {
         "description": "The whole list after the change; a placeholder in scenarios.",
-        "type": [
-          "object",
-          "string"
-        ]
+        "type": "object"
       },
       "used_indices": {
         "description": "Every index in use, in the order they were added, this one last; a placeholder in scenarios.",
         "items": {
           "type": "integer"
         },
-        "type": [
-          "array",
-          "string"
-        ]
+        "type": "array"
       }
     },
     "required": [
@@ -867,10 +859,7 @@
       },
       "status_list": {
         "description": "The whole list after the change; a placeholder in scenarios.",
-        "type": [
-          "object",
-          "string"
-        ]
+        "type": "object"
       }
     },
     "required": [

@@ -812,7 +812,73 @@ fn every_refusal_is_named_by_one_invariant() {
     assert_one_invariant_per_error(OFFER, "OfferError", OfferError::VARIANTS);
 }
 
-/// The schemas the store registers are the data schemas of the events of the model.
+/// The fields of events that the scenarios of the model fill with a placeholder, a string, where the code writes an
+/// object or an array: the model lets them be strings too, the schema the store registers does not. By event type,
+/// field and the one type the code writes.
+pub(crate) const PLACEHOLDER_FIELDS: [(&str, &str, &str); 4] = [
+    (
+        "com.impierce.unicore.issuance.status-list.created",
+        "status_list",
+        "object",
+    ),
+    (
+        "com.impierce.unicore.issuance.status-list.index-added",
+        "status_list",
+        "object",
+    ),
+    (
+        "com.impierce.unicore.issuance.status-list.index-added",
+        "used_indices",
+        "array",
+    ),
+    (
+        "com.impierce.unicore.issuance.status-list.index-updated",
+        "status_list",
+        "object",
+    ),
+];
+
+/// The schema of the model for `event_type`, with the fields of [`PLACEHOLDER_FIELDS`] of the one type the code writes.
+fn strict(event_type: &str, mut schema: Value) -> Value {
+    for (of, field, strict_type) in PLACEHOLDER_FIELDS {
+        if of == event_type {
+            schema["properties"][field]["type"] = Value::from(strict_type);
+        }
+    }
+    schema
+}
+
+/// The data of a scenario with each placeholder in a field of [`PLACEHOLDER_FIELDS`] replaced by a value of the type
+/// the code writes, as the fixtures of the scenarios do: an empty list, or no index in use.
+fn resolved(event_type: &str, data: &Value) -> Value {
+    let mut data = data.clone();
+    for (of, field, strict_type) in PLACEHOLDER_FIELDS {
+        if of == event_type && data[field].as_str().is_some_and(|text| text.starts_with('<')) {
+            data[field] = if strict_type == "array" {
+                Value::Array(vec![])
+            } else {
+                list_with(&[])
+            };
+        }
+    }
+    data
+}
+
+/// The placeholders of the fields of [`PLACEHOLDER_FIELDS`] are no data the store takes; resolved, the data are.
+#[test]
+fn the_registered_schemas_refuse_the_placeholders_of_the_scenarios() {
+    let registered: HashMap<String, Value> = crate::facade::schemas()
+        .into_iter()
+        .map(|schema| (schema.event_type().to_string(), schema.schema().clone()))
+        .collect();
+    let data = serde_json::json!({ "id": "status-list-1", "status_list": "<empty status list>", "used_indices": [] });
+    let event_type = "com.impierce.unicore.issuance.status-list.created";
+    assert!(validate(&registered[event_type], &data, "placeholder").is_err());
+    assert!(validate(&registered[event_type], &resolved(event_type, &data), "resolved").is_ok());
+}
+
+/// The schemas the store registers are the data schemas of the events of the model, but for the fields the scenarios
+/// fill with placeholders, which are of the one type the code writes.
 #[test]
 fn registered_schemas_are_those_of_the_model() {
     let model = model();
@@ -820,10 +886,9 @@ fn registered_schemas_are_those_of_the_model() {
         .iter()
         .flat_map(|aggregate| {
             model.events_of(ISSUANCE, aggregate).map(|event| {
-                (
-                    event_types::of(aggregate, &event.name),
-                    event.data.clone().unwrap_or(Value::Null),
-                )
+                let event_type = event_types::of(aggregate, &event.name);
+                let schema = strict(&event_type, event.data.clone().unwrap_or(Value::Null));
+                (event_type, schema)
             })
         })
         .collect();
@@ -863,8 +928,16 @@ fn scenario_data_match_the_schemas() {
             continue;
         }
         let what = datum.describe();
-        match registered.get(&event_types::of(aggregate, event)) {
-            Some(schema) => mismatches.extend(validate(schema, datum.data, &format!("{what}, registered")).err()),
+        let event_type = event_types::of(aggregate, event);
+        match registered.get(&event_type) {
+            Some(schema) => mismatches.extend(
+                validate(
+                    schema,
+                    &resolved(&event_type, datum.data),
+                    &format!("{what}, registered"),
+                )
+                .err(),
+            ),
             None => mismatches.push(format!("{what}: no registered schema")),
         }
     }
