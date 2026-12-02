@@ -332,6 +332,39 @@ pub mod tests {
     use crate::v0::identity::test_identity::TestIdentity;
     use bc_identity::services::IdentityServices;
 
+    #[test]
+    #[cfg(not(feature = "allow-localhost"))]
+    fn test_parsing_with_http_prefix_upgrades_to_https() {
+        let input_string = "http://a-via-lactea.example.com/";
+        let parsed = parse_url(input_string).unwrap();
+
+        assert_eq!(parsed, Url::parse("https://a-via-lactea.example.com/").unwrap());
+    }
+
+    #[test]
+    fn test_parsing_with_no_prefix() {
+        let input_string = "a-via-lactea.example.com/";
+        let parsed = parse_url(input_string).unwrap();
+
+        assert_eq!(parsed, Url::parse("https://a-via-lactea.example.com/").unwrap());
+    }
+
+    #[test]
+    fn test_parsing_www() {
+        let input_string = "www.a-via-lactea.example.com/";
+        let parsed = parse_url(input_string).unwrap();
+
+        assert_eq!(parsed, Url::parse("https://www.a-via-lactea.example.com/").unwrap());
+    }
+
+    #[test]
+    fn test_parsing_already_https() {
+        let input_string = "https://a-via-lactea.example.com/";
+        let parsed = parse_url(input_string).unwrap();
+
+        assert_eq!(parsed, Url::parse("https://a-via-lactea.example.com/").unwrap());
+    }
+
     mod endpoints {
         use super::*;
         use axum::{
