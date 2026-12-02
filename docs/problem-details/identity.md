@@ -4,7 +4,7 @@ This error occurs when a request references a connection_id which does not match
 
 ## Credential Issuer Metadata Fetch Failed
 
-This error occurs when the system is unable to retrieve credential issuer metadata from the connection's `/.well-known/openid-credential-issuer` endpoint. This may be caused by the remote server being unreachable, the URL being incorrect, or the endpoint not returning a valid metadata response. It is returned with status `502 Bad Gateway`.
+This error occurs when the system is unable to retrieve credential issuer metadata from the connection's `/.well-known/openid-credential-issuer` endpoint. This may be caused by the remote server being unreachable, the URL being incorrect, the endpoint not returning a valid metadata response, or the request being refused by the outbound policy that applies to every fetch of a connection: the host must resolve only to addresses that may be reached (public addresses over `https`; local network addresses only where the deployment allows them), redirects are not followed, the request is limited to 30 seconds and the response to 1 MiB. The message names the step that failed. It is returned with status `502 Bad Gateway`.
 
 ## Missing Domain
 

@@ -33,7 +33,7 @@ impl Categorized for ProfileError {
 pub enum ConnectionError {
     #[error("Connection not found")]
     ConnectionNotFound,
-    #[error("Failed to fetch credential issuer metadata for '{0}'")]
+    #[error("Failed to fetch credential issuer metadata: {0}")]
     CredentialIssuerMetadataFetchFailed(String),
     #[error("Domain Missing for connection '{0}'")]
     MissingDomain(String),

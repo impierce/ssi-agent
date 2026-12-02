@@ -234,9 +234,13 @@ impl Fetched {
         let metadata = match services.fetch_credential_issuer_metadata(url).await {
             Ok(metadata) => metadata,
             Err(error) => {
+                let reason = match error {
+                    CredentialIssuerMetadataFetchFailed(reason) => reason,
+                    other => other.to_string(),
+                };
                 return Self {
                     now,
-                    metadata: Err(error.to_string()),
+                    metadata: Err(reason),
                     linked_dids: Ok(vec![]),
                     presentations: vec![],
                 };
