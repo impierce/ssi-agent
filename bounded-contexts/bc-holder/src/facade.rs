@@ -1,8 +1,8 @@
 //! A small application facade: executes the commands of the holder context through an `ArchitectureKit` [`Store`]
-//! and keeps the read models up to date with projections. It stands where `HolderState` and the holder handlers of
-//! `agent_api_http` stand today, without the HTTP layer.
+//! and keeps the read models up to date with projections. The use cases of [`crate::api`], which the HTTP API calls,
+//! authorize each call and run on it.
 //!
-//! A command answers with the events it wrote, from which a caller takes the revision to read its own writes (see
+//! A command (`execute_*`) answers with the events it wrote, from which a caller takes the revision to read its own writes (see
 //! [`Holder::wait_for`]), as `CommandAnswer` of the kit's `httpapi` does. The queries are the functions of
 //! [`crate::queries`] on the views of [`Holder::received_offers_view`], [`Holder::holder_credentials_view`] and
 //! [`Holder::presentations_view`].
@@ -18,10 +18,10 @@ use crate::received_offer::{
     AcceptCredentialOffer, CredentialResponseReceived, ReceiveCredentialOffer, ReceivedOfferDecider,
     ReceivedOfferEvent, RejectCredentialOffer, SendCredentialRequest,
 };
+use crate::services::HolderServices;
 use crate::size::EventSize;
 use crate::subjects::{HOLDER_CREDENTIALS, PRESENTATIONS, RECEIVED_OFFERS};
 use crate::Id;
-use agent_holder::services::HolderServices;
 use agent_shared::config::{get_preferred_did_method, get_preferred_signing_algorithm};
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use architecturekit::{
@@ -83,7 +83,7 @@ pub enum AcceptError<E = Infallible> {
     Offer(ExecuteError<OfferError>),
     /// Adding a received credential failed.
     Credential(ExecuteError<CredentialError>),
-    /// The check of a step refused it (see [`Holder::accept_credential_offer_checked`]).
+    /// The check of a step refused it (see [`Holder::execute_accept_credential_offer_checked`]).
     Stopped(E),
 }
 
@@ -144,7 +144,7 @@ impl<E: Categorized> Categorized for AcceptFailure<E> {
 }
 
 /// A step of the accept flow after the offer was accepted, which a caller checks before it is taken (see
-/// [`Holder::accept_credential_offer_checked`]).
+/// [`Holder::execute_accept_credential_offer_checked`]).
 #[derive(Debug, Clone)]
 pub enum AcceptStep {
     /// The credential request (`request-credential-after-acceptance`).
@@ -340,7 +340,7 @@ impl Holder {
         eventsourcingdb::read_your_writes::wait_for(view, written).await
     }
 
-    /// Executes `command` with `decider`, and logs it as the command handler of `agent_holder` does: the command at
+    /// Executes `command` with `decider`, and logs it as the command handler of `cqrs-es` did: the command at
     /// `debug` by its aggregate ID and operation name, a refusal at `debug`, a failure at `error` with its causes, and
     /// every event written at `debug` by its aggregate ID, event ID and type.
     async fn execute<C, S, D>(
@@ -361,7 +361,7 @@ impl Holder {
     /// # Errors
     ///
     /// If the command fails.
-    pub async fn receive_credential_offer(
+    pub async fn execute_receive_credential_offer(
         &self,
         command: ReceiveCredentialOffer,
     ) -> Result<Vec<StoredEvent>, ExecuteError<OfferError>> {
@@ -380,20 +380,20 @@ impl Holder {
     /// # Errors
     ///
     /// If one of the commands fails.
-    pub async fn accept_credential_offer(&self, received_offer_id: Id) -> Result<Accepted, AcceptError> {
-        self.accept_credential_offer_checked(received_offer_id, |_| async { Ok(()) })
+    pub async fn execute_accept_credential_offer(&self, received_offer_id: Id) -> Result<Accepted, AcceptError> {
+        self.execute_accept_credential_offer_checked(received_offer_id, |_| async { Ok(()) })
             .await
             .map_err(|failure| failure.error)
     }
 
-    /// [`Holder::accept_credential_offer`], with `check` asked before each [`AcceptStep`]: a step it refuses is not
+    /// [`Holder::execute_accept_credential_offer`], with `check` asked before each [`AcceptStep`]: a step it refuses is not
     /// taken, and the call fails with [`AcceptError::Stopped`]. The HTTP API authorizes each step as an internal
     /// operation this way. A failure carries the events written before it.
     ///
     /// # Errors
     ///
     /// If one of the commands fails, or `check` refuses a step.
-    pub async fn accept_credential_offer_checked<E, F, Fut>(
+    pub async fn execute_accept_credential_offer_checked<E, F, Fut>(
         &self,
         received_offer_id: Id,
         mut check: F,
@@ -457,7 +457,7 @@ impl Holder {
                 if let Err(error) = check(AcceptStep::AddCredential(command.clone())).await {
                     return Err(fail(AcceptError::Stopped(error), written));
                 }
-                match self.add_credential(command).await {
+                match self.execute_add_credential(command).await {
                     Ok(added) => written.holder_credentials.extend(added),
                     Err(error) => return Err(fail(AcceptError::Credential(error), written)),
                 }
@@ -471,7 +471,7 @@ impl Holder {
     /// # Errors
     ///
     /// If the command fails.
-    pub async fn reject_credential_offer(
+    pub async fn execute_reject_credential_offer(
         &self,
         received_offer_id: Id,
     ) -> Result<Vec<StoredEvent>, ExecuteError<OfferError>> {
@@ -488,7 +488,7 @@ impl Holder {
     /// # Errors
     ///
     /// If the command fails.
-    pub async fn add_credential(
+    pub async fn execute_add_credential(
         &self,
         command: AddCredential,
     ) -> Result<Vec<StoredEvent>, ExecuteError<CredentialError>> {
@@ -500,7 +500,7 @@ impl Holder {
     /// # Errors
     ///
     /// If the command fails.
-    pub async fn create_presentation(
+    pub async fn execute_create_presentation(
         &self,
         command: CreatePresentation,
     ) -> Result<Vec<StoredEvent>, ExecuteError<PresentationError>> {

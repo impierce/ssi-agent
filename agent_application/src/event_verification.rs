@@ -2,10 +2,6 @@ use agent_authorization::domain::{
     access_token::aggregate::AccessToken, authorization_code::aggregate::AuthorizationCode, client::aggregate::Client,
     oauth2_authorization_request::aggregate::OAuth2AuthorizationRequest,
 };
-use agent_holder::{
-    credential::aggregate::Credential as HolderCredential, offer::aggregate::Offer as ReceivedOffer,
-    presentation::aggregate::Presentation,
-};
 use agent_identity::{
     connection::aggregate::Connection, document::aggregate::Document, profile::aggregate::Profile,
     service::aggregate::Service,
@@ -17,6 +13,7 @@ use agent_issuance::{
 };
 use agent_kms::{key::aggregate::Key, key_provider::aggregate::KeyProviders};
 use agent_library::{catalog::aggregate::Catalog, template::aggregate::Template};
+use agent_store::event_verification::RawStoredEvent;
 pub use agent_store::event_verification::{EventVerificationError, EventVerificationReport, EventVerifier};
 use agent_verification::authorization_request::aggregate::AuthorizationRequest;
 use bc_event_publishing::domain::event_publisher::aggregate::EventPublisher;
@@ -46,15 +43,23 @@ static CORE_EVENT_VERIFIERS: LazyLock<[EventVerifier; 24]> = LazyLock::new(|| {
         EventVerifier::for_aggregate::<PublicOffer>(),
         EventVerifier::for_aggregate::<Nonce>(),
         EventVerifier::for_aggregate::<StatusListAggregate>(),
-        EventVerifier::for_aggregate::<HolderCredential>(),
-        EventVerifier::for_aggregate::<Presentation>(),
-        EventVerifier::for_aggregate::<ReceivedOffer>(),
+        EventVerifier::new("holder_credential", retired),
+        EventVerifier::new("presentation", retired),
+        EventVerifier::new("received_offer", retired),
         EventVerifier::for_aggregate::<AuthorizationRequest>(),
         EventVerifier::for_aggregate::<EventPublisher>(),
         EventVerifier::for_aggregate::<KeyProviders>(),
         EventVerifier::for_aggregate::<Key>(),
     ]
 });
+
+/// Accepts an event of an aggregate type no context reads any more: the holder context's events of its `cqrs-es`
+/// implementation (`holder_credential`, `presentation`, `received_offer`), which stay in an event store written before
+/// the holder context moved to EventSourcingDB. They are neither read nor carried over, so they cannot be incompatible,
+/// and an event store that holds them still becomes ready.
+fn retired(_: &RawStoredEvent) -> Result<(), String> {
+    Ok(())
+}
 
 /// Returns a slice of all registered core aggregate event verifiers.
 pub fn core_event_verifiers() -> &'static [EventVerifier] {
@@ -65,7 +70,7 @@ pub fn core_event_verifiers() -> &'static [EventVerifier] {
 mod tests {
     use super::*;
     use agent_issuance::reissuance::event::ReissuanceEvent;
-    use agent_store::event_verification::{verify_events_with, RawStoredEvent};
+    use agent_store::event_verification::verify_events_with;
 
     #[test]
     fn persisted_reissuance_events_are_recognized_by_core_verification() {
@@ -127,6 +132,26 @@ mod tests {
             core_event_verifiers(),
         );
 
+        assert!(report.is_compatible(), "{:?}", report.incompatible);
+    }
+
+    /// The holder's events of its `cqrs-es` implementation, left in an event store, are accepted unread, whatever
+    /// their payload.
+    #[test]
+    fn retired_holder_events_are_accepted_unread() {
+        let report = verify_events_with(
+            ["holder_credential", "presentation", "received_offer"].map(|aggregate_type| RawStoredEvent {
+                aggregate_type: aggregate_type.to_string(),
+                aggregate_id: "id".to_string(),
+                sequence: 1,
+                event_type: "Retired".to_string(),
+                event_version: "1".to_string(),
+                payload: serde_json::json!({ "no longer": "read" }),
+            }),
+            core_event_verifiers(),
+        );
+
+        assert_eq!(report.checked, 3);
         assert!(report.is_compatible(), "{:?}", report.incompatible);
     }
 }

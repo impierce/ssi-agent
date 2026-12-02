@@ -114,7 +114,8 @@ pub struct ApplicationConfiguration {
             connection_string: None
         }")]
     pub event_store: EventStoreConfig,
-    /// The EventSourcingDB the holder context runs on. Absent, it runs on `event_store` like every other context.
+    /// The EventSourcingDB the holder context runs on. Required: the application does not start without it. It is
+    /// optional here so that the configuration loads, and the start can name what is missing.
     #[config(default)]
     pub eventsourcingdb: Option<EventSourcingDbConfig>,
     #[config(
@@ -522,7 +523,7 @@ pub struct EventStoreConfig {
     pub connection_string: Option<String>,
 }
 
-/// An EventSourcingDB, on which the holder context runs instead of the event store.
+/// The EventSourcingDB the holder context runs on; the other contexts run on the event store.
 #[skip_serializing_none]
 #[derive(Debug, Deserialize, Clone, Serialize)]
 pub struct EventSourcingDbConfig {

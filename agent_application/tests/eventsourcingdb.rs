@@ -1,15 +1,14 @@
-//! End to end (`docker-tests` feature): the application's real router, with the holder context on a real
-//! EventSourcingDB (`bc_holder::test_database`) and every other context on the in-memory event store, drives a holder
-//! flow over HTTP.
+//! End to end: the application's real router, with the holder context on a real EventSourcingDB
+//! (`bc_holder::test_database`) and every other context on the in-memory event store, drives a holder flow over HTTP.
 
 use agent_application::{router, state_with_holder_services};
-use agent_holder::services::HolderServices;
-use agent_holder::test_utils::{credential_jwt, serve_fake_issuer};
 use agent_secret_manager::{service::Service as _, subject::Subject};
 use agent_shared::config::{config_mut, EventSourcingDbConfig, EventStoreConfig, EventStoreType};
 use axum::{body::Body, extract::Request, http::StatusCode, Router};
 use bc_holder::facade::Holder;
+use bc_holder::services::HolderServices;
 use bc_holder::test_database::{Database, API_TOKEN};
+use bc_holder::test_utils::{credential_jwt, serve_fake_issuer};
 use serde_json::{json, Value};
 use serial_test::serial;
 use std::sync::Arc;
@@ -158,7 +157,7 @@ async fn the_application_does_not_start_without_its_eventsourcingdb() {
         type_: EventStoreType::InMemory,
         connection_string: None,
     };
-    let unreachable = agent_holder::test_utils::unreachable_url().await;
+    let unreachable = bc_holder::test_utils::unreachable_url().await;
     config_mut().eventsourcingdb = Some(EventSourcingDbConfig {
         url: unreachable,
         api_token: API_TOKEN.to_string(),
@@ -179,4 +178,26 @@ async fn the_application_does_not_start_without_its_eventsourcingdb() {
         "{message}"
     );
     assert!(message.len() > 120, "the cause is missing: {message}");
+}
+
+/// Without an `eventsourcingdb` section, the application does not start, and says which settings it needs.
+#[tokio::test]
+#[serial]
+async fn the_application_does_not_start_without_an_eventsourcingdb_section() {
+    config_mut().event_store = EventStoreConfig {
+        type_: EventStoreType::InMemory,
+        connection_string: None,
+    };
+    config_mut().eventsourcingdb = None;
+
+    let services = HolderServices::default().await;
+    let Err(error) = state_with_holder_services(Arc::new(Subject::test_subject().await), services).await else {
+        panic!("the application starts without an `eventsourcingdb` section");
+    };
+    let message = error.to_string();
+    assert!(
+        message.contains("the configuration has no `eventsourcingdb` section"),
+        "{message}"
+    );
+    assert!(message.contains("UNICORE__EVENTSOURCINGDB__URL"), "{message}");
 }

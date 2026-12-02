@@ -1,14 +1,11 @@
 use crate::extractors::{JsonBody, PathParams, RequestActor};
 use crate::v0::holder::{access, into_api_error};
-use agent_holder::{
-    credential::{aggregate::Credential, signed::SignedCredential},
-    state::HolderState,
-};
 use axum::{
     extract::State,
     response::{IntoResponse, Response},
     Json,
 };
+use bc_holder::{signed::SignedCredential, state::HolderState, views::Credential};
 use http_api_problem::ApiError;
 use hyper::StatusCode;
 use serde::{Deserialize, Serialize};

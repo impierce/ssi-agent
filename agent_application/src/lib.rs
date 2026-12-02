@@ -7,7 +7,6 @@ pub mod telemetry;
 
 use agent_api_http::{app, metrics::track_metrics, ApiState, API_VERSION};
 use agent_authorization::services::{AuthorizationServices, OAuth2AuthorizationRequestDomainServices};
-use agent_holder::{port::Access, services::HolderServices};
 use agent_identity::document::key_source::{KeySource, NoKeys};
 use agent_identity::services::{IdentityServices, LinkedVerifiablePresentationSource};
 use agent_issuance::{
@@ -35,6 +34,7 @@ use bc_event_publishing::{
     },
     domain::event_publisher::services::KnownEventTypes,
 };
+use bc_holder::{access::Access, services::HolderServices};
 use document_keys::{DocumentKeyUsage, KmsKeySource};
 pub use event_verification::{core_event_verifiers, EventVerificationError, EventVerificationReport, EventVerifier};
 use eventsourcingdb::Connection;
@@ -57,11 +57,11 @@ use verification_authorization::VerificationAuthorizationAdapter;
 
 // Re-export states
 pub use agent_authorization::state::AuthorizationState;
-pub use agent_holder::state::HolderState;
 pub use agent_identity::state::IdentityState;
 pub use agent_issuance::state::{IssuanceState, SERVER_CONFIG_ID};
 pub use agent_library::state::LibraryState;
 pub use agent_verification::state::VerificationState;
+pub use bc_holder::state::HolderState;
 
 use agent_authorization::authorization_state;
 use agent_identity::identity_state;
@@ -232,7 +232,7 @@ pub async fn state_with_holder_services(
                 VerificationAuthorizationAdapter::new(verification_state.clone()),
             ));
 
-            let holder_state = Arc::new(holder_state(&builder, holder_services, &event_bus).await?);
+            let holder_state = Arc::new(holder_state(holder_services).await?);
             let event_publishing_context =
                 build_event_publishing_context(&builder, &event_bus, known_event_types.clone()).await?;
 
@@ -292,7 +292,7 @@ pub async fn state_with_holder_services(
                 VerificationAuthorizationAdapter::new(verification_state.clone()),
             ));
 
-            let holder_state = Arc::new(holder_state(&builder, holder_services, &event_bus).await?);
+            let holder_state = Arc::new(holder_state(holder_services).await?);
             let event_publishing_context =
                 build_event_publishing_context(&builder, &event_bus, known_event_types.clone()).await?;
 
@@ -343,7 +343,7 @@ pub async fn state_with_holder_services(
                 VerificationAuthorizationAdapter::new(verification_state.clone()),
             ));
 
-            let holder_state = Arc::new(holder_state(&InMemory, holder_services, &event_bus).await?);
+            let holder_state = Arc::new(holder_state(holder_services).await?);
             let event_publishing_context =
                 build_event_publishing_context(&InMemory, &event_bus, known_event_types.clone()).await?;
 
@@ -415,15 +415,14 @@ pub async fn state_with_holder_services(
     })
 }
 
-/// The holder context: on the EventSourcingDB of the configuration, if it names one, or else on `builder`, like every
-/// other context.
-async fn holder_state<CCB: CqrsComponentBuilder>(
-    builder: &CCB,
-    services: Arc<HolderServices>,
-    event_bus: &shared_kernel::event_bus::EventBusHandle,
-) -> io::Result<HolderState> {
+/// The holder context, on the EventSourcingDB of the configuration (`eventsourcingdb`), which it requires.
+async fn holder_state(services: Arc<HolderServices>) -> io::Result<HolderState> {
     let Some(eventsourcingdb) = config().eventsourcingdb.clone() else {
-        return Ok(agent_holder::holder_state(builder, services, event_bus).await);
+        return Err(io::Error::other(
+            "Failed to start the holder context: the configuration has no `eventsourcingdb` section. UniCore requires \
+             EventSourcingDB; set `eventsourcingdb.url` and `eventsourcingdb.api_token` \
+             (`UNICORE__EVENTSOURCINGDB__URL`, `UNICORE__EVENTSOURCINGDB__API_TOKEN`)",
+        ));
     };
     info!(
         host = eventsourcingdb.url.host_str(),
@@ -634,13 +633,16 @@ mod tests {
     use agent_shared::config::set_config;
     use serial_test::serial;
 
-    /// Publishes the signed presentations of `holder` as the identity context reads them: a presentation the holder
-    /// created, and none for an unknown ID, without asking the checker of the holder routes.
-    async fn publishes_signed_presentations(
-        holder: Arc<dyn agent_holder::port::HolderPort>,
-        services: &HolderServices,
-    ) {
-        let credential = agent_holder::test_utils::credential_jwt(&services.holder, None).await;
+    /// Publishes the signed presentations of the holder as the identity context reads them: a presentation the
+    /// holder created, and none for an unknown ID, without asking the checker of the holder routes.
+    #[tokio::test]
+    async fn publishes_signed_presentations_of_the_holder() {
+        let database = bc_holder::test_database::Database::start().await;
+        let services = HolderServices::default().await;
+        let holder = bc_holder::facade::Holder::start(database.client(), "https://unicore.test", services.clone())
+            .await
+            .unwrap();
+        let credential = bc_holder::test_utils::credential_jwt(&services.holder, None).await;
         let added = holder
             .add_credential(&Access::public(), credential.parse().unwrap())
             .await
@@ -650,7 +652,7 @@ mod tests {
             .await
             .unwrap();
 
-        let mut state = HolderState::new(holder);
+        let mut state = HolderState::new(Arc::new(holder));
         state.authorization_checker = Arc::new(RefuseAll);
         let source = HolderPresentations(Arc::new(state));
         assert_eq!(
@@ -671,24 +673,6 @@ mod tests {
         ) -> Result<(), shared_kernel::authorization::AuthorizationError> {
             Err(shared_kernel::authorization::AuthorizationError::Forbidden)
         }
-    }
-
-    #[tokio::test]
-    async fn publishes_signed_presentations_of_the_holder_on_cqrs_es() {
-        let services = HolderServices::default().await;
-        let holder = agent_holder::state::cqrs_holder(&InMemory, services.clone(), &Default::default()).await;
-        publishes_signed_presentations(Arc::new(holder), &services).await;
-    }
-
-    #[cfg(feature = "docker-tests")]
-    #[tokio::test]
-    async fn publishes_signed_presentations_of_the_holder_on_eventsourcingdb() {
-        let database = bc_holder::test_database::Database::start().await;
-        let services = HolderServices::default().await;
-        let holder = bc_holder::facade::Holder::start(database.client(), "https://unicore.test", services.clone())
-            .await
-            .unwrap();
-        publishes_signed_presentations(Arc::new(holder), &services).await;
     }
 
     #[tokio::test]

@@ -18,6 +18,13 @@ async fn run_serves_the_http_api_on_the_configured_port() {
     std::env::set_var("UNICORE__APPLICATION_URL", format!("http://localhost:{port}"));
     // Keep OpenTelemetry export disabled, regardless of the environment this test runs in.
     std::env::set_var("OTEL_SDK_DISABLED", "true");
+    // The holder context runs on an EventSourcingDB of the test's own, kept until the test ends.
+    let database = bc_holder::test_database::Database::start().await;
+    std::env::set_var("UNICORE__EVENTSOURCINGDB__URL", database.url().as_str());
+    std::env::set_var(
+        "UNICORE__EVENTSOURCINGDB__API_TOKEN",
+        bc_holder::test_database::API_TOKEN,
+    );
 
     // `run()` is not `Send`, so, like `main`, it gets a runtime of its own. The thread ends with the test process.
     let server = std::thread::spawn(|| {

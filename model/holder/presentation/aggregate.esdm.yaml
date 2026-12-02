@@ -20,5 +20,5 @@ invariants:
       (`PresentationError::MixedCredentialFormatsError`).
 metadata:
   annotations:
-    unicore.rust-type: agent_holder::presentation::aggregate::Presentation
+    unicore.rust-type: bc_holder::presentation::Presentation
     unicore.aggregate-type: presentation

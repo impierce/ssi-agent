@@ -71,6 +71,18 @@ impl Database {
         database
     }
 
+    /// Starts a database in a Docker container, whatever `EVENTSOURCINGDB_BINARY` names: for the tests of the
+    /// container path of [`Database::start`].
+    ///
+    /// # Panics
+    ///
+    /// If the container does not start or the database does not answer in time.
+    pub async fn start_in_container() -> Self {
+        let mut database = Self::start_container(&[]).await;
+        database.wait_until_reachable().await;
+        database
+    }
+
     fn start_process(binary: &Path, flags: &[&str]) -> Self {
         let data_directory = std::env::temp_dir().join(format!("eventsourcingdb-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&data_directory).expect("creating the data directory of the database");

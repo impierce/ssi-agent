@@ -1,19 +1,15 @@
-//! The holder routes, against both adapters of the holder context from one test body each: `cqrs_es` on the
-//! in-memory event store, and, with the feature `docker-tests`, `eventsourcingdb` on a real `EventSourcingDB` of each
-//! test's own (`bc_holder::test_database`).
+//! The holder routes on `bc-holder`, each test on a real `EventSourcingDB` of its own (`bc_holder::test_database`):
+//! the binary that `EVENTSOURCINGDB_BINARY` names, or else a Docker container.
 
 use agent_api_http::v0::holder::router;
-#[cfg(feature = "docker-tests")]
-use agent_holder::state::HolderState;
-use agent_holder::{holder_state, services::HolderServices};
 use agent_secret_manager::service::Service as _;
-use agent_store::in_memory::InMemory;
 use axum::{
     body::{to_bytes, Body},
     extract::Request,
     Router,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use bc_holder::{services::HolderServices, state::HolderState};
 use http::StatusCode;
 use serde_json::{json, Value};
 use shared_kernel::authorization::{
@@ -29,18 +25,9 @@ use wiremock::{
 
 const CREDENTIAL_CONFIGURATION_ID: &str = "badge";
 
-/// The adapter of the holder context a test runs against.
-#[derive(Clone, Copy)]
-enum Backend {
-    CqrsEs,
-    #[cfg(feature = "docker-tests")]
-    EventSourcingDb,
-}
-
-/// The holder routes, and what they run on for as long as the test runs.
+/// The holder routes, and the database they run on for as long as the test runs.
 struct TestApp {
     router: Router,
-    #[cfg(feature = "docker-tests")]
     _database: Option<bc_holder::test_database::Database>,
 }
 
@@ -52,32 +39,18 @@ impl Deref for TestApp {
     }
 }
 
-/// The holder routes on `backend`, with every call authorized by `authorization_checker`, if any, and made by
-/// `actor`, if any.
-async fn setup_as(
-    backend: Backend,
-    authorization_checker: Option<Arc<dyn AuthorizationChecker>>,
-    actor: Option<Actor>,
-) -> TestApp {
+/// The holder routes, with every call authorized by `authorization_checker`, if any, and made by `actor`, if any.
+async fn setup_as(authorization_checker: Option<Arc<dyn AuthorizationChecker>>, actor: Option<Actor>) -> TestApp {
     let services = HolderServices::default().await;
-    #[cfg(feature = "docker-tests")]
-    let mut database = None;
-    let mut state = match backend {
-        Backend::CqrsEs => holder_state(&InMemory, services, &Default::default()).await,
-        #[cfg(feature = "docker-tests")]
-        Backend::EventSourcingDb => {
-            let started = bc_holder::test_database::Database::start().await;
-            let holder = tokio::time::timeout(
-                std::time::Duration::from_secs(30),
-                bc_holder::facade::Holder::start(started.client(), "https://unicore.test", services),
-            )
-            .await
-            .expect("the read models catch up in time")
-            .expect("the holder context starts");
-            database = Some(started);
-            HolderState::new(Arc::new(holder))
-        }
-    };
+    let database = bc_holder::test_database::Database::start().await;
+    let holder = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        bc_holder::facade::Holder::start(database.client(), "https://unicore.test", services),
+    )
+    .await
+    .expect("the read models catch up in time")
+    .expect("the holder context starts");
+    let mut state = HolderState::new(Arc::new(holder));
     if let Some(authorization_checker) = authorization_checker {
         state.authorization_checker = authorization_checker;
     }
@@ -88,65 +61,18 @@ async fn setup_as(
     }
     TestApp {
         router,
-        #[cfg(feature = "docker-tests")]
-        _database: database,
+        _database: Some(database),
     }
 }
 
-/// The holder routes on `backend`, with every call authorized by `authorization_checker`, if any.
-async fn setup_with(backend: Backend, authorization_checker: Option<Arc<dyn AuthorizationChecker>>) -> TestApp {
-    setup_as(backend, authorization_checker, None).await
+/// The holder routes, with every call authorized by `authorization_checker`, if any.
+async fn setup_with(authorization_checker: Option<Arc<dyn AuthorizationChecker>>) -> TestApp {
+    setup_as(authorization_checker, None).await
 }
 
-async fn setup(backend: Backend) -> TestApp {
-    setup_with(backend, None).await
+async fn setup() -> TestApp {
+    setup_with(None).await
 }
-
-/// Runs each test body against both adapters: `cqrs_es::<test>` and `eventsourcingdb::<test>`.
-macro_rules! on_both_adapters {
-    ($($test:ident),* $(,)?) => {
-        mod cqrs_es {
-            $(
-                #[tokio::test]
-                #[serial_test::serial]
-                async fn $test() {
-                    super::$test(super::Backend::CqrsEs).await;
-                }
-            )*
-        }
-
-        #[cfg(feature = "docker-tests")]
-        mod eventsourcingdb {
-            $(
-                #[tokio::test]
-                #[serial_test::serial]
-                async fn $test() {
-                    super::$test(super::Backend::EventSourcingDb).await;
-                }
-            )*
-        }
-    };
-}
-
-on_both_adapters!(
-    credentials_can_be_stored_and_presented,
-    unknown_holder_resources_return_not_found,
-    an_undecodable_credential_is_rejected,
-    empty_collections_are_listed_as_empty_arrays,
-    invalid_credential_offers_are_rejected,
-    a_credential_offer_from_an_unreachable_issuer_is_not_stored,
-    a_received_offer_can_be_rejected_once,
-    accepting_an_offer_stores_the_issued_credential,
-    accepting_an_offer_of_an_sd_jwt_credential_is_refused,
-    every_call_is_authorized_as_before_the_port,
-    accepting_a_rejected_offer,
-    accepting_an_offer_of_several_configurations,
-    adding_a_credential_too_large_for_an_event,
-    accepting_an_offer_of_an_unlisted_configuration,
-    accepting_an_unknown_offer_without_leave_to_accept,
-    a_refused_internal_step_of_accepting_keeps_what_was_written,
-    lists_are_newest_first,
-);
 
 /// An unsigned JWT: the holder only decodes a credential's claims when storing it.
 fn credential_jwt(name: &str) -> String {
@@ -294,8 +220,10 @@ async fn receive_offer_of(app: &Router, credential_issuer: &str, configuration_i
         .to_string()
 }
 
-async fn credentials_can_be_stored_and_presented(backend: Backend) {
-    let app = setup(backend).await;
+#[tokio::test]
+#[serial_test::serial]
+async fn credentials_can_be_stored_and_presented() {
+    let app = setup().await;
 
     let (status, credential) = post(
         &app,
@@ -336,8 +264,10 @@ async fn credentials_can_be_stored_and_presented(backend: Backend) {
     assert_eq!(status, StatusCode::OK);
 }
 
-async fn unknown_holder_resources_return_not_found(backend: Backend) {
-    let app = setup(backend).await;
+#[tokio::test]
+#[serial_test::serial]
+async fn unknown_holder_resources_return_not_found() {
+    let app = setup().await;
 
     for uri in [
         "/v0/holder/credentials/unknown",
@@ -378,16 +308,20 @@ async fn unknown_holder_resources_return_not_found(backend: Backend) {
     }
 }
 
-async fn an_undecodable_credential_is_rejected(backend: Backend) {
-    let app = setup(backend).await;
+#[tokio::test]
+#[serial_test::serial]
+async fn an_undecodable_credential_is_rejected() {
+    let app = setup().await;
 
     let (status, _) = post(&app, "/v0/holder/credentials", json!({ "credential": "not-a-jwt" })).await;
 
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }
 
-async fn empty_collections_are_listed_as_empty_arrays(backend: Backend) {
-    let app = setup(backend).await;
+#[tokio::test]
+#[serial_test::serial]
+async fn empty_collections_are_listed_as_empty_arrays() {
+    let app = setup().await;
 
     for uri in [
         "/v0/holder/credentials",
@@ -400,8 +334,10 @@ async fn empty_collections_are_listed_as_empty_arrays(backend: Backend) {
     }
 }
 
-async fn invalid_credential_offers_are_rejected(backend: Backend) {
-    let app = setup(backend).await;
+#[tokio::test]
+#[serial_test::serial]
+async fn invalid_credential_offers_are_rejected() {
+    let app = setup().await;
 
     let (status, _) = get(&app, "/credential_offer").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -410,8 +346,10 @@ async fn invalid_credential_offers_are_rejected(backend: Backend) {
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
-async fn a_credential_offer_from_an_unreachable_issuer_is_not_stored(backend: Backend) {
-    let app = setup(backend).await;
+#[tokio::test]
+#[serial_test::serial]
+async fn a_credential_offer_from_an_unreachable_issuer_is_not_stored() {
+    let app = setup().await;
     let mock_server = MockServer::start().await;
 
     let credential_offer = json!({
@@ -427,8 +365,10 @@ async fn a_credential_offer_from_an_unreachable_issuer_is_not_stored(backend: Ba
     assert_eq!(offers, json!([]));
 }
 
-async fn a_received_offer_can_be_rejected_once(backend: Backend) {
-    let app = setup(backend).await;
+#[tokio::test]
+#[serial_test::serial]
+async fn a_received_offer_can_be_rejected_once() {
+    let app = setup().await;
     let mock_server = mock_issuer().await;
     let offer_id = receive_offer(&app, &mock_server.uri()).await;
 
@@ -447,8 +387,10 @@ async fn a_received_offer_can_be_rejected_once(backend: Backend) {
     assert_eq!(status, StatusCode::CONFLICT);
 }
 
-async fn accepting_an_offer_stores_the_issued_credential(backend: Backend) {
-    let app = setup(backend).await;
+#[tokio::test]
+#[serial_test::serial]
+async fn accepting_an_offer_stores_the_issued_credential() {
+    let app = setup().await;
     let mock_server = mock_issuer().await;
     let offer_id = receive_offer(&app, &mock_server.uri()).await;
 
@@ -462,8 +404,10 @@ async fn accepting_an_offer_stores_the_issued_credential(backend: Backend) {
     assert_eq!(credentials[0]["data"]["raw"]["credentialSubject"]["name"], "Offered");
 }
 
-async fn accepting_an_offer_of_an_sd_jwt_credential_is_refused(backend: Backend) {
-    let app = setup(backend).await;
+#[tokio::test]
+#[serial_test::serial]
+async fn accepting_an_offer_of_an_sd_jwt_credential_is_refused() {
+    let app = setup().await;
     let sd_jwt = format!("{}~", credential_jwt("Offered"));
     let mock_server = mock_issuer_issuing(sd_jwt).await;
     let offer_id = receive_offer(&app, &mock_server.uri()).await;
@@ -490,9 +434,11 @@ async fn accepting_an_offer_of_an_sd_jwt_credential_is_refused(backend: Backend)
     assert!(credentials.as_array().unwrap().is_empty());
 }
 
-/// B-20: accepting a rejected offer obtains a credential on `cqrs-es`, and is refused on `EventSourcingDB`.
-async fn accepting_a_rejected_offer(backend: Backend) {
-    let app = setup(backend).await;
+/// B-20: accepting a rejected offer is refused; it obtained a credential on `cqrs-es`.
+#[tokio::test]
+#[serial_test::serial]
+async fn accepting_a_rejected_offer() {
+    let app = setup().await;
     let mock_server = mock_issuer().await;
     let offer_id = receive_offer(&app, &mock_server.uri()).await;
     let (status, _) = post(&app, &format!("/v0/holder/offers/{offer_id}/reject"), json!({})).await;
@@ -502,31 +448,23 @@ async fn accepting_a_rejected_offer(backend: Backend) {
 
     let (_, credentials) = get(&app, "/v0/holder/credentials").await;
     let (_, offer) = get(&app, &format!("/v0/holder/offers/{offer_id}")).await;
-    match backend {
-        Backend::CqrsEs => {
-            assert_eq!(status, StatusCode::CREATED, "{body}");
-            assert_eq!(offer["status"], "CredentialsReceived");
-            assert_eq!(credentials.as_array().unwrap().len(), 1);
-        }
-        #[cfg(feature = "docker-tests")]
-        Backend::EventSourcingDb => {
-            assert_eq!(status, StatusCode::CONFLICT, "{body}");
-            assert!(
-                body["type"]
-                    .as_str()
-                    .is_some_and(|problem_type| problem_type.ends_with("holder#credential-offer-not-acceptable")),
-                "{body}"
-            );
-            assert_eq!(offer["status"], "Rejected");
-            assert_eq!(credentials, json!([]));
-        }
-    }
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body["type"]
+            .as_str()
+            .is_some_and(|problem_type| problem_type.ends_with("holder#credential-offer-not-acceptable")),
+        "{body}"
+    );
+    assert_eq!(offer["status"], "Rejected");
+    assert_eq!(credentials, json!([]));
 }
 
-/// B-21: an offer of several credential configurations is refused with the same problem on both, after it was accepted
-/// on `cqrs-es`, and before on `EventSourcingDB`.
-async fn accepting_an_offer_of_several_configurations(backend: Backend) {
-    let app = setup(backend).await;
+/// B-21: an offer of several credential configurations is refused before it is accepted; `cqrs-es` refused it with
+/// the same problem after it was accepted.
+#[tokio::test]
+#[serial_test::serial]
+async fn accepting_an_offer_of_several_configurations() {
+    let app = setup().await;
     let configuration_ids = [CREDENTIAL_CONFIGURATION_ID, "certificate"];
     let mock_server = mock_issuer_of(&configuration_ids, credential_jwt("Offered")).await;
     let offer_id = receive_offer_of(&app, &mock_server.uri(), &configuration_ids).await;
@@ -541,17 +479,15 @@ async fn accepting_an_offer_of_several_configurations(backend: Backend) {
         "{body}"
     );
     let (_, offer) = get(&app, &format!("/v0/holder/offers/{offer_id}")).await;
-    match backend {
-        Backend::CqrsEs => assert_eq!(offer["status"], "Accepted"),
-        #[cfg(feature = "docker-tests")]
-        Backend::EventSourcingDb => assert_eq!(offer["status"], "Pending"),
-    }
+    assert_eq!(offer["status"], "Pending");
 }
 
-/// B-28: an offer of a configuration the issuer's metadata does not list is refused with the same problem on both,
-/// after it was accepted on `cqrs-es`, and before on `EventSourcingDB`.
-async fn accepting_an_offer_of_an_unlisted_configuration(backend: Backend) {
-    let app = setup(backend).await;
+/// B-28: an offer of a configuration the issuer's metadata does not list is refused before it is accepted; `cqrs-es`
+/// refused it with the same problem after it was accepted.
+#[tokio::test]
+#[serial_test::serial]
+async fn accepting_an_offer_of_an_unlisted_configuration() {
+    let app = setup().await;
     let mock_server = mock_issuer().await;
     let offer_id = receive_offer_of(&app, &mock_server.uri(), &["certificate"]).await;
 
@@ -565,17 +501,15 @@ async fn accepting_an_offer_of_an_unlisted_configuration(backend: Backend) {
         "{body}"
     );
     let (_, offer) = get(&app, &format!("/v0/holder/offers/{offer_id}")).await;
-    match backend {
-        Backend::CqrsEs => assert_eq!(offer["status"], "Accepted"),
-        #[cfg(feature = "docker-tests")]
-        Backend::EventSourcingDb => assert_eq!(offer["status"], "Pending"),
-    }
+    assert_eq!(offer["status"], "Pending");
 }
 
 /// B-27: a credential of about 40 KiB is kept on `cqrs-es`, and refused on `EventSourcingDB`, whose events may take at
 /// most 64 KiB, before anything is written.
-async fn adding_a_credential_too_large_for_an_event(backend: Backend) {
-    let app = setup(backend).await;
+#[tokio::test]
+#[serial_test::serial]
+async fn adding_a_credential_too_large_for_an_event() {
+    let app = setup().await;
 
     let (status, body) = post(
         &app,
@@ -585,23 +519,14 @@ async fn adding_a_credential_too_large_for_an_event(backend: Backend) {
     .await;
 
     let (_, credentials) = get(&app, "/v0/holder/credentials").await;
-    match backend {
-        Backend::CqrsEs => {
-            assert_eq!(status, StatusCode::CREATED, "{body}");
-            assert_eq!(credentials.as_array().unwrap().len(), 1);
-        }
-        #[cfg(feature = "docker-tests")]
-        Backend::EventSourcingDb => {
-            assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
-            assert!(
-                body["type"]
-                    .as_str()
-                    .is_some_and(|problem_type| problem_type.ends_with("holder#credential-too-large")),
-                "{body}"
-            );
-            assert_eq!(credentials, json!([]));
-        }
-    }
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
+    assert!(
+        body["type"]
+            .as_str()
+            .is_some_and(|problem_type| problem_type.ends_with("holder#credential-too-large")),
+        "{body}"
+    );
+    assert_eq!(credentials, json!([]));
 }
 
 /// Refuses the operations it names and allows the rest.
@@ -625,16 +550,14 @@ impl AuthorizationChecker for Refusing {
 /// B-5: a caller who may read offers but not accept them, accepting an offer that does not exist, is answered `404`
 /// on `cqrs-es`, which looks the offer up first, and `403` on `EventSourcingDB`, which leaves that to the decider and
 /// authorizes the command before.
-async fn accepting_an_unknown_offer_without_leave_to_accept(backend: Backend) {
-    let app = setup_with(backend, Some(Arc::new(Refusing(&["holder.offers.accept"])))).await;
+#[tokio::test]
+#[serial_test::serial]
+async fn accepting_an_unknown_offer_without_leave_to_accept() {
+    let app = setup_with(Some(Arc::new(Refusing(&["holder.offers.accept"])))).await;
 
     let (status, body) = post(&app, "/v0/holder/offers/unknown/accept", json!({})).await;
 
-    match backend {
-        Backend::CqrsEs => assert_eq!(status, StatusCode::NOT_FOUND, "{body}"),
-        #[cfg(feature = "docker-tests")]
-        Backend::EventSourcingDb => assert_eq!(status, StatusCode::FORBIDDEN, "{body}"),
-    }
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
 }
 
 /// Records what it was asked, and allows every call but the one it refuses, counted from 0, if any.
@@ -685,9 +608,11 @@ fn query(caller: &Caller, resource_id: Option<&str>, operation_name: &'static st
 /// Every route asks the authorization checker the same questions, in the same order, with the same operation names, as
 /// the handlers did before the port: the steps of the accept flow and the reads after a command as internal
 /// operations, and the public credential offer endpoint nothing.
-async fn every_call_is_authorized_as_before_the_port(backend: Backend) {
+#[tokio::test]
+#[serial_test::serial]
+async fn every_call_is_authorized_as_before_the_port() {
     let authorization = Arc::new(RecordingAuthorization::default());
-    let app = setup_as(backend, Some(authorization.clone()), Some(actor())).await;
+    let app = setup_as(Some(authorization.clone()), Some(actor())).await;
     let mock_server = mock_issuer().await;
 
     let offer_id = receive_offer(&app, &mock_server.uri()).await;
@@ -765,15 +690,17 @@ async fn every_call_is_authorized_as_before_the_port(backend: Backend) {
 }
 
 /// The checker refuses the internal step that adds the received credential. The request answers `403`; the offer has
-/// been accepted and its credential received, and no credential is kept, the same on both adapters.
-async fn a_refused_internal_step_of_accepting_keeps_what_was_written(backend: Backend) {
+/// been accepted and its credential received, and no credential is kept.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_refused_internal_step_of_accepting_keeps_what_was_written() {
     // The questions: the list of offers (0), the offer (1), accepting it (2), the credential request (3), the offer
     // (4), adding the credential (5).
     let authorization = Arc::new(RecordingAuthorization {
         refuse: Some(5),
         ..RecordingAuthorization::default()
     });
-    let app = setup_as(backend, Some(authorization.clone()), Some(actor())).await;
+    let app = setup_as(Some(authorization.clone()), Some(actor())).await;
     let mock_server = mock_issuer().await;
     let offer_id = receive_offer(&app, &mock_server.uri()).await;
 
@@ -797,8 +724,10 @@ async fn a_refused_internal_step_of_accepting_keeps_what_was_written(backend: Ba
 }
 
 /// Every list answers newest first.
-async fn lists_are_newest_first(backend: Backend) {
-    let app = setup(backend).await;
+#[tokio::test]
+#[serial_test::serial]
+async fn lists_are_newest_first() {
+    let app = setup().await;
     let mock_server = mock_issuer().await;
     let ids = |list: &Value| -> Vec<String> {
         list.as_array()
@@ -848,13 +777,12 @@ async fn lists_are_newest_first(backend: Backend) {
 /// A request that loses a race with another write to its offer answers `503` with
 /// `persistence#aggregate-conflict`, as `cqrs-es` answers a conflict; the in-memory event store of `cqrs-es` detects
 /// none (B-2), so this runs on `EventSourcingDB` only.
-#[cfg(feature = "docker-tests")]
 #[tokio::test]
 #[serial_test::serial]
 async fn eventsourcingdb_answers_a_conflict_with_503() {
-    use agent_holder::test_utils::{serve_fake_issuer_with_token_gate, TokenGate, PRE_AUTHORIZED_CODE};
+    use bc_holder::test_utils::{serve_fake_issuer_with_token_gate, TokenGate, PRE_AUTHORIZED_CODE};
 
-    let app = setup(Backend::EventSourcingDb).await;
+    let app = setup().await;
     let gate = Arc::new(TokenGate::default());
     let issuer = serve_fake_issuer_with_token_gate(
         json!({ CREDENTIAL_CONFIGURATION_ID: { "format": "jwt_vc_json", "credential_definition": { "type": ["VerifiableCredential"] } } }),
@@ -897,11 +825,10 @@ async fn eventsourcingdb_answers_a_conflict_with_503() {
 
 /// A command on a database that has stopped answers `500` with `persistence#database-connection-error`, as a failure
 /// of the event store of `cqrs-es` does.
-#[cfg(feature = "docker-tests")]
 #[tokio::test]
 #[serial_test::serial]
 async fn eventsourcingdb_answers_a_stopped_database_with_500() {
-    let mut app = setup(Backend::EventSourcingDb).await;
+    let mut app = setup().await;
     drop(app._database.take());
 
     let (status, body) = post(

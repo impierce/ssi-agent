@@ -68,5 +68,5 @@ invariants:
       (`OfferError::CredentialOfferStatusNotPendingError`).
 metadata:
   annotations:
-    unicore.rust-type: agent_holder::offer::aggregate::Offer
+    unicore.rust-type: bc_holder::received_offer::ReceivedOffer
     unicore.aggregate-type: received_offer

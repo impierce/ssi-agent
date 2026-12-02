@@ -1,12 +1,12 @@
 use crate::extractors::PathParams;
 use crate::extractors::RequestActor;
 use crate::v0::holder::{access, into_api_error};
-use agent_holder::{offer::aggregate::Offer, state::HolderState};
 use axum::{
     extract::State,
     response::{IntoResponse, Response},
     Json,
 };
+use bc_holder::{state::HolderState, views::Offer};
 use http_api_problem::ApiError;
 use hyper::StatusCode;
 use std::sync::Arc;

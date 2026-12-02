@@ -16,11 +16,11 @@ use crate::error::OfferError::{
     UnsupportedCredentialFormatError, UnsupportedDeferredCredentialResponseError,
 };
 use crate::holder_credential::CredentialAdded;
+use crate::services::HolderServices;
+use crate::signed::{verify_sd_jwt_credential_at, SdJwtCredentialError, SignedCredential};
 use crate::size::EventSize;
 use crate::subjects::{HOLDER_CREDENTIALS, RECEIVED_OFFERS};
 use crate::Id;
-use agent_holder::credential::signed::{verify_sd_jwt_credential_at, SdJwtCredentialError, SignedCredential};
-use agent_holder::services::HolderServices;
 use agent_shared::sensitive_logging::sensitive_debug;
 use architecturekit::{Command, Decider, Event, Events, Precondition, State, Subject};
 use chrono::{DateTime, Utc};
@@ -152,7 +152,7 @@ pub struct ReceiveCredentialOffer {
 /// depends on the state read: a subject without events must still be pristine when the event is written. A receipt
 /// that loses that race fails with a conflict instead of replacing the other one.
 impl ReceiveCredentialOffer {
-    /// The operation name of the command, for authorization and the log, as `agent_holder` names it.
+    /// The operation name of the command, for authorization and the log, as the `cqrs-es` implementation named it.
     pub const OPERATION: &'static str = "holder.offers.receive";
 }
 
@@ -223,7 +223,7 @@ pub struct AcceptCredentialOffer {
 /// checked by the decider (`OfferError::MissingCredentialOfferError`), not with `on_populated_subject`, whose
 /// failure would be a conflict rather than the refusal the model names.
 impl AcceptCredentialOffer {
-    /// The operation name of the command, for authorization and the log, as `agent_holder` names it.
+    /// The operation name of the command, for authorization and the log, as the `cqrs-es` implementation named it.
     pub const OPERATION: &'static str = "holder.offers.accept";
 }
 
@@ -337,7 +337,7 @@ pub struct SendCredentialRequest {
 }
 
 impl SendCredentialRequest {
-    /// The operation name of the command, for authorization and the log, as `agent_holder` names it.
+    /// The operation name of the command, for authorization and the log, as the `cqrs-es` implementation named it.
     pub const OPERATION: &'static str = "holder.offers.credential_request.send";
 }
 
@@ -510,7 +510,7 @@ pub struct RejectCredentialOffer {
 }
 
 impl RejectCredentialOffer {
-    /// The operation name of the command, for authorization and the log, as `agent_holder` names it.
+    /// The operation name of the command, for authorization and the log, as the `cqrs-es` implementation named it.
     pub const OPERATION: &'static str = "holder.offers.reject";
 }
 
@@ -596,7 +596,7 @@ mod tests {
     /// An offer received under `id()` from an issuer at an address where nothing listens, so that a decision that
     /// calls the issuer fails with a retrieval error.
     async fn received_from_unreachable_issuer(credential_configuration_ids: &[&str]) -> ReceivedOfferEvent {
-        let issuer = agent_holder::test_utils::unreachable_url().await;
+        let issuer = crate::test_utils::unreachable_url().await;
         ReceivedOfferEvent::CredentialOfferReceived(CredentialOfferReceived {
             received_offer_id: id().into(),
             credential_offer: CredentialOffer::new(

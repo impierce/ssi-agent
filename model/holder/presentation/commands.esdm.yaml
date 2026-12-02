@@ -42,6 +42,6 @@ constraints:
     rule: The `nbf` claim is the time of signing.
 metadata:
   annotations:
-    unicore.rust-type: agent_holder::presentation::command::PresentationCommand::CreatePresentation
+    unicore.rust-type: bc_holder::presentation::CreatePresentation
     unicore.operation: holder.presentations.create
     unicore.openapi-operation-id: create_holder_presentation

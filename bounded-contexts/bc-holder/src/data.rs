@@ -1,12 +1,13 @@
-//! The types in the data of the events, owned by this crate. Their serialization is the one the events of
-//! `agent_holder` have, since the scenarios of the model compare event data exactly.
+//! The types in the data of the events, owned by this crate. Their serialization is the one the events of the
+//! `cqrs-es` implementation had, since the scenarios of the model compare event data exactly, and the one of the
+//! response types of [`crate::views`].
 //!
 //! The `Event` derive derives the schema of an event from its fields, so every field type implements
 //! [`architecturekit::Schema`]. Types that hold only types the derive knows derive it as well. Two kinds of values
 //! cannot:
 //!
 //! - the objects the credential issuer sends, which are typed by the `OpenID4VCI` library (`oid4vci`), and a signed
-//!   credential or presentation, typed by `agent_holder` and `identity_kit`. The orphan rule forbids implementing
+//!   credential or presentation, typed by [`crate::signed`] and `identity_kit`. The orphan rule forbids implementing
 //!   `Schema` for them here, so each is held by a newtype of this crate with a hand-written schema. The newtype keeps
 //!   its value private and hands out only what the deciders and read models need.
 //! - the status of an offer, an enum, whose schema the derive refuses to derive.
@@ -14,8 +15,8 @@
 //! The hand-written schemas follow the model under `model/holder` and say no more than it does: `EventSourcingDB`
 //! refuses every event that does not match a registered schema, and a registered schema cannot change.
 
+use crate::signed::SignedCredential;
 use crate::Id;
-use agent_holder::credential::signed::SignedCredential;
 use architecturekit::Schema;
 use identity_kit::vc::Jwt;
 use oid4vci::credential_issuer::credential_configurations_supported::CredentialConfigurationsSupportedObject;
@@ -204,11 +205,12 @@ pub struct CredentialData {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_holder::offer::aggregate::{OfferCredential, Status};
+    use crate::views::{Data, OfferCredential, Status};
 
-    /// The data keeps the serialization of the types `agent_holder` writes into its events.
+    /// The data keeps the serialization of the response types, which is the one the events of the `cqrs-es`
+    /// implementation had.
     #[test]
-    fn serializes_as_agent_holder_does() {
+    fn serializes_as_the_responses_do() {
         for (ours, theirs) in [
             (OfferStatus::Pending, Status::Pending),
             (OfferStatus::Accepted, Status::Accepted),
@@ -221,7 +223,7 @@ mod tests {
             );
         }
 
-        let credential: SignedCredential = agent_holder::credential::signed::SD_JWT.parse().unwrap();
+        let credential: SignedCredential = crate::signed::SD_JWT.parse().unwrap();
         let ours = ReceivedCredential {
             holder_credential_id: Id::new("credential-1").unwrap(),
             credential: Credential::new(credential.clone()),
@@ -238,7 +240,7 @@ mod tests {
         let raw = json!({ "type": ["VerifiableCredential"] });
         assert_eq!(
             serde_json::to_value(CredentialData { raw: raw.clone() }).unwrap(),
-            serde_json::to_value(agent_holder::credential::aggregate::Data { raw }).unwrap()
+            serde_json::to_value(Data { raw }).unwrap()
         );
     }
 

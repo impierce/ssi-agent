@@ -24,6 +24,4 @@ data:
 metadata:
   annotations:
     cloudevents.type: com.impierce.unicore.holder.holder-credential.credential-added
-    unicore.rust-type: agent_holder::credential::event::CredentialEvent::CredentialAdded
-    unicore.event-type: CredentialAdded
-    unicore.event-version: "1"
+    unicore.rust-type: bc_holder::holder_credential::CredentialAdded

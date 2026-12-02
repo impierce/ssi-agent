@@ -1,11 +1,7 @@
-use crate::error::{
-    aggregate_conflict, database_connection_error, deserialization_error, type_url, unexpected_error, IntoApiErrorExt,
-};
-use agent_holder::{
-    credential::error::CredentialError,
-    offer::error::OfferError,
-    port::{HolderError, StoreError},
-    presentation::error::PresentationError,
+use crate::error::{aggregate_conflict, database_connection_error, type_url, unexpected_error, IntoApiErrorExt};
+use bc_holder::{
+    access::{HolderError, StoreError},
+    error::{CredentialError, OfferError, PresentationError},
 };
 use http_api_problem::ApiError;
 use hyper::StatusCode;
@@ -33,6 +29,12 @@ impl IntoApiErrorExt for CredentialError {
                 .message("The credential's status could not be verified, or the credential is no longer valid.")
                 .source(self)
                 .finish(),
+            CredentialError::CredentialTooLarge => ApiError::builder(StatusCode::PAYLOAD_TOO_LARGE)
+                .title("Credential Too Large")
+                .type_url(type_url("holder#credential-too-large"))
+                .message("The credential is too large to be kept.")
+                .source(self)
+                .finish(),
         }
     }
 }
@@ -50,6 +52,18 @@ impl IntoApiErrorExt for OfferError {
                 .title("Credential Offer Not Pending")
                 .type_url(type_url("holder#credential-offer-not-pending"))
                 .message("The credential offer has already been accepted or rejected.")
+                .source(self)
+                .finish(),
+            OfferError::CredentialOfferNotAcceptableError => ApiError::builder(StatusCode::CONFLICT)
+                .title("Credential Offer Not Acceptable")
+                .type_url(type_url("holder#credential-offer-not-acceptable"))
+                .message("The credential offer has been rejected or its credentials have been received.")
+                .source(self)
+                .finish(),
+            OfferError::CredentialOfferAlreadyReceivedError => ApiError::builder(StatusCode::CONFLICT)
+                .title("Credential Offer Already Received")
+                .type_url(type_url("holder#credential-offer-already-received"))
+                .message("A credential offer has already been received under this ID.")
                 .source(self)
                 .finish(),
             OfferError::CredentialOfferStatusNotAcceptedError => ApiError::builder(StatusCode::CONFLICT)
@@ -139,11 +153,18 @@ impl IntoApiErrorExt for OfferError {
                 .message("The credential the issuer sent does not verify: its issuer signature or validity period does not hold.")
                 .source(self)
                 .finish(),
+            // The issuer sent a credential that is too large to be kept.
+            OfferError::CredentialTooLargeError => ApiError::builder(StatusCode::BAD_GATEWAY)
+                .title("Credential Too Large")
+                .type_url(type_url("holder#credential-too-large"))
+                .message("The credential the issuer sent is too large to be kept.")
+                .source(self)
+                .finish(),
         }
     }
 }
 
-/// Every variant but `MixedCredentialFormatsError` signals a broken or misconfigured agent rather than a bad
+/// Every variant but `MixedCredentialFormatsError` and `PresentationTooLargeError` signals a broken or misconfigured agent rather than a bad
 /// request — the holder's own signing key, DID or presentation encoding — so these stay `500`, but carry a problem
 /// type that says which step failed.
 impl IntoApiErrorExt for PresentationError {
@@ -153,6 +174,12 @@ impl IntoApiErrorExt for PresentationError {
                 .title("Mixed Credential Formats")
                 .type_url(type_url("holder#mixed-credential-formats"))
                 .message("A presentation holds either credential JWTs or `vc+sd-jwt` credentials, not both.")
+                .source(self)
+                .finish(),
+            PresentationError::PresentationTooLargeError => ApiError::builder(StatusCode::UNPROCESSABLE_ENTITY)
+                .title("Presentation Too Large")
+                .type_url(type_url("holder#presentation-too-large"))
+                .message("The presentation is too large to be kept.")
                 .source(self)
                 .finish(),
             PresentationError::MissingIdentifierError(_) => ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
@@ -189,8 +216,8 @@ impl IntoApiErrorExt for PresentationError {
     }
 }
 
-/// Each error of the port is answered as the handlers answered it before the port. The cases only `bc-holder` has
-/// are answered as the closest case of `cqrs-es`; see `model/BEHAVIOUR-CHANGES.md`.
+/// Each error of the holder context is answered as the handlers of the `cqrs-es` implementation answered it. The cases
+/// only `bc-holder` has are answered as the closest case of `cqrs-es`; see `model/BEHAVIOUR-CHANGES.md`.
 impl IntoApiErrorExt for HolderError {
     fn into_api_error(self) -> ApiError {
         match self {
@@ -198,36 +225,6 @@ impl IntoApiErrorExt for HolderError {
             HolderError::Offer(error) => error.into_api_error(),
             HolderError::Credential(error) => error.into_api_error(),
             HolderError::Presentation(error) => error.into_api_error(),
-            HolderError::OfferNotAcceptable => ApiError::builder(StatusCode::CONFLICT)
-                .title("Credential Offer Not Acceptable")
-                .type_url(type_url("holder#credential-offer-not-acceptable"))
-                .message("The credential offer has been rejected or its credentials have been received.")
-                .source(self)
-                .finish(),
-            HolderError::OfferAlreadyReceived => ApiError::builder(StatusCode::CONFLICT)
-                .title("Credential Offer Already Received")
-                .type_url(type_url("holder#credential-offer-already-received"))
-                .message("A credential offer has already been received under this ID.")
-                .source(self)
-                .finish(),
-            HolderError::CredentialTooLarge => ApiError::builder(StatusCode::PAYLOAD_TOO_LARGE)
-                .title("Credential Too Large")
-                .type_url(type_url("holder#credential-too-large"))
-                .message("The credential is too large to be kept.")
-                .source(self)
-                .finish(),
-            HolderError::ReceivedCredentialTooLarge => ApiError::builder(StatusCode::BAD_GATEWAY)
-                .title("Credential Too Large")
-                .type_url(type_url("holder#credential-too-large"))
-                .message("The credential the issuer sent is too large to be kept.")
-                .source(self)
-                .finish(),
-            HolderError::PresentationTooLarge => ApiError::builder(StatusCode::UNPROCESSABLE_ENTITY)
-                .title("Presentation Too Large")
-                .type_url(type_url("holder#presentation-too-large"))
-                .message("The presentation is too large to be kept.")
-                .source(self)
-                .finish(),
             HolderError::NotFound => ApiError::new(StatusCode::NOT_FOUND),
             HolderError::MissingResult => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
             HolderError::Store(error) => error.into_api_error(),
@@ -240,7 +237,6 @@ impl IntoApiErrorExt for StoreError {
         match self {
             StoreError::Conflict => aggregate_conflict(),
             StoreError::Unavailable(error) => database_connection_error(error),
-            StoreError::Deserialization(error) => deserialization_error(error),
             StoreError::Unexpected(error) => unexpected_error(error),
             StoreError::Unverified(error) => ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
                 .title("Event Verification Failed")
@@ -357,6 +353,56 @@ mod tests {
                 "title": "Presentation Signing Failed",
                 "status": 500,
                 "detail": "Failed to sign presentation: no key"
+            })
+        );
+    }
+
+    /// The refusals only `bc-holder` makes keep the problem details they had while it ran behind the port.
+    #[tokio::test]
+    async fn refusals_of_bc_holder_keep_their_problem_details() {
+        assert_problem_details!(
+            OfferError::CredentialOfferNotAcceptableError,
+            json!({
+                "type": type_url("holder#credential-offer-not-acceptable"),
+                "title": "Credential Offer Not Acceptable",
+                "status": 409,
+                "detail": "The credential offer has been rejected or its credentials have been received."
+            })
+        );
+        assert_problem_details!(
+            OfferError::CredentialOfferAlreadyReceivedError,
+            json!({
+                "type": type_url("holder#credential-offer-already-received"),
+                "title": "Credential Offer Already Received",
+                "status": 409,
+                "detail": "A credential offer has already been received under this ID."
+            })
+        );
+        assert_problem_details!(
+            OfferError::CredentialTooLargeError,
+            json!({
+                "type": type_url("holder#credential-too-large"),
+                "title": "Credential Too Large",
+                "status": 502,
+                "detail": "The credential the issuer sent is too large to be kept."
+            })
+        );
+        assert_problem_details!(
+            CredentialError::CredentialTooLarge,
+            json!({
+                "type": type_url("holder#credential-too-large"),
+                "title": "Credential Too Large",
+                "status": 413,
+                "detail": "The credential is too large to be kept."
+            })
+        );
+        assert_problem_details!(
+            PresentationError::PresentationTooLargeError,
+            json!({
+                "type": type_url("holder#presentation-too-large"),
+                "title": "Presentation Too Large",
+                "status": 422,
+                "detail": "The presentation is too large to be kept."
             })
         );
     }
@@ -488,11 +534,11 @@ mod tests {
         )]);
     }
 
-    /// The errors of the port are answered as the handlers answered them before it, and the cases only `bc-holder`
-    /// has get a problem type of their own.
+    /// The errors of the holder context are answered as the handlers of the `cqrs-es` implementation answered them,
+    /// and the cases only `bc-holder` has get a problem type of their own.
     #[test]
     fn every_holder_error_maps_to_a_problem_type() {
-        use agent_holder::port::{HolderError::*, StoreError::*};
+        use bc_holder::access::{HolderError::*, StoreError::*};
         use shared_kernel::authorization::AuthorizationError;
 
         let boxed = || -> Box<dyn std::error::Error + Send + Sync> { "cause".into() };
@@ -518,27 +564,27 @@ mod tests {
                 Some("holder#missing-signing-key-identifier"),
             ),
             (
-                OfferNotAcceptable,
+                Offer(OfferError::CredentialOfferNotAcceptableError),
                 StatusCode::CONFLICT,
                 Some("holder#credential-offer-not-acceptable"),
             ),
             (
-                OfferAlreadyReceived,
+                Offer(OfferError::CredentialOfferAlreadyReceivedError),
                 StatusCode::CONFLICT,
                 Some("holder#credential-offer-already-received"),
             ),
             (
-                CredentialTooLarge,
+                Credential(CredentialError::CredentialTooLarge),
                 StatusCode::PAYLOAD_TOO_LARGE,
                 Some("holder#credential-too-large"),
             ),
             (
-                ReceivedCredentialTooLarge,
+                Offer(OfferError::CredentialTooLargeError),
                 StatusCode::BAD_GATEWAY,
                 Some("holder#credential-too-large"),
             ),
             (
-                PresentationTooLarge,
+                Presentation(PresentationError::PresentationTooLargeError),
                 StatusCode::UNPROCESSABLE_ENTITY,
                 Some("holder#presentation-too-large"),
             ),
@@ -553,11 +599,6 @@ mod tests {
                 Store(Unavailable(boxed())),
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Some("persistence#database-connection-error"),
-            ),
-            (
-                Store(Deserialization(boxed())),
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Some("persistence#deserialization-error"),
             ),
             (
                 Store(Unexpected(boxed())),
