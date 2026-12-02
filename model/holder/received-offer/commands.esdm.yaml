@@ -1,0 +1,159 @@
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: receive-credential-offer
+scope:
+  domain: unicore
+  boundedContext: holder
+  aggregate: received-offer
+description: Takes in a credential offer a credential issuer delivered, by value or by reference.
+data:
+  type: object
+  properties:
+    received_offer_id: { type: string }
+    credential_offer:
+      description: The OpenID4VCI Credential Offer, by value or by reference.
+      oneOf:
+        - type: object
+          properties:
+            credential_offer:
+              type: object
+              description: The Credential Offer parameters.
+          required: [credential_offer]
+        - type: object
+          properties:
+            credential_offer_uri: { type: string, format: uri }
+          required: [credential_offer_uri]
+  required: [received_offer_id, credential_offer]
+publishes:
+  - credential-offer-received
+actors:
+  - credential-issuer
+constraints:
+  - name: offer-by-reference-fetched
+    rule: >-
+      An offer by reference is fetched from its `credential_offer_uri` first. If that fails, nothing is published
+      (`OfferError::CredentialOfferByReferenceRetrievalError`).
+  - name: issuer-metadata-fetched
+    rule: >-
+      The credential issuer metadata is fetched from the offer's `credential_issuer`, and the event carries its
+      credential configurations for the offered `credential_configuration_ids`. If the metadata cannot be fetched,
+      nothing is published (`OfferError::CredentialIssuerMetadataRetrievalError`).
+  - name: not-limited-to-new-offers
+    rule: >-
+      The command is not refused for an offer that was already received; the received credential offer and
+      credential configurations replace the earlier ones.
+metadata:
+  annotations:
+    unicore.rust-type: agent_holder::offer::command::OfferCommand::ReceiveCredentialOffer
+    unicore.operation: holder.offers.receive
+    unicore.openapi-operation-id: credential_offer
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: accept-credential-offer
+scope:
+  domain: unicore
+  boundedContext: holder
+  aggregate: received-offer
+description: Accepts a received offer and obtains an access token from the issuer's authorization server.
+data:
+  type: object
+  properties:
+    received_offer_id: { type: string }
+  required: [received_offer_id]
+publishes:
+  - credential-offer-accepted
+  - token-response-received
+actors:
+  - api-client
+constraints:
+  - name: both-events-in-order
+    rule: >-
+      `credential-offer-accepted` and `token-response-received` are published together, in this order, or not at
+      all.
+  - name: pre-authorized-code-only
+    rule: >-
+      The access token is requested with the pre-authorized code of the offer, without a transaction code. The
+      authorization code grant is not supported.
+  - name: issuer-reached
+    rule: >-
+      Nothing is published if the authorization server metadata cannot be fetched
+      (`OfferError::AuthorizationServerMetadataRetrievalError`), has no `token_endpoint`
+      (`OfferError::MissingTokenEndpointError`), or the token request fails (`OfferError::TokenResponseError`).
+  - name: not-limited-to-pending-offers
+    rule: >-
+      The command is not refused for an offer whose status is not `Pending`; a warning is logged. An accepted,
+      rejected or completed offer is accepted again.
+metadata:
+  annotations:
+    unicore.rust-type: agent_holder::offer::command::OfferCommand::AcceptCredentialOffer
+    unicore.operation: holder.offers.accept
+    unicore.openapi-operation-id: accept_credential_offer
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: send-credential-request
+scope:
+  domain: unicore
+  boundedContext: holder
+  aggregate: received-offer
+description: Requests the offered credential from the credential issuer with the access token of the offer.
+data:
+  type: object
+  properties:
+    received_offer_id: { type: string }
+  required: [received_offer_id]
+publishes:
+  - credential-response-received
+constraints:
+  - name: issuer-reached
+    rule: >-
+      Nothing is published if the credential issuer metadata
+      (`OfferError::CredentialIssuerMetadataRetrievalError`) or the authorization server metadata
+      (`OfferError::AuthorizationServerMetadataRetrievalError`) cannot be fetched, or the credential request fails
+      (`OfferError::CredentialResponseError`). A nonce is requested first if the issuer has a nonce endpoint; a
+      failed nonce request is ignored.
+  - name: immediate-response-only
+    rule: >-
+      Nothing is published for a deferred credential response
+      (`OfferError::UnsupportedDeferredCredentialResponseError`).
+  - name: supported-credential-format
+    rule: >-
+      The first credential of the response must be a credential JWT or a `vc+sd-jwt` credential
+      (`OfferError::UnsupportedCredentialFormatError`), and the issuer signature and validity period of a
+      `vc+sd-jwt` credential must hold (`OfferError::InvalidCredentialError`). Otherwise nothing is published.
+      Further credentials of the response are dropped.
+  - name: holder-credential-id-generated
+    rule: The event names the received credential by a newly generated UUID, its `holder_credential_id`.
+  - name: defensive-state-checks
+    rule: >-
+      The command is refused if the offer has no token response (`OfferError::MissingTokenResponseError`), no
+      credential configurations (`OfferError::MissingCredentialConfigurationsError`), or none for the offered
+      identifier (`OfferError::MissingCredentialConfigurationError`). An accepted offer always has the first two.
+metadata:
+  annotations:
+    unicore.rust-type: agent_holder::offer::command::OfferCommand::SendCredentialRequest
+    unicore.operation: holder.offers.credential_request.send
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: reject-credential-offer
+scope:
+  domain: unicore
+  boundedContext: holder
+  aggregate: received-offer
+description: Rejects a received offer that has not been accepted.
+data:
+  type: object
+  properties:
+    received_offer_id: { type: string }
+  required: [received_offer_id]
+publishes:
+  - credential-offer-rejected
+actors:
+  - api-client
+metadata:
+  annotations:
+    unicore.rust-type: agent_holder::offer::command::OfferCommand::RejectCredentialOffer
+    unicore.operation: holder.offers.reject
+    unicore.openapi-operation-id: reject_credential_offer

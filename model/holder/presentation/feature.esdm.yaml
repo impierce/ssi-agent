@@ -1,0 +1,51 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: presentation
+scope:
+  domain: unicore
+  boundedContext: holder
+  aggregate: presentation
+description: >-
+  Behaviour of a presentation. `<...>` stands for a signed credential or presentation with the named property.
+scenarios:
+  - name: present-credential-jwt
+    given: []
+    when:
+      command: create-presentation
+      actor: api-client
+      data:
+        presentation_id: presentation-1
+        signed_credentials: [<credential JWT>]
+    then:
+      events:
+        - event: created
+          data:
+            presentation_id: presentation-1
+            signed_presentation: <VCDM 1.1 presentation JWT of the credential JWT>
+
+  - name: present-vc-sd-jwt-credential
+    given: []
+    when:
+      command: create-presentation
+      actor: api-client
+      data:
+        presentation_id: presentation-1
+        signed_credentials: [<vc+sd-jwt credential>]
+    then:
+      events:
+        - event: created
+          data:
+            presentation_id: presentation-1
+            signed_presentation: <VCDM 2.0 presentation JWT enveloping the vc+sd-jwt credential>
+
+  - name: present-credentials-of-both-formats
+    given: []
+    when:
+      command: create-presentation
+      actor: api-client
+      data:
+        presentation_id: presentation-1
+        signed_credentials: [<credential JWT>, <vc+sd-jwt credential>]
+    then:
+      rejection:
+        invariant: single-credential-format

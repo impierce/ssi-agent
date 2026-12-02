@@ -1,0 +1,254 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: received-offer
+scope:
+  domain: unicore
+  boundedContext: holder
+  aggregate: received-offer
+description: >-
+  Behaviour of a received offer. Scenarios that reach the credential issuer state in their description what the
+  issuer answers. `<credential issuer URL>` stands for the URL of the credential issuer, `<credential JWT>` for a
+  signed credential JWT.
+scenarios:
+  - name: receive-offer-by-value
+    description: >-
+      The issuer metadata lists the credential configurations `badge` and `diploma`. Only the offered one is
+      kept.
+    given: []
+    when:
+      command: receive-credential-offer
+      actor: credential-issuer
+      data:
+        received_offer_id: offer-1
+        credential_offer:
+          credential_offer:
+            credential_issuer: <credential issuer URL>
+            credential_configuration_ids: [badge]
+            grants:
+              "urn:ietf:params:oauth:grant-type:pre-authorized_code":
+                "pre-authorized_code": code-1
+    then:
+      events:
+        - event: credential-offer-received
+          data:
+            received_offer_id: offer-1
+            credential_offer:
+              credential_issuer: <credential issuer URL>
+              credential_configuration_ids: [badge]
+              grants:
+                "urn:ietf:params:oauth:grant-type:pre-authorized_code":
+                  "pre-authorized_code": code-1
+            credential_configurations:
+              badge:
+                format: jwt_vc_json
+                credential_definition:
+                  type: [VerifiableCredential]
+
+  - name: accept-pending-offer
+    description: The authorization server answers the token request with an access token.
+    given:
+      - event: credential-offer-received
+        data: &received
+          received_offer_id: offer-1
+          credential_offer:
+            credential_issuer: <credential issuer URL>
+            credential_configuration_ids: [badge]
+            grants:
+              "urn:ietf:params:oauth:grant-type:pre-authorized_code":
+                "pre-authorized_code": code-1
+          credential_configurations:
+            badge:
+              format: jwt_vc_json
+              credential_definition:
+                type: [VerifiableCredential]
+    when:
+      command: accept-credential-offer
+      actor: api-client
+      data:
+        received_offer_id: offer-1
+    then:
+      events:
+        - event: credential-offer-accepted
+          data: &accepted
+            received_offer_id: offer-1
+            status: Accepted
+        - event: token-response-received
+          data: &token
+            received_offer_id: offer-1
+            token_response:
+              access_token: token-1
+              token_type: bearer
+
+  - name: accept-unknown-offer
+    given: []
+    when:
+      command: accept-credential-offer
+      actor: api-client
+      data:
+        received_offer_id: offer-1
+    then:
+      rejection:
+        invariant: credential-offer-present
+
+  - name: accept-offer-without-pre-authorized-code
+    description: The issuer serves its authorization server metadata, which is fetched before the grant is read.
+    given:
+      - event: credential-offer-received
+        data:
+          received_offer_id: offer-1
+          credential_offer:
+            credential_issuer: <credential issuer URL>
+            credential_configuration_ids: [badge]
+            grants:
+              authorization_code:
+                issuer_state: state-1
+          credential_configurations:
+            badge:
+              format: jwt_vc_json
+              credential_definition:
+                type: [VerifiableCredential]
+    when:
+      command: accept-credential-offer
+      actor: api-client
+      data:
+        received_offer_id: offer-1
+    then:
+      rejection:
+        invariant: pre-authorized-code-grant
+
+  - name: accept-rejected-offer
+    description: >-
+      As is: a rejected offer is accepted again. The authorization server answers the token request with an
+      access token.
+    given:
+      - event: credential-offer-received
+        data: *received
+      - event: credential-offer-rejected
+        data: &rejected
+          received_offer_id: offer-1
+          status: Rejected
+    when:
+      command: accept-credential-offer
+      actor: api-client
+      data:
+        received_offer_id: offer-1
+    then:
+      events:
+        - event: credential-offer-accepted
+          data: *accepted
+        - event: token-response-received
+          data: *token
+
+  - name: request-credential-for-accepted-offer
+    description: >-
+      The credential issuer answers the credential request with one credential JWT. `<generated holder credential
+      ID>` stands for the holder credential ID the command generates.
+    given:
+      - event: credential-offer-received
+        data: *received
+      - event: credential-offer-accepted
+        data: *accepted
+      - event: token-response-received
+        data: *token
+    when:
+      command: send-credential-request
+      data:
+        received_offer_id: offer-1
+    then:
+      events:
+        - event: credential-response-received
+          data:
+            received_offer_id: offer-1
+            status: CredentialsReceived
+            credentials:
+              - holder_credential_id: <generated holder credential ID>
+                credential: <credential JWT>
+
+  - name: request-credential-before-acceptance
+    given:
+      - event: credential-offer-received
+        data: *received
+    when:
+      command: send-credential-request
+      data:
+        received_offer_id: offer-1
+    then:
+      rejection:
+        invariant: accepted-before-credential-request
+
+  - name: request-credentials-for-several-configurations
+    description: >-
+      The issuer serves its credential issuer and authorization server metadata, which are fetched before the
+      number of offered credential configurations is checked.
+    given:
+      - event: credential-offer-received
+        data:
+          received_offer_id: offer-1
+          credential_offer:
+            credential_issuer: <credential issuer URL>
+            credential_configuration_ids: [badge, diploma]
+            grants:
+              "urn:ietf:params:oauth:grant-type:pre-authorized_code":
+                "pre-authorized_code": code-1
+          credential_configurations:
+            badge:
+              format: jwt_vc_json
+              credential_definition:
+                type: [VerifiableCredential]
+            diploma:
+              format: jwt_vc_json
+              credential_definition:
+                type: [VerifiableCredential]
+      - event: credential-offer-accepted
+        data: *accepted
+      - event: token-response-received
+        data: *token
+    when:
+      command: send-credential-request
+      data:
+        received_offer_id: offer-1
+    then:
+      rejection:
+        invariant: single-credential-configuration
+
+  - name: reject-pending-offer
+    given:
+      - event: credential-offer-received
+        data: *received
+    when:
+      command: reject-credential-offer
+      actor: api-client
+      data:
+        received_offer_id: offer-1
+    then:
+      events:
+        - event: credential-offer-rejected
+          data: *rejected
+
+  - name: reject-accepted-offer
+    given:
+      - event: credential-offer-received
+        data: *received
+      - event: credential-offer-accepted
+        data: *accepted
+      - event: token-response-received
+        data: *token
+    when:
+      command: reject-credential-offer
+      actor: api-client
+      data:
+        received_offer_id: offer-1
+    then:
+      rejection:
+        invariant: pending-before-rejection
+
+  - name: reject-unknown-offer
+    given: []
+    when:
+      command: reject-credential-offer
+      actor: api-client
+      data:
+        received_offer_id: offer-1
+    then:
+      rejection:
+        invariant: credential-offer-present

@@ -1,0 +1,6 @@
+apiVersion: schema.esdm.io/core/v1
+kind: domain
+name: unicore
+description: >-
+  UniCore, an agent for organisations that issues, holds and verifies verifiable credentials and manages the
+  organisation's decentralised identity.

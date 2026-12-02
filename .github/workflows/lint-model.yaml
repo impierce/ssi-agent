@@ -1,0 +1,37 @@
+name: Lint model
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - next
+      - beta
+      - alpha
+      - foundation
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ESDM_VERSION: 0.15.0
+
+jobs:
+  lint-model:
+    name: Lint ESDM model
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install ESDM
+        run: |
+          curl --fail --silent --show-error --location --output esdm \
+            "https://esdm.s3.fr-par.scw.cloud/${ESDM_VERSION}/esdm-linux-amd64"
+          chmod a+x esdm
+          ./esdm version
+
+      # Findings of severity `error` fail the job, warnings are reported only.
+      - name: Lint
+        run: ./esdm lint --directory ./model --color never
