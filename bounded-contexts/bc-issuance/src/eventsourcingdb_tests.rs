@@ -426,6 +426,8 @@ mod reissuances {
             Err(Failure::Refused(ReissuanceError::AlreadyExists))
         ));
         assert_eq!(stored_types(&database).await, ["reissuance.created"]);
+        // The refusal waited for nothing, and `second` learns of the reissuance of `first` from its projection.
+        second.wait_for_read_models(&stored(&database).await).await.unwrap();
         assert_eq!(second.list_reissuances(&Access::internal()).await.unwrap().len(), 1);
     }
 }
@@ -492,6 +494,8 @@ mod status_lists {
         let access = Access::internal();
 
         let first = issuance.allocate_index(&access).await.unwrap();
+        // The allocation waits for no read model; the next one chooses its list from the `status-lists` read model.
+        issuance.wait_for_read_models(&stored(&database).await).await.unwrap();
         let second = issuance.allocate_index(&access).await.unwrap();
         assert_eq!(first.status_list_id.as_str(), first_id());
         assert_eq!(second.status_list_id, first.status_list_id);
@@ -682,6 +686,8 @@ mod server_config {
             stored_types(&database).await,
             ["server-config.server-metadata-initialized"]
         );
+        // The start waits for no read model; the metadata routes read one.
+        issuance.wait_for_read_models(&stored(&database).await).await.unwrap();
         let metadata = issuance.credential_issuer_metadata().await.unwrap().unwrap();
         assert_eq!(
             metadata.credential_endpoint.as_str(),
@@ -730,6 +736,8 @@ mod server_config {
             .remove_credential_configuration(&access, "template-2", false)
             .await
             .unwrap());
+        // The reaction to template events waits for no read model; the metadata routes read one.
+        issuance.wait_for_read_models(&stored(&database).await).await.unwrap();
         let metadata = issuance.credential_issuer_metadata().await.unwrap().unwrap();
         assert!(metadata.credential_configurations_supported.contains_key("template-1"));
         let encoded = URL_SAFE_NO_PAD.encode("template-1");

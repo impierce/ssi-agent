@@ -474,6 +474,36 @@ impl Issuance {
         &self.supervision
     }
 
+    /// For tests: waits until every read model shows those of `written` that are events of its subjects, after a use
+    /// case that waits for no read model (the start of the server config, the reaction to template events, the index
+    /// allocation) or a refusal, which writes nothing and waits for nothing.
+    ///
+    /// # Errors
+    ///
+    /// If a read model does not show them within [`READ_YOUR_WRITES`].
+    #[cfg(any(test, feature = "test_utils"))]
+    pub async fn wait_for_read_models(
+        &self,
+        written: &[StoredEvent],
+    ) -> Result<(), architecturekit::NotCaughtUp<Infallible>> {
+        use eventsourcingdb::read_your_writes::wait_for;
+
+        let of = |aggregate: Aggregate| -> Vec<StoredEvent> {
+            let prefix = format!("/issuance/{}/", aggregate.name());
+            written
+                .iter()
+                .filter(|event| event.subject().starts_with(&prefix))
+                .cloned()
+                .collect()
+        };
+        wait_for(&self.inner.public_offers.view, &of(Aggregate::PublicOffer)).await?;
+        wait_for(&self.inner.reissuances.view, &of(Aggregate::Reissuance)).await?;
+        wait_for(&self.inner.status_lists.view, &of(Aggregate::StatusList)).await?;
+        wait_for(&self.inner.credentials.view, &of(Aggregate::Credential)).await?;
+        wait_for(&self.inner.offers.view, &of(Aggregate::Offer)).await?;
+        wait_for(&self.inner.server_configs.view, &of(Aggregate::ServerConfig)).await
+    }
+
     /// Stops the projections and waits until they have stopped.
     pub async fn stop(&self) {
         self.token.cancel();
