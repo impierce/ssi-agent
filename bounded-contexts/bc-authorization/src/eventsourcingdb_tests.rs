@@ -387,10 +387,30 @@ async fn registers_the_client_once() {
         .await
         .unwrap());
     assert_eq!(stored_types(&database).await, ["client.registered"]);
-    assert!(
-        second.authorization.client(UNIME_CLIENT_ID).await.is_some()
-            || first.authorization.client("unime").await.is_some()
-    );
+    assert!(first.authorization.client(UNIME_CLIENT_ID).await.is_some());
+    assert!(second.authorization.client(UNIME_CLIENT_ID).await.is_some());
+}
+
+/// A start that finds the client registered by another instance answers once its own read model shows the client.
+#[tokio::test]
+async fn a_start_that_finds_the_client_registered_waits_for_its_read_model() {
+    let database = Database::start().await;
+    let other = start_with(&database, FakeOffers::default(), ManualClock::default()).await;
+    let this = start_with(&database, FakeOffers::default(), ManualClock::default()).await;
+    let access = Access::internal();
+
+    assert!(other
+        .authorization
+        .register_client_unless_registered(&access, ClientRegistration::unime())
+        .await
+        .unwrap());
+    assert!(!this
+        .authorization
+        .register_client_unless_registered(&access, ClientRegistration::unime())
+        .await
+        .unwrap());
+
+    assert!(this.authorization.client(UNIME_CLIENT_ID).await.is_some());
 }
 
 /// A refused question of the checker leaves the client unregistered.

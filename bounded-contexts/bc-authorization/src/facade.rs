@@ -39,10 +39,12 @@ use crate::values::{
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use architecturekit::{
     wait_caught_up, CancellationToken, CaughtUpError, Command, EventSchema, Events, ExecuteError, LoadError, Permanent,
-    ProjectionOptions, ProjectionRun, Reconnect, RegisterSchemasError, Revisioned, State, Store, Subject, Subjects,
+    ProjectionOptions, ProjectionRun, ReadError, ReadOptions, Reconnect, RegisterSchemasError, Revisioned, State,
+    Store, Subject, Subjects,
 };
 use eventsourcingdb::read_your_writes::written_event;
 use eventsourcingdb::{classify, error_chain, EventSize, StoreFailure, Supervision};
+use futures::TryStreamExt as _;
 use oid4vc_core::utils::form_urlencoded::to_form_urlencoded_string;
 use oid4vci::authorization_request::AuthorizationRequest;
 use oid4vci::token_request::TokenRequest;
@@ -56,7 +58,7 @@ use shared_kernel::authorization::CommandOperation;
 use std::convert::Infallible;
 use std::fmt;
 use std::sync::Arc;
-use tracing::{debug, error, warn};
+use tracing::{debug, warn};
 use url::Url;
 
 /// The client of the database the authorization context runs on.
@@ -139,6 +141,16 @@ fn log_reconnect(reconnect: &Reconnect) {
 async fn read_your_writes<V: Revisioned<Error = Infallible>>(view: &V, written: &[StoredEvent], read_model: &str) {
     if let Err(error) = eventsourcingdb::read_your_writes::wait_for(view, written).await {
         warn!(read_model, error = %error, "Authorization read model behind a command");
+    }
+}
+
+/// The failure of the store a failed read is. A read writes nothing, so none is of unknown outcome.
+fn read_failure(error: ReadError) -> StoreFailure {
+    match error {
+        ReadError::Transient(error) => StoreFailure::Unavailable(error),
+        ReadError::Permanent(error @ Permanent::Unverified(_)) => StoreFailure::Unverified(error),
+        ReadError::Permanent(error) => StoreFailure::Unexpected(Box::new(error)),
+        ReadError::EmptyRange(range) => StoreFailure::Unexpected(Box::new(range)),
     }
 }
 
@@ -505,13 +517,11 @@ impl Authorization {
         registration: ClientRegistration,
     ) -> Result<bool, RegistrationError> {
         let client_id = registration.client_id.clone();
-        let client: Client = self
-            .inner
-            .load(&crate::client::subject(&client_id))
-            .await
-            .map_err(RegistrationError::Store)?;
+        let subject = crate::client::subject(&client_id);
+        let client: Client = self.inner.load(&subject).await.map_err(RegistrationError::Store)?;
         if client.registration.is_some() {
             debug!(client_id, "Client already registered");
+            self.wait_for_registration(&subject).await?;
             return Ok(false);
         }
         access
@@ -530,11 +540,32 @@ impl Authorization {
             // Registered by another instance meanwhile.
             Err(Failed::Refused(ClientError::AlreadyRegistered) | Failed::Store(StoreFailure::Conflict)) => {
                 debug!(client_id, "Client already registered");
+                self.wait_for_registration(&subject).await?;
                 Ok(false)
             }
             Err(Failed::Refused(refusal)) => Err(RegistrationError::Client(refusal)),
             Err(Failed::Store(failure)) => Err(RegistrationError::Store(failure)),
         }
+    }
+
+    /// Waits until the `clients` read model shows the events of the client `subject`, written by another start, so that
+    /// the routes find the client once the start has registered it. It reads the events themselves, which a load of
+    /// the state does not give.
+    async fn wait_for_registration(&self, subject: &Subject) -> Result<(), RegistrationError> {
+        let subjects = Subjects::exact(subject.clone());
+        let options = ReadOptions::default();
+        let events = self
+            .inner
+            .store
+            .read(&subjects, &options)
+            .await
+            .map_err(|error| RegistrationError::Store(read_failure(error)))?;
+        let written: Vec<StoredEvent> = events
+            .try_collect()
+            .await
+            .map_err(|error| RegistrationError::Store(read_failure(error)))?;
+        read_your_writes(&self.inner.clients.view, &written, "clients").await;
+        Ok(())
     }
 
     /// `POST /auth/par` with a pushed authorization request: records it under a new ID, its `request_uri`, valid for an
@@ -722,12 +753,9 @@ impl Authorization {
                     ))),
                     // The redirect URI is validated, so the failure is reported to the client (RFC 6749, section
                     // 4.1.2.1).
-                    Err(failure) => {
-                        let error = match failure {
-                            Failed::Refused(refusal) => refusal.to_string(),
-                            Failed::Store(failure) => error_chain(&failure),
-                        };
-                        error!(error, "Failed to create authorization code");
+                    // `eventsourcingdb::execute` has logged the refusal or the failure.
+                    Err(_) => {
+                        debug!("Authorization code not created; redirecting to the client with `server_error`");
                         Ok(AuthorizationRedirect::ToClient(redirect_to_client(
                             redirect_uri,
                             ("error", "server_error"),
