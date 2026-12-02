@@ -23,7 +23,10 @@ pub mod scenario_data;
 
 pub use coverage::{assert_coverage, check_coverage, Tested};
 pub use differences::{assert_documented, check_documented, Deviation, KnownDifference};
-pub use inventory::{assert_inventory, assert_inventory_except, check_inventory, check_inventory_except, Inventory};
+pub use inventory::{
+    assert_inventory, assert_inventory_except, assert_inventory_with_event_types, check_inventory,
+    check_inventory_except, check_inventory_with_event_types, Inventory,
+};
 pub use model::Model;
 pub use read_model::{run_read_model_features, ReadModelAdapter, ScopedMessage};
 pub use scenario::{run_features, Fixture, Fixtures, Message, Outcome, Report, ScenarioAdapter};

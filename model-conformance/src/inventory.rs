@@ -24,9 +24,21 @@ pub struct Inventory<'a> {
     pub event_variants: &'a [&'a str],
 }
 
-/// Every way the model and `inventory` disagree, one line each; empty if they agree.
+/// Every way the model and `inventory` disagree, one line each; empty if they agree. Each event is expected to be
+/// persisted under the name of its variant.
 #[must_use]
 pub fn check_inventory(model: &Model, inventory: &Inventory<'_>) -> Vec<String> {
+    check_inventory_with_event_types(model, inventory, str::to_string)
+}
+
+/// [`check_inventory`] for an aggregate whose events are persisted under another name than their variant's, which
+/// `event_type` gives for a variant, as `DomainEvent::event_type` does.
+#[must_use]
+pub fn check_inventory_with_event_types(
+    model: &Model,
+    inventory: &Inventory<'_>,
+    event_type: fn(&str) -> String,
+) -> Vec<String> {
     let Inventory {
         bounded_context,
         aggregate,
@@ -78,13 +90,14 @@ pub fn check_inventory(model: &Model, inventory: &Inventory<'_>) -> Vec<String> 
         inventory.event_variants,
         events,
         |problems, name, metadata, variant| {
+            let persisted = event_type(variant);
             match metadata.annotations.get(EVENT_TYPE) {
-            Some(event_type) if event_type == variant => {}
-            Some(event_type) => problems.push(format!(
-                "event `{name}`: `{EVENT_TYPE}` is `{event_type}`, but its variant `{variant}` is persisted as `{variant}`"
-            )),
-            None => problems.push(format!("event `{name}` has no `{EVENT_TYPE}` annotation")),
-        }
+                Some(annotated) if *annotated == persisted => {}
+                Some(annotated) => problems.push(format!(
+                    "event `{name}`: `{EVENT_TYPE}` is `{annotated}`, but its variant `{variant}` is persisted as `{persisted}`"
+                )),
+                None => problems.push(format!("event `{name}` has no `{EVENT_TYPE}` annotation")),
+            }
         },
     );
 
@@ -98,6 +111,23 @@ pub fn check_inventory(model: &Model, inventory: &Inventory<'_>) -> Vec<String> 
 /// If they disagree.
 pub fn assert_inventory(model: &Model, inventory: &Inventory<'_>) {
     let problems = check_inventory(model, inventory);
+    assert!(
+        problems.is_empty(),
+        "model and code disagree on aggregate `{}` of `{}`:\n  - {}",
+        inventory.aggregate,
+        inventory.bounded_context,
+        problems.join("\n  - ")
+    );
+}
+
+/// Panics with every way the model and `inventory` disagree, for events persisted under the name `event_type` gives
+/// (see [`check_inventory_with_event_types`]).
+///
+/// # Panics
+///
+/// If they disagree.
+pub fn assert_inventory_with_event_types(model: &Model, inventory: &Inventory<'_>, event_type: fn(&str) -> String) {
+    let problems = check_inventory_with_event_types(model, inventory, event_type);
     assert!(
         problems.is_empty(),
         "model and code disagree on aggregate `{}` of `{}`:\n  - {}",
