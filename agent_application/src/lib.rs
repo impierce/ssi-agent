@@ -391,6 +391,7 @@ pub async fn state_with_holder_services(
     agent_issuance::state::initialize(&issuance_state).await.unwrap();
     // Templates published under an earlier version are advertised as this version derives them.
     resync_credential_configurations(issuance_state.clone(), &library_state).await;
+    let readiness = readiness.with_projections(holder_state.holder.supervision().clone());
 
     Ok(ApplicationState {
         api: ApiState {

@@ -98,3 +98,21 @@ async fn readiness_can_be_granted_explicitly_or_by_custom_event_verifiers() {
     let (status, _) = get(&router(state), "/readyz").await;
     assert_eq!(status, StatusCode::OK);
 }
+
+#[tokio::test]
+#[serial]
+async fn the_application_is_not_ready_while_the_projections_of_the_holder_do_not_run() {
+    let (state, _database) = application_state().await;
+    state.verify_persisted_events().await;
+    let holder = state.api.holder_state.clone().unwrap().holder.clone();
+    let app = router(state);
+    let (status, _) = get(&app, "/readyz").await;
+    assert_eq!(status, StatusCode::OK);
+
+    holder.stop().await;
+
+    let (status, _) = get(&app, "/readyz").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let (status, _) = get(&app, "/healthz").await;
+    assert_eq!(status, StatusCode::OK);
+}
