@@ -58,6 +58,11 @@ impl IntoApiErrorExt for AuthorizationError {
                 .type_url(type_url("authorization#forbidden"))
                 .message("The request is not authorized")
                 .finish(),
+            AuthorizationError::Unavailable => ApiError::builder(StatusCode::SERVICE_UNAVAILABLE)
+                .title("Authorization Unavailable")
+                .type_url(type_url("authorization#authorization-unavailable"))
+                .message("The state the authorization decision needs could not be read. Nothing was done; retry later.")
+                .finish(),
         }
     }
 }
@@ -436,6 +441,26 @@ pub mod tests {
             ))),
             PublicError::NotFoundError
         ));
+    }
+
+    #[tokio::test]
+    async fn an_authorization_read_failure_answers_authorization_unavailable() {
+        assert_eq!(
+            into_json_value(
+                ErrorWrapper::<ApiError>::QueryHandlerError(QueryHandlerError::Authorization(
+                    AuthorizationError::Unavailable
+                ))
+                .into_api_error()
+                .into_axum_response()
+            )
+            .await,
+            json!({
+                "type": format!("{DOCUMENTATION_URL}problem-details/authorization#authorization-unavailable"),
+                "title": "Authorization Unavailable",
+                "status": 503,
+                "detail": "The state the authorization decision needs could not be read. Nothing was done; retry later."
+            }),
+        );
     }
 
     #[derive(Debug)]

@@ -50,7 +50,8 @@ pub async fn published_template(
     }
     let template = queries::get_template(state, caller, template_id)
         .await?
-        .ok_or_else(|| TemplateIssuanceError::TemplateNotFound(template_id.to_owned()))?;
+        .ok_or_else(|| TemplateIssuanceError::TemplateNotFound(template_id.to_owned()))?
+        .view;
     if template.status != Status::Published {
         return Err(TemplateIssuanceError::TemplateNotPublished);
     }

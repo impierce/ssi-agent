@@ -14,6 +14,16 @@ This error is raised when the request is authenticated or otherwise identified, 
 
 Authenticate or provide sufficient permissions for the requested management operation.
 
+## Authorization Unavailable
+
+This error is raised when the state an authorization decision needs could not be read, for example because the store
+that holds it is unreachable. The request was not carried out, and a list is not answered partially. The system
+returns a `503 Service Unavailable` error with the title `Authorization Unavailable`.
+
+### Resolution
+
+Retry the request later.
+
 Authorization checks can include both the requested operation and the target aggregate instance. This allows permission
 models to be broad, such as allowing a command type in general, or scoped to a specific credential, offer, profile, or
 other aggregate instance.

@@ -144,6 +144,12 @@ impl Actor {
 /// attempted operation rather than a permission and must not be renamed casually once published.
 pub trait CommandOperation {
     fn operation_name(&self) -> &'static str;
+
+    /// A resource other than the target aggregate that the command acts on or derives from, such as the source a
+    /// copy is made from. Authorization checkers receive it as the command's `resource_id`.
+    fn resource_id(&self) -> Option<&str> {
+        None
+    }
 }
 
 /// Provides a stable operation name for an authorized direct view lookup.
@@ -246,6 +252,39 @@ pub enum AuthorizationError {
     Unauthorized, // 401
     #[error("Forbidden")]
     Forbidden, // 403
+    /// The state the decision needs could not be read. Nothing was done; the caller may retry later.
+    #[error("Authorization unavailable")]
+    Unavailable, // 503
+}
+
+/// What the caller may do with one resource, as reported by the authorization layer.
+///
+/// It is carried to the caller without being interpreted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CallerAccess {
+    /// The access attributes the caller holds on this resource, sorted.
+    pub attributes: Vec<String>,
+    /// Whether the caller may manage who has access to this resource.
+    pub manages_access: bool,
+}
+
+/// A read of one resource through a per-resource read operation, such as getting one template.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadRequest<'a> {
+    /// Stable identifier of the read operation (see [`QueryOperation`]).
+    pub operation_name: &'static str,
+    /// The resource to read.
+    pub resource_id: &'a str,
+}
+
+/// The [`AuthorizationChecker`]'s answer to one [`ReadRequest`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadDecision {
+    /// The caller may read the resource. The access is reported when the checker knows it.
+    Allowed(Option<CallerAccess>),
+    /// The resource is hidden from the caller: answer exactly as if it did not exist.
+    Hidden,
 }
 
 /// Decides whether an [`AuthorizationRequest`] is allowed to execute.
@@ -253,6 +292,36 @@ pub enum AuthorizationError {
 pub trait AuthorizationChecker: Send + Sync {
     /// Returns `Ok(())` when the request is authorized.
     async fn is_authorized(&self, request: &AuthorizationRequest) -> Result<(), AuthorizationError>;
+
+    /// Decides several resource reads at once, one [`ReadDecision`] per read, in the order given.
+    ///
+    /// A denial other than hiding fails the whole call. By default each read is authorized on its own through
+    /// [`Self::is_authorized`] and reports no [`CallerAccess`]; a checker overrides this to decide the reads in
+    /// one pass, to hide resources and to report the caller's access.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first [`AuthorizationError`] of a read that is denied.
+    async fn authorize_reads(
+        &self,
+        caller: &Caller,
+        reads: &[ReadRequest<'_>],
+    ) -> Result<Vec<ReadDecision>, AuthorizationError> {
+        let mut decisions = Vec::with_capacity(reads.len());
+        for read in reads {
+            let request = AuthorizationRequest {
+                caller: caller.clone(),
+                operation: AuthorizationOperation::Query {
+                    resource_id: Some(read.resource_id.to_owned()),
+                    operation_name: read.operation_name,
+                },
+            };
+            self.is_authorized(&request).await?;
+            decisions.push(ReadDecision::Allowed(None));
+        }
+
+        Ok(decisions)
+    }
 }
 
 /// Error returned when an authorization checker is not configured for an application context.
@@ -294,5 +363,60 @@ impl AuthorizationChecker for AllowAllAuthorizationChecker {
 impl<Context> AuthorizationCheckerFor<Context> for AllowAllAuthorizationChecker {
     fn validate_context(&self) -> Result<(), AuthorizationConfigurationError> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Denies reading `denied`, allows everything else.
+    struct DenyOne {
+        denied: &'static str,
+    }
+
+    #[async_trait]
+    impl AuthorizationChecker for DenyOne {
+        async fn is_authorized(&self, request: &AuthorizationRequest) -> Result<(), AuthorizationError> {
+            match &request.operation {
+                AuthorizationOperation::Query {
+                    resource_id: Some(resource_id),
+                    ..
+                } if resource_id == self.denied => Err(AuthorizationError::Forbidden),
+                _ => Ok(()),
+            }
+        }
+    }
+
+    fn read(resource_id: &str) -> ReadRequest<'_> {
+        ReadRequest {
+            operation_name: "test.resources.get",
+            resource_id,
+        }
+    }
+
+    #[tokio::test]
+    async fn by_default_each_read_is_authorized_on_its_own() {
+        let checker = DenyOne { denied: "b" };
+
+        let decisions = checker
+            .authorize_reads(&Caller::Internal, &[read("a"), read("c")])
+            .await;
+
+        assert_eq!(
+            decisions,
+            Ok(vec![ReadDecision::Allowed(None), ReadDecision::Allowed(None)])
+        );
+    }
+
+    #[tokio::test]
+    async fn by_default_one_denied_read_fails_them_all() {
+        let checker = DenyOne { denied: "b" };
+
+        let decisions = checker
+            .authorize_reads(&Caller::Internal, &[read("a"), read("b")])
+            .await;
+
+        assert_eq!(decisions, Err(AuthorizationError::Forbidden));
     }
 }

@@ -218,7 +218,8 @@ pub(crate) async fn create_public_offer(
     let template = queries::get_template(&library_state, caller(actor.clone()), &template_id)
         .await
         .map_err(|_| PublicOfferError::TemplateNotFound.into_api_error())?
-        .ok_or_else(|| PublicOfferError::TemplateNotFound.into_api_error())?;
+        .ok_or_else(|| PublicOfferError::TemplateNotFound.into_api_error())?
+        .view;
 
     // Validate that the template schema only contains const-only leaf fields
     validate_schema_has_only_consts(&template.schema).map_err(|e| e.into_api_error())?;

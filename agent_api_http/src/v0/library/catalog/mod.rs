@@ -17,13 +17,13 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 
-use agent_library::queries::get_catalog;
+use agent_library::queries::{get_catalog, templates_not_found, Viewed};
 use agent_library::state::LibraryState;
 use http::StatusCode;
 use http_api_problem::ApiError;
 use hyper::header;
 use serde::{Deserialize, Serialize};
-use shared_kernel::authorization::Caller;
+use shared_kernel::authorization::{Caller, CallerAccess};
 use std::sync::Arc;
 
 /// Data transfer object for Catalogs.
@@ -36,16 +36,20 @@ pub struct CatalogDto {
     pub template_ids: Vec<String>,
     pub visibility: CatalogVisibility,
     pub modified_at: DateTime<Utc>,
+    /// What the caller may do with this catalog, when the authorization layer reports it.
+    #[serde(default, rename = "callerAccess", skip_serializing_if = "Option::is_none")]
+    pub caller_access: Option<CallerAccess>,
 }
 
-impl From<CatalogView> for CatalogDto {
-    fn from(v: CatalogView) -> Self {
+impl From<Viewed<CatalogView>> for CatalogDto {
+    fn from(Viewed { view, caller_access }: Viewed<CatalogView>) -> Self {
         Self {
-            catalog_id: v.catalog_id,
-            display: v.display,
-            template_ids: v.template_ids,
-            visibility: v.visibility,
-            modified_at: v.modified_at,
+            catalog_id: view.catalog_id,
+            display: view.display,
+            template_ids: view.template_ids,
+            visibility: view.visibility,
+            modified_at: view.modified_at,
+            caller_access,
         }
     }
 }
@@ -155,6 +159,14 @@ pub(crate) async fn add_templates_to_catalog(
         .await
         .map_err(IntoApiErrorExt::into_api_error)?
         .ok_or_else(|| CatalogError::CatalogNotFound(catalog_id.clone()).into_api_error())?;
+
+    // A template hidden from the caller is refused exactly like a missing one, as the catalog itself refuses those.
+    let not_found = templates_not_found(&state, caller(actor.clone()), &template_ids)
+        .await
+        .map_err(IntoApiErrorExt::into_api_error)?;
+    if !not_found.is_empty() {
+        return Err(CatalogError::TemplateNotFound(not_found.join(", ")).into_api_error());
+    }
 
     let command = CatalogCommand::AddTemplateIds {
         catalog_id: catalog_id.clone(),

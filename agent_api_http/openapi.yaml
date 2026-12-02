@@ -2946,6 +2946,24 @@ components:
             `201` when the credential was created, `200` when the row was verified, otherwise the status
             of `error`.
           minimum: 0
+    CallerAccess:
+      type: object
+      description: |-
+        What the caller may do with one resource, as reported by the authorization layer.
+
+        It is carried to the caller without being interpreted.
+      required:
+      - attributes
+      - managesAccess
+      properties:
+        attributes:
+          type: array
+          items:
+            type: string
+          description: The access attributes the caller holds on this resource, sorted.
+        managesAccess:
+          type: boolean
+          description: Whether the caller may manage who has access to this resource.
     Catalog:
       type: object
       description: Data transfer object for Catalogs.
@@ -2956,6 +2974,11 @@ components:
       - visibility
       - modified_at
       properties:
+        callerAccess:
+          oneOf:
+          - $ref: '#/components/schemas/CallerAccess'
+            description: What the caller may do with this catalog, when the authorization layer reports it.
+          - type: 'null'
         display:
           $ref: '#/components/schemas/CatalogDisplay'
         id:
@@ -5239,6 +5262,11 @@ components:
       - type
       - holderAuthorization
       properties:
+        callerAccess:
+          oneOf:
+          - $ref: '#/components/schemas/CallerAccess'
+            description: What the caller may do with this template, when the authorization layer reports it.
+          - type: 'null'
         credentialExpiration:
           $ref: '#/components/schemas/Expiration'
         dataModel:
