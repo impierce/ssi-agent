@@ -4,9 +4,9 @@ name: derive-credential-configurations-from-templates
 scope:
   domain: unicore
 description: >-
-  As is: `TemplateReaction`, a task of the application that observes the library's template events in EventSourcingDB
-  and keeps each template as its events say; `CredentialConfigurationProjection` decides on each event with the
-  template as it is right after it. A published template has a credential configuration under
+  As is: `TemplateReaction`, a projection of ArchitectureKit on the tree of the library's templates in EventSourcingDB
+  (`issuance-template-reaction`), which the application runs and which keeps each template as its events say;
+  `CredentialConfigurationProjection` decides on each event with the template as it is right after it. A published template has a credential configuration under
   its ID, derived from it: `jwt_vc_json` for the W3C VC data model 1.1 or an organisation as holder, else
   `vc+sd-jwt`; its `type` values, or `VerifiableCredential` (and `OpenBadgeCredential` for Open Badges) without them;
   a display of the display name, or the title, and the logo; for `vc+sd-jwt`, claim descriptions of the schema under
@@ -51,18 +51,23 @@ constraints:
     rule: >-
       At every start, the reaction observes the template events from the first one on. Those up to the revision of
       the library's `templates` read model when the library context started are folded only; at that revision it
-      derives the configuration of every published template again, and removes that of every other template unless
-      the `server-configs` read model lists it as provisioned or, advertising its configurations exactly, does not
-      list it. A configuration whose ID is no template is left alone. The events after it are reacted to.
+      derives the configuration of every published template again, and removes that of every other template,
+      deleted ones included, unless the `server-configs` read model lists it as provisioned or, advertising its
+      configurations exactly, does not list it. A configuration whose ID is no template is left alone. The events
+      after it are reacted to. The application waits, before it serves, until the reaction has caught up, which
+      includes the resync, up to 30 seconds; after that it serves all the same and logs it at `warn`.
   - name: after-the-command
     rule: >-
       Runs after the template's command was answered, in every instance, each sending the same commands. A template
-      route waits after its command until every reaction has handled the template events the `templates` read model
-      shows, up to 5 seconds, then answers. When the observation stops, it starts again after the last event handled,
-      after a delay of 100 milliseconds that doubles up to 10 seconds.
+      route waits after its command until the `templates` read model and the reaction have handled the events the
+      command wrote, both within one deadline of 5 seconds from the write, then answers, also when the deadline
+      passed. The kit reconnects the reaction after a failure that may pass; a failure that will not pass ends its
+      run, logged once at `error`, and `/readyz` answers `503`; nothing retries it, a restart reads the events again.
+      An event the reaction skips, on a subject that names no template or of a type it does not know, moves its
+      progress on.
 metadata:
   annotations:
-    unicore.rust-fn: agent_issuance::application::template_reaction::react_to_template_events, agent_issuance::application::credential_configuration_projection::CredentialConfigurationProjection::react, agent_issuance::application::credential_configuration_projection::CredentialConfigurationProjection::resync
+    unicore.rust-fn: agent_issuance::application::template_reaction::TemplateReaction, agent_issuance::application::credential_configuration_projection::CredentialConfigurationProjection::react, agent_issuance::application::credential_configuration_projection::CredentialConfigurationProjection::resync
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: policy

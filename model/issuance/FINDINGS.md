@@ -50,7 +50,7 @@ code, as in the other models.
 | Configuration | the public URL, the display, the preferred DID method and algorithm, offers by value | the test configuration, named in the features' descriptions; `offer-by-reference` runs with offers by reference, set in memory and set back |
 | External calls inside `handle` | `send-credential-offer` fetches the wallet's URL; signing goes through the secret manager | invariants for the failures, with scenarios against fake wallets and issuers without keys or DID (section 6) |
 | Work of the routes and services around a command | the credential endpoint, the creation of credentials and offers, the reissuance service, the index allocation, the start | constraints on the commands and six policies, "as is, not a subscriber" |
-| The projection of template events | a task of the application that observes the template events in EventSourcingDB (`TemplateReaction`), since the cut-over of the library; a query of `cqrs-es` on the library's aggregate before | the policy `derive-credential-configurations-from-templates`, conformist to the library |
+| The projection of template events | a projection of ArchitectureKit on the template events in EventSourcingDB (`TemplateReaction`), which the application runs, since the cut-over of the library; a query of `cqrs-es` on the library's aggregate before | the policy `derive-credential-configurations-from-templates`, conformist to the library |
 | Read models | a view by ID and a view of all per aggregate | one read model per aggregate; queries for what routes and services read |
 | Event types of EventSourcingDB | none yet | no `cloudevents.type` annotation; it is decided with the new implementation |
 
@@ -299,7 +299,7 @@ What other contexts use of issuance:
 | --- | --- | --- | --- |
 | authorization | The token endpoint finds the offer of a pre-authorized code in the view of all offers (query `list-offers`) and compares its transaction code; it reads the public offer of an offer ID (query `get-public-offer`); both name the actor `authorization-server`. It builds access tokens with `AccessTokenClaims` of this crate. | `TokenIssuanceService` | direct reads of this context's views, shared type |
 | holder (tests) | Until the cut-over of the holder, its tests ran this context as the credential issuer of a fake issuer; `bc-holder` tests against a fake credential issuer of its own. | `agent_holder::offer::aggregate` tests (removed) | tests |
-| application | Wires the context, starts the reaction to template events (`TemplateReaction`), which resyncs the configurations at start, initializes the server config, registers the integration event projectors, checks that the stored events deserialize. | `agent_application::lib`, `library`, `integration_projector`, `event_verification` | wiring, start-up |
+| application | Wires the context, starts the reaction to template events (`TemplateReaction`), which resyncs the configurations at start and which it waits for, up to 30 seconds, before it serves, initializes the server config, registers the integration event projectors, checks that the stored events deserialize. | `agent_application::lib`, `library`, `integration_projector`, `event_verification` | wiring, start-up |
 | event publishing, server-sent events | Receive the integration events of offers, credentials and reissuances. | event handlers `publish-issuance-integration-events` and `forward-issuance-integration-events`; `IssuanceIntegrationEvent` | integration events |
 | API | Serves `/v0` issuance routes, the OpenID4VCI routes, the metadata, the status lists and `/vct`. | `agent_api_http::v0::issuance` | routes |
 
@@ -328,8 +328,9 @@ These become consistency questions on EventSourcingDB, where a read model lags t
 - `PATCH /v0/credentials/<id>` sends the entry it reads from the `credentials` read model; the aggregate refuses an
   entry it no longer has.
 - The start decides from the `server-configs` read model whether to initialize or update the server config; the
-  template projection skips commands that the read model says change nothing, and reads the library's `templates`
-  read model for partial template events.
+  template reaction skips commands that the read model says change nothing, and keeps each template as its events
+  say. A template route waits, within one deadline of 5 seconds from the write, until the library's `templates` read
+  model and the reaction have handled the events its command wrote, and answers all the same after it.
 - The reissuance service and the creation of credentials read the credential, the server config and the template
   from read models before their commands.
 - The notification endpoint finds the credential of a notification ID in the view of all credentials.
