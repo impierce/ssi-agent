@@ -12,7 +12,9 @@ use crate::facade::{Issuance, Settings};
 use crate::flows::{BatchRow, CredentialEndpointError, InvalidRequest, IssueError, NewCredential, ReissueRequest};
 use crate::offer::DeliveryMethod;
 use crate::services::Services;
-use crate::templates::{InMemoryTemplates, NoOpReissuancePolicy, SignOnRedemption, SigningAtCreationPolicy};
+use crate::templates::{
+    InMemoryTemplates, NoOpReissuancePolicy, SignOnRedemption, SigningAtCreationPolicy, TemplateIssuanceError,
+};
 use crate::test_database::Database;
 use crate::test_utils::{fixed_services, ManualClock, PlainSigner};
 use agent_secret_manager::subject::Subject;
@@ -58,7 +60,22 @@ fn template(template_id: &str, schema: Option<Value>) -> Template {
 /// The context on `database` with the test subject as issuer and the templates [`TEMPLATE`] (`jwt_vc_json`) and
 /// [`SD_JWT_TEMPLATE`] (`dc+sd-jwt`) published.
 async fn started(database: &Database, services: Services, signs_at_creation: bool) -> Issuance {
-    let templates = Arc::new(InMemoryTemplates::default());
+    started_with(
+        database,
+        services,
+        signs_at_creation,
+        Arc::new(InMemoryTemplates::default()),
+    )
+    .await
+}
+
+/// [`started`], with the templates of the test in `templates`, which it may change later.
+async fn started_with(
+    database: &Database,
+    services: Services,
+    signs_at_creation: bool,
+    templates: Arc<InMemoryTemplates>,
+) -> Issuance {
     templates.insert(template(TEMPLATE, None));
     templates.insert(template(SD_JWT_TEMPLATE, None));
     let signing_at_creation: Arc<dyn SigningAtCreationPolicy> = if signs_at_creation {
@@ -84,7 +101,23 @@ async fn started(database: &Database, services: Services, signs_at_creation: boo
 
 /// [`started`], with the server config prepared and the configurations of the templates added.
 async fn prepared(database: &Database, services: Services, signs_at_creation: bool) -> Issuance {
-    let issuance = started(database, services, signs_at_creation).await;
+    prepared_with(
+        database,
+        services,
+        signs_at_creation,
+        Arc::new(InMemoryTemplates::default()),
+    )
+    .await
+}
+
+/// [`prepared`], with the templates of the test in `templates`, which it may change later.
+async fn prepared_with(
+    database: &Database,
+    services: Services,
+    signs_at_creation: bool,
+    templates: Arc<InMemoryTemplates>,
+) -> Issuance {
+    let issuance = started_with(database, services, signs_at_creation, templates).await;
     let internal = Access::internal();
     issuance.prepare_server_config(&internal).await.unwrap();
     for configuration in [
@@ -869,6 +902,164 @@ async fn a_reissuance_is_refused_before_writing_for_an_unknown_or_pending_origin
         Err(IssueError::InvalidRequest(InvalidRequest::OriginalCredentialNotIssued))
     ));
     assert_eq!(stored(&database).await.len(), before, "nothing is written");
+}
+
+/// Ported from `agent_issuance` (`reissuance/service.rs`): the template of the new credential is checked as at its
+/// creation, published and its schema satisfied, and its expiry is the default of the template; the format must be that
+/// of the original credential; nothing is written for a refusal.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_reissuance_checks_the_template_and_the_format_and_takes_the_expiry_of_the_template() {
+    let database = Database::start().await;
+    let templates = Arc::new(InMemoryTemplates::default());
+    let issuance = prepared_with(
+        &database,
+        fixed_services(&ManualClock::default()),
+        true,
+        Arc::clone(&templates),
+    )
+    .await;
+    let access = Access::internal();
+    let original = issuance
+        .create_credential(
+            &access,
+            SD_JWT_TEMPLATE,
+            "offer-1",
+            NewCredential::Unsigned {
+                credential: json!({ "first_name": "Ferris" }),
+                expires_at: Some(CredentialExpiry::Never),
+            },
+        )
+        .await
+        .unwrap();
+    let vc_sd_jwt: CredentialConfiguration = serde_json::from_value(json!({
+        "credential_configuration_id": "vc-sd-jwt-template",
+        "format": "vc+sd-jwt",
+        "type": ["VerifiableCredential"],
+        "credential_metadata": { "display": [{ "name": "VC SD-JWT" }] }
+    }))
+    .unwrap();
+    issuance
+        .update_credential_configuration(&access, vc_sd_jwt, false)
+        .await
+        .unwrap();
+    templates.insert(template("vc-sd-jwt-template", None));
+    let before = stored(&database).await.len();
+    let request = |configuration: &str| ReissueRequest {
+        original_credential_id: original.credential_id.clone(),
+        credential_configuration_id: configuration.to_string(),
+        credential: json!({ "first_name": "Ferris" }),
+        expires_at: None,
+        reason: None,
+        trigger_type: None,
+        triggered_by: None,
+    };
+
+    assert!(matches!(
+        issuance
+            .reissue_credential(&access, request("vc-sd-jwt-template"))
+            .await,
+        Err(IssueError::InvalidRequest(
+            InvalidRequest::CredentialConfigurationMismatch
+        ))
+    ));
+    let mut archived = template(SD_JWT_TEMPLATE, None);
+    archived.status = TemplateStatus::Archived;
+    templates.insert(archived);
+    assert!(matches!(
+        issuance.reissue_credential(&access, request(SD_JWT_TEMPLATE)).await,
+        Err(IssueError::Template(TemplateIssuanceError::TemplateNotPublished))
+    ));
+    templates.insert(template(
+        SD_JWT_TEMPLATE,
+        Some(json!({ "type": "object", "required": ["dob"], "properties": { "dob": { "type": "string" } } })),
+    ));
+    assert!(matches!(
+        issuance.reissue_credential(&access, request(SD_JWT_TEMPLATE)).await,
+        Err(IssueError::Template(TemplateIssuanceError::SchemaValidation { .. }))
+    ));
+    assert_eq!(stored(&database).await.len(), before, "nothing is written");
+
+    let mut expiring = template(SD_JWT_TEMPLATE, None);
+    expiring.credential_expiration = Expiration::DateTime("2099-01-01T00:00:00Z".to_string());
+    templates.insert(expiring);
+    let reissued = issuance
+        .reissue_credential(&access, request(SD_JWT_TEMPLATE))
+        .await
+        .unwrap();
+    let credential = issuance
+        .credential(&access, &reissued.new_credential_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(credential.expires_at, Some("2099-01-01T00:00:00Z".parse().unwrap()));
+}
+
+/// Ported from `agent_issuance` (`failed_relation_cannot_leave_an_issuable_replacement`): a reissuance whose record is
+/// refused, here since another instance recorded one under the same ID, creates no credential and no offer.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_refused_reissuance_record_leaves_no_credential_and_no_offer() {
+    let database = Database::start().await;
+    let issuance = prepared(&database, fixed_services(&ManualClock::default()), true).await;
+    let access = Access::internal();
+    let original = issuance
+        .create_credential(
+            &access,
+            SD_JWT_TEMPLATE,
+            "offer-1",
+            NewCredential::Unsigned {
+                credential: json!({ "first_name": "Ferris" }),
+                expires_at: Some(CredentialExpiry::Never),
+            },
+        )
+        .await
+        .unwrap();
+    // Another instance, whose ID source counts from 1 as well, records reissuances under the next IDs of this one.
+    let other = started(&database, fixed_services(&ManualClock::default()), true).await;
+    for _ in 0..5 {
+        other
+            .create_reissuance(
+                &access,
+                crate::reissuance::NewReissuance {
+                    original_credential_id: "original".to_string(),
+                    new_credential_id: "other".to_string(),
+                    offer_id: "other-offer".to_string(),
+                    credential_configuration_id: SD_JWT_TEMPLATE.to_string(),
+                    reason: None,
+                    trigger_type: None,
+                    triggered_by: None,
+                },
+            )
+            .await
+            .unwrap();
+    }
+    let credentials_and_offers = |types: Vec<String>| {
+        types
+            .into_iter()
+            .filter(|ty| ty.starts_with("credential.") || ty.starts_with("offer."))
+            .count()
+    };
+    let before = credentials_and_offers(stored_types(&database).await);
+
+    assert!(matches!(
+        issuance
+            .reissue_credential(
+                &access,
+                ReissueRequest {
+                    original_credential_id: original.credential_id,
+                    credential_configuration_id: SD_JWT_TEMPLATE.to_string(),
+                    credential: json!({ "first_name": "Ferris" }),
+                    expires_at: None,
+                    reason: None,
+                    trigger_type: None,
+                    triggered_by: None,
+                },
+            )
+            .await,
+        Err(IssueError::Reissuance(crate::error::ReissuanceError::AlreadyExists))
+    ));
+    assert_eq!(credentials_and_offers(stored_types(&database).await), before);
 }
 
 /// No offer ID, pre-authorized code, transaction code, nonce, access token, claim, signed credential or email reaches a
