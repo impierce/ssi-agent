@@ -345,6 +345,99 @@ fn event_types_are_those_of_the_model() {
     check(PRESENTATION, PresentationEvent::EVENT_TYPES);
 }
 
+/// Every invariant of the model is expected by a scenario, so none goes untested.
+#[test]
+fn every_invariant_is_covered_by_a_scenario() {
+    assert_eq!(model().uncovered_invariants(HOLDER), Vec::<String>::new());
+}
+
+/// `Err` with every way `data` does not match `schema`, named by `what`.
+fn validate(schema: &Value, data: &Value, what: &str) -> Result<(), String> {
+    let validator = jsonschema::validator_for(schema).map_err(|error| format!("{what}: no schema: {error}"))?;
+    let errors: Vec<String> = validator.iter_errors(data).map(|error| error.to_string()).collect();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("{what}: {}", errors.join("; ")))
+    }
+}
+
+/// The data of every event and command in the scenarios of the model matches the schema the model gives it, and the
+/// data of every event also the schema this crate registers for its type. A scenario cannot state what the code
+/// would refuse to store.
+#[test]
+fn scenario_data_match_the_schemas() {
+    let model = model();
+    let registered: std::collections::HashMap<String, Value> = crate::facade::schemas()
+        .into_iter()
+        .map(|schema| (schema.event_type().to_string(), schema.schema().clone()))
+        .collect();
+    let mut mismatches = vec![];
+    let mut check_event = |aggregate: &str, event: &str, data: &Value, scenario: &str| {
+        let what = format!("scenario `{scenario}`, event `{event}`");
+        let Some(modelled) = model
+            .events_of(HOLDER, aggregate)
+            .find(|modelled| modelled.name == event)
+        else {
+            mismatches.push(format!("{what}: not in the model"));
+            return;
+        };
+        if let Some(schema) = &modelled.data {
+            mismatches.extend(validate(schema, data, &format!("{what}, model")).err());
+        }
+        match registered.get(&event_types::of(aggregate, event)) {
+            Some(schema) => mismatches.extend(validate(schema, data, &format!("{what}, registered")).err()),
+            None => mismatches.push(format!("{what}: no registered schema")),
+        }
+    };
+    for feature in model.features_in(HOLDER) {
+        let aggregate = feature.scope.aggregate.as_deref().unwrap_or_default();
+        for scenario in &feature.scenarios {
+            let then = match &scenario.then {
+                model_conformance::model::Then::Events(events) => events.as_slice(),
+                model_conformance::model::Then::Rejection { .. } => &[],
+            };
+            for event in scenario.given.iter().chain(then) {
+                check_event(aggregate, &event.event, &event.data, &scenario.name);
+            }
+        }
+    }
+    for feature in model
+        .read_model_features
+        .iter()
+        .filter(|feature| feature.scope.bounded_context.as_deref() == Some(HOLDER))
+    {
+        for scenario in &feature.scenarios {
+            for event in &scenario.given {
+                check_event(
+                    event.aggregate.as_deref().unwrap_or_default(),
+                    &event.event,
+                    &event.data,
+                    &scenario.name,
+                );
+            }
+        }
+    }
+    for feature in model.features_in(HOLDER) {
+        let aggregate = feature.scope.aggregate.as_deref().unwrap_or_default();
+        for scenario in &feature.scenarios {
+            let what = format!("scenario `{}`, command `{}`", scenario.name, scenario.when.command);
+            match model
+                .commands_of(HOLDER, aggregate)
+                .find(|command| command.name == scenario.when.command)
+            {
+                Some(command) => {
+                    if let Some(schema) = &command.data {
+                        mismatches.extend(validate(schema, &scenario.when.data, &what).err());
+                    }
+                }
+                None => mismatches.push(format!("{what}: not in the model")),
+            }
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
 #[tokio::test]
 #[serial_test::serial]
 async fn received_offer_behaves_as_modelled() {

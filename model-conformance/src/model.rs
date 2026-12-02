@@ -83,6 +83,8 @@ pub struct Command {
     pub name: String,
     pub scope: Scope,
     pub publishes: Vec<String>,
+    /// The JSON Schema of its data, if the model gives one.
+    pub data: Option<Value>,
     pub metadata: Metadata,
     pub source: Source,
 }
@@ -91,6 +93,8 @@ pub struct Command {
 pub struct Event {
     pub name: String,
     pub scope: Scope,
+    /// The JSON Schema of its data, if the model gives one.
+    pub data: Option<Value>,
     pub metadata: Metadata,
     pub source: Source,
 }
@@ -327,6 +331,11 @@ impl Model {
         struct CommandBody {
             #[serde(default)]
             publishes: Vec<String>,
+            data: Option<Value>,
+        }
+        #[derive(Deserialize)]
+        struct EventBody {
+            data: Option<Value>,
         }
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
@@ -365,16 +374,21 @@ impl Model {
                     name,
                     scope: header.scope,
                     publishes: body.publishes,
+                    data: body.data,
                     metadata: header.metadata,
                     source,
                 });
             }
-            "event" => self.events.push(Event {
-                name,
-                scope: header.scope,
-                metadata: header.metadata,
-                source,
-            }),
+            "event" => {
+                let body = EventBody::deserialize(document).map_err(at)?;
+                self.events.push(Event {
+                    name,
+                    scope: header.scope,
+                    data: body.data,
+                    metadata: header.metadata,
+                    source,
+                });
+            }
             "query" => {
                 let body = QueryBody::deserialize(document).map_err(at)?;
                 self.queries.push(Query {
@@ -394,8 +408,9 @@ impl Model {
         Ok(())
     }
 
-    /// Adds a feature of an aggregate or a read model; skips those of other consistency units, whose `when` and
-    /// `then` have other shapes.
+    /// Adds a feature of an aggregate or a read model. A feature of another consistency unit, such as a process
+    /// manager or a dynamic consistency boundary, has other shapes of `when` and `then`, which no runner of this crate
+    /// runs, so it is refused rather than skipped.
     fn add_feature(&mut self, document: &Value, name: String, scope: Scope, source: Source) -> Result<(), Error> {
         #[derive(Deserialize)]
         struct FeatureBody {
@@ -425,6 +440,10 @@ impl Model {
                 scenarios: body.scenarios,
                 source,
             });
+        } else {
+            return Err(Error(format!(
+                "{source}: feature `{name}` is scoped to neither an aggregate nor a read model, and no runner runs it"
+            )));
         }
         Ok(())
     }
@@ -521,6 +540,27 @@ impl Model {
         self.queries
             .iter()
             .filter(move |query| query.scope.bounded_context.as_deref() == Some(bounded_context))
+    }
+
+    /// The invariants of the aggregates of `bounded_context` that no scenario expects a rejection by, as
+    /// `<aggregate>/<invariant>`.
+    #[must_use]
+    pub fn uncovered_invariants(&self, bounded_context: &str) -> Vec<String> {
+        self.aggregates_of(bounded_context)
+            .flat_map(|aggregate| {
+                aggregate
+                    .invariants
+                    .iter()
+                    .filter(|invariant| {
+                        !self.features_of(bounded_context, &aggregate.name).any(|feature| {
+                            feature.scenarios.iter().any(|scenario| {
+                                matches!(&scenario.then, Then::Rejection { invariant: name } if *name == invariant.name)
+                            })
+                        })
+                    })
+                    .map(|invariant| format!("{}/{}", aggregate.name, invariant.name))
+            })
+            .collect()
     }
 
     /// Whether the model has a scenario named `name` in a feature of an aggregate or read model of `bounded_context`.
@@ -772,6 +812,35 @@ scenarios:
         );
         assert_eq!(model.commands[0].publishes, ["switched-on"]);
         assert_eq!(model.events[0].source.document, 3);
+    }
+
+    #[test]
+    fn refuses_a_feature_no_runner_runs() {
+        let feature = "
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: fulfilment
+scope:
+  domain: shop
+  boundedContext: orders
+  processManager: fulfilment
+scenarios: []
+";
+        let error = Model::default()
+            .add_file(Path::new("fulfilment.esdm.yaml"), feature)
+            .unwrap_err();
+        assert!(error.0.contains("no runner runs it"), "{}", error.0);
+    }
+
+    #[test]
+    fn finds_invariants_no_scenario_covers() {
+        let mut model = model();
+        assert!(model.uncovered_invariants("lighting").is_empty());
+        model.aggregates[0].invariants.push(Invariant {
+            name: "lamp-cool".to_string(),
+            rule: "A lamp is cool.".to_string(),
+        });
+        assert_eq!(model.uncovered_invariants("lighting"), ["lamp/lamp-cool"]);
     }
 
     #[test]

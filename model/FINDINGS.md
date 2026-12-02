@@ -116,6 +116,13 @@ Found by running the scenarios against the code. The model now states what the c
 - **Download in CI:** `lint-model.yaml` downloads the ESDM binary from the vendor's storage. The URL for 0.15.0
   was checked to exist; the workflow itself has not run yet. No checksum is published for 0.15.0, so the download
   is not pinned to one.
+- **Scenario data are validated:** `esdm lint` does not check scenario data against the schemas. The test
+  `scenario_data_match_the_schemas` of `bc-holder` checks the data of every event and command of every scenario
+  against the schema the model gives it, and the data of every event also against the schema `bc-holder` registers.
+  Read-model results and query parameters are not checked.
+- **What no test reads:** the loader refuses a feature scoped to neither an aggregate nor a read model, and
+  `every_invariant_is_covered_by_a_scenario` fails on an invariant no scenario expects. Policies, constraints,
+  actors and the descriptions of states and read models are prose that no test reads.
 - **Scenario comparison is exact:** `null` matches only `null`, an absent member only an absent one, and arrays in
   order.
 - **Presentations in scenarios:** the test checks their structure (`typ`, `kid`, holder, `nbf`, the credential they
