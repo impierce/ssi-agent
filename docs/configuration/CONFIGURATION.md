@@ -277,8 +277,8 @@ log_format: text
 
 ### Event store
 
-The event store is used to persist events and serves as UniCore's persistence layer for every context but the holder
-context, which runs on [EventSourcingDB](#eventsourcingdb). UniCore needs both.
+The event store is used to persist events and serves as UniCore's persistence layer for every context but the holder,
+library and key management contexts, which run on [EventSourcingDB](#eventsourcingdb). UniCore needs both.
 
 | Environment variable                      | `config.yaml`                   |
 | ----------------------------------------- | ------------------------------- |
@@ -310,9 +310,9 @@ event_store:
 
 ### EventSourcingDB
 
-The holder context, the credentials and presentations your organisation holds itself, runs on
-[EventSourcingDB](https://www.eventsourcingdb.io); every other context stays on the [event store](#event-store) for
-now. This section is required: without it, UniCore does not start, and its error names the settings it needs. Neither
+The holder context, the credentials and presentations your organisation holds itself, the library context and, with the
+`kms` feature flag, the key management context run on [EventSourcingDB](https://www.eventsourcingdb.io); every other
+context stays on the [event store](#event-store) for now. This section is required: without it, UniCore does not start, and its error names the settings it needs. Neither
 profile sets it.
 
 UniCore is tested against EventSourcingDB 1.3.0 (image `thenativeweb/eventsourcingdb:1.3.0`). It runs on
@@ -434,8 +434,9 @@ Connects UniCore to external key providers, so that keys can be generated in, an
 
 UniCore loads the KMS keys of the `did:web` document once, at startup, and doesn't ask their provider about them again while they sign. A key deleted or disabled in its provider still shows as available in `get-signing-keys` until the next signature with it fails. From then on, the configured key of its algorithm signs instead, and UniCore asks the provider for the key again in the background, after 1 second and then twice as long each time, up to every 5 minutes, until the key signs again or turns out to be deleted. A key that couldn't be loaded at startup is retried the same way. Keys that sign are never asked about. This assumes a single UniCore instance per deployment: keys added, selected or removed through another instance aren't picked up.
 
-With PostgreSQL, the KMS's tables are only created with a new database. Enabling the feature on an existing database
-needs them created by hand, until the KMS leaves development and gets an upgrade note.
+The KMS records its key providers and keys in [EventSourcingDB](#eventsourcingdb), so the feature needs the
+`eventsourcingdb` section, and none of the event store's tables. Updating from a release that kept them in the event
+store: see [Migrating the key management context to EventSourcingDB](../migration-guides/Migrating%20the%20key%20management%20context%20to%20EventSourcingDB.md).
 
 Progress:
 
