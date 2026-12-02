@@ -1,0 +1,849 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: documents
+scope:
+  domain: unicore
+  boundedContext: identity
+  readModel: documents
+description: 'What the queries of documents answer: through the HTTP API, except `get-verification-method-of-key`, which
+  is answered as the key-management context asks it. A query without an answer is `null`, which the HTTP API answers with
+  `404`. `get-signing-keys` is answered after the keys of the documents were loaded from a key source without keys (`NoKeys`).'
+scenarios:
+- name: list-documents-newest-first
+  description: Documents are listed in the reverse order of their first event.
+  given:
+  - boundedContext: identity
+    aggregate: document
+    event: created
+    data:
+      document_id: document-1
+      did_method: did:web
+      status: SignAndValidate
+      document: &did-web-document
+        '@context': &did-web-context
+        - https://www.w3.org/ns/did/v1
+        - https://w3id.org/security/suites/jws-2020/v1
+        id: did:web:my-domain.example.org
+      with_fixed_algorithm: null
+  - boundedContext: identity
+    aggregate: document
+    event: public-key-updated
+    data:
+      document_id: document-1
+      document: &did-web-document-with-issuer-keys
+        '@context': *did-web-context
+        id: did:web:my-domain.example.org
+        verificationMethod:
+        - id: did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          type: JsonWebKey2020
+          controller: did:web:my-domain.example.org
+          publicKeyJwk: &issuer-es256-key
+            kty: EC
+            crv: P-256
+            x: Fmk13gO2SGLbuXeL24qJPHCNncnI6lBu6ZQL2EVZv4E
+            y: fz2KvMhufzUpMeL9-K2re9fwA3mzg1bpfbceIQSuihY
+            alg: ES256
+            kid: oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - id: did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          type: JsonWebKey2020
+          controller: did:web:my-domain.example.org
+          publicKeyJwk: &issuer-eddsa-key
+            kty: OKP
+            crv: Ed25519
+            x: GlnK9ePs802XxAglROQzoGurm9Qpv0IFPEbdMCILN_U
+            alg: EdDSA
+            kid: bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        authentication:
+        - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        assertionMethod:
+        - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        keyAgreement:
+        - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        capabilityInvocation:
+        - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        capabilityDelegation:
+        - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+  - boundedContext: identity
+    aggregate: document
+    event: created
+    data:
+      document_id: document-2
+      did_method: did:key
+      status: SignAndValidate
+      document:
+        id: did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+      with_fixed_algorithm: ES256
+  - boundedContext: identity
+    aggregate: document
+    event: public-key-updated
+    data:
+      document_id: document-2
+      document:
+        id: did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        verificationMethod:
+        - id: did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+          type: JsonWebKey2020
+          controller: did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+          publicKeyJwk: *issuer-es256-key
+        authentication:
+        - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        assertionMethod:
+        - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        keyAgreement:
+        - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        capabilityInvocation:
+        - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        capabilityDelegation:
+        - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+  when:
+    query: get-all-documents
+    parameters: {}
+  then:
+    result:
+    - id: document-2
+      document:
+        id: did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        verificationMethod:
+        - id: did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+          type: JsonWebKey2020
+          controller: did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+          publicKeyJwk: *issuer-es256-key
+        authentication:
+        - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        assertionMethod:
+        - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        keyAgreement:
+        - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        capabilityInvocation:
+        - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        capabilityDelegation:
+        - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+      did_method: did:key
+      with_fixed_algorithm: ES256
+      status: SignAndValidate
+      added_verification_methods: []
+      added_keys: {}
+      signing_methods: {}
+    - &did-web-view
+      id: document-1
+      document: *did-web-document-with-issuer-keys
+      did_method: did:web
+      with_fixed_algorithm: null
+      status: SignAndValidate
+      added_verification_methods: []
+      added_keys: {}
+      signing_methods: {}
+- name: list-documents-of-did-method
+  given:
+  - boundedContext: identity
+    aggregate: document
+    event: created
+    data:
+      document_id: document-1
+      did_method: did:web
+      status: SignAndValidate
+      document: *did-web-document
+      with_fixed_algorithm: null
+  - boundedContext: identity
+    aggregate: document
+    event: public-key-updated
+    data:
+      document_id: document-1
+      document: *did-web-document-with-issuer-keys
+  - boundedContext: identity
+    aggregate: document
+    event: created
+    data:
+      document_id: document-2
+      did_method: did:key
+      status: SignAndValidate
+      document:
+        id: did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+      with_fixed_algorithm: ES256
+  - boundedContext: identity
+    aggregate: document
+    event: public-key-updated
+    data:
+      document_id: document-2
+      document:
+        id: did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        verificationMethod:
+        - id: did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+          type: JsonWebKey2020
+          controller: did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+          publicKeyJwk: *issuer-es256-key
+        authentication:
+        - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        assertionMethod:
+        - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        keyAgreement:
+        - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        capabilityInvocation:
+        - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        capabilityDelegation:
+        - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+  when:
+    query: get-all-documents
+    parameters:
+      did_method: did:web
+  then:
+    result:
+    - *did-web-view
+- name: list-without-documents
+  given: []
+  when:
+    query: get-all-documents
+    parameters: {}
+  then:
+    result: []
+- name: read-document
+  given:
+  - boundedContext: identity
+    aggregate: document
+    event: created
+    data:
+      document_id: document-1
+      did_method: did:web
+      status: SignAndValidate
+      document: *did-web-document
+      with_fixed_algorithm: null
+  - boundedContext: identity
+    aggregate: document
+    event: public-key-updated
+    data:
+      document_id: document-1
+      document: *did-web-document-with-issuer-keys
+  - boundedContext: identity
+    aggregate: document
+    event: public-key-added
+    data:
+      document_id: document-1
+      verification_method_id: did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+      key_id: key-1
+      document: &did-web-document-with-added-key
+        '@context': *did-web-context
+        id: did:web:my-domain.example.org
+        verificationMethod:
+        - id: did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          type: JsonWebKey2020
+          controller: did:web:my-domain.example.org
+          publicKeyJwk: *issuer-es256-key
+        - id: did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          type: JsonWebKey2020
+          controller: did:web:my-domain.example.org
+          publicKeyJwk: *issuer-eddsa-key
+        - id: did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+          type: JsonWebKey2020
+          controller: did:web:my-domain.example.org
+          publicKeyJwk: &kms-key-with-kid
+            kty: EC
+            crv: P-256
+            x: f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU
+            y: x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0
+            alg: ES256
+            kid: oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+        authentication:
+        - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        - did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+        assertionMethod:
+        - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        - did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+        keyAgreement:
+        - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        - did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+        capabilityInvocation:
+        - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        - did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+        capabilityDelegation:
+        - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        - did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+  - boundedContext: identity
+    aggregate: document
+    event: signing-key-selected
+    data:
+      document_id: document-1
+      algorithm: ES256
+      verification_method_id: did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+  when:
+    query: get-document-by-id
+    parameters:
+      document_id: document-1
+  then:
+    result:
+      id: document-1
+      document: *did-web-document-with-added-key
+      did_method: did:web
+      with_fixed_algorithm: null
+      status: SignAndValidate
+      added_verification_methods:
+      - did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+      added_keys:
+        did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U: key-1
+      signing_methods:
+        ES256: did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+- name: read-document-after-overwrite
+  description: The added key and its selection move to the new DID.
+  given:
+  - boundedContext: identity
+    aggregate: document
+    event: created
+    data:
+      document_id: document-1
+      did_method: did:web
+      status: SignAndValidate
+      document: *did-web-document
+      with_fixed_algorithm: null
+  - boundedContext: identity
+    aggregate: document
+    event: public-key-updated
+    data:
+      document_id: document-1
+      document: *did-web-document-with-issuer-keys
+  - boundedContext: identity
+    aggregate: document
+    event: public-key-added
+    data:
+      document_id: document-1
+      verification_method_id: did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+      key_id: key-1
+      document: *did-web-document-with-added-key
+  - boundedContext: identity
+    aggregate: document
+    event: signing-key-selected
+    data:
+      document_id: document-1
+      algorithm: ES256
+      verification_method_id: did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+  - boundedContext: identity
+    aggregate: document
+    event: did-web-overwritten
+    data:
+      document_id: document-1
+      previous_did: did:web:my-domain.example.org
+      document:
+        '@context': *did-web-context
+        id: did:web:new.example%3A8443
+        verificationMethod:
+        - id: did:web:new.example%3A8443#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          type: JsonWebKey2020
+          controller: did:web:new.example%3A8443
+          publicKeyJwk: *issuer-es256-key
+        - id: did:web:new.example%3A8443#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          type: JsonWebKey2020
+          controller: did:web:new.example%3A8443
+          publicKeyJwk: *issuer-eddsa-key
+        - id: did:web:new.example%3A8443#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+          type: JsonWebKey2020
+          controller: did:web:new.example%3A8443
+          publicKeyJwk: *kms-key-with-kid
+        authentication:
+        - did:web:new.example%3A8443#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:new.example%3A8443#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        - did:web:new.example%3A8443#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+        assertionMethod:
+        - did:web:new.example%3A8443#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:new.example%3A8443#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        - did:web:new.example%3A8443#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+        keyAgreement:
+        - did:web:new.example%3A8443#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:new.example%3A8443#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        - did:web:new.example%3A8443#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+        capabilityInvocation:
+        - did:web:new.example%3A8443#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:new.example%3A8443#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        - did:web:new.example%3A8443#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+        capabilityDelegation:
+        - did:web:new.example%3A8443#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:new.example%3A8443#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        - did:web:new.example%3A8443#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+  when:
+    query: get-document-by-id
+    parameters:
+      document_id: document-1
+  then:
+    result:
+      id: document-1
+      document:
+        '@context': *did-web-context
+        id: did:web:new.example%3A8443
+        verificationMethod:
+        - id: did:web:new.example%3A8443#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          type: JsonWebKey2020
+          controller: did:web:new.example%3A8443
+          publicKeyJwk: *issuer-es256-key
+        - id: did:web:new.example%3A8443#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          type: JsonWebKey2020
+          controller: did:web:new.example%3A8443
+          publicKeyJwk: *issuer-eddsa-key
+        - id: did:web:new.example%3A8443#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+          type: JsonWebKey2020
+          controller: did:web:new.example%3A8443
+          publicKeyJwk: *kms-key-with-kid
+        authentication:
+        - did:web:new.example%3A8443#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:new.example%3A8443#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        - did:web:new.example%3A8443#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+        assertionMethod:
+        - did:web:new.example%3A8443#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:new.example%3A8443#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        - did:web:new.example%3A8443#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+        keyAgreement:
+        - did:web:new.example%3A8443#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:new.example%3A8443#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        - did:web:new.example%3A8443#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+        capabilityInvocation:
+        - did:web:new.example%3A8443#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:new.example%3A8443#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        - did:web:new.example%3A8443#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+        capabilityDelegation:
+        - did:web:new.example%3A8443#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:new.example%3A8443#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        - did:web:new.example%3A8443#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+      did_method: did:web
+      with_fixed_algorithm: null
+      status: SignAndValidate
+      added_verification_methods:
+      - did:web:new.example%3A8443#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+      added_keys:
+        did:web:new.example%3A8443#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U: key-1
+      signing_methods:
+        ES256: did:web:new.example%3A8443#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+- name: read-document-after-removals
+  given:
+  - boundedContext: identity
+    aggregate: document
+    event: created
+    data:
+      document_id: document-1
+      did_method: did:web
+      status: SignAndValidate
+      document: *did-web-document
+      with_fixed_algorithm: null
+  - boundedContext: identity
+    aggregate: document
+    event: public-key-updated
+    data:
+      document_id: document-1
+      document: *did-web-document-with-issuer-keys
+  - boundedContext: identity
+    aggregate: document
+    event: public-key-added
+    data:
+      document_id: document-1
+      verification_method_id: did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+      key_id: key-1
+      document: *did-web-document-with-added-key
+  - boundedContext: identity
+    aggregate: document
+    event: signing-key-selected
+    data:
+      document_id: document-1
+      algorithm: ES256
+      verification_method_id: did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+  - boundedContext: identity
+    aggregate: document
+    event: signing-key-deselected
+    data:
+      document_id: document-1
+      algorithm: ES256
+  - boundedContext: identity
+    aggregate: document
+    event: public-key-removed
+    data:
+      document_id: document-1
+      verification_method_id: did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+      document: *did-web-document-with-issuer-keys
+  - boundedContext: identity
+    aggregate: document
+    event: service-added
+    data:
+      document_id: document-1
+      document:
+        '@context': *did-web-context
+        id: did:web:my-domain.example.org
+        verificationMethod:
+        - id: did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          type: JsonWebKey2020
+          controller: did:web:my-domain.example.org
+          publicKeyJwk: *issuer-es256-key
+        - id: did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          type: JsonWebKey2020
+          controller: did:web:my-domain.example.org
+          publicKeyJwk: *issuer-eddsa-key
+        authentication:
+        - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        assertionMethod:
+        - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        keyAgreement:
+        - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        capabilityInvocation:
+        - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        capabilityDelegation:
+        - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        service:
+        - id: did:web:my-domain.example.org#linked-domains-service
+          type: LinkedDomains
+          serviceEndpoint: https://my-domain.example.org
+  - boundedContext: identity
+    aggregate: document
+    event: service-removed
+    data:
+      document_id: document-1
+      document: *did-web-document-with-issuer-keys
+  - boundedContext: identity
+    aggregate: document
+    event: status-updated
+    data:
+      document_id: document-1
+      status: Disabled
+  when:
+    query: get-document-by-id
+    parameters:
+      document_id: document-1
+  then:
+    result:
+      id: document-1
+      document: *did-web-document-with-issuer-keys
+      did_method: did:web
+      with_fixed_algorithm: null
+      status: Disabled
+      added_verification_methods: []
+      added_keys: {}
+      signing_methods: {}
+- name: read-unknown-document
+  given: &did-web-document-events
+  - boundedContext: identity
+    aggregate: document
+    event: created
+    data:
+      document_id: document-1
+      did_method: did:web
+      status: SignAndValidate
+      document: *did-web-document
+      with_fixed_algorithm: null
+  - boundedContext: identity
+    aggregate: document
+    event: public-key-updated
+    data:
+      document_id: document-1
+      document: *did-web-document-with-issuer-keys
+  when:
+    query: get-document-by-id
+    parameters:
+      document_id: document-2
+  then:
+    result: null
+- name: read-did-web-document
+  given:
+  - boundedContext: identity
+    aggregate: document
+    event: created
+    data:
+      document_id: document-2
+      did_method: did:key
+      status: SignAndValidate
+      document:
+        id: did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+      with_fixed_algorithm: ES256
+  - boundedContext: identity
+    aggregate: document
+    event: public-key-updated
+    data:
+      document_id: document-2
+      document:
+        id: did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        verificationMethod:
+        - id: did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+          type: JsonWebKey2020
+          controller: did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+          publicKeyJwk: *issuer-es256-key
+        authentication:
+        - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        assertionMethod:
+        - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        keyAgreement:
+        - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        capabilityInvocation:
+        - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        capabilityDelegation:
+        - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+  - boundedContext: identity
+    aggregate: document
+    event: created
+    data:
+      document_id: document-1
+      did_method: did:web
+      status: SignAndValidate
+      document: *did-web-document
+      with_fixed_algorithm: null
+  - boundedContext: identity
+    aggregate: document
+    event: public-key-updated
+    data:
+      document_id: document-1
+      document: *did-web-document-with-issuer-keys
+  when:
+    query: get-did-web-document
+    parameters: {}
+  then:
+    result: *did-web-document-with-issuer-keys
+- name: read-disabled-did-web-document
+  given:
+  - boundedContext: identity
+    aggregate: document
+    event: created
+    data:
+      document_id: document-1
+      did_method: did:web
+      status: SignAndValidate
+      document: *did-web-document
+      with_fixed_algorithm: null
+  - boundedContext: identity
+    aggregate: document
+    event: public-key-updated
+    data:
+      document_id: document-1
+      document: *did-web-document-with-issuer-keys
+  - boundedContext: identity
+    aggregate: document
+    event: status-updated
+    data:
+      document_id: document-1
+      status: Disabled
+  when:
+    query: get-did-web-document
+    parameters: {}
+  then:
+    result: null
+- name: read-did-web-document-without-one
+  given:
+  - boundedContext: identity
+    aggregate: document
+    event: created
+    data:
+      document_id: document-2
+      did_method: did:key
+      status: SignAndValidate
+      document:
+        id: did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+      with_fixed_algorithm: ES256
+  - boundedContext: identity
+    aggregate: document
+    event: public-key-updated
+    data:
+      document_id: document-2
+      document:
+        id: did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        verificationMethod:
+        - id: did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+          type: JsonWebKey2020
+          controller: did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+          publicKeyJwk: *issuer-es256-key
+        authentication:
+        - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        assertionMethod:
+        - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        keyAgreement:
+        - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        capabilityInvocation:
+        - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        capabilityDelegation:
+        - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+  when:
+    query: get-did-web-document
+    parameters: {}
+  then:
+    result: null
+- name: list-signing-keys
+  description: The configured issuer keys sign.
+  given: *did-web-document-events
+  when:
+    query: get-signing-keys
+    parameters: {}
+  then:
+    result:
+    - algorithm: ES256
+      verificationMethodId: did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+      selectedVerificationMethodId: null
+      problem: null
+    - algorithm: EdDSA
+      verificationMethodId: did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+      selectedVerificationMethodId: null
+      problem: null
+- name: list-signing-keys-with-selected-key-gone
+  description: The key source of the test has no keys, so the selected key is gone and the configured issuer key signs instead.
+  given:
+  - boundedContext: identity
+    aggregate: document
+    event: created
+    data:
+      document_id: document-1
+      did_method: did:web
+      status: SignAndValidate
+      document: *did-web-document
+      with_fixed_algorithm: null
+  - boundedContext: identity
+    aggregate: document
+    event: public-key-updated
+    data:
+      document_id: document-1
+      document: *did-web-document-with-issuer-keys
+  - boundedContext: identity
+    aggregate: document
+    event: public-key-added
+    data:
+      document_id: document-1
+      verification_method_id: did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+      key_id: key-1
+      document: *did-web-document-with-added-key
+  - boundedContext: identity
+    aggregate: document
+    event: signing-key-selected
+    data:
+      document_id: document-1
+      algorithm: ES256
+      verification_method_id: did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+  when:
+    query: get-signing-keys
+    parameters: {}
+  then:
+    result:
+    - algorithm: ES256
+      verificationMethodId: did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+      selectedVerificationMethodId: did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+      problem: '`did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U` can''t sign: There is no key
+        `key-1`'
+    - algorithm: EdDSA
+      verificationMethodId: did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+      selectedVerificationMethodId: null
+      problem: null
+- name: list-signing-keys-without-did-web-document
+  given:
+  - boundedContext: identity
+    aggregate: document
+    event: created
+    data:
+      document_id: document-2
+      did_method: did:key
+      status: SignAndValidate
+      document:
+        id: did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+      with_fixed_algorithm: ES256
+  - boundedContext: identity
+    aggregate: document
+    event: public-key-updated
+    data:
+      document_id: document-2
+      document:
+        id: did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        verificationMethod:
+        - id: did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+          type: JsonWebKey2020
+          controller: did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+          publicKeyJwk: *issuer-es256-key
+        authentication:
+        - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        assertionMethod:
+        - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        keyAgreement:
+        - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        capabilityInvocation:
+        - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        capabilityDelegation:
+        - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+  when:
+    query: get-signing-keys
+    parameters: {}
+  then:
+    result: []
+- name: read-verification-method-of-key
+  given:
+  - boundedContext: identity
+    aggregate: document
+    event: created
+    data:
+      document_id: document-1
+      did_method: did:web
+      status: SignAndValidate
+      document: *did-web-document
+      with_fixed_algorithm: null
+  - boundedContext: identity
+    aggregate: document
+    event: public-key-updated
+    data:
+      document_id: document-1
+      document: *did-web-document-with-issuer-keys
+  - boundedContext: identity
+    aggregate: document
+    event: public-key-added
+    data:
+      document_id: document-1
+      verification_method_id: did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+      key_id: key-1
+      document: *did-web-document-with-added-key
+  - boundedContext: identity
+    aggregate: document
+    event: signing-key-selected
+    data:
+      document_id: document-1
+      algorithm: ES256
+      verification_method_id: did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+  when:
+    query: get-verification-method-of-key
+    parameters:
+      key_id: key-1
+  then:
+    result: did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+- name: read-verification-method-of-unknown-key
+  given:
+  - boundedContext: identity
+    aggregate: document
+    event: created
+    data:
+      document_id: document-1
+      did_method: did:web
+      status: SignAndValidate
+      document: *did-web-document
+      with_fixed_algorithm: null
+  - boundedContext: identity
+    aggregate: document
+    event: public-key-updated
+    data:
+      document_id: document-1
+      document: *did-web-document-with-issuer-keys
+  - boundedContext: identity
+    aggregate: document
+    event: public-key-added
+    data:
+      document_id: document-1
+      verification_method_id: did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+      key_id: key-1
+      document: *did-web-document-with-added-key
+  - boundedContext: identity
+    aggregate: document
+    event: signing-key-selected
+    data:
+      document_id: document-1
+      algorithm: ES256
+      verification_method_id: did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+  when:
+    query: get-verification-method-of-key
+    parameters:
+      key_id: key-2
+  then:
+    result: null

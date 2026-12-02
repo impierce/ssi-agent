@@ -1,0 +1,287 @@
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: created
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: document
+description: The document was created, or replaced, with its DID document.
+data:
+  type: object
+  properties:
+    document_id: { type: string }
+    did_method: { enum: ["did:jwk", "did:key", "did:web"] }
+    status: { enum: [SignAndValidate, Disabled] }
+    document:
+      type: object
+      description: >-
+        The whole DID document after the change, in the JSON of DID Core: `@context` for `did:web`, `id`, the
+        verification methods with every relationship, and the services.
+      properties:
+        "@context": { type: array, items: { type: string } }
+        id: { type: string }
+        verificationMethod: { type: array, items: { type: object } }
+        service: { type: array, items: { type: object } }
+      required: [id]
+    with_fixed_algorithm: { enum: [ES256, EdDSA, null] }
+  required: [document_id, did_method, status, document, with_fixed_algorithm]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::document::event::DocumentEvent::DocumentCreated
+    unicore.event-type: DocumentCreated
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: did-web-overwritten
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: document
+description: The DID of the `did:web` document was replaced everywhere in it.
+data:
+  type: object
+  properties:
+    document_id: { type: string }
+    previous_did: { type: string }
+    document:
+      type: object
+      description: >-
+        The whole DID document after the change, in the JSON of DID Core: `@context` for `did:web`, `id`, the
+        verification methods with every relationship, and the services.
+      properties:
+        "@context": { type: array, items: { type: string } }
+        id: { type: string }
+        verificationMethod: { type: array, items: { type: object } }
+        service: { type: array, items: { type: object } }
+      required: [id]
+  required: [document_id, previous_did, document]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::document::event::DocumentEvent::DocumentDidWebOverwritten
+    unicore.event-type: DocumentDidWebOverwritten
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: public-key-updated
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: document
+description: The verification method of a configured issuer key was inserted into the document.
+data:
+  type: object
+  properties:
+    document_id: { type: string }
+    document:
+      type: object
+      description: >-
+        The whole DID document after the change, in the JSON of DID Core: `@context` for `did:web`, `id`, the
+        verification methods with every relationship, and the services.
+      properties:
+        "@context": { type: array, items: { type: string } }
+        id: { type: string }
+        verificationMethod: { type: array, items: { type: object } }
+        service: { type: array, items: { type: object } }
+      required: [id]
+  required: [document_id, document]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::document::event::DocumentEvent::PublicKeyUpdated
+    unicore.event-type: PublicKeyUpdated
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: status-updated
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: document
+description: The status of the document was set.
+data:
+  type: object
+  properties:
+    document_id: { type: string, description: Empty for a document never created. }
+    status: { enum: [SignAndValidate, Disabled] }
+  required: [document_id, status]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::document::event::DocumentEvent::DocumentStatusUpdated
+    unicore.event-type: DocumentStatusUpdated
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: service-added
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: document
+description: A service was added to the document, or replaced.
+data:
+  type: object
+  properties:
+    document_id: { type: string }
+    document:
+      type: object
+      description: >-
+        The whole DID document after the change, in the JSON of DID Core: `@context` for `did:web`, `id`, the
+        verification methods with every relationship, and the services.
+      properties:
+        "@context": { type: array, items: { type: string } }
+        id: { type: string }
+        verificationMethod: { type: array, items: { type: object } }
+        service: { type: array, items: { type: object } }
+      required: [id]
+  required: [document_id, document]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::document::event::DocumentEvent::ServiceAdded
+    unicore.event-type: ServiceAdded
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: service-removed
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: document
+description: A service was removed from the document.
+data:
+  type: object
+  properties:
+    document_id: { type: string }
+    document:
+      type: object
+      description: >-
+        The whole DID document after the change, in the JSON of DID Core: `@context` for `did:web`, `id`, the
+        verification methods with every relationship, and the services.
+      properties:
+        "@context": { type: array, items: { type: string } }
+        id: { type: string }
+        verificationMethod: { type: array, items: { type: object } }
+        service: { type: array, items: { type: object } }
+      required: [id]
+  required: [document_id, document]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::document::event::DocumentEvent::ServiceRemoved
+    unicore.event-type: ServiceRemoved
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: public-key-added
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: document
+description: A key of the Key Management System became a verification method of the document.
+data:
+  type: object
+  properties:
+    document_id: { type: string }
+    verification_method_id: { type: string }
+    key_id: { type: string }
+    document:
+      type: object
+      description: >-
+        The whole DID document after the change, in the JSON of DID Core: `@context` for `did:web`, `id`, the
+        verification methods with every relationship, and the services.
+      properties:
+        "@context": { type: array, items: { type: string } }
+        id: { type: string }
+        verificationMethod: { type: array, items: { type: object } }
+        service: { type: array, items: { type: object } }
+      required: [id]
+  required: [document_id, verification_method_id, key_id, document]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::document::event::DocumentEvent::PublicKeyAdded
+    unicore.event-type: PublicKeyAdded
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: public-key-removed
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: document
+description: The verification method of an added key left the document.
+data:
+  type: object
+  properties:
+    document_id: { type: string }
+    verification_method_id: { type: string }
+    document:
+      type: object
+      description: >-
+        The whole DID document after the change, in the JSON of DID Core: `@context` for `did:web`, `id`, the
+        verification methods with every relationship, and the services.
+      properties:
+        "@context": { type: array, items: { type: string } }
+        id: { type: string }
+        verificationMethod: { type: array, items: { type: object } }
+        service: { type: array, items: { type: object } }
+      required: [id]
+  required: [document_id, verification_method_id, document]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::document::event::DocumentEvent::PublicKeyRemoved
+    unicore.event-type: PublicKeyRemoved
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: signing-key-selected
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: document
+description: The verification method signs for the algorithm from now on, while its key can sign.
+data:
+  type: object
+  properties:
+    document_id: { type: string }
+    algorithm: { enum: [ES256, EdDSA] }
+    verification_method_id: { type: string }
+  required: [document_id, algorithm, verification_method_id]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::document::event::DocumentEvent::SigningKeySelected
+    unicore.event-type: SigningKeySelected
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: signing-key-deselected
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: document
+description: The configured issuer key signs for the algorithm again.
+data:
+  type: object
+  properties:
+    document_id: { type: string }
+    algorithm: { enum: [ES256, EdDSA, RS256, HS256, ES384, PS256] }
+  required: [document_id, algorithm]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::document::event::DocumentEvent::SigningKeyDeselected
+    unicore.event-type: SigningKeyDeselected
+    unicore.event-version: "1"

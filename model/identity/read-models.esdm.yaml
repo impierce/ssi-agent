@@ -48,3 +48,77 @@ projections:
 metadata:
   annotations:
     unicore.rust-views: agent_identity::profile::views::ProfileView
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: documents
+scope:
+  domain: unicore
+  boundedContext: identity
+description: >-
+  Every DID document, by its document ID, in the order the documents first had an event, with the fields of the
+  aggregate. Documents are never taken out. The view by ID applies the events as the aggregate does; so does the view
+  of all, entry by entry.
+paradigm: document
+schema:
+  type: object
+  additionalProperties:
+    type: object
+    properties:
+      id: { type: string }
+      document: { type: [object, "null"], description: The DID document. }
+      did_method: { enum: ["did:jwk", "did:key", "did:web", null] }
+      with_fixed_algorithm: { enum: [ES256, EdDSA, null] }
+      status: { enum: [SignAndValidate, Disabled] }
+      added_verification_methods: { type: array, items: { type: string } }
+      added_keys: { type: object, additionalProperties: { type: string } }
+      signing_methods: { type: object, additionalProperties: { type: string } }
+    required: [id, document, did_method, with_fixed_algorithm, status, added_verification_methods, added_keys, signing_methods]
+projections:
+  - boundedContext: identity
+    aggregate: document
+    event: created
+    rule: Set `id`, `did_method`, `document`, `status` and `with_fixed_algorithm`; the added keys and selections stay.
+  - boundedContext: identity
+    aggregate: document
+    event: public-key-updated
+    rule: Set `document`.
+  - boundedContext: identity
+    aggregate: document
+    event: did-web-overwritten
+    rule: >-
+      Set `document`, and move the added verification methods, the keys of the added keys and the selected signing
+      keys from the previous DID to the DID of the document.
+  - boundedContext: identity
+    aggregate: document
+    event: status-updated
+    rule: Set `status`.
+  - boundedContext: identity
+    aggregate: document
+    event: service-added
+    rule: Set `document`.
+  - boundedContext: identity
+    aggregate: document
+    event: service-removed
+    rule: Set `document`.
+  - boundedContext: identity
+    aggregate: document
+    event: public-key-added
+    rule: >-
+      Set `document`, append the verification method to `added_verification_methods` and map it to the key ID in
+      `added_keys`.
+  - boundedContext: identity
+    aggregate: document
+    event: public-key-removed
+    rule: Set `document` and take the verification method out of `added_verification_methods` and `added_keys`.
+  - boundedContext: identity
+    aggregate: document
+    event: signing-key-selected
+    rule: Map the algorithm to the verification method in `signing_methods`.
+  - boundedContext: identity
+    aggregate: document
+    event: signing-key-deselected
+    rule: Take the algorithm out of `signing_methods`.
+metadata:
+  annotations:
+    unicore.rust-views: agent_identity::document::views::DocumentView, agent_identity::document::views::all_documents::AllDocumentsView

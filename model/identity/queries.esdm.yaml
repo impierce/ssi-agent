@@ -23,3 +23,135 @@ metadata:
   annotations:
     unicore.operation: identity.profile.get
     unicore.openapi-operation-id: get_profile
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-all-documents
+scope:
+  domain: unicore
+  boundedContext: identity
+description: Lists the DID documents of the organisation, as the management API shows them.
+readModel: documents
+parameters:
+  type: object
+  properties:
+    did_method: { enum: ["did:jwk", "did:key", "did:web"], description: Only documents of this DID method. }
+result:
+  type: array
+  description: The documents as the read model holds them, with every field.
+  items: { type: object }
+constraints:
+  - name: newest-first
+    rule: Documents are listed in the reverse order of their first event.
+actors:
+  - api-client
+metadata:
+  annotations:
+    unicore.operation: identity.documents.list
+    unicore.openapi-operation-id: get_all_documents
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-document-by-id
+scope:
+  domain: unicore
+  boundedContext: identity
+description: Reads one DID document of the organisation, as the management API shows it.
+readModel: documents
+parameters:
+  type: object
+  properties:
+    document_id: { type: string }
+  required: [document_id]
+result:
+  type: [object, "null"]
+  description: The document with every field; `null` if there is none (`404` in the HTTP API).
+actors:
+  - api-client
+metadata:
+  annotations:
+    unicore.operation: identity.documents.get
+    unicore.openapi-operation-id: get_document_by_id
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-did-web-document
+scope:
+  domain: unicore
+  boundedContext: identity
+description: >-
+  Serves the `did:web` DID document of the instance at `/.well-known/did.json`, without authentication, to whoever
+  resolves its `did:web`.
+readModel: documents
+result:
+  type: [object, "null"]
+  description: >-
+    The DID document of the first document, in the order of their first event, that is `did:web`, not `Disabled` and
+    has one; `null` if there is none (`404` in the HTTP API).
+actors:
+  - public-resolver
+metadata:
+  annotations:
+    unicore.openapi-operation-id: well_known_did_json
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-signing-keys
+scope:
+  domain: unicore
+  boundedContext: identity
+description: >-
+  Lists, per algorithm of the `did:web` document, the verification method that signs now, the one selected, and why
+  the selected one cannot sign. Mounted only with the Key Management System.
+readModel: documents
+result:
+  type: array
+  items:
+    type: object
+    properties:
+      algorithm: { enum: [ES256, EdDSA] }
+      verificationMethodId: { type: string }
+      selectedVerificationMethodId: { type: [string, "null"] }
+      problem: { type: [string, "null"] }
+    required: [algorithm, verificationMethodId, selectedVerificationMethodId, problem]
+constraints:
+  - name: from-the-signing-cache
+    rule: >-
+      The algorithms are those of the keys of the first enabled `did:web` document, in the order of its verification
+      methods. The method that signs now is read from the signing cache of the secret manager, which follows the
+      documents and the state of the keys the Key Management System gave (`synchronize_subject`); an algorithm without
+      an entry there is left out. Without an enabled `did:web` document the list is empty.
+  - name: problem-of-the-selected-key
+    rule: >-
+      `problem` says why the selected method cannot sign while another signs; else why the signing method's key is
+      unavailable or gone; `null` says only that no signature with it has failed yet.
+actors:
+  - api-client
+metadata:
+  annotations:
+    unicore.operation: identity.documents.list
+    unicore.openapi-operation-id: get_signing_keys
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-verification-method-of-key
+scope:
+  domain: unicore
+  boundedContext: identity
+description: >-
+  The verification method a key of the Key Management System was added as, in any document, selected or not.
+  Internal: it has no route and is not authorized. The key-management context asks it before it deletes a key.
+readModel: documents
+parameters:
+  type: object
+  properties:
+    key_id: { type: string }
+  required: [key_id]
+result:
+  type: [string, "null"]
+  description: The verification method; `null` if no document has the key.
+actors:
+  - key-management
+metadata:
+  annotations:
+    unicore.rust-fn: agent_identity::document::keys::verification_method_of_key

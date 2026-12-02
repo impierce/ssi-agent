@@ -1,0 +1,107 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: document-of-ip-public-url
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: document
+description: Behaviour of a DID document on an instance whose public URL is `https://192.0.2.1/`.
+scenarios:
+- name: create-did-web-document-of-ip-public-url
+  given: []
+  when:
+    command: create-document
+    actor: instance
+    data:
+      document_id: document-1
+      did_method: did:web
+      with_fixed_algorithm: null
+  then:
+    rejection:
+      invariant: did-web-of-a-domain
+- name: create-did-key-document-of-ip-public-url
+  description: A `did:key` does not depend on the public URL.
+  given: []
+  when:
+    command: create-document
+    actor: instance
+    data:
+      document_id: document-1
+      did_method: did:key
+      with_fixed_algorithm: ES256
+  then:
+    events:
+    - event: created
+      data:
+        document_id: document-1
+        did_method: did:key
+        status: SignAndValidate
+        document:
+          id: did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        with_fixed_algorithm: ES256
+---
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: document-without-issuer-keys
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: document
+description: Behaviour of a DID document on an instance whose configured issuer key IDs name no key of the secret manager.
+scenarios:
+- name: create-did-key-document-without-issuer-key
+  given: []
+  when:
+    command: create-document
+    actor: instance
+    data:
+      document_id: document-1
+      did_method: did:key
+      with_fixed_algorithm: ES256
+  then:
+    rejection:
+      invariant: issuer-key-in-the-secret-manager
+- name: update-public-keys-without-issuer-keys
+  given:
+  - event: created
+    data:
+      document_id: document-1
+      did_method: did:web
+      status: SignAndValidate
+      document:
+        '@context':
+        - https://www.w3.org/ns/did/v1
+        - https://w3id.org/security/suites/jws-2020/v1
+        id: did:web:my-domain.example.org
+      with_fixed_algorithm: null
+  when:
+    command: update-public-keys
+    actor: instance
+    data:
+      public_key_jwks: []
+  then:
+    rejection:
+      invariant: issuer-key-in-the-secret-manager
+- name: create-did-web-document-without-issuer-keys
+  description: A `did:web` document is created without keys.
+  given: []
+  when:
+    command: create-document
+    actor: instance
+    data:
+      document_id: document-1
+      did_method: did:web
+      with_fixed_algorithm: null
+  then:
+    events:
+    - event: created
+      data:
+        document_id: document-1
+        did_method: did:web
+        status: SignAndValidate
+        document:
+          '@context':
+          - https://www.w3.org/ns/did/v1
+          - https://w3id.org/security/suites/jws-2020/v1
+          id: did:web:my-domain.example.org
+        with_fixed_algorithm: null

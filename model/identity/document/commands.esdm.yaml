@@ -1,0 +1,381 @@
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: create-document
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: document
+description: Creates the DID document of a DID method, or replaces an existing one.
+data:
+  type: object
+  properties:
+    document_id: { type: string }
+    did_method: { enum: ["did:jwk", "did:key", "did:web"] }
+    with_fixed_algorithm: { enum: [ES256, EdDSA, RS256, HS256, ES384, PS256, null], description: Any algorithm of `jsonwebtoken`; only `ES256` and `EdDSA` are taken. }
+  required: [document_id, did_method, with_fixed_algorithm]
+  additionalProperties: false
+publishes:
+  - created
+actors:
+  - instance
+constraints:
+  - name: created-at-start
+    rule: >-
+      Sent only at start, by the instance, for each enabled DID method: `did:web` once, without a fixed algorithm,
+      `did:key` and `did:jwk` once per enabled signing algorithm, with it. The document ID is a new UUID, or that of
+      the document of the same method and fixed algorithm found in the `documents` read model, which then is created
+      again unless it is a `did:web` document with a DID document, which is enabled instead. `update-public-keys`
+      follows each creation.
+  - name: did-from-the-public-url-or-the-issuer-key
+    rule: >-
+      A `did:web` is derived from the public URL of the instance (`IdentityServices::public_url`), its host and a port
+      other than the default, independent of the path. A `did:key` or `did:jwk` is derived from the public key the
+      secret manager holds under the configured issuer key ID of the fixed algorithm.
+  - name: not-checked-for-existence
+    rule: >-
+      The document is not checked to be new. Created again, every field the event carries is replaced; the added keys
+      and the selected signing keys stay.
+  - name: status-sign-and-validate
+    rule: >-
+      A new document is always `SignAndValidate`.
+  - name: defensive-state-checks
+    rule: >-
+      Two failures cannot happen with the configured keys and the DID methods there are, and have no scenario: a DID
+      that cannot be generated from the issuer key (`DocumentError::GenerateDidError`) and a `did:web` document that
+      cannot be built (`DocumentError::ProduceDocumentError`).
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::document::command::DocumentCommand::CreateDocument
+    unicore.operation: identity.documents.create
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: update-public-keys
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: document
+description: Replaces the verification methods of the configured issuer keys of a document with those of the keys the secret manager holds now.
+data:
+  type: object
+  properties:
+    public_key_jwks: { type: array, items: { type: object }, description: Ignored; the instance sends an empty list. }
+  required: [public_key_jwks]
+  additionalProperties: false
+publishes:
+  - public-key-updated
+actors:
+  - instance
+constraints:
+  - name: sent-after-creation
+    rule: >-
+      Sent only at start, by the instance, after `create-document`.
+  - name: one-event-per-algorithm
+    rule: >-
+      The verification methods of every key that is not an added key are taken out; then one is inserted per
+      algorithm, the fixed algorithm of the document or else every enabled signing algorithm of the configuration in
+      the order `ES256`, `EdDSA`, each with every verification relationship, and an event is published after each
+      insertion with the document as it is then. Its fragment is the method-specific ID for `did:key`, `0` for
+      `did:jwk`, the `kid` of the key for `did:web`.
+  - name: signing-cache-filled
+    rule: >-
+      For each algorithm, the verification method is also written into the signing cache of the secret manager
+      (`Subject::insert_verification_method_id`), before the event is written and whether or not it is.
+  - name: defensive-state-checks
+    rule: >-
+      A document with a DID document but without DID method, which no history of commands produces, is refused
+      (`DocumentError::MissingDidMethodError`) and has no scenario.
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::document::command::DocumentCommand::UpdatePublicKeys
+    unicore.operation: identity.documents.public_keys.update
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: overwrite-previous-did-web
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: document
+description: Replaces the DID of the `did:web` document with the one of a new public URL, everywhere in the document.
+data:
+  type: object
+  properties:
+    previous_did: { type: string, description: The DID the configuration authorizes to be overwritten. }
+    public_url: { type: string, description: The new public URL of the instance. }
+  required: [previous_did, public_url]
+  additionalProperties: false
+publishes:
+  - did-web-overwritten
+actors:
+  - instance
+constraints:
+  - name: sent-at-start-on-drift
+    rule: >-
+      At start, the instance compares the DID of each `did:web` document with the one of the configured public URL. If
+      they differ, it refuses to start unless `overwrite_previous_did_web` names the DID of every drifted document;
+      then it sends the command for each, followed by a renewal of the linked domains, whose failure it only logs.
+  - name: every-did-mapped
+    rule: >-
+      Every occurrence of the previous DID in the DID document is replaced: its ID, controllers, verification method
+      IDs and relationship references, service IDs. The added keys and selected signing keys move to the new DID when
+      the event is applied.
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::document::command::DocumentCommand::OverwritePreviousDidWeb
+    unicore.operation: identity.documents.previous_did_web.overwrite
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: update-document-status
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: document
+description: Sets the status of a document.
+data:
+  type: object
+  properties:
+    status: { enum: [SignAndValidate, Disabled] }
+  required: [status]
+  additionalProperties: false
+publishes:
+  - status-updated
+actors:
+  - instance
+constraints:
+  - name: sent-at-start
+    rule: >-
+      Sent only at start, by the instance: `Disabled` for a `SignAndValidate` document of a DID method the
+      configuration disables, `SignAndValidate` for a disabled `did:web` document of an enabled one.
+  - name: not-checked
+    rule: >-
+      Neither the document nor the status is checked: the event is published for a document never created, with an
+      empty document ID, and for the status it has.
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::document::command::DocumentCommand::UpdateDocumentStatus
+    unicore.operation: identity.documents.status.update
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: add-service
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: document
+description: Adds a service to the DID document, or replaces the one of the same ID.
+data:
+  type: object
+  properties:
+    service_id: { type: string, description: The fragment of the service in the document. }
+    service:
+      type: object
+      description: The service as DID Core has it; its `id` is replaced by the document's DID and `service_id`.
+      properties:
+        id: { type: string }
+        type: { type: [string, array] }
+        serviceEndpoint: { type: [string, object, array] }
+      required: [id, type, serviceEndpoint]
+  required: [service_id, service]
+  additionalProperties: false
+publishes:
+  - service-added
+actors:
+  - instance
+constraints:
+  - name: sent-by-synchronization
+    rule: >-
+      Sent only by the instance, when it brings the services of the documents in line with the identity services (see
+      the policy `synchronize-document-services`), and only if the document lacks the entry or has another.
+  - name: defensive-state-checks
+    rule: >-
+      Inserting the service cannot fail, since one of the same ID is removed first (`DocumentError::AddServiceError`);
+      it has no scenario. A service may share its fragment with a verification method.
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::document::command::DocumentCommand::AddService
+    unicore.operation: identity.documents.services.add
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: remove-service
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: document
+description: Removes a service from the DID document.
+data:
+  type: object
+  properties:
+    service_id: { type: string, description: The fragment of the service in the document. }
+  required: [service_id]
+  additionalProperties: false
+publishes:
+  - service-removed
+actors:
+  - instance
+constraints:
+  - name: sent-by-synchronization
+    rule: >-
+      Sent only by the instance, when it brings the services of the documents in line with the identity services (see
+      the policy `synchronize-document-services`).
+  - name: nothing-without-the-service
+    rule: >-
+      Nothing is published if the document has no service of the ID.
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::document::command::DocumentCommand::RemoveService
+    unicore.operation: identity.documents.services.remove
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: add-public-key
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: document
+description: Adds a key of the Key Management System to the `did:web` document, as a verification method named by the thumbprint of its public key.
+data:
+  type: object
+  properties:
+    public_key: { type: object, description: The public key as a JWK; `alg` names the algorithm it signs with. }
+    key_id: { type: string, description: The ID of the key in the Key Management System. }
+  required: [public_key, key_id]
+  additionalProperties: false
+publishes:
+  - public-key-added
+actors:
+  - api-client
+constraints:
+  - name: did-web-document-of-the-instance
+    rule: >-
+      `add_key_to_document` takes the first document of the `documents` read model that is `did:web`, not `Disabled`
+      and has a DID document, and fails without one (`AddKeyError::NoDidWebDocument`, `409`). It authorizes the caller
+      on that document.
+  - name: key-from-the-key-management-system
+    rule: >-
+      The public key is that of the key the Key Management System gives for the key ID in the request
+      (`KeySource::key`), with `alg` set to the algorithm it signs with. A key it does not have fails with
+      `KeySourceError::NotFound` (`404`), one it cannot sign with `Unusable` (`501`), one it cannot give now
+      `Unavailable` (`502`), before the command is sent. The route exists only with the Key Management System.
+  - name: method-checked-before-the-command
+    rule: >-
+      The handler builds the verification method from the read model before the command, so a key without a supported
+      algorithm is refused there already, as the aggregate would.
+  - name: signer-given-to-the-subject
+    rule: >-
+      After the command, the key is given to the secret manager to sign for its verification method, and the signing
+      cache follows the documents (`synchronize_subject`).
+  - name: nothing-for-an-added-key
+    rule: >-
+      Nothing is published if the document has the key already, under whatever key ID; the key ID it was added with
+      stays. A `kid` of the key is replaced by its thumbprint.
+  - name: status-not-checked
+    rule: >-
+      The aggregate does not check the status of the document; a disabled `did:web` document takes a key.
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::document::command::DocumentCommand::AddPublicKey
+    unicore.operation: identity.documents.public_keys.add
+    unicore.openapi-operation-id: add_key_to_document
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: remove-public-key
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: document
+description: Removes the verification method of an added key from the document.
+data:
+  type: object
+  properties:
+    verification_method_id: { type: string, description: A DID URL. }
+  required: [verification_method_id]
+  additionalProperties: false
+publishes:
+  - public-key-removed
+actors:
+  - api-client
+constraints:
+  - name: did-web-document-of-the-instance
+    rule: >-
+      `remove_key_from_document` sends the command to the enabled `did:web` document found as for `add-public-key`
+      (`DidWebDocumentError::NoDidWebDocument`, `409`) and then lets the signing cache follow the documents. The route
+      exists only with the Key Management System.
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::document::command::DocumentCommand::RemovePublicKey
+    unicore.operation: identity.documents.public_keys.remove
+    unicore.openapi-operation-id: remove_key_from_document
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: select-signing-key
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: document
+description: Selects a verification method of the document to sign for the algorithm of its key.
+data:
+  type: object
+  properties:
+    verification_method_id: { type: string, description: A DID URL. }
+  required: [verification_method_id]
+  additionalProperties: false
+publishes:
+  - signing-key-selected
+actors:
+  - api-client
+constraints:
+  - name: document-of-the-did
+    rule: >-
+      `select_signing_key` sends the command to the first document of the `documents` read model whose DID is the DID
+      of the verification method, of any method and status (`SelectSigningKeyError::UnknownDid`, `404`). The route
+      exists only with the Key Management System.
+  - name: key-available
+    rule: >-
+      The verification method of an added key is selected only while the secret manager holds a key for it that is
+      available (`SelectSigningKeyError::NotAvailable`, `409`).
+  - name: nothing-for-the-selected-key
+    rule: >-
+      Nothing is published if the method is selected for its algorithm already. A configured issuer key may be
+      selected too.
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::document::command::DocumentCommand::SelectSigningKey
+    unicore.operation: identity.documents.signing_keys.select
+    unicore.openapi-operation-id: select_signing_key
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: deselect-signing-key
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: document
+description: Lets the configured issuer key sign for an algorithm again.
+data:
+  type: object
+  properties:
+    algorithm: { enum: [ES256, EdDSA, RS256, HS256, ES384, PS256], description: Any algorithm of `jsonwebtoken`. }
+  required: [algorithm]
+  additionalProperties: false
+publishes:
+  - signing-key-deselected
+actors:
+  - api-client
+constraints:
+  - name: did-web-document-of-the-instance
+    rule: >-
+      `deselect_signing_key` sends the command to the enabled `did:web` document found as for `add-public-key`
+      (`DidWebDocumentError::NoDidWebDocument`, `409`). The route exists only with the Key Management System.
+  - name: nothing-without-a-selection
+    rule: >-
+      Nothing is published if no verification method is selected for the algorithm.
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::document::command::DocumentCommand::DeselectSigningKey
+    unicore.operation: identity.documents.signing_keys.deselect
+    unicore.openapi-operation-id: deselect_signing_key

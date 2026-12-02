@@ -32,3 +32,28 @@ responsibilities:
   - creates the documents of the enabled DID methods, sets their keys and status, overwrites a drifted `did:web`
   - renews the credentials of linked domains
   - adds and removes the services of the documents
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: public-resolver
+scope:
+  domain: unicore
+  boundedContext: identity
+type: system
+description: >-
+  Whoever resolves the organisation's `did:web` without authentication: `/.well-known/did.json`,
+  `/.well-known/did-configuration.json` and `/linked-verifiable-presentations/<id>`.
+responsibilities:
+  - reads the `did:web` document, the DID configuration resource and published presentations
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: key-management
+scope:
+  domain: unicore
+  boundedContext: identity
+type: system
+description: >-
+  The key-management context, which asks before it deletes a key whether a document has it as a verification method.
+responsibilities:
+  - reads the verification method of a key
