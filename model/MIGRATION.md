@@ -78,6 +78,9 @@ over: the handlers and the issuance context use it, and `agent_library` is remov
 | 8 | event publishing | `bc-event-publishing` | 1 | 2 | step 1 done |
 | 9 | removal of what is left: `agent_store`, the `cqrs-es` parts of `shared-kernel`, the event bus, the `event_store` configuration, the dependencies | | | | not started |
 
+The as-is models of all eight contexts exist and are checked by the conformance tests of their crates; the entry
+point is [`README.md`](README.md).
+
 Why this order: `library` has no external calls, so it shows the new stack with decisions that depend on state
 alone. Key management and identity follow because the later contexts sign through them. Issuance is last among the
 contexts with HTTP routes because it reacts to the others and needs the event bus fed from EventSourcingDB, which
