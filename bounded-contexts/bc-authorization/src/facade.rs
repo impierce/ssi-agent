@@ -38,13 +38,11 @@ use crate::values::{
 };
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use architecturekit::{
-    step_stored, wait_caught_up, CancellationToken, CaughtUpError, Command, EventSchema, Events, ExecuteError,
-    Permanent, ProjectionOptions, ProjectionRun, ReadError, ReadOptions, Reconnect, RegisterSchemasError, Revisioned,
-    State, Store, Subject, Subjects,
+    wait_caught_up, CancellationToken, CaughtUpError, Command, EventSchema, Events, ExecuteError, LoadError, Permanent,
+    ProjectionOptions, ProjectionRun, Reconnect, RegisterSchemasError, Revisioned, State, Store, Subject, Subjects,
 };
 use eventsourcingdb::read_your_writes::written_event;
 use eventsourcingdb::{classify, error_chain, EventSize, StoreFailure, Supervision};
-use futures::StreamExt as _;
 use oid4vc_core::utils::form_urlencoded::to_form_urlencoded_string;
 use oid4vci::authorization_request::AuthorizationRequest;
 use oid4vci::token_request::TokenRequest;
@@ -144,13 +142,12 @@ async fn read_your_writes<V: Revisioned<Error = Infallible>>(view: &V, written: 
     }
 }
 
-/// The failure of the store a failed read is. A read writes nothing, so none is of unknown outcome.
-fn read_failure(error: ReadError) -> StoreFailure {
+/// The failure of the store a failed load is. A load writes nothing, so none is of unknown outcome.
+fn load_failure(error: LoadError) -> StoreFailure {
     match error {
-        ReadError::Transient(error) => StoreFailure::Unavailable(error),
-        ReadError::Permanent(error @ Permanent::Unverified(_)) => StoreFailure::Unverified(error),
-        ReadError::Permanent(error) => StoreFailure::Unexpected(Box::new(error)),
-        ReadError::EmptyRange(range) => StoreFailure::Unexpected(Box::new(range)),
+        LoadError::Transient(error) => StoreFailure::Unavailable(error),
+        LoadError::Permanent(error @ Permanent::Unverified(_)) => StoreFailure::Unverified(error),
+        LoadError::Permanent(error) => StoreFailure::Unexpected(Box::new(error)),
     }
 }
 
@@ -218,18 +215,9 @@ impl Inner {
             .map_err(Failed::from)
     }
 
-    /// The state of `subject` as its events say.
+    /// The state of `subject` as its events say, read by the store.
     pub(crate) async fn load<S: State>(&self, subject: &Subject) -> Result<S, StoreFailure> {
-        let subjects = Subjects::exact(subject.clone());
-        let options = ReadOptions::default();
-        let events = self.store.read(&subjects, &options).await.map_err(read_failure)?;
-        let mut events = std::pin::pin!(events);
-        let mut state = S::default();
-        while let Some(stored) = events.next().await {
-            let stored = stored.map_err(read_failure)?;
-            state = step_stored(&state, &stored).map_err(|error| read_failure(error.into()))?;
-        }
-        Ok(state)
+        self.store.load(subject).await.map_err(load_failure)
     }
 
     fn now(&self) -> i64 {
