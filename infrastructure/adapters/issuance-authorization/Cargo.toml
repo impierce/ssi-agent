@@ -22,7 +22,8 @@ agent_secret_manager = { path = "../../../agent_secret_manager", features = ["te
 agent_shared = { path = "../../../agent_shared", features = ["test_utils"] }
 agent_store = { path = "../../../agent_store" }
 
-serde_json.workspace = true
+oid4vci.workspace = true
+
 tokio.workspace = true
 
 [lints]

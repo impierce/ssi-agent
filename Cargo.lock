@@ -3714,7 +3714,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "bc-authorization",
- "serde_json",
+ "oid4vci",
  "tokio",
 ]
 
