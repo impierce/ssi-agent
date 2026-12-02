@@ -872,6 +872,145 @@ async fn ensuring_the_documents_twice_changes_nothing_and_keeps_added_keys() {
     assert!(matches!(refused, Err(IdentityError::Start(_))), "{refused:?}");
 }
 
+/// The services of the tests with a secret manager whose configured issuer keys are new keys, under the same key IDs,
+/// as after an operator replaced them.
+async fn with_new_issuer_keys(earlier: &IdentityServices) -> Arc<IdentityServices> {
+    let store = InMemoryKeyStore::new();
+    let (es256, eddsa) = {
+        let secret_manager = &agent_shared::config::config().secret_manager;
+        (
+            secret_manager.issuer_es256_key_id.clone(),
+            secret_manager.issuer_eddsa_key_id.clone(),
+        )
+    };
+    for (key_type, algorithm, key_id) in [
+        (KeyType::P256, JwsAlgorithm::ES256, es256),
+        (KeyType::Ed25519, JwsAlgorithm::EdDSA, eddsa),
+    ] {
+        store
+            .generate(KeySpec::new(key_type, algorithm).with_label(key_id.as_str()))
+            .await
+            .unwrap();
+    }
+    let mut subject = agent_secret_manager::subject::Subject::new()
+        .await
+        .with_local_network_resolver();
+    subject.key_store = Arc::new(store);
+    let mut services = IdentityServices::new(Arc::new(subject), earlier.public_url.clone());
+    services.allow_local_network_outbound = true;
+    Arc::new(services)
+}
+
+/// The enabled `did:key` document of `ES256`.
+async fn did_key_document(identity: &Identity) -> crate::values::document::Document {
+    identity
+        .documents(&Access::internal(), Some(SupportedDidMethod::Key))
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|document| document.with_fixed_algorithm == Some(Algorithm::ES256))
+        .unwrap()
+}
+
+/// A `did:key` document whose configured issuer key changed between two starts gets the DID of the new key, and the
+/// selection under the earlier DID is withdrawn: what is signed for `did:key` after the second start verifies with the
+/// key a verifier derives from the DID.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_changed_issuer_key_gives_a_did_key_document_the_did_of_the_new_key() {
+    use identity_kit::jose::{DefaultVerifier, JwsVerifier as _};
+    use oid4vc_core::Sign as _;
+
+    let database = Database::start().await;
+    let access = Access::internal();
+    let keys = InMemoryKeys(Arc::new(InMemoryKeyStore::new()));
+    let (earlier_did, earlier_method) = {
+        let (identity, services) = start_with_signing_cache(&database).await;
+        identity
+            .ensure_documents(&document_configuration(&services), &keys)
+            .await
+            .unwrap();
+        let document = did_key_document(&identity).await;
+        let did_document = document.document.unwrap();
+        let method = did_document.methods(None).next().unwrap().id.clone();
+        identity.select_signing_key(&access, &method).await.unwrap();
+        identity.stop().await;
+        (did_document.id, method)
+    };
+
+    let services = with_new_issuer_keys(&IdentityServices::default()).await;
+    let settings = Settings {
+        signing_cache: Arc::new(SubjectSigningCache(Arc::clone(&services.subject))),
+        ..Settings::isolated(Arc::clone(&services))
+    };
+    let identity = start_with(&database, settings).await;
+    identity
+        .ensure_documents(&document_configuration(&services), &keys)
+        .await
+        .unwrap();
+
+    let document = did_key_document(&identity).await;
+    let did_document = document.document.clone().unwrap();
+    assert_ne!(did_document.id, earlier_did, "the document has the DID of the new key");
+    assert!(document.signing_methods.is_empty(), "{document:?}");
+    let refused = identity.select_signing_key(&access, &earlier_method).await;
+    assert!(matches!(refused, Err(IdentityError::UnknownDid(_))), "{refused:?}");
+
+    let message = "signed after the second start";
+    let method = services.subject.key_id("did:key", Algorithm::ES256).await.unwrap();
+    assert!(method.starts_with(did_document.id.as_str()), "{method}");
+    let signature = services
+        .subject
+        .sign(message, "did:key", Algorithm::ES256)
+        .await
+        .unwrap();
+    let derived = services.subject.resolve_public_key(&method).await.unwrap();
+    DefaultVerifier
+        .verify(JwsAlgorithm::ES256, message.as_bytes(), &signature, &derived)
+        .unwrap();
+
+    let before = written(&database).await.len();
+    identity
+        .ensure_documents(&document_configuration(&services), &keys)
+        .await
+        .unwrap();
+    assert_eq!(written(&database).await.len(), before, "a further start writes nothing");
+}
+
+/// A start that stopped between creating the `did:web` document and updating its keys left it without the
+/// verification methods of the configured keys: the next start puts them in, as the first would have.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_did_web_document_without_its_keys_gets_them_at_the_next_start() {
+    use crate::document::{create_document, CreateDocument};
+
+    let database = Database::start().await;
+    let (identity, services) = start_with_signing_cache(&database).await;
+    let command = CreateDocument {
+        document_id: Id::generate(),
+        did_method: SupportedDidMethod::Web,
+        with_fixed_algorithm: None,
+    };
+    identity
+        .inner
+        .execute_on_document(
+            &create_document(identity.inner.size.clone(), Arc::clone(&services)),
+            command,
+        )
+        .await
+        .unwrap();
+    assert_eq!(identity.did_web_document().await.unwrap().methods(None).count(), 0);
+
+    identity
+        .ensure_documents(
+            &document_configuration(&services),
+            &InMemoryKeys(Arc::new(InMemoryKeyStore::new())),
+        )
+        .await
+        .unwrap();
+    assert_eq!(identity.did_web_document().await.unwrap().methods(None).count(), 2);
+}
+
 /// How many added keys fit into one event of a `did:web` document, measured with the decider; one more is refused.
 #[tokio::test]
 #[serial_test::serial]

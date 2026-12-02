@@ -366,6 +366,28 @@ fn issuer_key_id(algorithm: Algorithm) -> Result<KeyId, DocumentError> {
     }
 }
 
+/// The configured issuer key of `algorithm`, read from the secret manager of `services`, with the DID that
+/// `did_method`, `did:key` or `did:jwk`, derives from it.
+async fn configured_key_did(
+    services: &IdentityServices,
+    did_method: SupportedDidMethod,
+    algorithm: Algorithm,
+) -> Result<(Jwk, Did), DocumentError> {
+    let key_id = issuer_key_id(algorithm)?;
+    let public_key_jwk = services
+        .subject
+        .get_public_key(key_id.clone())
+        .await
+        .map_err(|err| MissingKeyError(err.to_string()))?;
+    let did = match did_method {
+        SupportedDidMethod::Jwk => DidJwk::did(&public_key_jwk).ok(),
+        SupportedDidMethod::Key => DidKey::did(&public_key_jwk).ok(),
+        SupportedDidMethod::Web => None,
+    }
+    .ok_or_else(|| DocumentError::GenerateDidError(key_id.to_string()))?;
+    Ok((public_key_jwk, did))
+}
+
 /// Creates a document once: a `did:web` document of the public URL of `services`, or a `did:key` or `did:jwk`
 /// document of the configured issuer key of its fixed algorithm, read from the secret manager.
 #[must_use]
@@ -392,18 +414,7 @@ pub fn create_document(size: EventSize, services: Arc<IdentityServices>) -> Docu
                 }
                 SupportedDidMethod::Jwk | SupportedDidMethod::Key => {
                     let algorithm = with_fixed_algorithm.ok_or(MissingFixedAlgorithmError(did_method))?;
-                    let key_id = issuer_key_id(algorithm)?;
-                    let public_key_jwk = services
-                        .subject
-                        .get_public_key(key_id.clone())
-                        .await
-                        .map_err(|err| MissingKeyError(err.to_string()))?;
-                    let controller = match did_method {
-                        SupportedDidMethod::Jwk => DidJwk::did(&public_key_jwk).ok(),
-                        SupportedDidMethod::Key => DidKey::did(&public_key_jwk).ok(),
-                        SupportedDidMethod::Web => None,
-                    }
-                    .ok_or_else(|| DocumentError::GenerateDidError(key_id.to_string()))?;
+                    let (_, controller) = configured_key_did(&services, did_method, algorithm).await?;
                     DidDocument::new(controller)
                 }
             };
@@ -421,7 +432,8 @@ pub fn create_document(size: EventSize, services: Arc<IdentityServices>) -> Docu
 
 /// The events of updating the keys of `state` to the configured issuer keys of its algorithms, read from the secret
 /// manager of `services`: the verification methods of configured keys are replaced, those of added keys stay; one
-/// event per algorithm, each with the whole document.
+/// event per algorithm, each with the whole document. A `did:key` or `did:jwk` document of a fixed algorithm, whose
+/// DID is derived from its key, follows [`fixed_key_document_updated`] instead.
 ///
 /// # Errors
 ///
@@ -434,6 +446,9 @@ pub async fn public_keys_updated(
     let mut document = state.document.clone().ok_or(MissingDocumentError)?;
     let did = document.id.clone();
     let did_method = state.did_method.ok_or(MissingDidMethodError)?;
+    if let (false, Some(algorithm)) = (did_method.supports_update(), state.with_fixed_algorithm) {
+        return fixed_key_document_updated(state, document, did_method, algorithm, services).await;
+    }
     let method_ids = document
         .methods(None)
         .map(|method| method.id.clone())
@@ -463,6 +478,61 @@ pub async fn public_keys_updated(
             document: document.clone(),
         }));
     }
+    Ok(events)
+}
+
+/// The events of updating a `did:key` or `did:jwk` `document` of the fixed `algorithm` to the configured issuer key
+/// of that algorithm, read once from the secret manager of `services`:
+///
+/// - the DID of the key is the document's, and the document has the key's verification method: nothing;
+/// - the DID of the key is the document's: the verification method of the key is put in, one `public-key-updated`;
+/// - the DID of the key differs, since the configured key changed: the document is replaced by the DID document of
+///   the new DID with the key's verification method, and every signing key selected under the earlier DID is
+///   deselected first, since its method is gone; `signing-key-deselected` per selection, then one `public-key-updated`.
+///   Such a document has no added keys and no services to carry over: keys are added to `did:web` only, and services
+///   are synchronized into documents that can be updated only.
+async fn fixed_key_document_updated(
+    state: &Document,
+    document: DidDocument,
+    did_method: SupportedDidMethod,
+    algorithm: Algorithm,
+    services: &IdentityServices,
+) -> Result<Vec<DocumentEvent>, DocumentError> {
+    let (public_key_jwk, did) = configured_key_did(services, did_method, algorithm).await?;
+    let method = verification_method(&did, did_method, &public_key_jwk)?;
+    let mut events = vec![];
+    let mut updated = if did == document.id {
+        let mut updated = document.clone();
+        let configured: Vec<DidUrl> = updated
+            .methods(None)
+            .map(|method| method.id.clone())
+            .filter(|method_id| !state.added_keys.contains_key(method_id))
+            .collect();
+        for method_id in configured {
+            updated.remove_verification_method(&method_id);
+        }
+        updated
+    } else {
+        for (selected_algorithm, selected) in &state.signing_methods {
+            if *selected.did() == document.id {
+                events.push(DocumentEvent::SigningKeyDeselected(SigningKeyDeselected {
+                    document_id: state.document_id.clone(),
+                    algorithm: *selected_algorithm,
+                }));
+            }
+        }
+        DidDocument::new(did)
+    };
+    updated
+        .insert_verification_method(method, VerificationRelationship::ALL.iter().copied())
+        .map_err(|err| VerificationMethodInsertionError(err.to_string()))?;
+    if updated == document {
+        return Ok(vec![]);
+    }
+    events.push(DocumentEvent::PublicKeyUpdated(PublicKeyUpdated {
+        document_id: state.document_id.clone(),
+        document: updated,
+    }));
     Ok(events)
 }
 

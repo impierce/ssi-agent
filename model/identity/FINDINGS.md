@@ -17,7 +17,7 @@ out to be. The layout follows `model/library/FINDINGS.md`.
 - **Rule:** the model described `agent_identity` as it is when it was written (sections 1 to 7); since step 2 it
   describes `bc-identity` (section 8), which is the only implementation since the cut-over (section 9). A finding
   listed here is not fixed by changing the model.
-- **Size:** 4 aggregates, 25 commands, 25 events (26 variants in the code), 34 invariants, 167 aggregate scenarios, 4
+- **Size:** 4 aggregates, 25 commands, 25 events (26 variants in the code), 34 invariants, 169 aggregate scenarios, 4
   read models, 12 queries, 49 read-model scenarios, 1 event handler, 1 policy, 1 domain service.
 
 ## 1. Where the model differs from the code
@@ -324,7 +324,7 @@ presentations without the credentials (the credentials can be fetched again), or
 
 | Test | Verified |
 | --- | --- |
-| `bc-identity` conformance (no database) | The 167 aggregate scenarios of the four aggregates against the deciders (the three features of `document` with their services; connections against the fake issuers; services against the fake presentations and a secret manager with an unavailable key), the 49 read-model scenarios against the projections and queries in the shapes of the HTTP API, the event types and commands against the model, `schemas.json` and the registered schemas equal to the model's, the scenario data against both, coverage, the entries with scenarios of `BEHAVIOUR-CHANGES.md`. |
+| `bc-identity` conformance (no database) | The 169 aggregate scenarios of the four aggregates against the deciders (the three features of `document` with their services; connections against the fake issuers; services against the fake presentations and a secret manager with an unavailable key), the 49 read-model scenarios against the projections and queries in the shapes of the HTTP API, the event types and commands against the model, `schemas.json` and the registered schemas equal to the model's, the scenario data against both, coverage, the entries with scenarios of `BEHAVIOUR-CHANGES.md`. |
 | `agent_identity` conformance | The same scenarios against `agent_identity`, with the known differences of I-B-1 to I-B-6, and that list against the file. |
 | Database tests (EventSourcingDB 1.3.0 binary), `eventsourcingdb_tests.rs` | Every use case of the facade with subject and type of the written events; the profile observer told; creation once under concurrency (profile, connection); the idempotent starts (profile twice; documents twice, with an added key and a service, disabled and enabled again, a drifted public URL refused); size refusals at measured thresholds with nothing written; authorization before every external call (issuer, holder, key source, signer) with nothing written; a failing signer and a failing holder; a failing synchronization answered honestly; the integration events of connections from the first event; the signing cache following selection and deselection; the read models rebuilt on a new start. |
 
@@ -454,10 +454,9 @@ Not verified:
 
 ### Open questions of the team
 
-- **I-B-17:** whether a `did:key` or `did:jwk` document should get a new DID when the configured issuer key changes.
-  Since step 2 such a document is created once and keeps its DID; a changed key updates its keys at start, and the
-  verification method keeps the fragment of the DID it was created with. Before, it was created again at every start,
-  with a new DID.
+- **I-B-17**, decided by the review of the cut-over: a `did:key` or `did:jwk` document gets the DID of the
+  configured issuer key at every start, so a changed key gives it a new DID, as before the migration; what was selected
+  under the earlier DID is deselected.
 - **The start's handling of a provisioned profile:** a provisioned display overwrites every field of the profile that
   differs at every start, also changes made while the profile was not provisioned; a display that is no longer
   provisioned replaces a provisioned profile with the default display, and without a display the profile is cleared to

@@ -25,11 +25,10 @@ use crate::connection::{
     SyncConnection,
 };
 use crate::document::{
-    self as documents_of, add_public_key, add_service, create_document, deselect_signing_key,
-    overwrite_previous_did_web, public_keys_updated, remove_public_key, remove_service, select_signing_key,
-    update_document_status, update_public_keys, AddPublicKey, AddService, CreateDocument, DeselectSigningKey,
-    DocumentDecider, DocumentEvent, DocumentState, OverwritePreviousDidWeb, RemovePublicKey, RemoveService,
-    SelectSigningKey, UpdateDocumentStatus, UpdatePublicKeys,
+    add_public_key, add_service, create_document, deselect_signing_key, overwrite_previous_did_web, remove_public_key,
+    remove_service, select_signing_key, update_document_status, update_public_keys, AddPublicKey, AddService,
+    CreateDocument, DeselectSigningKey, DocumentDecider, DocumentEvent, OverwritePreviousDidWeb, RemovePublicKey,
+    RemoveService, SelectSigningKey, UpdateDocumentStatus, UpdatePublicKeys,
 };
 use crate::error::ServiceError;
 use crate::error::{ConnectionError, DocumentError, ProfileError};
@@ -1100,33 +1099,22 @@ async fn ensure_document(
                 };
                 inner.execute_on_document(&update_document_status(), command).await?;
             }
-            if enabled && !did_method.supports_update() && document.document.is_some() {
-                let state = inner
-                    .load::<DocumentState>(&documents_of::subject(&id))
-                    .await
-                    .map_err(IdentityError::Store)?;
-                let updated = public_keys_updated(&state, &inner.services)
-                    .await
-                    .map_err(IdentityError::Document)?;
-                let changes = updated.last().is_some_and(|event| match event {
-                    DocumentEvent::PublicKeyUpdated(updated) => {
-                        serde_json::to_value(&updated.document).ok()
-                            != serde_json::to_value(&state.document.document).ok()
-                    }
-                    _ => false,
-                });
-                if changes {
-                    let command = UpdatePublicKeys {
-                        document_id: id,
-                        public_key_jwks: vec![],
-                    };
-                    inner
-                        .execute_on_document(
-                            &update_public_keys(inner.size.clone(), Arc::clone(&inner.services)),
-                            command,
-                        )
-                        .await?;
-                }
+            let without_configured_keys = document.document.as_ref().is_some_and(|did_document| {
+                did_document
+                    .methods(None)
+                    .all(|method| document.added_keys.contains_key(&method.id))
+            });
+            if enabled && document.document.is_some() && (!did_method.supports_update() || without_configured_keys) {
+                let command = UpdatePublicKeys {
+                    document_id: id,
+                    public_key_jwks: vec![],
+                };
+                inner
+                    .execute_on_document(
+                        &update_public_keys(inner.size.clone(), Arc::clone(&inner.services)),
+                        command,
+                    )
+                    .await?;
             }
         }
         None => {}
@@ -1326,9 +1314,14 @@ impl Identity {
     ///   names it: then it is overwritten.
     /// - For each configured DID method, and fixed algorithm for `did:key` and `did:jwk`: a document that is missing
     ///   is created and its keys updated, if the method is enabled; an enabled one is disabled if the method is not; a
-    ///   disabled one is enabled if it is; the keys of an existing `did:key` or `did:jwk` document are updated only if
-    ///   the configured keys differ from its own. An existing document is never created again, so the keys and
-    ///   services added to it stay.
+    ///   disabled one is enabled if it is. An existing document is never created again, so the keys and services
+    ///   added to it stay.
+    /// - The keys of an enabled `did:key` or `did:jwk` document are updated at every start, and the decision writes
+    ///   nothing when the configured key is the document's: a changed configured key gives the document the DID of
+    ///   the new key, and deselects what was selected under the earlier DID.
+    /// - The keys of an enabled `did:web` document are updated only if it has no verification method of a configured
+    ///   key, such as after a start that stopped between creating it and updating its keys. Otherwise they stay as
+    ///   they are, also when the enabled signing algorithms changed.
     ///
     /// # Errors
     ///

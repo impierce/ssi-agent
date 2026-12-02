@@ -146,8 +146,8 @@ event publishing shares.
   K-B-17; `model/identity/BEHAVIOUR-CHANGES.md`, I-B-25); every context on EventSourcingDB adds its own to
   `ReadinessState`. The application does not stop the projections on shutdown, since it has no graceful shutdown
   (`model/FINDINGS.md`, section 7); `LibraryTasks::stop` and `IdentityTasks::stop` exist, but nothing calls them.
-- The open questions of the identity context: whether a `did:key` or `did:jwk` document should get a new DID when the
-  issuer key changes (I-B-17), and how the start should treat a provisioned profile (`model/identity/FINDINGS.md`,
-  section 9).
+- The open question of the identity context: how the start should treat a provisioned profile
+  (`model/identity/FINDINGS.md`, section 9). Whether a `did:key` or `did:jwk` document gets a new DID when the
+  configured issuer key changes is decided: it does (`model/identity/BEHAVIOUR-CHANGES.md`, I-B-17).
 - The design questions of section 3 of `model/library/FINDINGS.md` (two ways to delete a template, the lifecycle
   against the glossary, public drafts, duplicate IDs in a catalog, events published for no change) are open.

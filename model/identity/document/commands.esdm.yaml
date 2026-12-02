@@ -64,24 +64,34 @@ data:
   additionalProperties: false
 publishes:
   - public-key-updated
+  - signing-key-deselected
 actors:
   - instance
 constraints:
-  - name: sent-after-creation
+  - name: sent-at-start
     rule: >-
-      Sent only at start, by the instance, after `create-document`.
+      Sent only at start, by the instance: after `create-document`; for every enabled `did:key` and `did:jwk`
+      document; for an enabled `did:web` document without a verification method of a configured key.
   - name: one-event-per-algorithm
     rule: >-
       The verification methods of every key that is not an added key are taken out; then one is inserted per
       algorithm, the fixed algorithm of the document or else every enabled signing algorithm of the configuration in
       the order `ES256`, `EdDSA`, each with every verification relationship, and an event is published after each
       insertion with the document as it is then. Its fragment is the method-specific ID for `did:key`, `0` for
-      `did:jwk`, the `kid` of the key for `did:web`.
+      `did:jwk`, the `kid` of the key for `did:web`. A `did:web` document publishes its events also when nothing
+      changes.
+  - name: did-of-the-configured-key
+    rule: >-
+      A `did:key` or `did:jwk` document of a fixed algorithm has the DID derived from the configured issuer key of
+      that algorithm. If that DID is the document's and the document has the key's verification method, nothing is
+      published. If it is the document's, one event puts the method in. If it differs, since the configured key
+      changed, the document is replaced by the DID document of the new DID with the key's verification method, in one
+      event, after a `signing-key-deselected` for each signing key selected under the earlier DID. Such a document has
+      no added keys and no services.
   - name: signing-cache-follows
     rule: >-
       The decision writes nothing into the signing cache of the secret manager; the facade lets the cache follow the
-      documents after the events are written. At start the keys of an existing `did:key` or `did:jwk` document are
-      updated only if the configured keys differ from its own.
+      documents after the events are written.
 metadata:
   annotations:
     unicore.rust-type: bc_identity::document::UpdatePublicKeys

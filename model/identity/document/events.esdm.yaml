@@ -69,7 +69,9 @@ scope:
   domain: unicore
   boundedContext: identity
   aggregate: document
-description: The verification method of a configured issuer key was inserted into the document.
+description: >-
+  The verification method of a configured issuer key was inserted into the document. For a `did:key` or `did:jwk`
+  document whose configured key changed, the document is the DID document of the new key's DID.
 data:
   type: object
   properties:
