@@ -519,7 +519,7 @@ pub async fn configure_test_database() -> crate::test_database::Database {
     let database = crate::test_database::Database::start().await;
     agent_shared::config::config_mut().eventsourcingdb = Some(agent_shared::config::EventSourcingDbConfig {
         url: database.url().clone(),
-        api_token: crate::test_database::API_TOKEN.to_string(),
+        api_token: database.api_token().to_string(),
         source: None,
         start_timeout_ms: None,
     });

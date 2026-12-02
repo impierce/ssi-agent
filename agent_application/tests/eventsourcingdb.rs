@@ -7,7 +7,7 @@ use agent_shared::config::{config_mut, EventSourcingDbConfig, EventStoreConfig, 
 use axum::{body::Body, extract::Request, http::StatusCode, Router};
 use bc_holder::facade::Holder;
 use bc_holder::services::HolderServices;
-use bc_holder::test_database::{Database, API_TOKEN};
+use bc_holder::test_database::Database;
 use bc_holder::test_utils::{credential_jwt, serve_fake_issuer};
 use serde_json::{json, Value};
 use serial_test::serial;
@@ -51,7 +51,7 @@ async fn the_application_runs_the_holder_context_on_eventsourcingdb() {
     };
     config_mut().eventsourcingdb = Some(EventSourcingDbConfig {
         url: database.url().clone(),
-        api_token: API_TOKEN.to_string(),
+        api_token: database.api_token().to_string(),
         source: Some(SOURCE.to_string()),
         start_timeout_ms: None,
     });
@@ -160,7 +160,7 @@ async fn the_application_does_not_start_without_its_eventsourcingdb() {
     let unreachable = bc_holder::test_utils::unreachable_url().await;
     config_mut().eventsourcingdb = Some(EventSourcingDbConfig {
         url: unreachable,
-        api_token: API_TOKEN.to_string(),
+        api_token: "test-token-of-an-unreachable-eventsourcingdb".to_string(),
         source: Some(SOURCE.to_string()),
         start_timeout_ms: Some(10_000),
     });
