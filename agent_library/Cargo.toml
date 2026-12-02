@@ -38,6 +38,7 @@ rstest = { workspace = true, optional = true }
 
 [dev-dependencies]
 agent_library = { path = ".", features = ["test_utils"] }
+agent_store = { path = "../agent_store" }
 shared-kernel = { workspace = true, features = ["test-utils"] }
 
 serial_test = "3.0"

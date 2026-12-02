@@ -17,13 +17,13 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 
-use agent_library::queries::{get_catalog, templates_not_found, Viewed};
+use agent_library::queries::{get_catalog, get_changed_catalog, templates_not_found, Viewed};
 use agent_library::state::LibraryState;
 use http::StatusCode;
 use http_api_problem::ApiError;
 use hyper::header;
 use serde::{Deserialize, Serialize};
-use shared_kernel::authorization::{Caller, CallerAccess};
+use shared_kernel::authorization::CallerAccess;
 use std::sync::Arc;
 
 /// Data transfer object for Catalogs.
@@ -104,7 +104,7 @@ pub(crate) async fn create_catalog(
     .await?;
 
     // Return the created catalog
-    get_catalog(&state, Caller::Internal, &catalog_id)
+    get_changed_catalog(&state, caller(actor), &catalog_id)
         .await
         .map_err(IntoApiErrorExt::into_api_error)?
         .map(|catalog_view| {
@@ -183,7 +183,7 @@ pub(crate) async fn add_templates_to_catalog(
     .await?;
 
     // Return the updated catalog
-    get_catalog(&state, Caller::Internal, &catalog_id)
+    get_changed_catalog(&state, caller(actor), &catalog_id)
         .await
         .map_err(IntoApiErrorExt::into_api_error)?
         .map(|catalog_view| (StatusCode::OK, Json(CatalogDto::from(catalog_view))).into_response())
@@ -245,7 +245,7 @@ pub(crate) async fn remove_templates_from_catalog(
     .await?;
 
     // Return the updated catalog
-    get_catalog(&state, Caller::Internal, &catalog_id)
+    get_changed_catalog(&state, caller(actor), &catalog_id)
         .await
         .map_err(IntoApiErrorExt::into_api_error)?
         .map(|catalog_view| (StatusCode::OK, Json(CatalogDto::from(catalog_view))).into_response())
@@ -532,10 +532,10 @@ mod tests {
         catalog_id: &str,
         command_operation_name: &'static str,
     ) {
-        assert_eq!(requests.len(), 3);
+        // The changed catalog is read back filtered for the actor, which authorizes nothing more.
+        assert_eq!(requests.len(), 2);
         assert_eq!(requests[0].caller, Caller::Actor(actor.clone()));
         assert_eq!(requests[1].caller, Caller::Actor(actor.clone()));
-        assert_eq!(requests[2].caller, Caller::Internal);
 
         assert_eq!(
             requests[0].operation,
@@ -550,13 +550,6 @@ mod tests {
                 aggregate_id: catalog_id.to_string(),
                 resource_id: None,
                 operation_name: command_operation_name,
-            }
-        );
-        assert_eq!(
-            requests[2].operation,
-            AuthorizationOperation::Query {
-                resource_id: Some(catalog_id.to_string()),
-                operation_name: "library.catalogs.get",
             }
         );
     }

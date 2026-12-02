@@ -9,6 +9,7 @@ use agent_issuance::state::IssuanceState;
 use agent_library::queries;
 use agent_library::state::LibraryState;
 use agent_library::template::aggregate::is_array_schema;
+use agent_shared::handlers::QueryHandlerError;
 use axum::Extension;
 use axum::{
     extract::State,
@@ -19,6 +20,7 @@ use http_api_problem::ApiError;
 use hyper::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use shared_kernel::authorization::AuthorizationError;
 use std::sync::Arc;
 
 /// public-offer aggregate ID is namespaced, so it doesn't collide with existing offer streams.
@@ -217,7 +219,11 @@ pub(crate) async fn create_public_offer(
 
     let template = queries::get_template(&library_state, caller(actor.clone()), &template_id)
         .await
-        .map_err(|_| PublicOfferError::TemplateNotFound.into_api_error())?
+        .map_err(|error| match error {
+            // The authorization state couldn't be read: say so, never "not found".
+            QueryHandlerError::Authorization(AuthorizationError::Unavailable) => error.into_api_error(),
+            _ => PublicOfferError::TemplateNotFound.into_api_error(),
+        })?
         .ok_or_else(|| PublicOfferError::TemplateNotFound.into_api_error())?
         .view;
 
@@ -391,6 +397,9 @@ mod tests {
         Router,
     };
     use serde_json::Value;
+    use shared_kernel::authorization::{
+        AuthorizationChecker, AuthorizationError, AuthorizationRequest, Caller, ReadDecision, ReadRequest,
+    };
     use std::sync::Arc;
     use tower::Service as _;
 
@@ -550,6 +559,47 @@ mod tests {
         assert_eq!(list[0]["status"], "Active");
         assert_eq!(list[0]["id"], crate::tests::OFFER_ID);
         assert_eq!(list[0]["templateId"], TEMPLATE_ID);
+    }
+
+    /// Allows every request, but can't read the state a template read needs.
+    struct TemplateReadsUnavailable;
+
+    #[shared_kernel::async_trait]
+    impl AuthorizationChecker for TemplateReadsUnavailable {
+        async fn is_authorized(&self, _request: &AuthorizationRequest) -> Result<(), AuthorizationError> {
+            Ok(())
+        }
+
+        async fn authorize_read(
+            &self,
+            _caller: &Caller,
+            _read: ReadRequest<'_>,
+        ) -> Result<ReadDecision, AuthorizationError> {
+            Err(AuthorizationError::Unavailable)
+        }
+    }
+
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn a_public_offer_does_not_turn_authorization_unavailable_into_not_found() {
+        let issuance_state =
+            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
+        initialize(&issuance_state).await.unwrap();
+        let library_state = setup_library_state(&issuance_state).await;
+        create_test_template_with_auth(&library_state, true).await;
+        update_template_schema(&library_state, TEMPLATE_ID, Some(const_only_schema())).await;
+        credentials(&mut router((issuance_state.clone(), library_state.clone()))).await;
+        let unavailable = Arc::new(LibraryState {
+            authorization_checker: Arc::new(TemplateReadsUnavailable),
+            ..(*library_state).clone()
+        });
+
+        let response = router((issuance_state, unavailable))
+            .call(create_public_offer_request(crate::tests::OFFER_ID, TEMPLATE_ID).await)
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[serial_test::serial]

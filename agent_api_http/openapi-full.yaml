@@ -3790,16 +3790,12 @@ components:
         It is carried to the caller without being interpreted.
       required:
       - attributes
-      - managesAccess
       properties:
         attributes:
           type: array
           items:
             type: string
           description: The access attributes the caller holds on this resource, sorted.
-        managesAccess:
-          type: boolean
-          description: Whether the caller may manage who has access to this resource.
     Catalog:
       type: object
       description: Data transfer object for Catalogs.

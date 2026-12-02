@@ -265,8 +265,6 @@ pub enum AuthorizationError {
 pub struct CallerAccess {
     /// The access attributes the caller holds on this resource, sorted.
     pub attributes: Vec<String>,
-    /// Whether the caller may manage who has access to this resource.
-    pub manages_access: bool,
 }
 
 /// A read of one resource through a per-resource read operation, such as getting one template.
@@ -287,40 +285,64 @@ pub enum ReadDecision {
     Hidden,
 }
 
+/// A read being filtered by [`AuthorizationChecker::filter_reads`], with the decision taken so far.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilteredRead<'a> {
+    /// The read.
+    pub read: ReadRequest<'a>,
+    /// Starts out [`ReadDecision::Allowed`] without a [`CallerAccess`]; the checker may change it.
+    pub decision: ReadDecision,
+}
+
+impl<'a> FilteredRead<'a> {
+    /// `read`, not yet filtered: allowed, without a [`CallerAccess`].
+    #[must_use]
+    pub fn new(read: ReadRequest<'a>) -> Self {
+        Self {
+            read,
+            decision: ReadDecision::Allowed(None),
+        }
+    }
+}
+
 /// Decides whether an [`AuthorizationRequest`] is allowed to execute.
 #[async_trait]
 pub trait AuthorizationChecker: Send + Sync {
     /// Returns `Ok(())` when the request is authorized.
     async fn is_authorized(&self, request: &AuthorizationRequest) -> Result<(), AuthorizationError>;
 
-    /// Decides several resource reads at once, one [`ReadDecision`] per read, in the order given.
+    /// Decides one read of one resource, such as getting one template by its ID.
     ///
-    /// A denial other than hiding fails the whole call. By default each read is authorized on its own through
-    /// [`Self::is_authorized`] and reports no [`CallerAccess`]; a checker overrides this to decide the reads in
-    /// one pass, to hide resources and to report the caller's access.
+    /// By default the read is authorized through [`Self::is_authorized`], so a denial fails it, and no
+    /// [`CallerAccess`] is reported. A checker overrides this to hide resources and to report the caller's access.
     ///
     /// # Errors
     ///
-    /// Returns the first [`AuthorizationError`] of a read that is denied.
-    async fn authorize_reads(
-        &self,
-        caller: &Caller,
-        reads: &[ReadRequest<'_>],
-    ) -> Result<Vec<ReadDecision>, AuthorizationError> {
-        let mut decisions = Vec::with_capacity(reads.len());
-        for read in reads {
-            let request = AuthorizationRequest {
-                caller: caller.clone(),
-                operation: AuthorizationOperation::Query {
-                    resource_id: Some(read.resource_id.to_owned()),
-                    operation_name: read.operation_name,
-                },
-            };
-            self.is_authorized(&request).await?;
-            decisions.push(ReadDecision::Allowed(None));
-        }
+    /// Returns the [`AuthorizationError`] of a read that is denied rather than hidden.
+    async fn authorize_read(&self, caller: &Caller, read: ReadRequest<'_>) -> Result<ReadDecision, AuthorizationError> {
+        let request = AuthorizationRequest {
+            caller: caller.clone(),
+            operation: AuthorizationOperation::Query {
+                resource_id: Some(read.resource_id.to_owned()),
+                operation_name: read.operation_name,
+            },
+        };
+        self.is_authorized(&request).await?;
 
-        Ok(decisions)
+        Ok(ReadDecision::Allowed(None))
+    }
+
+    /// Filters resources the caller reached through a read that is already authorized, such as the items of a list
+    /// or the resources a catalog contains, by setting each read's [`FilteredRead::decision`].
+    ///
+    /// Every read starts out allowed without a [`CallerAccess`], and by default stays that way. A checker overrides
+    /// this to hide resources, decide all of them in one pass, and report the caller's access.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`AuthorizationError`] when the reads can't be decided; then none of the decisions count.
+    async fn filter_reads(&self, _caller: &Caller, _reads: &mut [FilteredRead<'_>]) -> Result<(), AuthorizationError> {
+        Ok(())
     }
 }
 
@@ -370,21 +392,13 @@ impl<Context> AuthorizationCheckerFor<Context> for AllowAllAuthorizationChecker 
 mod tests {
     use super::*;
 
-    /// Denies reading `denied`, allows everything else.
-    struct DenyOne {
-        denied: &'static str,
-    }
+    /// Denies everything.
+    struct DenyAll;
 
     #[async_trait]
-    impl AuthorizationChecker for DenyOne {
-        async fn is_authorized(&self, request: &AuthorizationRequest) -> Result<(), AuthorizationError> {
-            match &request.operation {
-                AuthorizationOperation::Query {
-                    resource_id: Some(resource_id),
-                    ..
-                } if resource_id == self.denied => Err(AuthorizationError::Forbidden),
-                _ => Ok(()),
-            }
+    impl AuthorizationChecker for DenyAll {
+        async fn is_authorized(&self, _request: &AuthorizationRequest) -> Result<(), AuthorizationError> {
+            Err(AuthorizationError::Forbidden)
         }
     }
 
@@ -396,27 +410,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn by_default_each_read_is_authorized_on_its_own() {
-        let checker = DenyOne { denied: "b" };
+    async fn by_default_a_read_is_authorized_like_any_request() {
+        let decision = DenyAll.authorize_read(&Caller::Internal, read("a")).await;
 
-        let decisions = checker
-            .authorize_reads(&Caller::Internal, &[read("a"), read("c")])
-            .await;
-
-        assert_eq!(
-            decisions,
-            Ok(vec![ReadDecision::Allowed(None), ReadDecision::Allowed(None)])
-        );
+        assert_eq!(decision, Err(AuthorizationError::Forbidden));
     }
 
     #[tokio::test]
-    async fn by_default_one_denied_read_fails_them_all() {
-        let checker = DenyOne { denied: "b" };
+    async fn by_default_filtering_keeps_every_resource() {
+        let mut reads = [FilteredRead::new(read("a"))];
 
-        let decisions = checker
-            .authorize_reads(&Caller::Internal, &[read("a"), read("b")])
-            .await;
+        DenyAll.filter_reads(&Caller::Internal, &mut reads).await.unwrap();
 
-        assert_eq!(decisions, Err(AuthorizationError::Forbidden));
+        assert_eq!(reads[0].decision, ReadDecision::Allowed(None));
     }
 }

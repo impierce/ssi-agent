@@ -14,18 +14,28 @@ use serde_json::{json, Value};
 use shared_kernel::{
     async_trait,
     authorization::{
-        AuthorizationChecker, AuthorizationError, AuthorizationRequest, Caller, CallerAccess, ReadDecision, ReadRequest,
+        AuthorizationChecker, AuthorizationError, AuthorizationRequest, Caller, CallerAccess, FilteredRead,
+        ReadDecision, ReadRequest,
     },
 };
 use std::sync::Arc;
 use tower::ServiceExt;
 
 const HIDDEN_ID: &str = "hidden-template";
-const MISSING_ID: &str = "missing-template";
 
 /// Allows every operation, hides [`HIDDEN_ID`] and reports `caller_access` for every other resource.
 struct HidingChecker {
     caller_access: Option<CallerAccess>,
+}
+
+impl HidingChecker {
+    fn decide(&self, read: ReadRequest<'_>) -> ReadDecision {
+        if read.resource_id == HIDDEN_ID {
+            ReadDecision::Hidden
+        } else {
+            ReadDecision::Allowed(self.caller_access.clone())
+        }
+    }
 }
 
 #[async_trait]
@@ -34,31 +44,19 @@ impl AuthorizationChecker for HidingChecker {
         Ok(())
     }
 
-    async fn authorize_reads(
+    async fn authorize_read(
         &self,
         _caller: &Caller,
-        reads: &[ReadRequest<'_>],
-    ) -> Result<Vec<ReadDecision>, AuthorizationError> {
-        Ok(reads
-            .iter()
-            .map(|read| {
-                if read.resource_id == HIDDEN_ID {
-                    ReadDecision::Hidden
-                } else {
-                    ReadDecision::Allowed(self.caller_access.clone())
-                }
-            })
-            .collect())
+        read: ReadRequest<'_>,
+    ) -> Result<ReadDecision, AuthorizationError> {
+        Ok(self.decide(read))
     }
-}
 
-/// Denies every operation.
-struct DenyingChecker;
-
-#[async_trait]
-impl AuthorizationChecker for DenyingChecker {
-    async fn is_authorized(&self, _request: &AuthorizationRequest) -> Result<(), AuthorizationError> {
-        Err(AuthorizationError::Forbidden)
+    async fn filter_reads(&self, _caller: &Caller, reads: &mut [FilteredRead<'_>]) -> Result<(), AuthorizationError> {
+        for read in reads {
+            read.decision = self.decide(read.read);
+        }
+        Ok(())
     }
 }
 
@@ -152,79 +150,9 @@ async fn catalog_id(app: &Router) -> String {
 }
 
 #[tokio::test]
-async fn without_an_extension_template_and_catalog_behaviour_is_unchanged() {
-    let app = router(Arc::new(library().await));
-
-    let (_, templates) = send(&app, "GET", "/list-all-templates", Value::Null).await;
-
-    let mut listed: Vec<(String, bool)> = templates
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|template| {
-            (
-                template["id"].as_str().unwrap().to_string(),
-                template.get("callerAccess").is_some(),
-            )
-        })
-        .collect();
-    listed.sort();
-    assert_eq!(
-        listed,
-        vec![(HIDDEN_ID.to_string(), false), ("visible-template".to_string(), false)]
-    );
-}
-
-#[tokio::test]
-async fn a_list_returns_only_items_the_extension_allows() {
-    let app = with_checker(library().await, HidingChecker { caller_access: None });
-
-    let (_, templates) = send(&app, "GET", "/list-all-templates", Value::Null).await;
-
-    assert_eq!(templates.as_array().unwrap().len(), 1);
-    assert_eq!(templates[0]["id"], "visible-template");
-}
-
-#[tokio::test]
-async fn an_unviewable_template_answers_like_a_missing_one() {
-    let app = with_checker(library().await, HidingChecker { caller_access: None });
-
-    let hidden = send(&app, "GET", &format!("/get-template-by-id/{HIDDEN_ID}"), Value::Null).await;
-    let missing = send(&app, "GET", &format!("/get-template-by-id/{MISSING_ID}"), Value::Null).await;
-
-    assert_eq!(hidden, missing);
-}
-
-#[tokio::test]
-async fn adding_an_unviewable_template_to_a_catalog_answers_like_a_missing_one() {
-    let app = with_checker(library().await, HidingChecker { caller_access: None });
-    let catalog_id = catalog_id(&app).await;
-    let add = |template_id: &str| json!({ "catalogId": catalog_id, "templateIds": [template_id] });
-
-    let (hidden_status, hidden_body) = send(&app, "POST", "/add-templates-to-catalog", add(HIDDEN_ID)).await;
-    let (missing_status, missing_body) = send(&app, "POST", "/add-templates-to-catalog", add(MISSING_ID)).await;
-
-    assert_eq!(
-        (hidden_status, hidden_body.to_string().replace(HIDDEN_ID, MISSING_ID)),
-        (missing_status, missing_body.to_string())
-    );
-}
-
-#[tokio::test]
-async fn catalog_contents_omit_templates_the_extension_hides() {
-    let app = with_checker(library().await, HidingChecker { caller_access: None });
-    let catalog_id = catalog_id(&app).await;
-
-    let (_, catalog) = send(&app, "GET", &format!("/get-catalog-by-id/{catalog_id}"), Value::Null).await;
-
-    assert_eq!(catalog["template_ids"], json!(["visible-template"]));
-}
-
-#[tokio::test]
 async fn responses_carry_caller_access_when_the_extension_provides_it() {
     let caller_access = CallerAccess {
         attributes: vec!["templates.read".to_string()],
-        manages_access: true,
     };
     let app = with_checker(
         library().await,
@@ -235,17 +163,21 @@ async fn responses_carry_caller_access_when_the_extension_provides_it() {
 
     let (_, template) = send(&app, "GET", "/get-template-by-id/visible-template", Value::Null).await;
 
-    assert_eq!(
-        template["callerAccess"],
-        json!({ "attributes": ["templates.read"], "managesAccess": true })
-    );
+    assert_eq!(template["callerAccess"], json!({ "attributes": ["templates.read"] }));
 }
 
 #[tokio::test]
-async fn a_missing_catalog_is_authorized_like_any_other() {
-    let app = with_checker(library().await, DenyingChecker);
+async fn a_catalog_write_answers_with_the_catalog_as_the_caller_sees_it() {
+    let app = with_checker(library().await, HidingChecker { caller_access: None });
+    let catalog_id = catalog_id(&app).await;
 
-    let (status, _) = send(&app, "GET", &format!("/get-catalog-by-id/{MISSING_ID}"), Value::Null).await;
+    let (_, catalog) = send(
+        &app,
+        "POST",
+        "/remove-templates-from-catalog",
+        json!({ "catalogId": catalog_id, "templateIds": [] }),
+    )
+    .await;
 
-    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(catalog["template_ids"], json!(["visible-template"]));
 }

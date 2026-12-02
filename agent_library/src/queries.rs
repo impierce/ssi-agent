@@ -8,9 +8,7 @@ use crate::catalog::views::{view_all_catalogs::AllCatalogsView, CatalogView};
 use crate::state::LibraryState;
 use crate::template::views::{all_templates::AllTemplatesView, TemplateView};
 use agent_shared::handlers::{query_handler, QueryHandlerError};
-use shared_kernel::authorization::{
-    AuthorizationError, Caller, CallerAccess, QueryOperation, ReadDecision, ReadRequest,
-};
+use shared_kernel::authorization::{Caller, CallerAccess, FilteredRead, QueryOperation, ReadDecision, ReadRequest};
 use shared_kernel::view_repository::load_by_id;
 use std::collections::HashSet;
 use tracing::error;
@@ -35,7 +33,7 @@ pub async fn get_template(
         operation_name: TemplateView::OPERATION_NAME,
         resource_id: template_id,
     };
-    let ReadDecision::Allowed(caller_access) = authorize_reads(state, &caller, &[read]).await?.remove(0) else {
+    let ReadDecision::Allowed(caller_access) = authorize_read(state, &caller, read).await? else {
         return Ok(None);
     };
 
@@ -45,23 +43,49 @@ pub async fn get_template(
 }
 
 /// Returns the catalog with the given ID, or `None` if it doesn't exist, has been deleted, or is hidden from the
-/// caller. Its `template_ids` hold only the templates the caller may read.
+/// caller. Its `template_ids` hold only the templates the authorization checker doesn't hide from the caller.
 pub async fn get_catalog(
     state: &LibraryState,
     caller: Caller,
     catalog_id: &str,
 ) -> Result<Option<Viewed<CatalogView>>, QueryHandlerError> {
-    let Some(catalog) = load(state.query.catalog.as_ref(), catalog_id).await? else {
-        // Decided all the same, so a caller who may not read catalogs can't tell missing ones from others.
-        let read = ReadRequest {
-            operation_name: CatalogView::OPERATION_NAME,
-            resource_id: catalog_id,
-        };
-        authorize_reads(state, &caller, &[read]).await?;
+    // Decided before loading, so a caller who may not read catalogs can't tell missing ones from others.
+    let read = ReadRequest {
+        operation_name: CatalogView::OPERATION_NAME,
+        resource_id: catalog_id,
+    };
+    let ReadDecision::Allowed(caller_access) = authorize_read(state, &caller, read).await? else {
+        return Ok(None);
+    };
+    let Some(mut view) = load(state.query.catalog.as_ref(), catalog_id).await? else {
         return Ok(None);
     };
 
-    Ok(readable_catalogs(state, &caller, vec![catalog]).await?.pop())
+    view.template_ids = readable_template_ids(state, &caller, view.template_ids).await?;
+    Ok(Some(Viewed { view, caller_access }))
+}
+
+/// Returns the catalog with the given ID as the caller sees it right after changing it, or `None` if it doesn't exist
+/// or has been deleted. Changing it settled their right to read it, so it is never hidden; only its `template_ids` are
+/// filtered, as for [`get_catalog`]. Its caller access is absent when the authorization checker hides it from the
+/// caller, e.g. from a creator whose access to it isn't recorded yet.
+pub async fn get_changed_catalog(
+    state: &LibraryState,
+    caller: Caller,
+    catalog_id: &str,
+) -> Result<Option<Viewed<CatalogView>>, QueryHandlerError> {
+    let Some(view) = load(state.query.catalog.as_ref(), catalog_id).await? else {
+        return Ok(None);
+    };
+
+    let mut catalogs = filter_catalogs(state, &caller, vec![view]).await?;
+    Ok(catalogs.pop().map(|(view, decision)| Viewed {
+        view,
+        caller_access: match decision {
+            ReadDecision::Allowed(caller_access) => caller_access,
+            ReadDecision::Hidden => None,
+        },
+    }))
 }
 
 /// Returns the templates the caller may read, in no particular order.
@@ -82,14 +106,12 @@ pub async fn list_templates(
     };
 
     let templates: Vec<TemplateView> = all_templates.templates.into_values().collect();
-    let reads: Vec<ReadRequest> = templates
+    let mut reads: Vec<FilteredRead> = templates
         .iter()
-        .map(|template| ReadRequest {
-            operation_name: TemplateView::OPERATION_NAME,
-            resource_id: &template.template_id,
-        })
+        .map(|template| FilteredRead::new(template_read(&template.template_id)))
         .collect();
-    let decisions = authorize_reads(state, &caller, &reads).await?;
+    filter_reads(state, &caller, &mut reads).await?;
+    let decisions: Vec<ReadDecision> = reads.into_iter().map(|read| read.decision).collect();
 
     Ok(templates
         .into_iter()
@@ -101,8 +123,8 @@ pub async fn list_templates(
         .collect())
 }
 
-/// Returns the catalogs the caller may read, oldest first. Their `template_ids` hold only the templates the caller may
-/// read.
+/// Returns the catalogs the caller may read, in the order they were created, oldest first. Their `template_ids` hold only the templates the
+/// authorization checker doesn't hide from the caller.
 pub async fn list_catalogs(
     state: &LibraryState,
     caller: Caller,
@@ -119,7 +141,14 @@ pub async fn list_catalogs(
         return Ok(Vec::new());
     };
 
-    readable_catalogs(state, &caller, all_catalogs.catalogs.into_values().collect()).await
+    let catalogs = filter_catalogs(state, &caller, all_catalogs.catalogs.into_values().collect()).await?;
+    Ok(catalogs
+        .into_iter()
+        .filter_map(|(view, decision)| match decision {
+            ReadDecision::Allowed(caller_access) => Some(Viewed { view, caller_access }),
+            ReadDecision::Hidden => None,
+        })
+        .collect())
 }
 
 /// Returns the IDs among `template_ids` that the caller can't add anywhere, in the given order: templates that don't
@@ -129,95 +158,119 @@ pub async fn templates_not_found(
     caller: Caller,
     template_ids: &[String],
 ) -> Result<Vec<String>, QueryHandlerError> {
-    let reads: Vec<ReadRequest> = template_ids
+    let mut reads: Vec<FilteredRead> = template_ids
         .iter()
-        .map(|template_id| ReadRequest {
-            operation_name: TemplateView::OPERATION_NAME,
-            resource_id: template_id,
-        })
+        .map(|template_id| FilteredRead::new(template_read(template_id)))
         .collect();
-    let decisions = authorize_reads(state, &caller, &reads).await?;
+    filter_reads(state, &caller, &mut reads).await?;
 
     let mut not_found = Vec::new();
-    for (template_id, decision) in template_ids.iter().zip(decisions) {
-        let exists = match decision {
+    for read in reads {
+        let template_id = read.read.resource_id;
+        let exists = match read.decision {
             ReadDecision::Allowed(_) => load(state.query.template.as_ref(), template_id).await?.is_some(),
             ReadDecision::Hidden => false,
         };
         if !exists {
-            not_found.push(template_id.clone());
+            not_found.push(template_id.to_owned());
         }
     }
 
     Ok(not_found)
 }
 
-/// Keeps the catalogs the caller may read and, in each, the templates the caller may read. All of them are decided
-/// in one call to the authorization checker.
-async fn readable_catalogs(
+fn template_read(template_id: &str) -> ReadRequest<'_> {
+    ReadRequest {
+        operation_name: TemplateView::OPERATION_NAME,
+        resource_id: template_id,
+    }
+}
+
+/// The templates among `template_ids` that the caller isn't hidden from, in the given order.
+async fn readable_template_ids(
     state: &LibraryState,
     caller: &Caller,
-    catalogs: Vec<CatalogView>,
-) -> Result<Vec<Viewed<CatalogView>>, QueryHandlerError> {
+    template_ids: Vec<String>,
+) -> Result<Vec<String>, QueryHandlerError> {
+    let mut reads: Vec<FilteredRead> = template_ids
+        .iter()
+        .map(|template_id| FilteredRead::new(template_read(template_id)))
+        .collect();
+    filter_reads(state, caller, &mut reads).await?;
+
+    Ok(reads
+        .into_iter()
+        .filter(|read| matches!(read.decision, ReadDecision::Allowed(_)))
+        .map(|read| read.read.resource_id.to_owned())
+        .collect())
+}
+
+/// Filters `catalogs` and, in each, its `template_ids`, all in one call to the authorization checker. Returns each
+/// catalog with its own decision.
+async fn filter_catalogs(
+    state: &LibraryState,
+    caller: &Caller,
+    mut catalogs: Vec<CatalogView>,
+) -> Result<Vec<(CatalogView, ReadDecision)>, QueryHandlerError> {
+    let catalog_ids: Vec<String> = catalogs.iter().map(|catalog| catalog.catalog_id.clone()).collect();
     let template_ids: Vec<String> = catalogs
         .iter()
         .flat_map(|catalog| catalog.template_ids.iter().cloned())
         .collect::<HashSet<_>>()
         .into_iter()
         .collect();
-    let catalog_reads = catalogs.iter().map(|catalog| ReadRequest {
-        operation_name: CatalogView::OPERATION_NAME,
-        resource_id: &catalog.catalog_id,
+    let catalog_reads = catalog_ids.iter().map(|catalog_id| {
+        FilteredRead::new(ReadRequest {
+            operation_name: CatalogView::OPERATION_NAME,
+            resource_id: catalog_id,
+        })
     });
-    let template_reads = template_ids.iter().map(|template_id| ReadRequest {
-        operation_name: TemplateView::OPERATION_NAME,
-        resource_id: template_id,
-    });
-    let reads: Vec<ReadRequest> = catalog_reads.chain(template_reads).collect();
-    let mut decisions = authorize_reads(state, caller, &reads).await?;
+    let template_reads = template_ids
+        .iter()
+        .map(|template_id| FilteredRead::new(template_read(template_id)));
+    let mut reads: Vec<FilteredRead> = catalog_reads.chain(template_reads).collect();
+    filter_reads(state, caller, &mut reads).await?;
 
-    let template_decisions = decisions.split_off(catalogs.len());
-    let readable_templates: HashSet<String> = template_ids
-        .into_iter()
-        .zip(template_decisions)
-        .filter_map(|(template_id, decision)| matches!(decision, ReadDecision::Allowed(_)).then_some(template_id))
+    let (catalog_decisions, template_decisions) = reads.split_at(catalog_ids.len());
+    let readable_templates: HashSet<&str> = template_decisions
+        .iter()
+        .filter(|read| matches!(read.decision, ReadDecision::Allowed(_)))
+        .map(|read| read.read.resource_id)
         .collect();
+    for catalog in &mut catalogs {
+        catalog
+            .template_ids
+            .retain(|template_id| readable_templates.contains(template_id.as_str()));
+    }
 
     Ok(catalogs
         .into_iter()
-        .zip(decisions)
-        .filter_map(|(mut view, decision)| match decision {
-            ReadDecision::Allowed(caller_access) => {
-                view.template_ids
-                    .retain(|template_id| readable_templates.contains(template_id));
-                Some(Viewed { view, caller_access })
-            }
-            ReadDecision::Hidden => None,
-        })
+        .zip(catalog_decisions.iter().map(|read| read.decision.clone()))
         .collect())
 }
 
-/// Asks the authorization checker about `reads`, and fails loudly if it doesn't answer each of them.
-async fn authorize_reads(
+async fn authorize_read(
     state: &LibraryState,
     caller: &Caller,
-    reads: &[ReadRequest<'_>],
-) -> Result<Vec<ReadDecision>, QueryHandlerError> {
-    let decisions = state
+    read: ReadRequest<'_>,
+) -> Result<ReadDecision, QueryHandlerError> {
+    state
         .authorization_checker
-        .authorize_reads(caller, reads)
+        .authorize_read(caller, read)
         .await
-        .map_err(QueryHandlerError::Authorization)?;
-    if decisions.len() != reads.len() {
-        error!(
-            reads = reads.len(),
-            decisions = decisions.len(),
-            "The authorization checker answered a different number of reads than it was asked"
-        );
-        return Err(QueryHandlerError::Authorization(AuthorizationError::Unavailable));
-    }
+        .map_err(QueryHandlerError::Authorization)
+}
 
-    Ok(decisions)
+async fn filter_reads(
+    state: &LibraryState,
+    caller: &Caller,
+    reads: &mut [FilteredRead<'_>],
+) -> Result<(), QueryHandlerError> {
+    state
+        .authorization_checker
+        .filter_reads(caller, reads)
+        .await
+        .map_err(QueryHandlerError::Authorization)
 }
 
 async fn load<V, A>(
@@ -228,8 +281,253 @@ where
     V: cqrs_es::View<A> + shared_kernel::view_repository::SoftDeletable,
     A: cqrs_es::Aggregate,
 {
-    load_by_id(repository, view_id).await.map_err(|err| {
-        error!(error = %err, view_id, "Failed to load view");
-        QueryHandlerError::Persistence(err)
+    load_by_id(repository, view_id).await.map_err(|error| {
+        error!(%error, view_id, "Failed to load view");
+        QueryHandlerError::Persistence(error)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::{
+        aggregate::{CatalogDisplay, CatalogVisibility},
+        command::CatalogCommand,
+    };
+    use crate::state::library_state;
+    use crate::template::{
+        aggregate::{DataModel, Expiration, HolderType, Status, Visibility},
+        command::TemplateCommand,
+    };
+    use agent_store::in_memory::InMemory;
+    use shared_kernel::{
+        async_trait,
+        authorization::{
+            Actor, AuthorizationChecker, AuthorizationError, AuthorizationOperation, AuthorizationRequest,
+        },
+    };
+    use std::{collections::HashMap, sync::Arc};
+
+    const VISIBLE_TEMPLATE: &str = "visible-template";
+    const HIDDEN_TEMPLATE: &str = "hidden-template";
+    const CATALOG: &str = "catalog";
+
+    /// Allows every request and hides the resources with the given IDs, as an extension may.
+    struct Hiding(&'static [&'static str]);
+
+    #[async_trait]
+    impl AuthorizationChecker for Hiding {
+        async fn is_authorized(&self, _request: &AuthorizationRequest) -> Result<(), AuthorizationError> {
+            Ok(())
+        }
+
+        async fn authorize_read(
+            &self,
+            _caller: &Caller,
+            read: ReadRequest<'_>,
+        ) -> Result<ReadDecision, AuthorizationError> {
+            Ok(if self.0.contains(&read.resource_id) {
+                ReadDecision::Hidden
+            } else {
+                ReadDecision::Allowed(None)
+            })
+        }
+
+        async fn filter_reads(
+            &self,
+            _caller: &Caller,
+            reads: &mut [FilteredRead<'_>],
+        ) -> Result<(), AuthorizationError> {
+            for read in reads.iter_mut().filter(|read| self.0.contains(&read.read.resource_id)) {
+                read.decision = ReadDecision::Hidden;
+            }
+            Ok(())
+        }
+    }
+
+    /// Allows listing but denies getting any one template, without overriding how reads are decided.
+    struct DeniesGettingTemplates;
+
+    #[async_trait]
+    impl AuthorizationChecker for DeniesGettingTemplates {
+        async fn is_authorized(&self, request: &AuthorizationRequest) -> Result<(), AuthorizationError> {
+            match request.operation {
+                AuthorizationOperation::Query {
+                    operation_name: TemplateView::OPERATION_NAME,
+                    ..
+                } => Err(AuthorizationError::Forbidden),
+                _ => Ok(()),
+            }
+        }
+    }
+
+    /// Denies every request.
+    struct Denying;
+
+    #[async_trait]
+    impl AuthorizationChecker for Denying {
+        async fn is_authorized(&self, _request: &AuthorizationRequest) -> Result<(), AuthorizationError> {
+            Err(AuthorizationError::Forbidden)
+        }
+    }
+
+    /// The templates [`VISIBLE_TEMPLATE`] and [`HIDDEN_TEMPLATE`], and [`CATALOG`] listing both, read through
+    /// `checker`.
+    async fn library(checker: impl AuthorizationChecker + 'static) -> LibraryState {
+        let mut state = library_state(&InMemory, &Default::default(), vec![]).await;
+        for template_id in [VISIBLE_TEMPLATE, HIDDEN_TEMPLATE] {
+            state
+                .command
+                .template
+                .execute_with_metadata(template_id, create_template(template_id), HashMap::new())
+                .await
+                .unwrap();
+        }
+        let catalog_commands = [
+            CatalogCommand::CreateCatalog {
+                catalog_id: CATALOG.to_string(),
+                display: CatalogDisplay {
+                    name: "Catalog".to_string(),
+                    description: String::new(),
+                    icon: None,
+                },
+                visibility: CatalogVisibility::Private,
+            },
+            CatalogCommand::AddTemplateIds {
+                catalog_id: CATALOG.to_string(),
+                template_ids: vec![VISIBLE_TEMPLATE.to_string(), HIDDEN_TEMPLATE.to_string()],
+            },
+        ];
+        for command in catalog_commands {
+            state
+                .command
+                .catalog
+                .execute_with_metadata(CATALOG, command, HashMap::new())
+                .await
+                .unwrap();
+        }
+
+        state.authorization_checker = Arc::new(checker);
+        state
+    }
+
+    fn create_template(template_id: &str) -> TemplateCommand {
+        TemplateCommand::CreateNewTemplate {
+            template_id: template_id.to_string(),
+            source_template_id: None,
+            title: template_id.to_string(),
+            display: Box::new(None),
+            data_model: DataModel::W3CVcDataModelV1_1,
+            holder_type: HolderType::Individual,
+            tags: None,
+            status: Status::Draft,
+            visibility: Visibility::Private,
+            credential_expiration: Some(Expiration::Never),
+            signing_algorithm: None,
+            description: None,
+            r#type: vec!["VerifiableCredential".to_string()],
+            schema: Box::new(None),
+            schema_properties_attributes: None,
+            holder_authorization: agent_shared::config::Authorization::default(),
+            origin: None,
+        }
+    }
+
+    fn caller() -> Caller {
+        Caller::Actor(Actor::user("alice@example.test"))
+    }
+
+    fn sorted_template_ids(templates: Vec<Viewed<TemplateView>>) -> Vec<String> {
+        let mut template_ids: Vec<String> = templates
+            .into_iter()
+            .map(|template| template.view.template_id)
+            .collect();
+        template_ids.sort();
+        template_ids
+    }
+
+    #[tokio::test]
+    async fn without_an_extension_template_and_catalog_behaviour_is_unchanged() {
+        let state = library(DeniesGettingTemplates).await;
+
+        let templates = list_templates(&state, caller()).await.unwrap();
+
+        assert_eq!(sorted_template_ids(templates), [HIDDEN_TEMPLATE, VISIBLE_TEMPLATE]);
+    }
+
+    #[tokio::test]
+    async fn a_list_returns_only_items_the_extension_allows() {
+        let state = library(Hiding(&[HIDDEN_TEMPLATE])).await;
+
+        let templates = list_templates(&state, caller()).await.unwrap();
+
+        assert_eq!(sorted_template_ids(templates), [VISIBLE_TEMPLATE]);
+    }
+
+    #[tokio::test]
+    async fn a_catalog_list_returns_only_catalogs_the_extension_allows() {
+        let state = library(Hiding(&[CATALOG])).await;
+
+        let catalogs = list_catalogs(&state, caller()).await.unwrap();
+
+        assert!(catalogs.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_hidden_template_answers_like_a_missing_one() {
+        let state = library(Hiding(&[HIDDEN_TEMPLATE])).await;
+
+        let template = get_template(&state, caller(), HIDDEN_TEMPLATE).await;
+
+        assert!(matches!(template, Ok(None)));
+    }
+
+    #[tokio::test]
+    async fn adding_a_hidden_template_to_a_catalog_answers_like_a_missing_one() {
+        let state = library(Hiding(&[HIDDEN_TEMPLATE])).await;
+        let template_ids = [HIDDEN_TEMPLATE, VISIBLE_TEMPLATE, "missing-template"].map(str::to_string);
+
+        let not_found = templates_not_found(&state, caller(), &template_ids).await.unwrap();
+
+        assert_eq!(not_found, [HIDDEN_TEMPLATE, "missing-template"]);
+    }
+
+    #[tokio::test]
+    async fn catalog_contents_omit_templates_the_extension_hides() {
+        let state = library(Hiding(&[HIDDEN_TEMPLATE])).await;
+
+        let catalog = get_catalog(&state, caller(), CATALOG).await.unwrap().unwrap();
+
+        assert_eq!(catalog.view.template_ids, [VISIBLE_TEMPLATE]);
+    }
+
+    #[tokio::test]
+    async fn catalog_write_responses_omit_templates_the_extension_hides() {
+        let state = library(Hiding(&[HIDDEN_TEMPLATE])).await;
+
+        let catalog = get_changed_catalog(&state, caller(), CATALOG).await.unwrap().unwrap();
+
+        assert_eq!(catalog.view.template_ids, [VISIBLE_TEMPLATE]);
+    }
+
+    #[tokio::test]
+    async fn a_changed_catalog_hidden_from_its_writer_is_still_returned() {
+        let state = library(Hiding(&[CATALOG])).await;
+
+        let catalog = get_changed_catalog(&state, caller(), CATALOG).await.unwrap();
+
+        assert!(catalog.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_missing_catalog_is_authorized_like_any_other() {
+        let state = library(Denying).await;
+
+        let catalog = get_catalog(&state, caller(), "missing-catalog").await;
+
+        assert!(matches!(
+            catalog,
+            Err(QueryHandlerError::Authorization(AuthorizationError::Forbidden))
+        ));
+    }
 }
