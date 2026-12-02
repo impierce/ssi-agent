@@ -1,0 +1,71 @@
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: issue-access-token
+scope:
+  domain: unicore
+  boundedContext: authorization
+  aggregate: access-token
+description: Records an access token issued at the token endpoint, with its expiry from now.
+data:
+  type: object
+  properties:
+    access_token_id: { type: string, description: The `jti` of the token. }
+    user_id: { type: string }
+    client_id: { type: string }
+    scopes: { type: [string, "null"] }
+    access_token_expires_in: { type: integer, minimum: 0, description: Seconds from now. }
+    refresh_token_expires_in: { type: [integer, "null"], minimum: 0, description: Seconds from now. }
+    issuer_state: { type: [string, "null"] }
+  required:
+    - access_token_id
+    - user_id
+    - client_id
+    - scopes
+    - access_token_expires_in
+    - refresh_token_expires_in
+    - issuer_state
+  additionalProperties: false
+publishes:
+  - issued
+actors:
+  - wallet
+constraints:
+  - name: authorization-code-grant
+    rule: >-
+      For `grant_type` `authorization_code`, the token endpoint sends the command after `redeem-authorization-code`
+      succeeded, with the client of the request and the issuer state of the code read from the
+      `authorization-codes` read model (policy `issue-access-token-after-redemption`).
+  - name: pre-authorized-code-grant
+    rule: >-
+      For `grant_type` `urn:ietf:params:oauth:grant-type:pre-authorized_code`, the token endpoint searches the
+      `all_offers` view of the issuance context for the offer whose pre-authorized code is the request's (`400`
+      `invalid_grant` if there is none). A transaction code is required if and only if the offer has one (`400`
+      `invalid_request` if missing or not requested) and must equal it (`400` `invalid_grant`). The command is sent
+      with the client ID `client_id`, a placeholder, and the offer's ID as issuer state. Nothing is recorded for the
+      offer or the code in this context.
+  - name: offer-redeemable
+    rule: >-
+      With an issuer state, the issuance context's view of public offers is read under `public_offer:<issuer state>`:
+      a public offer that is inactive or deleted is refused with `400` `invalid_grant`; an issuer state without such a
+      record counts as a normal offer.
+  - name: fixed-values
+    rule: >-
+      The service generates the ID, a UUID, and sends the user ID `user_id`, no scopes, an expiry of 3600 seconds and
+      no refresh token.
+  - name: expiry-by-the-clock
+    rule: >-
+      The aggregate takes the time now as `issued_at` and adds the expiries to it; under `cfg(test)` of this crate it
+      takes 0.
+  - name: signed-after-the-command
+    rule: >-
+      After the command, the service reads the token back from the `access-tokens` read model (`400`
+      `invalid_request` if it is not there) and signs a JWT with the preferred signing algorithm and DID method of the
+      configuration: `iss` and `aud` the public URL, `sub` the user ID, `exp`, `iat`, `jti` the ID, `scope`,
+      `client_id` and `issuer_state`. A failure of signing is a `500`, after the event was written. The response has
+      the token, `token_type` `bearer`, `expires_in` 3600 and the `authorization_details` of the token request as they
+      came.
+metadata:
+  annotations:
+    unicore.rust-type: agent_authorization::domain::access_token::command::AccessTokenCommand::IssueAccessToken
+    unicore.operation: authorization.access_tokens.issue
+    unicore.openapi-operation-id: auth_token

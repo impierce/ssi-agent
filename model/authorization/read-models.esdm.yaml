@@ -125,3 +125,37 @@ metadata:
     unicore.rust-views: >-
       agent_authorization::domain::authorization_code::views::AuthorizationCodeView,
       agent_authorization::domain::authorization_code::views::all_authorization_codes::AllAuthorizationCodesView
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: access-tokens
+scope:
+  domain: unicore
+  boundedContext: authorization
+description: >-
+  Every issued access token, by its ID, with the fields of its event and `id` for the ID. Tokens are never taken out,
+  also after they expire. The view of all tokens is written as well; nothing reads it.
+paradigm: document
+schema:
+  type: object
+  additionalProperties:
+    type: object
+    properties:
+      id: { type: string }
+      user_id: { type: string }
+      client_id: { type: string }
+      scopes: { type: [string, "null"] }
+      issued_at: { type: integer }
+      access_token_expires_at: { type: integer }
+      refresh_token_expires_at: { type: [integer, "null"] }
+      issuer_state: { type: [string, "null"] }
+projections:
+  - boundedContext: authorization
+    aggregate: access-token
+    event: issued
+    rule: Set every field from the event, replacing an earlier one.
+metadata:
+  annotations:
+    unicore.rust-views: >-
+      agent_authorization::domain::access_token::views::AccessTokenView,
+      agent_authorization::domain::access_token::views::all_tokens::AllAccessTokensView

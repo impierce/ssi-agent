@@ -115,3 +115,27 @@ actors:
 metadata:
   annotations:
     unicore.rust-fn: agent_shared::handlers::public_query_handler
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-access-token-by-id
+scope:
+  domain: unicore
+  boundedContext: authorization
+description: >-
+  Reads one access token. Internal: it has no route and is not authorized. The token endpoint reads the token it has
+  just issued to build its claims. The issuance context checks access tokens by their signature, not with this query.
+readModel: access-tokens
+parameters:
+  type: object
+  properties:
+    access_token_id: { type: string }
+  required: [access_token_id]
+result:
+  type: [object, "null"]
+  description: The token as the read model holds it; `null` for a token never issued.
+actors:
+  - instance
+metadata:
+  annotations:
+    unicore.rust-fn: agent_shared::handlers::public_query_handler

@@ -25,6 +25,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use strum::VariantNames as _;
 
+use ::agent_authorization::domain::access_token::{
+    aggregate::AccessToken, command::AccessTokenCommand, event::AccessTokenEvent,
+};
 use ::agent_authorization::domain::authorization_code::{
     aggregate::AuthorizationCode, command::AuthorizationCodeCommand, event::AuthorizationCodeEvent,
 };
@@ -38,14 +41,20 @@ const AUTHORIZATION: &str = "authorization";
 const CLIENT: &str = "client";
 const OAUTH2_AUTHORIZATION_REQUEST: &str = "oauth2-authorization-request";
 const AUTHORIZATION_CODE: &str = "authorization-code";
+const ACCESS_TOKEN: &str = "access-token";
 
 /// The aggregates of the `authorization` bounded context, by their name in the model. Each has a name inventory test
 /// and a scenario test below.
-const AGGREGATES: [&str; 3] = [CLIENT, OAUTH2_AUTHORIZATION_REQUEST, AUTHORIZATION_CODE];
+const AGGREGATES: [&str; 4] = [CLIENT, OAUTH2_AUTHORIZATION_REQUEST, AUTHORIZATION_CODE, ACCESS_TOKEN];
 
 /// The read models of the `authorization` bounded context, by their name in the model. Each has a scenario test
 /// below.
-const READ_MODELS: [&str; 3] = ["clients", "oauth2-authorization-requests", "authorization-codes"];
+const READ_MODELS: [&str; 4] = [
+    "clients",
+    "oauth2-authorization-requests",
+    "authorization-codes",
+    "access-tokens",
+];
 
 /// The code verifier of the scenarios, and its `S256` code challenge.
 const CODE_VERIFIER: &str = "example-code-verifier-of-the-conformance-scenarios-0123456789";
@@ -180,6 +189,30 @@ fn authorization_code_names_match() {
         AUTHORIZATION_CODE,
         type_name::<AuthorizationCodeError>(),
         AuthorizationCodeError::VARIANTS,
+    );
+}
+
+#[test]
+fn access_token_names_match() {
+    use ::agent_authorization::domain::access_token::error::AccessTokenError;
+
+    assert_inventory(
+        &model(),
+        &Inventory {
+            bounded_context: AUTHORIZATION,
+            aggregate: ACCESS_TOKEN,
+            aggregate_type: AccessToken::TYPE,
+            aggregate_rust_type: type_name::<AccessToken>(),
+            command_enum: type_name::<AccessTokenCommand>(),
+            command_variants: AccessTokenCommand::VARIANTS,
+            event_enum: type_name::<AccessTokenEvent>(),
+            event_variants: AccessTokenEvent::VARIANTS,
+        },
+    );
+    assert_one_invariant_per_error(
+        ACCESS_TOKEN,
+        type_name::<AccessTokenError>(),
+        AccessTokenError::VARIANTS,
     );
 }
 
@@ -382,6 +415,41 @@ async fn authorization_code_behaves_as_modelled() {
         .assert_conforms();
 }
 
+/// The command `variant` of an access token, from the data of a scenario.
+fn access_token_command(variant: &str, data: Value) -> Result<AccessTokenCommand, String> {
+    command_of!(variant, data, AccessTokenCommand {
+        IssueAccessToken {
+            access_token_id: String,
+            user_id: String,
+            client_id: String,
+            scopes: Option<String>,
+            access_token_expires_in: u64,
+            refresh_token_expires_in: Option<u64>,
+            issuer_state: Option<String>,
+        },
+    })
+}
+
+#[tokio::test]
+async fn access_token_behaves_as_modelled() {
+    let model = model();
+    let adapter = CqrsAdapter::<AccessToken>::new(&model, AUTHORIZATION, ACCESS_TOKEN, (), access_token_command);
+    let fixtures = Fixtures::new()
+        .matcher("<time of the command>", seconds_after_the_command(0))
+        .matcher(
+            "<3600 seconds after the time of the command>",
+            seconds_after_the_command(3600),
+        )
+        .matcher(
+            "<86400 seconds after the time of the command>",
+            seconds_after_the_command(86400),
+        );
+
+    run_features(&model, AUTHORIZATION, ACCESS_TOKEN, &fixtures, &[], &adapter)
+        .await
+        .assert_conforms();
+}
+
 /// The view by ID of one aggregate, fed one event at a time through the query the application registers for it
 /// (`GenericQuery`). The views of all are written by the application but read by nothing, so they are not fed.
 struct Views<A: Aggregate, V: View<A> + Clone> {
@@ -452,9 +520,11 @@ async fn state_of(given: Vec<ScopedMessage>) -> Result<::agent_authorization::st
     let mut requests =
         Views::<OAuth2AuthorizationRequest, OAuth2AuthorizationRequest>::new(OAUTH2_AUTHORIZATION_REQUEST)?;
     let mut codes = Views::<AuthorizationCode, AuthorizationCode>::new(AUTHORIZATION_CODE)?;
+    let mut tokens = Views::<AccessToken, AccessToken>::new(ACCESS_TOKEN)?;
     for ScopedMessage { aggregate, event, .. } in given {
         match aggregate.as_deref() {
             Some(CLIENT) => clients.feed("client_id", event).await?,
+            Some(ACCESS_TOKEN) => tokens.feed("access_token_id", event).await?,
             Some(AUTHORIZATION_CODE) => codes.feed("authorization_code_id", event).await?,
             Some(OAUTH2_AUTHORIZATION_REQUEST) => requests.feed("oauth2_authorization_request_id", event).await?,
             other => {
@@ -468,6 +538,7 @@ async fn state_of(given: Vec<ScopedMessage>) -> Result<::agent_authorization::st
     state.query.client = clients.one;
     state.query.oauth2_authorization_request = requests.one;
     state.query.authorization_code = codes.one;
+    state.query.access_token = tokens.one;
     Ok(state)
 }
 
@@ -500,6 +571,9 @@ impl ReadModelAdapter for ViewsAdapter {
                 )
                 .await,
             ),
+            "get-access-token-by-id" => {
+                answer(public_query_handler(&parameter(&query, "access_token_id")?, &state.query.access_token).await)
+            }
             "get-consent-page" => consent_page(state, &parameter(&query, "request_uri")?).await,
             other => Err(format!("no query `{other}`")),
         }
@@ -572,6 +646,11 @@ async fn read_model_answers_as_modelled(read_model: &str, fixtures: &Fixtures) {
 #[tokio::test]
 async fn clients_answer_as_modelled() {
     read_model_answers_as_modelled("clients", &Fixtures::new()).await;
+}
+
+#[tokio::test]
+async fn access_tokens_answer_as_modelled() {
+    read_model_answers_as_modelled("access-tokens", &Fixtures::new()).await;
 }
 
 #[tokio::test]
