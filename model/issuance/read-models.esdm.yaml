@@ -248,3 +248,71 @@ metadata:
     unicore.rust-views: >-
       agent_issuance::credential::views::CredentialView,
       agent_issuance::credential::views::all_credentials::AllCredentialsView
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: offers
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  Every credential offer, by its ID, with its grant types, the offer by value and its `credential_offer_uri`, the
+  holder, the credentials, the credential offer string, the pre-authorized and transaction codes, the delivery
+  options, the last credential response, the status (`Created`, `Pending`, `Issued`) and the number of credential
+  responses. The view of all offers holds the same per ID, in the order of their first event.
+paradigm: document
+schema:
+  type: object
+  additionalProperties:
+    type: object
+    properties:
+      id: { type: string }
+      grant_types: { type: array }
+      credential_offer_uri: { type: [object, "null"] }
+      credential_offer: { type: [object, "null"] }
+      subject_id: { type: [string, "null"] }
+      credential_ids: { type: array, items: { type: string } }
+      form_url_encoded_credential_offer: { type: [string, "null"] }
+      pre_authorized_code: { type: string }
+      credential_response: { type: [object, "null"] }
+      status: { enum: [Created, Pending, Issued] }
+      tx_code: { type: [string, "null"] }
+      delivery_options: { type: [object, "null"] }
+      offer_link: { type: "null", description: Never set. }
+      successful_issuances: { type: integer }
+projections:
+  - boundedContext: issuance
+    aggregate: offer
+    event: credential-offer-created
+    rule: Set the grant types, both offers, the codes, the delivery options and `Created`; keep the credentials and the holder.
+  - boundedContext: issuance
+    aggregate: offer
+    event: credentials-added
+    rule: Append the credentials not listed yet; set the offer.
+  - boundedContext: issuance
+    aggregate: offer
+    event: form-url-encoded-credential-offer-created
+    rule: Set the credential offer string and `Pending`.
+  - boundedContext: issuance
+    aggregate: offer
+    event: credential-offer-sent
+    rule: Set the status.
+  - boundedContext: issuance
+    aggregate: offer
+    event: credential-offer-email-sent
+    rule: Set the status.
+  - boundedContext: issuance
+    aggregate: offer
+    event: credential-request-verified
+    rule: Set the holder.
+  - boundedContext: issuance
+    aggregate: offer
+    event: credential-response-created
+    rule: Set the response and `Issued`; count it.
+  - boundedContext: issuance
+    aggregate: offer
+    event: tx-code-generated
+    rule: Set the transaction code and the delivery options.
+metadata:
+  annotations:
+    unicore.rust-views: agent_issuance::offer::views::OfferView, agent_issuance::offer::views::all_offers::AllOffersView

@@ -1,0 +1,224 @@
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: create-credential-offer
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: offer
+description: >-
+  Creates a credential offer for templates, with a pre-authorized code or for the authorization code flow, and its
+  credential offer string.
+data:
+  type: object
+  properties:
+    offer_id: { type: string }
+    template_ids: { type: array, items: { type: string } }
+    grant_types: { type: array, items: { enum: [authorization_code, "urn:ietf:params:oauth:grant-type:pre-authorized_code"] } }
+    tx_code_constraints: { type: [object, "null"] }
+    delivery_options: { type: [object, "null"] }
+  required: [offer_id, template_ids, grant_types, tx_code_constraints, delivery_options]
+  additionalProperties: false
+publishes:
+  - credential-offer-created
+  - form-url-encoded-credential-offer-created
+  - tx-code-generated
+actors:
+  - api-client
+constraints:
+  - name: by-post-offers
+    rule: >-
+      `POST /v0/offers` takes `offerId`, `templateIds` and `deliveryOptions`. Empty or missing template IDs are a
+      `400`; each template must be in the library (`422`) and published (`422`). The grant and the transaction code
+      constraints come from the holder authorization of the first template: pre-authorized, with its constraints, or
+      the authorization code flow. The route sends the command only if the `offers` read model holds no offer of the
+      ID, and answers `200` with the credential offer string of the read model either way.
+  - name: by-credential-creation
+    rule: >-
+      `POST /v0/credentials` sends it when the read model holds no offer of the given ID; the batch and the
+      reissuance service always send it, with a new UUID, the batch with the row's email as delivery option (policy
+      `offer-credential-after-creation`).
+  - name: random-values
+    rule: >-
+      The pre-authorized code is 64 random hexadecimal characters, also for an offer of the authorization code flow,
+      which does not offer it. The transaction code has the length (default 6) and input mode (default numeric) of
+      the constraints. Under the feature `test_utils` the pre-authorized code is one random value per process.
+  - name: by-value-or-by-reference
+    rule: >-
+      With `credential_offer_by_value_enabled`, the credential offer string carries the offer; otherwise its
+      `credential_offer_uri`, the configured URI with the offer's ID.
+  - name: not-checked-to-be-new
+    rule: >-
+      The command is not checked to be new; for an existing ID, the offer, the pre-authorized code and the credential
+      offer string are replaced, and its credentials and holder are kept.
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::offer::command::OfferCommand::CreateCredentialOffer
+    unicore.operation: issuance.offers.create
+    unicore.openapi-operation-id: create_offer
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: add-credentials
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: offer
+description: Adds credentials to an offer, and their templates to its credential configurations.
+data:
+  type: object
+  properties:
+    offer_id: { type: string }
+    credential_ids: { type: array, items: { type: string } }
+    template_ids: { type: array, items: { type: string } }
+  required: [offer_id, credential_ids, template_ids]
+  additionalProperties: false
+publishes:
+  - credentials-added
+  - form-url-encoded-credential-offer-created
+actors:
+  - api-client
+constraints:
+  - name: after-credential-creation
+    rule: >-
+      The routes that create credentials and the reissuance service send it after the credential is created, with the
+      credential and its template (policy `offer-credential-after-creation`).
+  - name: unordered-templates
+    rule: >-
+      The templates of the offer and of the command are merged through a set; with more than one, their order in the
+      offer is not defined.
+  - name: by-value
+    rule: >-
+      With `credential_offer_by_value_enabled`, the credential offer string is written again; otherwise it does not
+      change.
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::offer::command::OfferCommand::AddCredentials
+    unicore.operation: issuance.offers.credentials.add
+    unicore.openapi-operation-id: create_credential
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: send-credential-offer
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: offer
+description: >-
+  Sends an offer's credential offer string to a wallet's URL, or records a request to email it.
+data:
+  type: object
+  properties:
+    offer_id: { type: string }
+    delivery_method:
+      oneOf:
+        - type: object
+          properties: { targetUrl: { type: string } }
+          required: [targetUrl]
+        - type: object
+          properties: { recipientEmail: { type: string } }
+          required: [recipientEmail]
+  required: [offer_id, delivery_method]
+  additionalProperties: false
+publishes:
+  - credential-offer-sent
+  - credential-offer-email-sent
+actors:
+  - api-client
+constraints:
+  - name: by-the-routes
+    rule: >-
+      `POST /v0/offers/send-offer-to-organization` takes `offerId` and `targetUrl`, `POST /v0/offers/send-offer-to-individual`
+      `offerId` and `recipientEmail`; both answer `200` without body. `offer-created` is a `404`; a failure to deliver
+      to the wallet a `502`. The batch sends it for a row with an email, after adding the credential.
+  - name: to-a-wallet
+    rule: >-
+      The credential offer string, with `openid-credential-offer://` replaced by the target URL joined with
+      `credential_offer`, is fetched with `GET`, following redirects; the `credential_offer_endpoint` of the wallet's
+      metadata is not looked up (a TODO).
+  - name: by-email
+    rule: >-
+      Nothing is sent: the event records the email address, the credential offer string and the link
+      `<public URL>public/offers/<offer ID>`, and its integration event asks a subscriber to send the email.
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::offer::command::OfferCommand::SendCredentialOffer
+    unicore.operation: issuance.offers.send
+    unicore.openapi-operation-id: send_offer_to_organization
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: verify-credential-request
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: offer
+description: Verifies a holder's credential request for an offer and records the holder.
+data:
+  type: object
+  properties:
+    offer_id: { type: string }
+    credential_issuer_metadata: { type: object }
+    authorization_server_metadata: { type: object }
+    credential_request:
+      type: object
+      properties:
+        credential_configuration_id: { type: string }
+        credential_identifier: { type: string }
+        proofs: { type: object, properties: { jwt: { type: array, items: { type: string } } } }
+    is_public_offer: { type: boolean }
+  required: [offer_id, credential_issuer_metadata, authorization_server_metadata, credential_request, is_public_offer]
+  additionalProperties: false
+publishes:
+  - credential-request-verified
+actors:
+  - wallet
+constraints:
+  - name: by-the-credential-endpoint
+    rule: >-
+      `POST /openid4vci/credential` takes an access token whose `issuer_state` names the offer, redeems the nonce of
+      the key proofs (`redeem-nonce`), reads the metadata from the `server-configs` read model (`500` without) and
+      whether the offer is a public offer, deleted and offline ones included, from the `public-offers` read model, and
+      sends the command as `Caller::Anonymous`. A refusal is a `400` (`invalid_proof`, `invalid_credential_request`,
+      `unknown_credential_configuration` and the like). Then it signs the credentials and creates the response
+      (policy `sign-credentials-after-credential-request`).
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::offer::command::OfferCommand::VerifyCredentialRequest
+    unicore.operation: issuance.offers.credential_request.verify
+    unicore.openapi-operation-id: openid4vci_credential
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: create-credential-response
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: offer
+description: Creates the credential response of an offer from its signed credentials.
+data:
+  type: object
+  properties:
+    offer_id: { type: string }
+    signed_credentials:
+      type: array
+      description: Pairs of a signed credential and its notification ID.
+      items: { type: array, minItems: 2, maxItems: 2 }
+  required: [offer_id, signed_credentials]
+  additionalProperties: false
+publishes:
+  - credential-response-created
+actors:
+  - wallet
+constraints:
+  - name: by-the-credential-endpoint
+    rule: >-
+      The credential endpoint sends it after signing every credential of the offer, with the signed credential and
+      notification ID of each from the `credentials` read model, then answers `200` with the response it reads back
+      from the `offers` read model.
+  - name: last-credential-only
+    rule: The response holds the last credential of the command only, with its notification ID.
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::offer::command::OfferCommand::CreateCredentialResponse
+    unicore.operation: issuance.offers.credential_response.create
+    unicore.openapi-operation-id: openid4vci_credential

@@ -12,6 +12,7 @@
 
 mod credential;
 mod nonce;
+mod offer;
 mod public_offer;
 mod reissuance;
 mod server_config;
@@ -30,7 +31,8 @@ use std::sync::Arc;
 const ISSUANCE: &str = "issuance";
 
 /// The aggregates of the `issuance` bounded context, by their name in the model. Each has a module below.
-const AGGREGATES: [&str; 6] = [
+const AGGREGATES: [&str; 7] = [
+    offer::OFFER,
     credential::CREDENTIAL,
     server_config::SERVER_CONFIG,
     nonce::NONCE,
@@ -40,7 +42,8 @@ const AGGREGATES: [&str; 6] = [
 ];
 
 /// The read models of the `issuance` bounded context, by their name in the model.
-const READ_MODELS: [&str; 6] = [
+const READ_MODELS: [&str; 7] = [
+    offer::OFFERS,
     credential::CREDENTIALS,
     server_config::SERVER_CONFIGS,
     nonce::NONCES,

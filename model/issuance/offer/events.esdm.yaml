@@ -1,0 +1,190 @@
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: credential-offer-created
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: offer
+description: A credential offer was created.
+data:
+  type: object
+  properties:
+    offer_id: { type: string }
+    grant_types: { type: array, items: { type: string } }
+    credential_offer:
+      type: object
+      description: The credential offer by value, under `credential_offer`.
+    credential_offer_uri: { type: object, description: The `credential_offer_uri` of the offer, as an object. }
+    pre_authorized_code: { type: string, description: 64 random hexadecimal characters; a placeholder in scenarios. }
+    status: { const: Created }
+    tx_code: { type: [string, "null"], description: A random transaction code; a placeholder in scenarios. }
+    delivery_options: { type: [object, "null"], properties: { recipient_email: { type: [string, "null"] } } }
+  required: [offer_id, grant_types, credential_offer, credential_offer_uri, pre_authorized_code, status, tx_code, delivery_options]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::offer::event::OfferEvent::CredentialOfferCreated
+    unicore.event-type: CredentialOfferCreated
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: credentials-added
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: offer
+description: Credentials were added to an offer, and their templates to its credential configurations.
+data:
+  type: object
+  properties:
+    offer_id: { type: string }
+    credential_ids: { type: array, items: { type: string }, description: The credentials of the command only. }
+    credential_offer:
+      type: object
+      description: The credential offer by value, under `credential_offer`.
+  required: [offer_id, credential_ids, credential_offer]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::offer::event::OfferEvent::CredentialsAdded
+    unicore.event-type: CredentialsAdded
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: form-url-encoded-credential-offer-created
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: offer
+description: The credential offer string of an offer was set.
+data:
+  type: object
+  properties:
+    offer_id: { type: string }
+    form_url_encoded_credential_offer: { type: string }
+    status: { const: Pending }
+  required: [offer_id, form_url_encoded_credential_offer, status]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::offer::event::OfferEvent::FormUrlEncodedCredentialOfferCreated
+    unicore.event-type: FormUrlEncodedCredentialOfferCreated
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: credential-offer-sent
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: offer
+description: An offer was delivered to a wallet's URL.
+data:
+  type: object
+  properties:
+    offer_id: { type: string }
+    target_url: { type: string }
+    status: { const: Pending }
+  required: [offer_id, target_url, status]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::offer::event::OfferEvent::CredentialOfferSent
+    unicore.event-type: CredentialOfferSent
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: credential-offer-email-sent
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: offer
+description: An email with an offer was requested.
+data:
+  type: object
+  properties:
+    offer_id: { type: string }
+    recipient_email: { type: string }
+    form_url_encoded_credential_offer: { type: string }
+    offer_link: { type: string }
+    status: { const: Pending }
+  required: [offer_id, recipient_email, form_url_encoded_credential_offer, offer_link, status]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::offer::event::OfferEvent::CredentialOfferEmailSent
+    unicore.event-type: CredentialOfferEmailSent
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: credential-request-verified
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: offer
+description: A holder's credential request for an offer was verified.
+data:
+  type: object
+  properties:
+    offer_id: { type: string }
+    subject_id: { type: [string, "null"], description: The holder's DID; a placeholder in scenarios. }
+  required: [offer_id, subject_id]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::offer::event::OfferEvent::CredentialRequestVerified
+    unicore.event-type: CredentialRequestVerified
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: credential-response-created
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: offer
+description: The credential response of an offer was created.
+data:
+  type: object
+  properties:
+    offer_id: { type: string }
+    credential_response:
+      type: object
+      properties:
+        credentials: { type: array, items: { type: object, properties: { credential: { type: string } } } }
+        notification_id: { type: string }
+      required: [credentials]
+    status: { const: Issued }
+  required: [offer_id, credential_response, status]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::offer::event::OfferEvent::CredentialResponseCreated
+    unicore.event-type: CredentialResponseCreated
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: tx-code-generated
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: offer
+description: The transaction code of a pre-authorized offer was generated.
+data:
+  type: object
+  properties:
+    offer_id: { type: string }
+    tx_code: { type: string, description: A placeholder in scenarios. }
+    delivery_options: { type: [object, "null"] }
+  required: [offer_id, tx_code, delivery_options]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::offer::event::OfferEvent::TxCodeGenerated
+    unicore.event-type: TxCodeGenerated
+    unicore.event-version: "1"

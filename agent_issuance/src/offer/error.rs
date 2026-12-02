@@ -1,6 +1,6 @@
 use thiserror::Error;
 
-#[derive(Error, Debug)]
+#[derive(Error, Debug, strum::VariantNames)]
 pub enum OfferError {
     #[error("Credential Offer does not exist")]
     MissingCredentialOfferError,

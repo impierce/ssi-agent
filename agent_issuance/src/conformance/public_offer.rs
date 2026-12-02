@@ -107,6 +107,7 @@ impl ReadModelAdapter for PublicOffersAdapter {
     async fn query(&self, given: Vec<ScopedMessage>, query: Message) -> Result<Value, String> {
         let mut state = issuance_state().await;
         let rest = feed_public_offers(&mut state, given).await?;
+        let rest = super::offer::feed_offers(&mut state, rest).await?;
         if let Some(other) = rest.first() {
             return Err(format!(
                 "event `{}` of `{:?}` is not fed",

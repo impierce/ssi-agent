@@ -339,3 +339,82 @@ metadata:
   annotations:
     unicore.operation: issuance.credentials.list
     unicore.openapi-operation-id: get_all_credentials
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-offer
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  Reads one offer: `GET /v0/offers/<offer_id>`. `POST /v0/offers` and the routes that create credentials read the same
+  view to tell whether an offer exists and to answer with its credential offer string; the credential endpoint polls
+  it until the offer has credentials (every 100 ms, up to `external_server_response_timeout_ms`, then `500`), reads
+  its holder, and reads the credential response back; the list of public offers counts its responses.
+readModel: offers
+parameters:
+  type: object
+  properties:
+    offer_id: { type: string }
+  required: [offer_id]
+result:
+  type: [object, "null"]
+  description: The fields of the read model; `null` for an offer never created, which the route answers with `404`.
+actors:
+  - api-client
+  - instance
+metadata:
+  annotations:
+    unicore.operation: issuance.offers.get
+    unicore.openapi-operation-id: get_offer_by_id
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-offers
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  Reads every offer: `GET /v0/offers`. The token endpoint of the authorization context reads the view of all offers
+  to find the offer of a pre-authorized code and compare the transaction code.
+readModel: offers
+parameters:
+  type: object
+  additionalProperties: false
+result:
+  type: array
+  description: The offers, newest first by their first event; empty without any.
+  items: { type: object }
+actors:
+  - api-client
+  - authorization-server
+metadata:
+  annotations:
+    unicore.operation: issuance.offers.list
+    unicore.openapi-operation-id: get_all_offers
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-credential-offer
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  Serves a credential offer by reference: `GET /openid4vci/credential-offer/<offer_id>`. Public. It reads the
+  `public-offers` read model first.
+readModel: offers
+parameters:
+  type: object
+  properties:
+    offer_id: { type: string }
+  required: [offer_id]
+result:
+  type: [object, "null"]
+  description: >-
+    The credential offer parameters; `null` for an offer never created, or whose public offer is offline or deleted,
+    which the route answers with `404`.
+actors:
+  - wallet
+metadata:
+  annotations:
+    unicore.openapi-operation-id: openid4vci_credential_offer

@@ -121,3 +121,31 @@ scenarios:
       parameters: {}
     then:
       result: []
+
+  - name: list-public-offer-with-issuances
+    description: The number of issuances is the number of credential responses of the offer.
+    given:
+      - boundedContext: issuance
+        aggregate: public-offer
+        event: created
+        data: { offer_id: offer-1, template_id: template-1, created_at: "2026-01-01T00:00:00Z" }
+      - boundedContext: issuance
+        aggregate: offer
+        event: credential-response-created
+        data:
+          offer_id: offer-1
+          credential_response: { credentials: [{ credential: example-signed-credential-1 }] }
+          status: Issued
+      - boundedContext: issuance
+        aggregate: offer
+        event: credential-response-created
+        data:
+          offer_id: offer-1
+          credential_response: { credentials: [{ credential: example-signed-credential-2 }] }
+          status: Issued
+    when:
+      query: list-public-offers
+      parameters: {}
+    then:
+      result:
+        - { id: offer-1, templateId: template-1, amountIssued: 2, status: Active }

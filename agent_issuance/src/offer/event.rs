@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use strum::Display;
 use url::Url;
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Display)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Display, strum::VariantNames)]
 pub enum OfferEvent {
     CredentialOfferCreated {
         offer_id: String,
