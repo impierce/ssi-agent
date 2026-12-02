@@ -1,11 +1,12 @@
-use crate::error::{type_url, IntoApiErrorExt};
+use crate::error::{
+    aggregate_conflict, database_connection_error, deserialization_error, type_url, unexpected_error, IntoApiErrorExt,
+};
 use agent_holder::{
     credential::error::CredentialError,
     offer::error::OfferError,
     port::{HolderError, StoreError},
     presentation::error::PresentationError,
 };
-use cqrs_es::AggregateError;
 use http_api_problem::ApiError;
 use hyper::StatusCode;
 
@@ -231,14 +232,10 @@ impl IntoApiErrorExt for HolderError {
 impl IntoApiErrorExt for StoreError {
     fn into_api_error(self) -> ApiError {
         match self {
-            StoreError::Conflict => AggregateError::<ApiError>::AggregateConflict.into_api_error(),
-            StoreError::Unavailable(error) => {
-                AggregateError::<ApiError>::DatabaseConnectionError(error).into_api_error()
-            }
-            StoreError::Deserialization(error) => {
-                AggregateError::<ApiError>::DeserializationError(error).into_api_error()
-            }
-            StoreError::Unexpected(error) => AggregateError::<ApiError>::UnexpectedError(error).into_api_error(),
+            StoreError::Conflict => aggregate_conflict(),
+            StoreError::Unavailable(error) => database_connection_error(error),
+            StoreError::Deserialization(error) => deserialization_error(error),
+            StoreError::Unexpected(error) => unexpected_error(error),
             StoreError::Unverified(error) => ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
                 .title("Event Verification Failed")
                 .type_url(type_url("persistence#event-verification-failed"))
