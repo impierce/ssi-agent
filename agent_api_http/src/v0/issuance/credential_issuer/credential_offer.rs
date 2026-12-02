@@ -1,7 +1,6 @@
-use crate::handlers::public_query_handler;
-use crate::v0::issuance::public_offers::can_resolve_public_offer;
+use crate::error::IntoApiErrorExt;
+use crate::v0::issuance::state::IssuanceState;
 use crate::v0::openapi::PROTOCOL_TAG;
-use agent_issuance::{offer::aggregate::Offer, state::IssuanceState};
 use axum::{
     extract::{Path, State},
     response::{IntoResponse as _, Response},
@@ -9,7 +8,6 @@ use axum::{
 };
 use http_api_problem::ApiError;
 use hyper::StatusCode;
-use oid4vci::credential_offer::CredentialOffer;
 use oid4vci::credential_offer::CredentialOfferParameters;
 use std::sync::Arc;
 
@@ -35,15 +33,11 @@ pub(crate) async fn credential_offer_uri(
     State(state): State<Arc<IssuanceState>>,
     Path(offer_id): Path<String>,
 ) -> Result<Response, ApiError> {
-    if !can_resolve_public_offer(&state, &offer_id).await? {
-        return Err(ApiError::new(StatusCode::NOT_FOUND));
-    }
-
-    match public_query_handler(&offer_id, &state.query.offer).await? {
-        Some(Offer {
-            credential_offer: Some(CredentialOffer::CredentialOffer(credential_offer_parameters)),
-            ..
-        }) => Ok((StatusCode::OK, Json(credential_offer_parameters)).into_response()),
-        _ => Err(ApiError::new(StatusCode::NOT_FOUND)),
-    }
+    state
+        .issuance
+        .credential_offer(&offer_id)
+        .await
+        .map_err(IntoApiErrorExt::into_api_error)?
+        .map(|credential_offer_parameters| (StatusCode::OK, Json(credential_offer_parameters)).into_response())
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND))
 }

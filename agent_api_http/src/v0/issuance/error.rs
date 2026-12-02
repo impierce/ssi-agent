@@ -2,19 +2,15 @@ use crate::{
     error::{type_url, IntoApiErrorExt},
     DOCUMENTATION_URL,
 };
-use agent_issuance::application::credential_offer::PrepareOfferError;
-use agent_issuance::application::signing_at_creation::SigningAtCreationError;
-use agent_issuance::{
-    application::access_token_validation_service::AccessTokenValidationError,
-    application::template_issuance::TemplateIssuanceError,
-    credential::error::CredentialError,
-    offer::error::OfferError,
-    public_offer::error::PublicOfferError,
-    reissuance::{error::ReissuanceError, service::ReissuanceServiceError},
-    server_config::error::ServerConfigError,
-    status_list::error::StatusListError,
-};
 use axum::Json;
+use bc_issuance::access_token::AccessTokenValidationError;
+use bc_issuance::error::{
+    CredentialError, OfferError, PublicOfferError, ReissuanceError, ServerConfigError, StatusListError,
+};
+use bc_issuance::facade::StatusListTokenError;
+use bc_issuance::flows::{CredentialEndpointError, InvalidRequest, IssueError, NotificationEndpointError};
+use bc_issuance::templates::{ReissuancePolicyError, TemplateIssuanceError};
+use eventsourcingdb::StoreFailure;
 use http_api_problem::ApiError;
 use hyper::StatusCode;
 use oid4vci::errors::{
@@ -22,58 +18,63 @@ use oid4vci::errors::{
     TokenErrorResponse,
 };
 
+fn unexpected(error: impl std::error::Error + Send + Sync + 'static) -> ApiError {
+    ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
+        .title("Unexpected Error")
+        .type_url(format!(
+            "{DOCUMENTATION_URL}problem-details/unexpected#unexpected-error"
+        ))
+        .source(error)
+        .finish()
+}
+
+/// An event the request asks for would exceed the size limit of an event: `413` with the problem type of `what`.
+fn too_large(anchor: &str, title: &str, error: impl std::error::Error) -> ApiError {
+    ApiError::builder(StatusCode::PAYLOAD_TOO_LARGE)
+        .title(title)
+        .type_url(type_url(&format!("issuance#{anchor}")))
+        .message(error.to_string())
+        .finish()
+}
+
 impl IntoApiErrorExt for CredentialError {
     fn into_api_error(self) -> ApiError {
         use CredentialError::*;
 
+        let message = self.message_with_detail();
         match self {
             // UniCore API Problem Details
             UnsupportedCredentialFormat(_) => ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
                 .title("Unsupported Credential Format")
                 .type_url(type_url("issuance#unsupported-credential-format"))
-                .source(self)
+                .message(message)
                 .finish(),
             InvalidCredentialPayloadError(_) => ApiError::builder(StatusCode::BAD_REQUEST)
                 .title("Invalid Credential Payload")
                 .type_url(type_url("issuance#invalid-credential-payload"))
-                .source(self)
-                .finish(),
-            InvalidIdentifierError => ApiError::builder(StatusCode::BAD_REQUEST)
-                .title("Invalid Identifier")
-                .type_url(type_url("issuance#invalid-identifier"))
-                .source(self)
-                .finish(),
-            InvalidExpirationDateError => ApiError::builder(StatusCode::BAD_REQUEST)
-                .title("Invalid Expiration Date")
-                .type_url(type_url("issuance#invalid-expiration-date"))
-                .source(self)
+                .message(message)
                 .finish(),
             NoStatusListEntry => ApiError::builder(StatusCode::CONFLICT)
                 .title("No Status List Entry")
                 .type_url(type_url("issuance#no-status-list-entry"))
-                .source(self)
-                .finish(),
-            InvalidCredentialStatus => ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
-                .title("Unexpected Error")
-                .type_url(format!(
-                    "{DOCUMENTATION_URL}problem-details/unexpected#unexpected-error"
-                ))
-                .source(self)
+                .message(message)
                 .finish(),
             BuildCredentialError(_) => ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
                 .title("Unexpected Error")
                 .type_url(format!(
                     "{DOCUMENTATION_URL}problem-details/unexpected#unexpected-error"
                 ))
-                .source(self)
+                .message(message)
                 .finish(),
+            NotFound => ApiError::new(StatusCode::NOT_FOUND),
+            TooLarge => too_large("credential-too-large", "Credential Too Large", self),
 
             // Public API Errors
 
             // `/openid4vci/credential` endpoint
             InvalidCredentialDataError => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
             InvalidIssuerDidError => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
-            KeyIdError | SigningError(_) => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
+            SigningError(_) => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
         }
     }
 }
@@ -82,40 +83,34 @@ impl IntoApiErrorExt for OfferError {
     fn into_api_error(self) -> ApiError {
         use OfferError::*;
 
+        let message = self.message_with_detail();
         match self {
             // UniCore API Problem Details
             MissingCredentialOfferError => ApiError::builder(StatusCode::NOT_FOUND)
                 .title("Missing Credential Offer")
                 .type_url(type_url("issuance#missing-credential-offer"))
-                .source(self)
+                .message(message)
                 .finish(),
             SendCredentialOfferError(_) | CredentialOfferNotAcceptedError(_) => {
                 ApiError::builder(StatusCode::BAD_GATEWAY)
                     .title("Send Credential Offer Error")
                     .type_url(type_url("issuance#send-credential-offer-error"))
-                    .source(self)
+                    .message(message)
                     .finish()
             }
             InvalidCredentialOfferUriError(_) => ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
                 .title("Unexpected Error")
                 .type_url(type_url("unexpected#unexpected-error"))
-                .source(self)
+                .message(message)
                 .finish(),
+            TooLarge => too_large("offer-too-large", "Offer Too Large", self),
 
             // Public API Errors
-
-            // `/auth/token` endpoint
-            UnsupportedTokenRequestGrantTypeError => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
-            MissingTxCodeError => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
-            InvalidTxCodeError => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
-            InvalidPreAuthorizedCodeError => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
-            UnrequestedTxCodeError => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
 
             // `/openid4vci/credential` endpoint
             MissingCredentialError => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
             MissingProofError => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
             InvalidProofError(_) => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
-            MissingProofIssuerError => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
             MissingCredentialConfigurationIdsError => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
             UnknownCredentialConfiguration(_) => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
             UnsupportedCredentialIdentifierError => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
@@ -144,6 +139,8 @@ impl IntoApiErrorExt for ServerConfigError {
                 .type_url(type_url("issuance#unsupported-credential-format-identifier-error"))
                 .source(self)
                 .finish(),
+            AlreadyInitialized => unexpected(self),
+            TooLarge => too_large("server-config-too-large", "Server Config Too Large", self),
         }
     }
 }
@@ -154,87 +151,14 @@ impl IntoApiErrorExt for StatusListError {
     fn into_api_error(self) -> ApiError {
         use StatusListError::*;
         match self {
-            AggregateNotFound => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
-            FailedToSetIndex(_, _) => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
-            IndexAlreadyUsed(_) => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
-            IndexOutOfRange(_) => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
-            JwtEncodeError => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
-            StatusListEncodingError(_) => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
-            StatusListNotFound(_) => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
-            StatusListQueryError => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
-            StatusListUrlParsingError => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
-        }
-    }
-}
-
-impl IntoApiErrorExt for ReissuanceServiceError {
-    fn into_api_error(self) -> ApiError {
-        match self {
-            ReissuanceServiceError::OriginalCredentialNotFound(credential_id) => {
-                ApiError::builder(StatusCode::NOT_FOUND)
-                    .title("Original Credential Not Found")
-                    .type_url(type_url("issuance#original-credential-not-found"))
-                    .message(format!("Original credential `{credential_id}` was not found."))
-                    .finish()
-            }
-            ReissuanceServiceError::CredentialConfigurationNotFound(configuration_id) => {
-                ApiError::builder(StatusCode::NOT_FOUND)
-                    .title("Credential Configuration Not Found")
-                    .type_url(type_url("issuance#no-credential-configuration-found"))
-                    .message(format!("Credential configuration `{configuration_id}` was not found."))
-                    .finish()
-            }
-            ReissuanceServiceError::InvalidCredentialPayload => ApiError::builder(StatusCode::BAD_REQUEST)
-                .title("Invalid Credential Type")
-                .type_url(type_url("issuance#invalid-credential-type"))
-                .message("Credential payload must be a JSON object.")
-                .finish(),
-            ReissuanceServiceError::UnsupportedCredentialFormat(format) => ApiError::builder(StatusCode::BAD_REQUEST)
-                .title("Unsupported Credential Format")
-                .type_url(type_url("issuance#unsupported-credential-format"))
-                .message(format!("Credential format is not supported for reissuance: {format}"))
-                .finish(),
-            ReissuanceServiceError::Policy(error) => ApiError::builder(StatusCode::FORBIDDEN)
-                .title("Reissuance Not Allowed")
-                .type_url(type_url("issuance#reissuance-not-allowed"))
-                .message(error.to_string())
-                .finish(),
-            ReissuanceServiceError::Query(error) => error.into_api_error(),
-            ReissuanceServiceError::Credential(error) => error.into_api_error(),
-            ReissuanceServiceError::Offer(error) => error.into_api_error(),
-            ReissuanceServiceError::Reissuance(error) => error.into_api_error(),
-            ReissuanceServiceError::Template(error) => error.into_api_error(),
-            ReissuanceServiceError::SigningAtCreation(error) => error.into_api_error(),
-            ReissuanceServiceError::OriginalCredentialNotIssued => ApiError::builder(StatusCode::BAD_REQUEST)
-                .title("Original Credential Not Issued")
-                .type_url(type_url("issuance#original-credential-not-issued"))
-                .message("Only issued credentials can be reissued.")
-                .finish(),
-            ReissuanceServiceError::CredentialConfigurationMismatch => ApiError::builder(StatusCode::BAD_REQUEST)
-                .title("Credential Configuration Mismatch")
-                .type_url(type_url("issuance#credential-configuration-mismatch"))
-                .message("The requested configuration must match the original credential type.")
-                .finish(),
-        }
-    }
-}
-
-impl IntoApiErrorExt for SigningAtCreationError {
-    fn into_api_error(self) -> ApiError {
-        match self {
-            Self::IndexAllocation(_) => ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
-                .source(self)
-                .finish(),
-            Self::Credential(error) => error.into_api_error(),
-        }
-    }
-}
-
-impl IntoApiErrorExt for PrepareOfferError {
-    fn into_api_error(self) -> ApiError {
-        match self {
-            Self::Query(error) => error.into_api_error(),
-            Self::Command(error) => error.into_api_error(),
+            AlreadyCreated
+            | AggregateNotFound
+            | FailedToSetIndex(_, _)
+            | IndexAlreadyUsed(_)
+            | IndexOutOfRange(_)
+            | IndexNotInUse(_)
+            | NoRoom
+            | TooLarge => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
         }
     }
 }
@@ -247,12 +171,7 @@ impl IntoApiErrorExt for ReissuanceError {
                 .type_url(type_url("issuance#reissuance-already-exists"))
                 .message("The reissuance relation already exists.")
                 .finish(),
-            Self::BuildReissuanceError(_) => ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
-                .title("Credential Reissuance Failed")
-                .type_url(type_url("issuance#credential-reissuance-failed"))
-                .source(self)
-                .message("Unable to create the reissuance relation.")
-                .finish(),
+            Self::TooLarge => too_large("reissuance-too-large", "Reissuance Too Large", self),
         }
     }
 }
@@ -309,12 +228,143 @@ impl IntoApiErrorExt for PublicOfferError {
         match self {
             AlreadyExists => ApiError::new(StatusCode::CONFLICT),
             NotFound => ApiError::new(StatusCode::NOT_FOUND),
-            TemplateNotFound => ApiError::new(StatusCode::NOT_FOUND),
-            TemplateNotEligible => ApiError::builder(StatusCode::BAD_REQUEST)
-                .title("Template Not Eligible for Public Offer")
-                .type_url(type_url("issuance#template-not-eligible-for-public-offer"))
-                .message("Public offers require templates that only contain constant values.")
+            TooLarge => too_large("public-offer-too-large", "Public Offer Too Large", self),
+        }
+    }
+}
+
+impl IntoApiErrorExt for InvalidRequest {
+    fn into_api_error(self) -> ApiError {
+        use InvalidRequest::*;
+
+        let problem = |status: StatusCode, title: &str, anchor: &str, message: String| {
+            ApiError::builder(status)
+                .title(title)
+                .type_url(type_url(&format!("issuance#{anchor}")))
+                .message(message)
+                .finish()
+        };
+        let message = self.to_string();
+        match self {
+            CredentialNotObject | CredentialNotString | ClaimsNotObject => problem(
+                StatusCode::BAD_REQUEST,
+                "Invalid Credential Type",
+                "invalid-credential-type",
+                message,
+            ),
+            SignedCredentialFormatUndetected(_) => problem(
+                StatusCode::BAD_REQUEST,
+                "Invalid Signed Credential Format",
+                "invalid-signed-credential-format",
+                message,
+            ),
+            SignedCredentialFormatMismatch { .. } => problem(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Signed Credential Format Mismatch",
+                "signed-credential-format-mismatch",
+                message,
+            ),
+            UnsupportedConfigurationFormat => problem(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Unsupported Credential Configuration Format",
+                "unsupported-credential-configuration-format",
+                message,
+            ),
+            EmptyBatch => problem(StatusCode::BAD_REQUEST, "Empty Batch", "empty-batch", message),
+            BatchTooLarge(_) => problem(StatusCode::BAD_REQUEST, "Batch Too Large", "batch-too-large", message),
+            MissingTemplateIds => problem(
+                StatusCode::BAD_REQUEST,
+                "Missing Template IDs",
+                "missing-template-ids",
+                message,
+            ),
+            OfferTemplateNotFound(_) => problem(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Template Not Found",
+                "template-not-found",
+                message,
+            ),
+            OfferTemplateNotPublished(_) => problem(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Template Not Published",
+                "template-not-published",
+                message,
+            ),
+            UnsupportedCredentialStatus => problem(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Unsupported Credential Status",
+                "unsupported-credential-status",
+                message,
+            ),
+            ReissuancePayloadNotObject => problem(
+                StatusCode::BAD_REQUEST,
+                "Invalid Credential Type",
+                "invalid-credential-type",
+                "Credential payload must be a JSON object.".to_string(),
+            ),
+            ReissuanceFormatNotSupported(_) => problem(
+                StatusCode::BAD_REQUEST,
+                "Unsupported Credential Format",
+                "unsupported-credential-format",
+                message,
+            ),
+            OriginalCredentialNotIssued => problem(
+                StatusCode::BAD_REQUEST,
+                "Original Credential Not Issued",
+                "original-credential-not-issued",
+                "Only issued credentials can be reissued.".to_string(),
+            ),
+            CredentialConfigurationMismatch => problem(
+                StatusCode::BAD_REQUEST,
+                "Credential Configuration Mismatch",
+                "credential-configuration-mismatch",
+                "The requested configuration must match the original credential type.".to_string(),
+            ),
+            PublicOfferTemplateNotFound => ApiError::new(StatusCode::NOT_FOUND),
+            PublicOfferTemplateNotEligible => problem(
+                StatusCode::BAD_REQUEST,
+                "Template Not Eligible for Public Offer",
+                "template-not-eligible-for-public-offer",
+                "Public offers require templates that only contain constant values.".to_string(),
+            ),
+        }
+    }
+}
+
+impl IntoApiErrorExt for ReissuancePolicyError {
+    fn into_api_error(self) -> ApiError {
+        ApiError::builder(StatusCode::FORBIDDEN)
+            .title("Reissuance Not Allowed")
+            .type_url(type_url("issuance#reissuance-not-allowed"))
+            .message(self.to_string())
+            .finish()
+    }
+}
+
+/// The problem of a use case of the management routes. A credential, offer or original credential that does not exist
+/// is `404` without problem type; the routes that answered otherwise before map [`IssueError::NotFound`] and
+/// [`IssueError::NoCredentialConfiguration`] themselves.
+impl IntoApiErrorExt for IssueError {
+    fn into_api_error(self) -> ApiError {
+        match self {
+            IssueError::Unauthorized(error) => error.into_api_error(),
+            IssueError::InvalidRequest(error) => error.into_api_error(),
+            IssueError::Template(error) => error.into_api_error(),
+            IssueError::NoCredentialConfiguration(configuration_id) => ApiError::builder(StatusCode::NOT_FOUND)
+                .title("No Credential Configuration Found")
+                .type_url(type_url("issuance#no-credential-configuration-found"))
+                .message(format!(
+                    "No Credential Configuration found with id: `{configuration_id}`"
+                ))
                 .finish(),
+            IssueError::NotFound => ApiError::new(StatusCode::NOT_FOUND),
+            IssueError::Policy(error) => error.into_api_error(),
+            IssueError::Credential(error) => error.into_api_error(),
+            IssueError::Offer(error) => error.into_api_error(),
+            IssueError::StatusList(error) => error.into_api_error(),
+            IssueError::PublicOffer(error) => error.into_api_error(),
+            IssueError::Reissuance(error) => error.into_api_error(),
+            IssueError::Store(failure) => failure.into_api_error(),
         }
     }
 }
@@ -375,36 +425,10 @@ pub trait IntoPublicError: std::error::Error {
     fn into_public_error(self) -> PublicError;
 }
 
-impl IntoPublicError for CredentialError {
-    fn into_public_error(self) -> PublicError {
-        use CredentialError::*;
-        match self {
-            UnsupportedCredentialFormat(_) => PublicError::InternalServerError,
-            InvalidCredentialPayloadError(_) => PublicError::InternalServerError,
-            InvalidIdentifierError => PublicError::InternalServerError,
-            InvalidCredentialDataError => PublicError::InternalServerError,
-            InvalidExpirationDateError => PublicError::InternalServerError,
-            InvalidCredentialStatus => PublicError::InternalServerError,
-            BuildCredentialError(_) => PublicError::InternalServerError,
-            InvalidIssuerDidError => PublicError::InternalServerError,
-            KeyIdError | SigningError(_) => PublicError::InternalServerError,
-            NoStatusListEntry => PublicError::InternalServerError,
-        }
-    }
-}
-
 impl IntoPublicError for OfferError {
     fn into_public_error(self) -> PublicError {
         use OfferError::*;
         match self {
-            // `/auth/token` endpoint
-            MissingTxCodeError => PublicError::TokenError(OID4VCError::new(TokenErrorResponse::InvalidRequest)),
-            InvalidTxCodeError => PublicError::TokenError(OID4VCError::new(TokenErrorResponse::InvalidGrant)),
-            InvalidPreAuthorizedCodeError => {
-                PublicError::TokenError(OID4VCError::new(TokenErrorResponse::InvalidGrant))
-            }
-            UnrequestedTxCodeError => PublicError::TokenError(OID4VCError::new(TokenErrorResponse::InvalidRequest)),
-
             // `/openid4vci/credential` endpoint
             MissingCredentialOfferError => {
                 PublicError::CredentialError(OID4VCError::new(CredentialErrorResponse::InvalidCredentialRequest))
@@ -414,9 +438,6 @@ impl IntoPublicError for OfferError {
             }
             MissingProofError => PublicError::CredentialError(OID4VCError::new(CredentialErrorResponse::InvalidProof)),
             InvalidProofError(_) => {
-                PublicError::CredentialError(OID4VCError::new(CredentialErrorResponse::InvalidProof))
-            }
-            MissingProofIssuerError => {
                 PublicError::CredentialError(OID4VCError::new(CredentialErrorResponse::InvalidProof))
             }
             MissingCredentialConfigurationIdsError => {
@@ -432,53 +453,67 @@ impl IntoPublicError for OfferError {
                 PublicError::CredentialError(OID4VCError::new(CredentialErrorResponse::CredentialRequestDenied))
             }
             // Internal errors that shouldn't reach the public API
-            SendCredentialOfferError(_) | CredentialOfferNotAcceptedError(_) => PublicError::InternalServerError,
-            UnsupportedTokenRequestGrantTypeError => PublicError::InternalServerError,
-            InvalidCredentialOfferUriError(_) => PublicError::InternalServerError,
+            SendCredentialOfferError(_)
+            | CredentialOfferNotAcceptedError(_)
+            | InvalidCredentialOfferUriError(_)
+            | TooLarge => PublicError::InternalServerError,
         }
     }
 }
 
-impl IntoPublicError for PublicOfferError {
-    fn into_public_error(self) -> PublicError {
-        match self {
-            PublicOfferError::NotFound => PublicError::NotFoundError,
-            _ => PublicError::InternalServerError,
+/// A failure of the store at a protocol route: a conflict is `503` `persistence#aggregate-conflict`, as the other
+/// routes answer it; any other failure `500` without body, as before.
+fn store_failure(failure: &StoreFailure) -> PublicError {
+    match failure {
+        StoreFailure::Conflict => PublicError::AggregateConflict,
+        _ => PublicError::InternalServerError,
+    }
+}
+
+impl From<CredentialEndpointError> for PublicError {
+    fn from(error: CredentialEndpointError) -> Self {
+        match error {
+            CredentialEndpointError::AccessToken(error) => PublicError::AccessTokenError(error),
+            CredentialEndpointError::InvalidNonce => CredentialErrorResponse::InvalidNonce.into(),
+            CredentialEndpointError::Offer(error) => error.into_public_error(),
+            CredentialEndpointError::Store(failure) => store_failure(&failure),
+            CredentialEndpointError::NoServerMetadata
+            | CredentialEndpointError::NoCredentials
+            | CredentialEndpointError::Unauthorized(_)
+            | CredentialEndpointError::Credential(_)
+            | CredentialEndpointError::StatusList(_) => PublicError::InternalServerError,
         }
     }
 }
 
-impl IntoPublicError for ServerConfigError {
-    fn into_public_error(self) -> PublicError {
-        use ServerConfigError::*;
-        match self {
-            UpdateProvisionedCredentialConfigurationError => PublicError::InternalServerError,
-            RemoveProvisionedCredentialConfigurationError => PublicError::InternalServerError,
-            UnsupportedCredentialFormatIdentifierError(_) => PublicError::InternalServerError,
+impl From<NotificationEndpointError> for PublicError {
+    fn from(error: NotificationEndpointError) -> Self {
+        match error {
+            NotificationEndpointError::AccessToken(error) => PublicError::AccessTokenError(error),
+            NotificationEndpointError::InvalidNotificationRequest
+            | NotificationEndpointError::Credential(CredentialError::TooLarge) => {
+                NotificationErrorResponse::InvalidNotificationRequest.into()
+            }
+            NotificationEndpointError::InvalidNotificationId
+            | NotificationEndpointError::Credential(CredentialError::NotFound) => {
+                NotificationErrorResponse::InvalidNotificationId.into()
+            }
+            NotificationEndpointError::Store(failure) => store_failure(&failure),
+            NotificationEndpointError::Unauthorized(_) | NotificationEndpointError::Credential(_) => {
+                PublicError::InternalServerError
+            }
         }
     }
 }
 
-impl IntoPublicError for StatusListError {
-    fn into_public_error(self) -> PublicError {
-        use StatusListError::*;
-        match self {
-            AggregateNotFound => PublicError::InternalServerError,
-            FailedToSetIndex(_, _) => PublicError::InternalServerError,
-            IndexAlreadyUsed(_) => PublicError::InternalServerError,
-            IndexOutOfRange(_) => PublicError::InternalServerError,
-            JwtEncodeError => PublicError::InternalServerError,
-            StatusListEncodingError(_) => PublicError::InternalServerError,
-            StatusListNotFound(_) => PublicError::NotFoundError,
-            StatusListQueryError => PublicError::InternalServerError,
-            StatusListUrlParsingError => PublicError::InternalServerError,
+impl From<StatusListTokenError> for PublicError {
+    fn from(error: StatusListTokenError) -> Self {
+        match error {
+            StatusListTokenError::Store(failure) => store_failure(&failure),
+            StatusListTokenError::JwtEncodeError | StatusListTokenError::StatusListUrlParsingError => {
+                PublicError::InternalServerError
+            }
         }
-    }
-}
-
-impl From<StatusListError> for PublicError {
-    fn from(err: StatusListError) -> Self {
-        err.into_public_error()
     }
 }
 
@@ -522,8 +557,6 @@ pub mod tests {
     use crate::error::tests::{assert_problems, into_json_value};
     use crate::DOCUMENTATION_URL;
     use axum::response::IntoResponse as _;
-    use bc_library::json_schema_validation::JsonSchemaError;
-    use identity_kit::status_list::StatusListError as TokenStatusListError;
     use serde_json::{json, Value};
 
     const UNEXPECTED: Option<&str> = Some("unexpected#unexpected-error");
@@ -547,6 +580,16 @@ pub mod tests {
         }
     }
 
+    /// [`assert_public_errors`] for public errors as they are, each with a description.
+    async fn assert_public_responses(cases: Vec<(PublicError, &'static str, StatusCode, Option<&str>)>) {
+        for (error, description, status, error_code) in cases {
+            let (actual_status, body) = public_response(error).await;
+
+            assert_eq!(actual_status, status, "{description}");
+            assert_eq!(body.get("error").and_then(Value::as_str), error_code, "{description}");
+        }
+    }
+
     #[test]
     fn credential_errors_successfully_convert_to_problem_details() {
         assert_problems([
@@ -556,29 +599,24 @@ pub mod tests {
                 Some("issuance#unsupported-credential-format"),
             ),
             (
-                CredentialError::InvalidCredentialPayloadError(JsonSchemaError::InvalidJsonData("{".to_string())),
+                CredentialError::InvalidCredentialPayloadError("{".to_string()),
                 StatusCode::BAD_REQUEST,
                 Some("issuance#invalid-credential-payload"),
             ),
             (
-                CredentialError::InvalidIdentifierError,
-                StatusCode::BAD_REQUEST,
-                Some("issuance#invalid-identifier"),
-            ),
-            (
-                CredentialError::InvalidExpirationDateError,
-                StatusCode::BAD_REQUEST,
-                Some("issuance#invalid-expiration-date"),
-            ),
-            (
-                CredentialError::InvalidCredentialStatus,
-                StatusCode::INTERNAL_SERVER_ERROR,
-                UNEXPECTED,
+                CredentialError::NoStatusListEntry,
+                StatusCode::CONFLICT,
+                Some("issuance#no-status-list-entry"),
             ),
             (
                 CredentialError::BuildCredentialError("error".to_string()),
                 StatusCode::INTERNAL_SERVER_ERROR,
                 UNEXPECTED,
+            ),
+            (
+                CredentialError::TooLarge,
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Some("issuance#credential-too-large"),
             ),
             (
                 CredentialError::InvalidCredentialDataError,
@@ -590,12 +628,12 @@ pub mod tests {
                 StatusCode::INTERNAL_SERVER_ERROR,
                 None,
             ),
-            (CredentialError::KeyIdError, StatusCode::INTERNAL_SERVER_ERROR, None),
             (
                 CredentialError::SigningError("error".to_string()),
                 StatusCode::INTERNAL_SERVER_ERROR,
                 None,
             ),
+            (CredentialError::NotFound, StatusCode::NOT_FOUND, None),
         ]);
     }
 
@@ -608,24 +646,33 @@ pub mod tests {
                 Some("issuance#missing-credential-offer"),
             ),
             (
+                OfferError::SendCredentialOfferError("error".to_string()),
+                StatusCode::BAD_GATEWAY,
+                Some("issuance#send-credential-offer-error"),
+            ),
+            (
+                OfferError::CredentialOfferNotAcceptedError(404),
+                StatusCode::BAD_GATEWAY,
+                Some("issuance#send-credential-offer-error"),
+            ),
+            (
                 OfferError::InvalidCredentialOfferUriError(url::ParseError::EmptyHost),
                 StatusCode::INTERNAL_SERVER_ERROR,
                 UNEXPECTED,
+            ),
+            (
+                OfferError::TooLarge,
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Some("issuance#offer-too-large"),
             ),
         ]);
 
         // These only occur on the OpenID4VCI endpoints, which map them to `PublicError`s instead.
         assert_problems(
             [
-                OfferError::UnsupportedTokenRequestGrantTypeError,
-                OfferError::MissingTxCodeError,
-                OfferError::InvalidTxCodeError,
-                OfferError::InvalidPreAuthorizedCodeError,
-                OfferError::UnrequestedTxCodeError,
                 OfferError::MissingCredentialError,
                 OfferError::MissingProofError,
                 OfferError::InvalidProofError("error".to_string()),
-                OfferError::MissingProofIssuerError,
                 OfferError::MissingCredentialConfigurationIdsError,
                 OfferError::UnknownCredentialConfiguration("id".to_string()),
                 OfferError::UnsupportedCredentialIdentifierError,
@@ -645,13 +692,14 @@ pub mod tests {
 
         assert_problems(
             [
+                StatusListError::AlreadyCreated,
                 StatusListError::AggregateNotFound,
+                StatusListError::IndexAlreadyUsed(0),
+                StatusListError::IndexOutOfRange(0),
                 StatusListError::FailedToSetIndex(0, "error".to_string()),
-                StatusListError::JwtEncodeError,
-                StatusListError::StatusListEncodingError(TokenStatusListError::InvalidBits(3)),
-                StatusListError::StatusListNotFound("0".to_string()),
-                StatusListError::StatusListQueryError,
-                StatusListError::StatusListUrlParsingError,
+                StatusListError::IndexNotInUse(0),
+                StatusListError::NoRoom,
+                StatusListError::TooLarge,
             ]
             .map(|error| (error, StatusCode::INTERNAL_SERVER_ERROR, None)),
         );
@@ -659,11 +707,47 @@ pub mod tests {
         assert_problems([
             (PublicOfferError::AlreadyExists, StatusCode::CONFLICT, None),
             (PublicOfferError::NotFound, StatusCode::NOT_FOUND, None),
-            (PublicOfferError::TemplateNotFound, StatusCode::NOT_FOUND, None),
             (
-                PublicOfferError::TemplateNotEligible,
+                PublicOfferError::TooLarge,
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Some("issuance#public-offer-too-large"),
+            ),
+        ]);
+    }
+
+    #[test]
+    fn issue_errors_successfully_convert_to_problem_details() {
+        assert_problems([
+            (
+                IssueError::InvalidRequest(InvalidRequest::PublicOfferTemplateNotFound),
+                StatusCode::NOT_FOUND,
+                None,
+            ),
+            (
+                IssueError::InvalidRequest(InvalidRequest::PublicOfferTemplateNotEligible),
                 StatusCode::BAD_REQUEST,
                 Some("issuance#template-not-eligible-for-public-offer"),
+            ),
+            (
+                IssueError::InvalidRequest(InvalidRequest::UnsupportedCredentialStatus),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Some("issuance#unsupported-credential-status"),
+            ),
+            (
+                IssueError::NoCredentialConfiguration("id".to_string()),
+                StatusCode::NOT_FOUND,
+                Some("issuance#no-credential-configuration-found"),
+            ),
+            (IssueError::NotFound, StatusCode::NOT_FOUND, None),
+            (
+                IssueError::Reissuance(ReissuanceError::AlreadyExists),
+                StatusCode::CONFLICT,
+                Some("issuance#reissuance-already-exists"),
+            ),
+            (
+                IssueError::Store(StoreFailure::Conflict),
+                StatusCode::SERVICE_UNAVAILABLE,
+                Some("persistence#aggregate-conflict"),
             ),
         ]);
     }
@@ -671,26 +755,6 @@ pub mod tests {
     #[tokio::test]
     async fn offer_errors_successfully_convert_to_public_errors() {
         assert_public_errors(vec![
-            (
-                OfferError::MissingTxCodeError,
-                StatusCode::BAD_REQUEST,
-                Some("invalid_request"),
-            ),
-            (
-                OfferError::InvalidTxCodeError,
-                StatusCode::BAD_REQUEST,
-                Some("invalid_grant"),
-            ),
-            (
-                OfferError::InvalidPreAuthorizedCodeError,
-                StatusCode::BAD_REQUEST,
-                Some("invalid_grant"),
-            ),
-            (
-                OfferError::UnrequestedTxCodeError,
-                StatusCode::BAD_REQUEST,
-                Some("invalid_request"),
-            ),
             (
                 OfferError::MissingCredentialOfferError,
                 StatusCode::BAD_REQUEST,
@@ -708,11 +772,6 @@ pub mod tests {
             ),
             (
                 OfferError::InvalidProofError("error".to_string()),
-                StatusCode::BAD_REQUEST,
-                Some("invalid_proof"),
-            ),
-            (
-                OfferError::MissingProofIssuerError,
                 StatusCode::BAD_REQUEST,
                 Some("invalid_proof"),
             ),
@@ -737,90 +796,59 @@ pub mod tests {
                 Some("credential_request_denied"),
             ),
             (
-                OfferError::UnsupportedTokenRequestGrantTypeError,
-                StatusCode::INTERNAL_SERVER_ERROR,
-                None,
-            ),
-            (
                 OfferError::InvalidCredentialOfferUriError(url::ParseError::EmptyHost),
                 StatusCode::INTERNAL_SERVER_ERROR,
                 None,
             ),
+            (OfferError::TooLarge, StatusCode::INTERNAL_SERVER_ERROR, None),
         ])
         .await;
     }
 
     #[tokio::test]
-    async fn internal_issuance_errors_are_not_exposed_through_public_errors() {
-        assert_public_errors(
-            [
-                CredentialError::UnsupportedCredentialFormat(json!("ldp_vc")),
-                CredentialError::InvalidCredentialPayloadError(JsonSchemaError::InvalidJsonData("{".to_string())),
-                CredentialError::InvalidIdentifierError,
-                CredentialError::InvalidCredentialDataError,
-                CredentialError::InvalidExpirationDateError,
-                CredentialError::InvalidCredentialStatus,
-                CredentialError::BuildCredentialError("error".to_string()),
-                CredentialError::InvalidIssuerDidError,
-                CredentialError::KeyIdError,
-                CredentialError::SigningError("error".to_string()),
-            ]
-            .map(|error| (error, StatusCode::INTERNAL_SERVER_ERROR, None))
-            .into(),
-        )
-        .await;
-
-        assert_public_errors(
-            [
-                ServerConfigError::UpdateProvisionedCredentialConfigurationError,
-                ServerConfigError::RemoveProvisionedCredentialConfigurationError,
-                ServerConfigError::UnsupportedCredentialFormatIdentifierError("ldp_vc".to_string()),
-            ]
-            .map(|error| (error, StatusCode::INTERNAL_SERVER_ERROR, None))
-            .into(),
-        )
-        .await;
-
-        assert_public_errors(vec![
-            (PublicOfferError::NotFound, StatusCode::NOT_FOUND, None),
-            (PublicOfferError::AlreadyExists, StatusCode::INTERNAL_SERVER_ERROR, None),
-        ])
-        .await;
-
-        assert_public_errors(vec![
+    async fn endpoint_errors_successfully_convert_to_public_errors() {
+        assert_public_responses(vec![
             (
-                StatusListError::StatusListNotFound("0".to_string()),
-                StatusCode::NOT_FOUND,
-                None,
+                CredentialEndpointError::InvalidNonce.into(),
+                "invalid nonce",
+                StatusCode::BAD_REQUEST,
+                Some("invalid_nonce"),
             ),
             (
-                StatusListError::AggregateNotFound,
+                CredentialEndpointError::NoCredentials.into(),
+                "no credentials",
                 StatusCode::INTERNAL_SERVER_ERROR,
                 None,
             ),
             (
-                StatusListError::FailedToSetIndex(0, "error".to_string()),
-                StatusCode::INTERNAL_SERVER_ERROR,
-                None,
-            ),
-            (StatusListError::JwtEncodeError, StatusCode::INTERNAL_SERVER_ERROR, None),
-            (
-                StatusListError::StatusListEncodingError(TokenStatusListError::InvalidBits(3)),
+                CredentialEndpointError::Credential(CredentialError::TooLarge).into(),
+                "a credential too large",
                 StatusCode::INTERNAL_SERVER_ERROR,
                 None,
             ),
             (
-                StatusListError::StatusListQueryError,
-                StatusCode::INTERNAL_SERVER_ERROR,
-                None,
+                NotificationEndpointError::InvalidNotificationId.into(),
+                "unknown notification ID",
+                StatusCode::BAD_REQUEST,
+                Some("invalid_notification_id"),
             ),
             (
-                StatusListError::StatusListUrlParsingError,
+                NotificationEndpointError::Credential(CredentialError::TooLarge).into(),
+                "a notification too large",
+                StatusCode::BAD_REQUEST,
+                Some("invalid_notification_request"),
+            ),
+            (
+                StatusListTokenError::JwtEncodeError.into(),
+                "a token not signed",
                 StatusCode::INTERNAL_SERVER_ERROR,
                 None,
             ),
         ])
         .await;
+
+        let (status, _) = public_response(CredentialEndpointError::Store(StoreFailure::Conflict).into()).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[tokio::test]
@@ -854,36 +882,6 @@ pub mod tests {
 
     #[tokio::test]
     async fn issuance_errors_successfully_convert_to_problem_details() {
-        assert_eq!(
-            into_json_value(
-                CredentialError::InvalidIdentifierError
-                    .into_api_error()
-                    .into_axum_response()
-            )
-            .await,
-            json!({
-                "type": format!("{DOCUMENTATION_URL}problem-details/issuance#invalid-identifier"),
-                "title": "Invalid Identifier",
-                "status": 400,
-                "detail": "The `id` value could not be parsed to a valid URI"
-            }),
-        );
-
-        assert_eq!(
-            into_json_value(
-                CredentialError::InvalidExpirationDateError
-                    .into_api_error()
-                    .into_axum_response()
-            )
-            .await,
-            json!({
-                "type": format!("{DOCUMENTATION_URL}problem-details/issuance#invalid-expiration-date"),
-                "title": "Invalid Expiration Date",
-                "status": 400,
-                "detail": "Invalid expiration data: The expiration date must not exceed `9999-12-31T23:59:59Z`. Please provide a valid date within the supported range."
-            }),
-        );
-
         assert_eq!(
             into_json_value(
                 OfferError::MissingCredentialOfferError
@@ -927,6 +925,17 @@ pub mod tests {
                 "status": 400,
                 "detail": "Cannot remove provisioned credential configuration during runtime"
             }),
+        );
+
+        // The detail a refusal carries is answered as before.
+        assert_eq!(
+            into_json_value(
+                CredentialError::InvalidCredentialPayloadError("`name` is missing".to_string())
+                    .into_api_error()
+                    .into_axum_response()
+            )
+            .await["detail"],
+            json!("The credential data payload is invalid: `name` is missing"),
         );
     }
 }

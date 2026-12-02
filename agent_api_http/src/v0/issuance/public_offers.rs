@@ -1,84 +1,18 @@
 use crate::error::IntoApiErrorExt;
 use crate::extractors::{JsonBody, RequestActor};
-use crate::handlers::{caller, command_handler, public_query_handler, query_handler};
-use crate::v0::issuance::error::PublicError;
-use crate::v0::library::state::LibraryState;
-use agent_issuance::application::templates::Templates as _;
-use agent_issuance::public_offer::aggregate::PublicOffer;
-use agent_issuance::public_offer::command::PublicOfferCommand;
-use agent_issuance::public_offer::error::PublicOfferError;
-use agent_issuance::state::IssuanceState;
-use axum::Extension;
+use crate::v0::issuance::state::IssuanceState;
 use axum::{
     extract::State,
     response::{IntoResponse, Response},
     Json,
 };
-use bc_library::is_array_schema;
+use bc_issuance::flows::IssueError;
+use bc_issuance::public_offer::Change;
+use bc_issuance::queries::{self, PublicOfferSummary};
 use http_api_problem::ApiError;
 use hyper::StatusCode;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::sync::Arc;
-
-/// public-offer aggregate ID is namespaced, so it doesn't collide with existing offer streams.
-fn public_offer_aggregate_id(offer_id: &str) -> String {
-    format!("public_offer:{offer_id}")
-}
-
-/// Validates that a schema only contains const-only leaf fields.
-/// A const-only leaf is a field without properties that has `const` set.
-fn validate_schema_has_only_consts(schema: &Option<Value>) -> Result<(), PublicOfferError> {
-    match schema {
-        None => Ok(()),
-        Some(root) => {
-            if !root.is_object() {
-                return Ok(());
-            }
-
-            let properties = root
-                .get("properties")
-                .and_then(|p| p.as_object())
-                .ok_or(PublicOfferError::TemplateNotEligible)?;
-
-            for (_key, prop) in properties {
-                validate_leaf_is_const(prop)?;
-            }
-
-            Ok(())
-        }
-    }
-}
-
-/// Recursively validates that a schema property is either a const value or a container with const children.
-fn validate_leaf_is_const(prop: &Value) -> Result<(), PublicOfferError> {
-    if !prop.is_object() {
-        return Err(PublicOfferError::TemplateNotEligible);
-    }
-
-    let obj = prop.as_object().unwrap();
-
-    // If this has nested properties, it's a container—recurse into children. An array is no container: `properties`
-    // say nothing about it, so it is fixed only by a `const` of its own.
-    if let Some(nested_props) = obj
-        .get("properties")
-        .and_then(|p| p.as_object())
-        .filter(|_| !is_array_schema(prop))
-    {
-        for (_key, nested) in nested_props {
-            validate_leaf_is_const(nested)?;
-        }
-        return Ok(());
-    }
-
-    // If this is a leaf and has const, it's valid.
-    if obj.contains_key("const") {
-        return Ok(());
-    }
-
-    // Leaf without const is invalid.
-    Err(PublicOfferError::TemplateNotEligible)
-}
 
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -121,16 +55,15 @@ pub struct DeletePublicOfferRequest {
     pub offer_id: String,
 }
 
-impl From<&PublicOffer> for PublicOfferStatusDto {
-    fn from(offer: &PublicOffer) -> Self {
+impl From<PublicOfferSummary> for PublicOfferStatusDto {
+    fn from(summary: PublicOfferSummary) -> Self {
         PublicOfferStatusDto {
-            id: offer.id.clone(),
-            template_id: offer.template_id.clone(),
-            amount_issued: 0,
-            status: if offer.active && !offer.deleted {
-                PublicOfferStatus::Active
-            } else {
-                PublicOfferStatus::Inactive
+            id: summary.id,
+            template_id: summary.template_id,
+            amount_issued: summary.amount_issued,
+            status: match summary.status {
+                queries::PublicOfferStatus::Active => PublicOfferStatus::Active,
+                queries::PublicOfferStatus::Inactive => PublicOfferStatus::Inactive,
             },
         }
     }
@@ -150,33 +83,14 @@ pub(crate) async fn all_public_offers(
     State(issuance_state): State<Arc<IssuanceState>>,
     RequestActor(actor): RequestActor,
 ) -> Result<Response, ApiError> {
-    let all_offers = query_handler(
-        issuance_state.authorization_checker.clone(),
-        actor.clone(),
-        "all_public_offers",
-        None,
-        &issuance_state.query.all_public_offers,
-    )
-    .await?
-    .unwrap_or_default();
-
-    let mut offers = Vec::with_capacity(all_offers.offers.len());
-
-    for public_offer in crate::utils::newest_first_ref(&all_offers.offers) {
-        let mut dto = PublicOfferStatusDto::from(public_offer);
-        if let Some(offer_view) = query_handler(
-            issuance_state.authorization_checker.clone(),
-            actor.clone(),
-            &public_offer.id,
-            Some(&public_offer.id),
-            &issuance_state.query.offer,
-        )
-        .await?
-        {
-            dto.amount_issued = offer_view.successful_issuances;
-        }
-        offers.push(dto);
-    }
+    let offers: Vec<PublicOfferStatusDto> = issuance_state
+        .issuance
+        .list_public_offers(&issuance_state.access(actor))
+        .await
+        .map_err(IntoApiErrorExt::into_api_error)?
+        .into_iter()
+        .map(PublicOfferStatusDto::from)
+        .collect();
 
     Ok((StatusCode::OK, Json(offers)).into_response())
 }
@@ -199,45 +113,13 @@ pub(crate) async fn all_public_offers(
 pub(crate) async fn create_public_offer(
     State(issuance_state): State<Arc<IssuanceState>>,
     RequestActor(actor): RequestActor,
-    Extension(library_state): Extension<Arc<LibraryState>>,
     JsonBody(CreatePublicOfferRequest { offer_id, template_id }): JsonBody<CreatePublicOfferRequest>,
 ) -> Result<Response, ApiError> {
-    if query_handler(
-        issuance_state.authorization_checker.clone(),
-        actor.clone(),
-        &offer_id,
-        Some(&offer_id),
-        &issuance_state.query.offer,
-    )
-    .await?
-    .is_none()
-    {
-        return Err(ApiError::new(StatusCode::NOT_FOUND));
-    }
-
-    let template = library_state
-        .template(caller(actor.clone()), &template_id)
+    issuance_state
+        .issuance
+        .create_public_offer(&issuance_state.access(actor), &offer_id, &template_id)
         .await
-        .map_err(|_| PublicOfferError::TemplateNotFound.into_api_error())?
-        .ok_or_else(|| PublicOfferError::TemplateNotFound.into_api_error())?;
-
-    // Validate that the template schema only contains const-only leaf fields
-    validate_schema_has_only_consts(&template.schema).map_err(|e| e.into_api_error())?;
-
-    let command = PublicOfferCommand::Create {
-        offer_id: offer_id.clone(),
-        template_id,
-    };
-
-    let aggregate_id = public_offer_aggregate_id(&offer_id);
-    command_handler(
-        issuance_state.authorization_checker.clone(),
-        actor,
-        &aggregate_id,
-        &issuance_state.command.public_offer,
-        command,
-    )
-    .await?;
+        .map_err(IntoApiErrorExt::into_api_error)?;
 
     Ok((StatusCode::CREATED).into_response())
 }
@@ -261,19 +143,11 @@ pub(crate) async fn take_public_offer_offline(
     RequestActor(actor): RequestActor,
     JsonBody(TakePublicOfferOfflineRequest { offer_id }): JsonBody<TakePublicOfferOfflineRequest>,
 ) -> Result<Response, ApiError> {
-    let command = PublicOfferCommand::TakeOffline {
-        offer_id: offer_id.clone(),
-    };
-
-    let aggregate_id = public_offer_aggregate_id(&offer_id);
-    command_handler(
-        issuance_state.authorization_checker.clone(),
-        actor,
-        &aggregate_id,
-        &issuance_state.command.public_offer,
-        command,
-    )
-    .await?;
+    issuance_state
+        .issuance
+        .change_public_offer(&issuance_state.access(actor), &offer_id, Change::TakeOffline)
+        .await
+        .map_err(|failure| IssueError::from(failure).into_api_error())?;
 
     Ok((StatusCode::NO_CONTENT).into_response())
 }
@@ -297,19 +171,11 @@ pub(crate) async fn take_public_offer_online(
     RequestActor(actor): RequestActor,
     JsonBody(TakePublicOfferOnlineRequest { offer_id }): JsonBody<TakePublicOfferOnlineRequest>,
 ) -> Result<Response, ApiError> {
-    let command = PublicOfferCommand::TakeOnline {
-        offer_id: offer_id.clone(),
-    };
-
-    let aggregate_id = public_offer_aggregate_id(&offer_id);
-    command_handler(
-        issuance_state.authorization_checker.clone(),
-        actor,
-        &aggregate_id,
-        &issuance_state.command.public_offer,
-        command,
-    )
-    .await?;
+    issuance_state
+        .issuance
+        .change_public_offer(&issuance_state.access(actor), &offer_id, Change::TakeOnline)
+        .await
+        .map_err(|failure| IssueError::from(failure).into_api_error())?;
 
     Ok((StatusCode::NO_CONTENT).into_response())
 }
@@ -333,42 +199,13 @@ pub(crate) async fn delete_public_offer(
     RequestActor(actor): RequestActor,
     JsonBody(DeletePublicOfferRequest { offer_id }): JsonBody<DeletePublicOfferRequest>,
 ) -> Result<Response, ApiError> {
-    let command = PublicOfferCommand::Delete {
-        offer_id: offer_id.clone(),
-    };
-
-    let aggregate_id = public_offer_aggregate_id(&offer_id);
-    command_handler(
-        issuance_state.authorization_checker.clone(),
-        actor,
-        &aggregate_id,
-        &issuance_state.command.public_offer,
-        command,
-    )
-    .await?;
+    issuance_state
+        .issuance
+        .change_public_offer(&issuance_state.access(actor), &offer_id, Change::Delete)
+        .await
+        .map_err(|failure| IssueError::from(failure).into_api_error())?;
 
     Ok((StatusCode::NO_CONTENT).into_response())
-}
-
-/// Whether `offer_id` is a Public Offer, also a deleted or inactive one: an offer redeemable by any number of wallets.
-pub(crate) async fn is_public_offer(state: &IssuanceState, offer_id: &str) -> Result<bool, PublicError> {
-    let aggregate_id = public_offer_aggregate_id(offer_id);
-
-    Ok(public_query_handler(&aggregate_id, &state.query.public_offer)
-        .await?
-        .is_some())
-}
-
-/// Check if a public offer can be resolved (is active and not deleted)
-pub(crate) async fn can_resolve_public_offer(state: &Arc<IssuanceState>, offer_id: &str) -> Result<bool, ApiError> {
-    let aggregate_id = public_offer_aggregate_id(offer_id);
-
-    // Deleted offers must stay visible here: without a record, the offer would count as a normal offer.
-    match public_query_handler(&aggregate_id, &state.query.public_offer).await? {
-        Some(offer) => Ok(offer.active && !offer.deleted),
-        // If there is no public-offer record, treat it as a normal offer.
-        None => Ok(true),
-    }
 }
 
 #[cfg(test)]
@@ -377,12 +214,8 @@ mod tests {
     use crate::tests::TEMPLATE_ID;
     use crate::v0::issuance::credentials::tests::{create_test_template_with_auth, credentials, setup_library_state};
     use crate::v0::issuance::router;
+    use crate::v0::issuance::test_utils::{initialize, issuance_state};
     use crate::API_VERSION;
-    use agent_issuance::issuance_state;
-    use agent_issuance::services::IssuanceServices;
-    use agent_issuance::state::initialize;
-    use agent_secret_manager::service::Service;
-    use agent_store::in_memory::InMemory;
     use axum::{
         body::Body,
         http::{self, Request, StatusCode},
@@ -391,7 +224,7 @@ mod tests {
     use bc_library::access::Access;
     use bc_library::template::TemplateChanges;
     use serde_json::Value;
-    use std::sync::Arc;
+
     use tower::Service as _;
 
     async fn create_public_offer_request(offer_id: &str, template_id: &str) -> Request<Body> {
@@ -418,14 +251,13 @@ mod tests {
     }
 
     async fn setup_app() -> (Router, TestLibrary) {
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
-        initialize(&issuance_state).await.unwrap();
+        let issuance_state = issuance_state().await;
+        initialize(&issuance_state).await;
 
         let library_state = setup_library_state(&issuance_state).await;
         create_test_template_with_auth(&library_state, true).await;
 
-        (router((issuance_state, library_state.state())), library_state)
+        (router(issuance_state.clone()), library_state)
     }
 
     /// Updates the schema of an existing template for public-offer schema validation tests.
@@ -462,16 +294,18 @@ mod tests {
             "items": { "type": "string" },
             "const": ["Rust"]
         }));
-        assert!(super::validate_schema_has_only_consts(&fixed).is_ok());
+        assert!(bc_issuance::templates::schema_has_only_consts(fixed.as_ref()));
 
         let open = schema(serde_json::json!({ "type": "array", "items": { "type": "string" } }));
-        assert!(super::validate_schema_has_only_consts(&open).is_err());
+        assert!(!bc_issuance::templates::schema_has_only_consts(open.as_ref()));
 
         let fixed_items_only = schema(serde_json::json!({
             "type": "array",
             "items": { "type": "object", "properties": { "name": { "const": "Rust" } } }
         }));
-        assert!(super::validate_schema_has_only_consts(&fixed_items_only).is_err());
+        assert!(!bc_issuance::templates::schema_has_only_consts(
+            fixed_items_only.as_ref()
+        ));
 
         // `properties` say nothing about an array, so they don't make it a container of fixed values.
         for properties in [
@@ -483,7 +317,9 @@ mod tests {
                 "items": { "type": "string" },
                 "properties": properties
             }));
-            assert!(super::validate_schema_has_only_consts(&open_with_properties).is_err());
+            assert!(!bc_issuance::templates::schema_has_only_consts(
+                open_with_properties.as_ref()
+            ));
         }
     }
 

@@ -2,10 +2,7 @@
 //! that a change of the implementation behind the routes keeps them.
 
 use super::tests::authorization_app;
-use agent_issuance::issuance_state;
-use agent_issuance::services::IssuanceServices;
-use agent_secret_manager::service::Service as _;
-use agent_store::in_memory::InMemory;
+use crate::v0::issuance::test_utils::{initialize, issuance_state};
 use axum::body::Body;
 use axum::http::{self, Request, StatusCode};
 use axum::Router;
@@ -110,9 +107,8 @@ fn authorize(client_id: &str, request_uri: &str) -> String {
 async fn the_protocol_routes_answer_their_errors_as_before() {
     use http::Method;
 
-    let issuance_state =
-        Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
-    agent_issuance::state::initialize(&issuance_state).await.unwrap();
+    let issuance_state = issuance_state().await;
+    initialize(&issuance_state).await;
     let (app, _database) = authorization_app(&issuance_state).await;
 
     let pushed = call(&app, Method::POST, "/auth/par", form(&unime_request())).await;

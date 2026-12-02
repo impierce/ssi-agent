@@ -35,7 +35,7 @@ use std::sync::Arc;
 use tracing::debug;
 use url::Url;
 
-/// Where an offer is in its life, as the read model shows it.
+// Where an offer is in its life, as the read model shows it.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, utoipa::ToSchema)]
 pub enum OfferStatus {
     #[default]
@@ -44,7 +44,7 @@ pub enum OfferStatus {
     Issued,
 }
 
-/// How an offer was asked to be delivered when it was created.
+// How an offer was asked to be delivered when it was created.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, utoipa::ToSchema)]
 pub struct DeliveryOptions {
     pub recipient_email: Option<String>,
@@ -197,9 +197,9 @@ impl OfferEvent {
     }
 }
 
-/// An offer as its events say, which is also what `get-offer` answers and the `offers` read model keeps, in the shape
-/// the routes answered before. Unlike the aggregate of `agent_issuance`, it keeps the delivery options, as its read
-/// model did; no decision reads them.
+// An offer as its events say, which is also what `get-offer` answers and the `offers` read model keeps, in the shape
+// the routes answered before. Unlike the aggregate of `agent_issuance`, it keeps the delivery options, as its read
+// model did; no decision reads them.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, utoipa::ToSchema)]
 pub struct Offer {
     #[serde(rename = "id")]
@@ -224,8 +224,9 @@ pub struct Offer {
     pub status: OfferStatus,
     pub tx_code: Option<String>,
     pub delivery_options: Option<DeliveryOptions>,
-    /// Never set, as before.
+    // Never set, as before.
     pub offer_link: Option<Url>,
+    #[serde(default)]
     pub successful_issuances: u32,
 }
 

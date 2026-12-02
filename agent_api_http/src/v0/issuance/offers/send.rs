@@ -1,15 +1,34 @@
+use crate::error::IntoApiErrorExt;
 use crate::extractors::{JsonBody, RequestActor};
-use crate::handlers::command_handler;
-use agent_issuance::{offer::aggregate::DeliveryMethod, offer::command::OfferCommand, state::IssuanceState};
+use crate::v0::issuance::state::IssuanceState;
 use axum::{
     extract::State,
     response::{IntoResponse, Response},
 };
+use bc_issuance::flows::IssueError;
+use bc_issuance::offer::DeliveryMethod;
 use http_api_problem::ApiError;
 use hyper::StatusCode;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use url::Url;
+
+/// Sends the offer `offer_id` by `delivery_method`. An offer that does not exist is `404`
+/// `issuance#missing-credential-offer`, as before.
+async fn send(
+    state: &IssuanceState,
+    actor: Option<shared_kernel::authorization::Actor>,
+    offer_id: &str,
+    delivery_method: DeliveryMethod,
+) -> Result<Response, ApiError> {
+    state
+        .issuance
+        .send_offer(&state.access(actor), offer_id, delivery_method)
+        .await
+        .map_err(IssueError::into_api_error)?;
+
+    Ok(StatusCode::OK.into_response())
+}
 
 #[derive(Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -42,22 +61,8 @@ pub(crate) async fn individual_offer(
         recipient_email,
     }): JsonBody<EmailOfferEndpointRequest>,
 ) -> Result<Response, ApiError> {
-    let command = OfferCommand::SendCredentialOffer {
-        offer_id: offer_id.clone(),
-        delivery_method: DeliveryMethod::Email { recipient_email },
-    };
-
     // Send the Credential Offer to the recipient's email.
-    command_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        &offer_id,
-        &state.command.offer,
-        command,
-    )
-    .await?;
-
-    Ok(StatusCode::OK.into_response())
+    send(&state, actor, &offer_id, DeliveryMethod::Email { recipient_email }).await
 }
 
 #[derive(Deserialize, Serialize, utoipa::ToSchema)]
@@ -89,36 +94,20 @@ pub(crate) async fn organization_offer(
     RequestActor(actor): RequestActor,
     JsonBody(TargetUrlOfferEndpointRequest { offer_id, target_url }): JsonBody<TargetUrlOfferEndpointRequest>,
 ) -> Result<Response, ApiError> {
-    let command = OfferCommand::SendCredentialOffer {
-        offer_id: offer_id.clone(),
-        delivery_method: DeliveryMethod::TargetUrl { target_url },
-    };
-
     // Send the offer to the organizational url.
-    command_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        &offer_id,
-        &state.command.offer,
-        command,
-    )
-    .await?;
-
-    Ok(StatusCode::OK.into_response())
+    send(&state, actor, &offer_id, DeliveryMethod::TargetUrl { target_url }).await
 }
 
 #[cfg(test)]
 mod tests {
     use crate::tests::{OFFER_ID, TEMPLATE_ID};
+    use crate::v0::issuance::test_utils::{initialize, issuance_state};
     use crate::v0::issuance::{
         credentials::tests::{create_test_template, credentials, setup_library_state},
         offers::tests::offers,
         router,
     };
     use crate::API_VERSION;
-    use agent_issuance::{issuance_state, services::IssuanceServices};
-    use agent_secret_manager::service::Service as _;
-    use agent_store::in_memory::InMemory;
     use axum::{
         body::{to_bytes, Body},
         extract::Request,
@@ -126,7 +115,7 @@ mod tests {
         Router,
     };
     use serde_json::{json, Value};
-    use std::sync::Arc;
+
     use tower::ServiceExt;
     use wiremock::{
         matchers::{method, path},
@@ -135,13 +124,12 @@ mod tests {
 
     /// Returns an issuance router holding the credential offer `OFFER_ID`.
     async fn app_with_offer() -> Router {
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
-        agent_issuance::state::initialize(&issuance_state).await.unwrap();
+        let issuance_state = issuance_state().await;
+        initialize(&issuance_state).await;
         let library_state = setup_library_state(&issuance_state).await;
         create_test_template(&library_state).await;
 
-        let mut app = router((issuance_state, library_state.state()));
+        let mut app = router(issuance_state.clone());
         credentials(&mut app).await;
         offers(&mut app, TEMPLATE_ID).await;
 

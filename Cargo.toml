@@ -3,7 +3,6 @@ resolver = "2"
 members = [
     "agent_api_http",
     "agent_application",
-    "agent_issuance",
     "agent_macros",
     "agent_secret_manager",
     "agent_shared",

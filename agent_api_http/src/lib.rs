@@ -10,7 +10,6 @@ pub mod utils;
 use crate::v0::identity::IdentityState;
 use crate::v0::kms::KmsState;
 use crate::v0::library::state::LibraryState;
-use agent_issuance::state::IssuanceState;
 use agent_shared::config::{config, log_sensitive_values};
 use axum::{
     body::{Body, HttpBody as _},
@@ -47,7 +46,7 @@ pub struct ApiState {
     pub identity_state: Option<Arc<IdentityState>>,
     pub library_state: Option<Arc<LibraryState>>,
     pub authorization_state: Option<Arc<v0::authorization::AuthorizationState>>,
-    pub issuance_state: Option<Arc<IssuanceState>>,
+    pub issuance_state: Option<Arc<v0::issuance::IssuanceState>>,
     pub holder_state: Option<Arc<HolderState>>,
     pub verification_state: Option<Arc<VerificationState>>,
     pub events_state: Option<Arc<v0::events::EventsState>>,
@@ -106,12 +105,7 @@ where
             .merge(identity_state.map(v0::identity::router).unwrap_or_default())
             .merge(library_state.clone().map(v0::library::router).unwrap_or_default())
             .merge(authorization_state.map(v0::authorization::router).unwrap_or_default())
-            .merge(
-                issuance_state
-                    .zip(library_state.clone())
-                    .map(v0::issuance::router)
-                    .unwrap_or_default(),
-            )
+            .merge(issuance_state.map(v0::issuance::router).unwrap_or_default())
             .merge(holder_state.map(v0::holder::router).unwrap_or_default())
             .merge(verification_state.map(v0::verification::router).unwrap_or_default())
             .merge(kms_state.map(v0::kms::router).unwrap_or_default())
@@ -501,13 +495,13 @@ mod tests {
     pub struct TestLibrary {
         state: Arc<crate::v0::library::state::LibraryState>,
         token: architecturekit::CancellationToken,
-        _database: bc_library::test_database::Database,
+        database: Arc<bc_library::test_database::Database>,
     }
 
     impl TestLibrary {
         /// The library context without other contexts.
         pub async fn start() -> Self {
-            let database = bc_library::test_database::Database::start().await;
+            let database = Arc::new(bc_library::test_database::Database::start().await);
             let library = Arc::new(
                 bc_library::facade::Library::start(database.client(), "https://unicore.test")
                     .await
@@ -516,22 +510,33 @@ mod tests {
             Self {
                 state: Arc::new(crate::v0::library::state::LibraryState::new(library)),
                 token: architecturekit::CancellationToken::new(),
-                _database: database,
+                database,
             }
         }
 
-        /// The library context with the reaction of issuance to its template events running against
-        /// `issuance_state`, as the application runs it: the credential configuration of a published template follows
-        /// it, and the template routes wait for the reaction.
-        pub async fn with_issuance(issuance_state: &Arc<agent_issuance::state::IssuanceState>) -> Self {
+        /// The library context whose templates `issuance` reads, without the reaction of issuance to its template
+        /// events: the server config gets no configuration of a template.
+        pub async fn serving(issuance: &crate::v0::issuance::test_utils::TestIssuance) -> Self {
+            let test_library = Self::start().await;
+            issuance.templates.set(Arc::new((*test_library.state).clone()));
+            issuance.templates.keep(Arc::clone(&test_library.database));
+            test_library
+        }
+
+        /// The library context with the reaction of issuance to its template events running against `issuance`, as
+        /// the application runs it: the credential configuration of a published template follows it, the template
+        /// routes wait for the reaction, and the issuance context reads the templates of this library context.
+        pub async fn with_issuance(issuance: &crate::v0::issuance::test_utils::TestIssuance) -> Self {
             use architecturekit::Revisioned as _;
 
-            use agent_issuance::application::template_reaction::{TemplateReaction, PROJECTION_NAME};
+            use bc_issuance::template_reaction::{TemplateReaction, PROJECTION_NAME};
 
             let mut test_library = Self::start().await;
+            issuance.templates.set(Arc::new((*test_library.state).clone()));
+            issuance.templates.keep(Arc::clone(&test_library.database));
             let library = Arc::clone(&test_library.state.library);
             let Ok(start) = library.templates_view().revision().await;
-            let reaction = Arc::new(TemplateReaction::new(issuance_state.clone(), start));
+            let reaction = Arc::new(TemplateReaction::new(Arc::clone(issuance.issuance()), start));
             reaction.begin().await;
             let progress = reaction.progress();
             let _run = library.start_template_projection(reaction, PROJECTION_NAME, test_library.token.clone());

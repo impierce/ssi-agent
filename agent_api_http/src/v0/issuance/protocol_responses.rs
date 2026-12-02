@@ -24,35 +24,25 @@ mod setup {
     use super::{SD_JWT_TEMPLATE, TEMPLATE};
     use crate::tests::TestLibrary;
     use crate::v0::issuance::credentials::tests::{create_test_template_with_auth, setup_library_state};
-    use agent_issuance::issuance_state;
-    use agent_issuance::services::IssuanceServices;
-    use agent_secret_manager::service::Service as _;
-    use agent_store::in_memory::InMemory;
+    use crate::v0::issuance::test_utils::{initialize, issuance_state, TestIssuance};
     use axum::Router;
     use bc_library::access::Access;
     use bc_library::facade::NewTemplate;
     use bc_library::values::{DataModel, Display, Expiration, HolderType, Status, Visibility};
     use serde_json::json;
-    use std::sync::Arc;
 
     /// The routes of the issuance and authorization contexts, as the application serves them, with the templates
     /// [`TEMPLATE`] and [`SD_JWT_TEMPLATE`] published.
     pub(super) struct Fixture {
         pub(super) app: Router,
+        _issuance: TestIssuance,
         _library: TestLibrary,
         _authorization_database: bc_authorization::test_database::Database,
     }
 
     pub(super) async fn fixture() -> Fixture {
-        let issuance_state = Arc::new(
-            issuance_state(
-                &InMemory,
-                IssuanceServices::default().await,
-                &shared_kernel::event_bus::EventBusHandle::default(),
-            )
-            .await,
-        );
-        agent_issuance::state::initialize(&issuance_state).await.unwrap();
+        let issuance_state = issuance_state().await;
+        initialize(&issuance_state).await;
         let library = setup_library_state(&issuance_state).await;
         create_test_template_with_auth(&library, true).await;
         assert_eq!(TEMPLATE, crate::tests::TEMPLATE_ID);
@@ -100,9 +90,10 @@ mod setup {
 
         let (authorization, authorization_database) =
             crate::v0::authorization::tests::authorization_app(&issuance_state).await;
-        let app = crate::v0::issuance::router((issuance_state, library.state())).merge(authorization);
+        let app = crate::v0::issuance::router(issuance_state.clone()).merge(authorization);
         Fixture {
             app,
+            _issuance: issuance_state,
             _library: library,
             _authorization_database: authorization_database,
         }

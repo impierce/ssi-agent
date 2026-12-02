@@ -66,7 +66,7 @@ impl LibraryState {
 
 /// Issuance reads the templates it issues from through this port, with the checker of the routes.
 #[shared_kernel::async_trait]
-impl agent_issuance::application::templates::Templates for LibraryState {
+impl bc_issuance::templates::Templates for LibraryState {
     async fn template(
         &self,
         caller: Caller,

@@ -580,8 +580,8 @@ async fn key_proof(nonce: &str) -> String {
 
 /// The integration events of the issuance context, as a subscriber of the event bus sees them: the types, the IDs,
 /// the subjects and the payloads of an offer created with a credential and emailed, the credential issued to the
-/// holder and revoked, and a reissuance of it with its new offer. Random values (codes, the IDs the instance
-/// generates) are replaced by placeholders.
+/// holder and revoked, and a reissuance of it with its new offer, published by the bridge of the application. Random
+/// values (codes, the IDs the instance generates) are replaced by placeholders.
 #[tokio::test]
 #[serial]
 async fn the_application_publishes_the_issuance_integration_events() {
@@ -793,7 +793,8 @@ async fn the_application_publishes_the_issuance_integration_events() {
             "source": "/services/issuance",
             "subject": subject,
             "datacontenttype": "application/json",
-            "callertype": "anonymous",
+            // `agent_issuance` added the caller, `callertype` `anonymous`; the bridge publishes none
+            // (`model/issuance/BEHAVIOUR-CHANGES.md`, S-B-26).
             "data": data
         })
     };

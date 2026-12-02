@@ -43,7 +43,7 @@ use shared_kernel::authorization::CommandOperation;
 use std::sync::Arc;
 use url::Url;
 
-/// Whether the instance has signed a credential.
+// Whether the instance has signed a credential.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, utoipa::ToSchema)]
 pub enum Status {
     #[default]
@@ -51,13 +51,13 @@ pub enum Status {
     Issued,
 }
 
-/// The claims of a credential, as they will be signed, under `raw`.
+// The claims of a credential, as they will be signed, under `raw`.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, utoipa::ToSchema)]
 pub struct Data {
     pub raw: Value,
 }
 
-/// When a credential expires: at a time, or never (`"never"`).
+// When a credential expires: at a time, or never (`"never"`).
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, utoipa::ToSchema)]
 #[serde(untagged)]
 pub enum CredentialExpiry {
@@ -89,7 +89,7 @@ mod never_as_str {
     }
 }
 
-/// The status list entry of a credential and its status there; an empty URL before the instance signed it.
+// The status list entry of a credential and its status there; an empty URL before the instance signed it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, utoipa::ToSchema)]
 pub struct CredentialStatus {
     pub index: usize,
@@ -196,8 +196,9 @@ impl CredentialEvent {
     }
 }
 
-/// A credential as its events say, which is also what `get-credential` answers and the `credentials` read model keeps,
-/// in the shape the routes answered before.
+// Plain comments on the types the routes answer: their `OpenAPI` schemas carry no description, as before.
+// A credential as its events say, which is also what `get-credential` answers and the `credentials` read model keeps,
+// in the shape the routes answered before.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, utoipa::ToSchema)]
 pub struct Credential {
     #[serde(rename = "id")]

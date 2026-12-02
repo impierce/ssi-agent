@@ -10,7 +10,6 @@ publish.workspace = true
 
 [dependencies]
 agent_api_http = { path = "../agent_api_http" }
-agent_issuance = { path = "../agent_issuance" }
 agent_secret_manager = { path = "../agent_secret_manager" }
 agent_shared = { path = "../agent_shared" }
 agent_store = { path = "../agent_store" }
@@ -18,6 +17,7 @@ bc-authorization = { path = "../bounded-contexts/bc-authorization" }
 bc-event-publishing.workspace = true
 bc-holder = { path = "../bounded-contexts/bc-holder" }
 bc-identity = { path = "../bounded-contexts/bc-identity" }
+bc-issuance = { path = "../bounded-contexts/bc-issuance" }
 bc-key-management = { path = "../bounded-contexts/bc-key-management" }
 bc-library = { path = "../bounded-contexts/bc-library" }
 bc-verification = { path = "../bounded-contexts/bc-verification" }

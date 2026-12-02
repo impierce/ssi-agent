@@ -1,48 +1,21 @@
 use crate::error::{type_url, IntoApiErrorExt};
 use crate::extractors::{JsonBody, PathParams, RequestActor};
-use crate::handlers::{
-    authorize_command, caller, command_handler, internal_command_handler, internal_query_handler, query_handler,
-};
-use crate::v0::library::state::LibraryState;
+use crate::v0::issuance::state::IssuanceState;
 use crate::API_VERSION;
-pub use agent_issuance::application::template_issuance::SchemaViolation;
-use agent_issuance::application::{
-    credential_offer::create_credential_offer_command,
-    signing_at_creation,
-    template_issuance::{published_template, template_credential_expiry, validate_credential_against_template},
-};
-use agent_issuance::status_list::command::StatusListCommand;
-use agent_issuance::{
-    credential::{
-        aggregate::{Credential, CredentialExpiry, CredentialStatus},
-        command::CredentialCommand,
-        entity::Data,
-    },
-    offer::{
-        aggregate::{DeliveryMethod, DeliveryOptions},
-        command::OfferCommand,
-    },
-    state::{IssuanceState, SERVER_CONFIG_ID},
-};
-use agent_shared::config::{Authorization, BITS_PER_STATUS};
-use agent_shared::signed_credential_format::{detect_signed_credential_format, SignedCredentialFormat};
-use axum::Extension;
 use axum::{
     extract::{Json, State},
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use bc_library::views::Template;
+use bc_issuance::credential::Credential;
+pub use bc_issuance::credential::CredentialExpiry;
+use bc_issuance::flows::{BatchRow, IssueError, Issued, NewCredential};
+pub use bc_issuance::templates::SchemaViolation;
 use http_api_problem::ApiError;
 use hyper::header;
 use identity_kit::status_list::StatusType;
-use oid4vci::{
-    credential_format_profiles::CredentialFormats,
-    credential_issuer::credential_configurations_supported::CredentialConfigurationsSupportedObject,
-};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use shared_kernel::authorization::Actor;
 use std::sync::Arc;
 
 /// Get credential by ID
@@ -66,16 +39,13 @@ pub(crate) async fn credential(
     RequestActor(actor): RequestActor,
     PathParams(credential_id): PathParams<String>,
 ) -> Result<Response, ApiError> {
-    query_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        &credential_id,
-        Some(&credential_id),
-        &state.query.credential,
-    )
-    .await?
-    .map(|credential_view| (StatusCode::OK, Json(credential_view)).into_response())
-    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND))
+    state
+        .issuance
+        .credential(&state.access(actor), &credential_id)
+        .await
+        .map_err(|failure| IssueError::from(failure).into_api_error())?
+        .map(|credential| (StatusCode::OK, Json(credential)).into_response())
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND))
 }
 
 #[derive(Deserialize, Serialize, utoipa::ToSchema)]
@@ -223,275 +193,6 @@ pub struct BatchFailedProblem {
     pub results: Vec<BatchItemResult>,
 }
 
-/// A published template together with the credential configuration derived from it.
-struct ResolvedTemplate {
-    template: Template,
-    credential_configuration: CredentialConfigurationsSupportedObject,
-    authorization: Authorization,
-    signs_at_creation: bool,
-}
-
-/// Loads the template and its credential configuration, rejecting templates that cannot issue.
-async fn resolve_template(
-    state: &Arc<IssuanceState>,
-    actor: &Option<Actor>,
-    library_state: &Arc<LibraryState>,
-    template_id: &str,
-) -> Result<ResolvedTemplate, ApiError> {
-    let template = published_template(library_state.as_ref(), caller(actor.clone()), template_id)
-        .await
-        .map_err(IntoApiErrorExt::into_api_error)?;
-
-    let (_, credential_configuration, authorization) = query_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        SERVER_CONFIG_ID,
-        Some(SERVER_CONFIG_ID),
-        &state.query.server_config,
-    )
-    .await?
-    .and_then(|server_config_view| server_config_view.credential_configurations.get(template_id).cloned())
-    .ok_or_else(|| {
-        ApiError::builder(StatusCode::NOT_FOUND)
-            .title("No Credential Configuration Found")
-            .type_url(type_url("issuance#no-credential-configuration-found"))
-            .message(format!("No Credential Configuration found with id: `{template_id}`"))
-            .finish()
-    })?;
-
-    let signs_at_creation = state.signing_at_creation.signs_at_creation(template_id).await;
-
-    Ok(ResolvedTemplate {
-        template,
-        credential_configuration,
-        authorization,
-        signs_at_creation,
-    })
-}
-
-impl ResolvedTemplate {
-    /// Wraps claims the way the template's format expects: `dc+sd-jwt` carries them flat, the
-    /// W3C-based formats under `credentialSubject`.
-    fn credential_from_claims(&self, claims: Value) -> Value {
-        if matches!(
-            self.credential_configuration.credential_format,
-            CredentialFormats::DcSdJwt(_)
-        ) {
-            claims
-        } else {
-            serde_json::json!({ "credentialSubject": claims })
-        }
-    }
-
-    #[allow(clippy::result_large_err)]
-    fn unsigned_credential_command(
-        &self,
-        credential_id: &str,
-        credential: &Value,
-        expires_at: &Option<CredentialExpiry>,
-    ) -> Result<CredentialCommand, ApiError> {
-        if !credential.is_object() {
-            return Err(ApiError::builder(StatusCode::BAD_REQUEST)
-                .title("Invalid Credential Type")
-                .type_url(type_url("issuance#invalid-credential-type"))
-                .message("For unsigned credentials, the credential must be an object.")
-                .finish());
-        }
-
-        validate_credential_against_template(credential, &self.template).map_err(IntoApiErrorExt::into_api_error)?;
-        let expires_at =
-            template_credential_expiry(&self.template, expires_at.clone()).map_err(IntoApiErrorExt::into_api_error)?;
-
-        Ok(CredentialCommand::CreateUnsignedCredential {
-            credential_id: credential_id.to_owned(),
-            template_id: Some(self.template.template_id.clone()),
-            data: Data {
-                raw: credential.clone(),
-            },
-            credential_configuration: Box::new(self.credential_configuration.clone()),
-            expires_at,
-        })
-    }
-
-    #[allow(clippy::result_large_err)]
-    fn signed_credential_command(
-        &self,
-        credential_id: &str,
-        credential: &Value,
-    ) -> Result<CredentialCommand, ApiError> {
-        let Some(signed_credential) = credential.as_str() else {
-            return Err(ApiError::builder(StatusCode::BAD_REQUEST)
-                .title("Invalid Credential Type")
-                .type_url(type_url("issuance#invalid-credential-type"))
-                .message("For signed credentials, the credential must be a string.")
-                .finish());
-        };
-
-        validate_signed_credential_format_matches_configuration(signed_credential, &self.credential_configuration)?;
-
-        Ok(CredentialCommand::CreateSignedCredential {
-            credential_id: credential_id.to_owned(),
-            template_id: Some(self.template.template_id.clone()),
-            signed_credential: credential.clone(),
-        })
-    }
-
-    fn create_offer_command(&self, offer_id: &str, delivery_options: Option<DeliveryOptions>) -> OfferCommand {
-        create_credential_offer_command(
-            offer_id,
-            &self.template.template_id,
-            &self.authorization,
-            delivery_options,
-        )
-    }
-
-    fn add_to_offer_command(&self, offer_id: &str, credential_id: &str) -> OfferCommand {
-        OfferCommand::AddCredentials {
-            offer_id: offer_id.to_owned(),
-            credential_ids: vec![credential_id.to_owned()],
-            template_ids: vec![self.template.template_id.clone()],
-        }
-    }
-}
-
-/// A validated credential and the commands that create and offer it.
-struct ValidatedCredential {
-    credential_id: String,
-    offer_id: String,
-    create_credential: CredentialCommand,
-    /// Whether the credential is signed, and given its status-list index, once it is created.
-    sign_at_creation: bool,
-    create_offer: OfferCommand,
-    add_to_offer: OfferCommand,
-    send_offer: Option<OfferCommand>,
-}
-
-/// What executing a [`ValidatedCredential`] had produced when it finished or stopped.
-#[derive(Default)]
-struct Issued {
-    credential_id: Option<String>,
-    offer_id: Option<String>,
-    credential_offer: Option<String>,
-    email_requested: Option<bool>,
-}
-
-/// Creates the credential, signs it when its template asks for that, creates its offer (or, if
-/// allowed, reuses an existing one), adds the credential to the offer and, when requested, sends the
-/// offer.
-///
-/// On failure, returns what had been created up to that point alongside the error, so callers can
-/// report it; events cannot be rolled back.
-async fn execute(
-    state: &Arc<IssuanceState>,
-    actor: &Option<Actor>,
-    item: ValidatedCredential,
-    reuse_existing_offer: bool,
-) -> Result<Issued, (ApiError, Issued)> {
-    let ValidatedCredential {
-        credential_id,
-        offer_id,
-        create_credential,
-        sign_at_creation,
-        create_offer,
-        add_to_offer,
-        send_offer,
-    } = item;
-    let mut issued = Issued::default();
-
-    macro_rules! attempt {
-        ($result:expr) => {
-            match $result {
-                Ok(value) => value,
-                Err(error) => return Err((ApiError::from(error), issued)),
-            }
-        };
-    }
-
-    attempt!(
-        command_handler(
-            state.authorization_checker.clone(),
-            actor.clone(),
-            &credential_id,
-            &state.command.credential,
-            create_credential,
-        )
-        .await
-    );
-    issued.credential_id = Some(credential_id.clone());
-
-    if sign_at_creation {
-        attempt!(signing_at_creation::sign_at_creation(state, &credential_id)
-            .await
-            .map_err(IntoApiErrorExt::into_api_error));
-    }
-
-    let offer_exists = reuse_existing_offer
-        && attempt!(
-            query_handler(
-                state.authorization_checker.clone(),
-                actor.clone(),
-                &offer_id,
-                Some(&offer_id),
-                &state.query.offer,
-            )
-            .await
-        )
-        .is_some();
-
-    if !offer_exists {
-        attempt!(
-            command_handler(
-                state.authorization_checker.clone(),
-                actor.clone(),
-                &offer_id,
-                &state.command.offer,
-                create_offer,
-            )
-            .await
-        );
-    }
-    issued.offer_id = Some(offer_id.clone());
-
-    attempt!(
-        command_handler(
-            state.authorization_checker.clone(),
-            actor.clone(),
-            &offer_id,
-            &state.command.offer,
-            add_to_offer,
-        )
-        .await
-    );
-
-    issued.credential_offer = attempt!(
-        internal_query_handler(
-            state.authorization_checker.clone(),
-            &offer_id,
-            Some(&offer_id),
-            &state.query.offer,
-        )
-        .await
-    )
-    .and_then(|offer_view| offer_view.form_url_encoded_credential_offer);
-
-    issued.email_requested = Some(false);
-    if let Some(send_offer) = send_offer {
-        attempt!(
-            command_handler(
-                state.authorization_checker.clone(),
-                actor.clone(),
-                &offer_id,
-                &state.command.offer,
-                send_offer,
-            )
-            .await
-        );
-        issued.email_requested = Some(true);
-    }
-
-    Ok(issued)
-}
-
 /// Create a credential
 ///
 /// Creates a verifiable credential based on the provided template and data. An offer is created for the provided offer ID.
@@ -514,59 +215,50 @@ async fn execute(
 pub(crate) async fn credentials(
     State(state): State<Arc<IssuanceState>>,
     RequestActor(actor): RequestActor,
-    Extension(library_state): Extension<Arc<LibraryState>>,
     JsonBody(request): JsonBody<CredentialsEndpointRequest>,
 ) -> Result<Response, ApiError> {
-    let is_signed = request.is_signed;
-
-    let resolved = resolve_template(&state, &actor, &library_state, &request.template_id).await?;
-
-    let credential_id = uuid::Uuid::new_v4().to_string();
-    let create_credential = if is_signed {
-        resolved.signed_credential_command(&credential_id, &request.credential)?
-    } else {
-        resolved.unsigned_credential_command(&credential_id, &request.credential, &request.expires_at)?
-    };
-
-    let item = ValidatedCredential {
-        credential_id: credential_id.clone(),
-        offer_id: request.offer_id.clone(),
-        create_credential,
-        sign_at_creation: !is_signed && resolved.signs_at_creation,
-        create_offer: resolved.create_offer_command(&request.offer_id, None),
-        add_to_offer: resolved.add_to_offer_command(&request.offer_id, &credential_id),
-        send_offer: None,
-    };
-
-    execute(&state, &actor, item, true).await.map_err(|(error, _)| error)?;
-
-    // Return the credential.
-    internal_query_handler(
-        state.authorization_checker.clone(),
-        &credential_id,
-        Some(&credential_id),
-        &state.query.credential,
-    )
-    .await?
-    .and_then(|credential_view| {
-        if is_signed {
-            credential_view.signed
-        } else {
-            credential_view.data.map(|data| data.raw)
+    let credential = if request.is_signed {
+        NewCredential::Signed {
+            credential: request.credential,
         }
-    })
-    .map(|credential_body| {
-        (
-            StatusCode::CREATED,
-            [(header::LOCATION, &format!("{API_VERSION}/credentials/{credential_id}"))],
-            Json(credential_body),
+    } else {
+        NewCredential::Unsigned {
+            credential: request.credential,
+            expires_at: request.expires_at,
+        }
+    };
+    let created = state
+        .issuance
+        .create_credential(
+            &state.access(actor),
+            &request.template_id,
+            &request.offer_id,
+            credential,
         )
-            .into_response()
-    })
-    .ok_or_else(|| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR))
+        .await
+        .map_err(IntoApiErrorExt::into_api_error)?;
+
+    Ok((
+        StatusCode::CREATED,
+        [(
+            header::LOCATION,
+            &format!("{API_VERSION}/credentials/{}", created.credential_id),
+        )],
+        Json(created.body),
+    )
+        .into_response())
 }
 
-const MAX_BATCH_SIZE: usize = 1000;
+/// The rows of a batch request, as the use case takes them.
+fn batch_rows(credentials: Vec<BatchCredentialRow>) -> Vec<BatchRow> {
+    credentials
+        .into_iter()
+        .map(|row| BatchRow {
+            claims: row.claims,
+            recipient_email: row.recipient_email,
+        })
+        .collect()
+}
 
 /// Verify a batch of credentials
 ///
@@ -592,15 +284,26 @@ const MAX_BATCH_SIZE: usize = 1000;
 pub(crate) async fn verify_credentials_batch(
     State(state): State<Arc<IssuanceState>>,
     RequestActor(actor): RequestActor,
-    Extension(library_state): Extension<Arc<LibraryState>>,
     JsonBody(request): JsonBody<BatchCredentialsRequest>,
 ) -> Result<Response, ApiError> {
-    let (validated, mut results) = validate_batch(&state, &actor, &library_state, &request).await?;
+    let outcomes = state
+        .issuance
+        .verify_credentials_batch(
+            &state.access(actor),
+            &request.template_id,
+            request.expires_at.as_ref(),
+            batch_rows(request.credentials),
+        )
+        .await
+        .map_err(IntoApiErrorExt::into_api_error)?;
 
-    authorize_execution(&state, &actor, validated.iter().map(|(_, item)| item)).await?;
-
-    results.extend(validated.into_iter().map(|(index, _)| BatchItemResult::verified(index)));
-    results.sort_by_key(|result| result.index);
+    let results: Vec<BatchItemResult> = outcomes
+        .into_iter()
+        .map(|outcome| match outcome.error {
+            None => BatchItemResult::verified(outcome.index),
+            Some(error) => BatchItemResult::failed(outcome.index, outcome.issued, &error.into_api_error()),
+        })
+        .collect();
 
     Ok((StatusCode::OK, Json(results)).into_response())
 }
@@ -632,20 +335,26 @@ pub(crate) async fn verify_credentials_batch(
 pub(crate) async fn create_credentials_batch(
     State(state): State<Arc<IssuanceState>>,
     RequestActor(actor): RequestActor,
-    Extension(library_state): Extension<Arc<LibraryState>>,
     JsonBody(request): JsonBody<BatchCredentialsRequest>,
 ) -> Result<Response, ApiError> {
-    let (validated, mut results) = validate_batch(&state, &actor, &library_state, &request).await?;
+    let outcomes = state
+        .issuance
+        .create_credentials_batch(
+            &state.access(actor),
+            &request.template_id,
+            request.expires_at.as_ref(),
+            batch_rows(request.credentials),
+        )
+        .await
+        .map_err(IntoApiErrorExt::into_api_error)?;
 
-    authorize_execution(&state, &actor, validated.iter().map(|(_, item)| item)).await?;
-
-    for (index, item) in validated {
-        results.push(match execute(&state, &actor, item, false).await {
-            Ok(issued) => BatchItemResult::created(index, issued),
-            Err((error, issued)) => BatchItemResult::failed(index, issued, &error),
-        });
-    }
-    results.sort_by_key(|result| result.index);
+    let results: Vec<BatchItemResult> = outcomes
+        .into_iter()
+        .map(|outcome| match outcome.error {
+            None => BatchItemResult::created(outcome.index, outcome.issued),
+            Some(error) => BatchItemResult::failed(outcome.index, outcome.issued, &error.into_api_error()),
+        })
+        .collect();
 
     let failed = results.iter().filter(|result| result.error.is_some()).count();
     if failed == results.len() {
@@ -666,174 +375,6 @@ pub(crate) async fn create_credentials_batch(
     Ok((status, Json(results)).into_response())
 }
 
-/// Rejects malformed batches, resolves the template and validates every row. Rows that fail are
-/// returned as results; rows that pass are returned with their index, ready to execute.
-async fn validate_batch(
-    state: &Arc<IssuanceState>,
-    actor: &Option<Actor>,
-    library_state: &Arc<LibraryState>,
-    request: &BatchCredentialsRequest,
-) -> Result<(Vec<(usize, ValidatedCredential)>, Vec<BatchItemResult>), ApiError> {
-    if request.credentials.is_empty() {
-        return Err(ApiError::builder(StatusCode::BAD_REQUEST)
-            .title("Empty Batch")
-            .type_url(type_url("issuance#empty-batch"))
-            .message("The `credentials` array must contain at least one row.")
-            .finish());
-    }
-
-    if request.credentials.len() > MAX_BATCH_SIZE {
-        return Err(ApiError::builder(StatusCode::BAD_REQUEST)
-            .title("Batch Too Large")
-            .type_url(type_url("issuance#batch-too-large"))
-            .message(format!(
-                "Batch size {} exceeds the maximum of {MAX_BATCH_SIZE}.",
-                request.credentials.len()
-            ))
-            .finish());
-    }
-
-    let resolved = resolve_template(state, actor, library_state, &request.template_id).await?;
-
-    let mut validated = Vec::with_capacity(request.credentials.len());
-    let mut results = Vec::new();
-    for (index, row) in request.credentials.iter().enumerate() {
-        match validate_row(&resolved, row, &request.expires_at) {
-            Ok(item) => validated.push((index, item)),
-            Err(error) => results.push(BatchItemResult::failed(index, Issued::default(), &error)),
-        }
-    }
-
-    Ok((validated, results))
-}
-
-#[allow(clippy::result_large_err)]
-fn validate_row(
-    resolved: &ResolvedTemplate,
-    row: &BatchCredentialRow,
-    expires_at: &Option<CredentialExpiry>,
-) -> Result<ValidatedCredential, ApiError> {
-    if !row.claims.is_object() {
-        return Err(ApiError::builder(StatusCode::BAD_REQUEST)
-            .title("Invalid Credential Type")
-            .type_url(type_url("issuance#invalid-credential-type"))
-            .message("`claims` must be an object.")
-            .finish());
-    }
-
-    let credential_id = uuid::Uuid::new_v4().to_string();
-    let offer_id = uuid::Uuid::new_v4().to_string();
-
-    let credential = resolved.credential_from_claims(row.claims.clone());
-    let create_credential = resolved.unsigned_credential_command(&credential_id, &credential, expires_at)?;
-
-    // A blank address means "no email", so a CSV with an empty cell does not fail the row.
-    let recipient_email = row
-        .recipient_email
-        .as_deref()
-        .map(str::trim)
-        .filter(|recipient_email| !recipient_email.is_empty())
-        .map(str::to_owned);
-
-    let delivery_options = recipient_email.clone().map(|recipient_email| DeliveryOptions {
-        recipient_email: Some(recipient_email),
-    });
-    let send_offer = recipient_email.map(|recipient_email| OfferCommand::SendCredentialOffer {
-        offer_id: offer_id.clone(),
-        delivery_method: DeliveryMethod::Email { recipient_email },
-    });
-
-    Ok(ValidatedCredential {
-        create_offer: resolved.create_offer_command(&offer_id, delivery_options),
-        add_to_offer: resolved.add_to_offer_command(&offer_id, &credential_id),
-        credential_id,
-        offer_id,
-        create_credential,
-        sign_at_creation: resolved.signs_at_creation,
-        send_offer,
-    })
-}
-
-/// Checks that the caller may execute every command the rows would issue, so that a verify run
-/// reports authorization failures and a create run does not fail row by row for them.
-async fn authorize_execution(
-    state: &Arc<IssuanceState>,
-    actor: &Option<Actor>,
-    items: impl Iterator<Item = &ValidatedCredential>,
-) -> Result<(), ApiError> {
-    let authorization_checker = state.authorization_checker.as_ref();
-
-    for item in items {
-        authorize_command(
-            authorization_checker,
-            actor.clone(),
-            &item.credential_id,
-            &item.create_credential,
-        )
-        .await
-        .map_err(IntoApiErrorExt::into_api_error)?;
-
-        let offer_commands = [&item.create_offer, &item.add_to_offer]
-            .into_iter()
-            .chain(item.send_offer.as_ref());
-        for command in offer_commands {
-            authorize_command(authorization_checker, actor.clone(), &item.offer_id, command)
-                .await
-                .map_err(IntoApiErrorExt::into_api_error)?;
-        }
-    }
-
-    Ok(())
-}
-
-#[allow(clippy::result_large_err)]
-fn validate_signed_credential_format_matches_configuration(
-    signed_credential: &str,
-    credential_configuration: &CredentialConfigurationsSupportedObject,
-) -> Result<(), ApiError> {
-    let actual_format = detect_signed_credential_format(signed_credential)
-        .map_err(|e| invalid_signed_credential_format_error(e.to_string()))?;
-    let expected_format = expected_signed_credential_format(credential_configuration)?;
-
-    if actual_format == expected_format {
-        Ok(())
-    } else {
-        Err(ApiError::builder(StatusCode::UNPROCESSABLE_ENTITY)
-            .title("Signed Credential Format Mismatch")
-            .type_url(type_url("issuance#signed-credential-format-mismatch"))
-            .message(format!(
-                "Signed credential format `{}` does not match template credential configuration format `{}`.",
-                actual_format.as_str(),
-                expected_format.as_str()
-            ))
-            .finish())
-    }
-}
-
-#[allow(clippy::result_large_err)]
-fn expected_signed_credential_format(
-    credential_configuration: &CredentialConfigurationsSupportedObject,
-) -> Result<SignedCredentialFormat, ApiError> {
-    match &credential_configuration.credential_format {
-        CredentialFormats::JwtVcJson(_) => Ok(SignedCredentialFormat::JwtVcJson),
-        CredentialFormats::VcSdJwt(_) => Ok(SignedCredentialFormat::VcSdJwt),
-        CredentialFormats::DcSdJwt(_) => Ok(SignedCredentialFormat::DcSdJwt),
-        _ => Err(ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
-            .title("Unsupported Credential Configuration Format")
-            .type_url(type_url("issuance#unsupported-credential-configuration-format"))
-            .message("The template-backed credential configuration uses an unsupported credential format.")
-            .finish()),
-    }
-}
-
-fn invalid_signed_credential_format_error(message: impl Into<String>) -> ApiError {
-    ApiError::builder(StatusCode::BAD_REQUEST)
-        .title("Invalid Signed Credential Format")
-        .type_url(type_url("issuance#invalid-signed-credential-format"))
-        .message(message.into())
-        .finish()
-}
-
 /// List all credentials
 ///
 /// Lists all credentials including their current status and metadata.
@@ -851,16 +392,11 @@ pub(crate) async fn all_credentials(
     State(state): State<Arc<IssuanceState>>,
     RequestActor(actor): RequestActor,
 ) -> Result<Response, ApiError> {
-    let all_credentials = query_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        "all_credentials",
-        None,
-        &state.query.all_credentials,
-    )
-    .await?
-    .map(|all_credentials_view| crate::utils::newest_first(all_credentials_view.credentials).collect::<Vec<_>>())
-    .unwrap_or_default();
+    let all_credentials: Vec<Credential> = state
+        .issuance
+        .list_credentials(&state.access(actor))
+        .await
+        .map_err(IntoApiErrorExt::into_api_error)?;
 
     Ok((StatusCode::OK, Json(all_credentials)).into_response())
 }
@@ -868,7 +404,7 @@ pub(crate) async fn all_credentials(
 #[derive(Serialize, Deserialize, Debug, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PatchCredentialEndpointRequest {
-    #[schema(schema_with = agent_issuance::credential::openapi::status_type)]
+    #[schema(schema_with = bc_issuance::openapi::status_type)]
     pub credential_status: StatusType,
 }
 
@@ -901,67 +437,13 @@ pub async fn patch_credential(
         credential_status: status,
     }): JsonBody<PatchCredentialEndpointRequest>,
 ) -> Result<Response, ApiError> {
-    let max_status = (1u16 << BITS_PER_STATUS) - 1;
-    if u16::from(status.0) > max_status {
-        return Err(ApiError::builder(StatusCode::UNPROCESSABLE_ENTITY)
-            .title("Unsupported Credential Status")
-            .type_url(type_url("issuance#unsupported-credential-status"))
-            .message(format!("The status list holds statuses from 0 to {max_status}."))
-            .finish());
-    }
+    state
+        .issuance
+        .update_credential_status(&state.access(actor), &credential_id, status)
+        .await
+        .map_err(IntoApiErrorExt::into_api_error)?;
 
-    if let Some(credential) = query_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        &credential_id,
-        Some(&credential_id),
-        &state.query.credential,
-    )
-    .await?
-    {
-        let credential_status = CredentialStatus {
-            index: credential.credential_status.index,
-            status,
-            status_list_url: credential.credential_status.status_list_url.clone(),
-        };
-
-        let command = CredentialCommand::UpdateCredentialStatus {
-            credential_id: credential_id.clone(),
-            credential_status: credential_status.clone(),
-        };
-
-        command_handler(
-            state.authorization_checker.clone(),
-            actor.clone(),
-            &credential_id,
-            &state.command.credential,
-            command,
-        )
-        .await?;
-
-        let command = StatusListCommand::UpdateIndex {
-            index: credential_status.index,
-            status,
-        };
-
-        let status_list_url = credential_status.status_list_url.clone();
-        let status_list_id = status_list_url
-            .split('/')
-            .next_back()
-            .ok_or(ApiError::new(StatusCode::INTERNAL_SERVER_ERROR))?; // This is an Internal Server Error because if this line fails that means we stored an incorect URL in our own credential.
-
-        internal_command_handler(
-            state.authorization_checker.clone(),
-            status_list_id,
-            &state.command.status_list,
-            command,
-        )
-        .await?;
-
-        Ok(StatusCode::NO_CONTENT.into_response())
-    } else {
-        Err(ApiError::new(StatusCode::NOT_FOUND))
-    }
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 #[cfg(test)]
@@ -969,30 +451,24 @@ pub mod tests {
     use super::*;
     use crate::tests::TestLibrary;
     use crate::tests::{OFFER_ID, TEMPLATE_ID};
+    use crate::v0::issuance::test_utils::{initialize, issuance_state};
+    use crate::v0::issuance::test_utils::{issuance_state_with, TestIssuance};
     use crate::v0::issuance::{credential_issuer::token_status_list::tests::create_test_signed_credential, router};
+    use crate::v0::library::state::LibraryState;
     use crate::API_VERSION;
-    use agent_issuance::application::template_issuance::{
-        expiration_to_credential_expiry, validate_expiry_within_template_deadline,
-    };
-    use agent_issuance::issuance_state;
-    use agent_issuance::offer::{aggregate::Offer, error::OfferError};
-    use agent_issuance::{services::IssuanceServices, state::initialize};
-    use agent_secret_manager::service::Service;
     use agent_secret_manager::subject::Subject;
-    use agent_shared::application_state::{Command, CommandHandler};
-    use agent_shared::config::TESTINDEX;
     use agent_shared::credential_status_checker::{decode_status_list_token, decompress_gzip};
-    use agent_store::in_memory::InMemory;
     use axum::{
         body::{self, Body},
         http::{self, Request, StatusCode},
         Router,
     };
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    use bc_issuance::flows::MAX_BATCH_SIZE;
+    use bc_issuance::templates::{expiration_to_credential_expiry, validate_expiry_within_template_deadline};
     use bc_library::access::Access;
     use bc_library::facade::NewTemplate;
     use bc_library::values::{DataModel, Display, Expiration, HolderType, Status, Visibility};
-    use cqrs_es::AggregateError;
     use identity_kit::status_list::StatusListToken;
     use lazy_static::lazy_static;
     use serde_json::json;
@@ -1012,9 +488,9 @@ pub mod tests {
 
         // The credentialStatus id/uri only contains a relative path, since we only need to have the correct route for them in the tests.
         // This test credential is tested after creation but before signing, therefore it misses a few last fields which are set during signing.
-        // Please look at the comments in agent_issuance/src/credential/aggregate.rs `SignCredential` for more information.
+        // Its `id` is that of the credential it is compared with (`vc_dm_1_1_credential`).
         pub static ref VC_DM_1_1_CREDENTIAL: serde_json::Value = json!({
-            "id": "urn:uuid:123e4567-e89b-12d3-a456-426614174000",
+            "id": "urn:uuid:<credential ID>",
             "@context": [
                 "https://www.w3.org/2018/credentials/v1",
                 {
@@ -1033,10 +509,17 @@ pub mod tests {
         });
     }
 
+    /// [`VC_DM_1_1_CREDENTIAL`] as the credential `credential_id`.
+    pub fn vc_dm_1_1_credential(credential_id: &str) -> Value {
+        let mut credential = VC_DM_1_1_CREDENTIAL.clone();
+        credential["id"] = json!(format!("urn:uuid:{credential_id}"));
+        credential
+    }
+
     /// The library context on a database of the test's own, with the reaction of issuance to its template events
     /// running against the given [IssuanceState], mirroring the production application setup. When a template is
     /// created or updated, the credential configuration in the issuance state follows it.
-    pub async fn setup_library_state(issuance_state: &Arc<IssuanceState>) -> TestLibrary {
+    pub(crate) async fn setup_library_state(issuance_state: &TestIssuance) -> TestLibrary {
         TestLibrary::with_issuance(issuance_state).await
     }
 
@@ -1315,7 +798,11 @@ pub mod tests {
     pub async fn credentials_with_template(app: &mut Router, template_id: &str) -> String {
         let response = unsigned_credentials_request_with_template(app, template_id).await;
 
-        assert_eq!(response.status(), StatusCode::CREATED);
+        if response.status() != StatusCode::CREATED {
+            let status = response.status();
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            panic!("{status}: {}", String::from_utf8_lossy(&body));
+        }
         assert_eq!(response.headers().get("Content-Type").unwrap(), "application/json");
 
         let get_credentials_endpoint = response
@@ -1326,9 +813,10 @@ pub mod tests {
             .unwrap()
             .to_string();
 
+        let credential_id = get_credentials_endpoint.rsplit('/').next().unwrap().to_string();
         let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
         let body: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(body, VC_DM_1_1_CREDENTIAL.clone());
+        assert_eq!(body, vc_dm_1_1_credential(&credential_id));
 
         let response = app
             .call(
@@ -1347,7 +835,7 @@ pub mod tests {
 
         let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
         let body: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(body["data"]["raw"], VC_DM_1_1_CREDENTIAL.clone());
+        assert_eq!(body["data"]["raw"], vc_dm_1_1_credential(&credential_id));
 
         get_credentials_endpoint
     }
@@ -1372,12 +860,29 @@ pub mod tests {
 
         assert_eq!(patch_response.status(), StatusCode::NO_CONTENT);
 
+        // The status list entry of the credential.
+        let response = app
+            .call(
+                Request::builder()
+                    .method(http::Method::GET)
+                    .uri(&credential_endpoint)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let credential: Value =
+            serde_json::from_slice(&body::to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+        let status_list_url = credential["credential_status"]["status_list_url"].as_str().unwrap();
+        let index = credential["credential_status"]["index"].as_u64().unwrap();
+        let status_list_id = status_list_url.rsplit('/').next().unwrap();
+
         // Fetch the Status List Token to check the updated status
         let token_status_list_response = app
             .call(
                 Request::builder()
                     .method(http::Method::GET)
-                    .uri("/ietf-oauth-token-status-list/0")
+                    .uri(format!("/ietf-oauth-token-status-list/{status_list_id}"))
                     .header(http::header::ACCEPT, StatusListToken::MEDIA_TYPE)
                     .header(http::header::ACCEPT_ENCODING, "gzip")
                     .body(Body::empty())
@@ -1405,21 +910,20 @@ pub mod tests {
 
         let status_list_token =
             decode_status_list_token(&jwt_status_list_token, &decoding_key, chrono::Utc::now()).unwrap();
-        let status = status_list_token.status_list.get(TESTINDEX as u64);
+        let status = status_list_token.status_list.get(index);
 
         assert_eq!(status, Some(identity_kit::status_list::StatusType::INVALID));
     }
 
     #[tokio::test]
     async fn test_patch_credential() {
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
-        initialize(&issuance_state).await.unwrap();
+        let issuance_state = issuance_state().await;
+        initialize(&issuance_state).await;
 
         let library_state = setup_library_state(&issuance_state).await;
         let template_id = create_test_template(&library_state).await;
 
-        let mut app = router((issuance_state.clone(), library_state.state()));
+        let mut app = router(issuance_state.clone());
 
         let credential_endpoint = create_test_signed_credential(&mut app, &issuance_state, &template_id).await;
         patch_credential(&mut app, credential_endpoint).await;
@@ -1427,14 +931,13 @@ pub mod tests {
 
     #[tokio::test]
     async fn test_patch_credential_rejects_statuses_the_status_list_cant_hold() {
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
-        initialize(&issuance_state).await.unwrap();
+        let issuance_state = issuance_state().await;
+        initialize(&issuance_state).await;
 
         let library_state = setup_library_state(&issuance_state).await;
         let template_id = create_test_template(&library_state).await;
 
-        let mut app = router((issuance_state.clone(), library_state.state()));
+        let mut app = router(issuance_state.clone());
 
         let credential_endpoint = create_test_signed_credential(&mut app, &issuance_state, &template_id).await;
 
@@ -1462,14 +965,13 @@ pub mod tests {
 
     #[tokio::test]
     async fn test_patch_credential_refuses_credentials_without_status_list_entry() {
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
-        initialize(&issuance_state).await.unwrap();
+        let issuance_state = issuance_state().await;
+        initialize(&issuance_state).await;
 
         let library_state = setup_library_state(&issuance_state).await;
         let template_id = create_test_template(&library_state).await;
 
-        let mut app = router((issuance_state.clone(), library_state.state()));
+        let mut app = router(issuance_state.clone());
 
         let credential_endpoint = credentials_with_template(&mut app, &template_id).await;
 
@@ -1510,26 +1012,24 @@ pub mod tests {
     #[tokio::test]
     #[tracing_test::traced_test]
     async fn test_credentials_endpoint() {
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
-        initialize(&issuance_state).await.unwrap();
+        let issuance_state = issuance_state().await;
+        initialize(&issuance_state).await;
 
         let library_state = setup_library_state(&issuance_state).await;
         let template_id = create_test_template(&library_state).await;
 
-        let mut app = router((issuance_state.clone(), library_state.state()));
+        let mut app = router(issuance_state.clone());
 
         credentials_with_template(&mut app, &template_id).await;
     }
 
     #[tokio::test]
     async fn test_credentials_endpoint_requires_template_id() {
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
-        initialize(&issuance_state).await.unwrap();
+        let issuance_state = issuance_state().await;
+        initialize(&issuance_state).await;
 
-        let library_state = setup_library_state(&issuance_state).await;
-        let mut app = router((issuance_state.clone(), library_state.state()));
+        let _library_state = setup_library_state(&issuance_state).await;
+        let mut app = router(issuance_state.clone());
 
         let response = unsigned_credentials_request_with_template(&mut app, "").await;
 
@@ -1541,12 +1041,11 @@ pub mod tests {
 
     #[tokio::test]
     async fn test_credentials_endpoint_requires_existing_template() {
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
-        initialize(&issuance_state).await.unwrap();
+        let issuance_state = issuance_state().await;
+        initialize(&issuance_state).await;
 
-        let library_state = setup_library_state(&issuance_state).await;
-        let mut app = router((issuance_state.clone(), library_state.state()));
+        let _library_state = setup_library_state(&issuance_state).await;
+        let mut app = router(issuance_state.clone());
 
         let response = unsigned_credentials_request_with_template(&mut app, "missing-template").await;
 
@@ -1558,11 +1057,10 @@ pub mod tests {
 
     #[tokio::test]
     async fn test_credentials_endpoint_requires_credential_configuration() {
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
-        initialize(&issuance_state).await.unwrap();
+        let issuance_state = issuance_state().await;
+        initialize(&issuance_state).await;
 
-        let library_state = crate::tests::TestLibrary::start().await;
+        let library_state = crate::tests::TestLibrary::serving(&issuance_state).await;
         let template_id = create_new_template(
             &library_state,
             Status::Published,
@@ -1572,7 +1070,7 @@ pub mod tests {
         )
         .await;
 
-        let mut app = router((issuance_state.clone(), library_state.state()));
+        let mut app = router(issuance_state.clone());
         let response = unsigned_credentials_request_with_template(&mut app, &template_id).await;
 
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -1583,9 +1081,8 @@ pub mod tests {
 
     #[tokio::test]
     async fn test_signed_credentials_require_published_template() {
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
-        initialize(&issuance_state).await.unwrap();
+        let issuance_state = issuance_state().await;
+        initialize(&issuance_state).await;
 
         let library_state = setup_library_state(&issuance_state).await;
         let template_id = create_test_template_with_status_and_format(
@@ -1596,7 +1093,7 @@ pub mod tests {
         )
         .await;
 
-        let mut app = router((issuance_state.clone(), library_state.state()));
+        let mut app = router(issuance_state.clone());
         let response = signed_credentials_with_template(
             &mut app,
             &template_id,
@@ -1613,9 +1110,8 @@ pub mod tests {
 
     #[tokio::test]
     async fn test_unsigned_credentials_require_published_template() {
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
-        initialize(&issuance_state).await.unwrap();
+        let issuance_state = issuance_state().await;
+        initialize(&issuance_state).await;
 
         let library_state = setup_library_state(&issuance_state).await;
         let draft_template_id = create_test_template_with_status_and_format(
@@ -1633,7 +1129,7 @@ pub mod tests {
         )
         .await;
 
-        let mut app = router((issuance_state.clone(), library_state.state()));
+        let mut app = router(issuance_state.clone());
 
         for template_id in [&draft_template_id, &archived_template_id] {
             let response = unsigned_credentials_request_with_template(&mut app, template_id).await;
@@ -1647,9 +1143,8 @@ pub mod tests {
 
     #[tokio::test]
     async fn test_signed_credentials_ignore_expires_at_request_override() {
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
-        initialize(&issuance_state).await.unwrap();
+        let issuance_state = issuance_state().await;
+        initialize(&issuance_state).await;
 
         let library_state = setup_library_state(&issuance_state).await;
         let template_id = create_test_template_with_status_and_format(
@@ -1660,7 +1155,7 @@ pub mod tests {
         )
         .await;
 
-        let mut app = router((issuance_state.clone(), library_state.state()));
+        let mut app = router(issuance_state.clone());
         let signed_credential = build_test_signed_jwt_vc_json();
         let response =
             signed_credentials_with_template(&mut app, &template_id, &signed_credential, Some(json!("never"))).await;
@@ -1673,9 +1168,8 @@ pub mod tests {
 
     #[tokio::test]
     async fn test_signed_credentials_must_match_template_configuration_format() {
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
-        initialize(&issuance_state).await.unwrap();
+        let issuance_state = issuance_state().await;
+        initialize(&issuance_state).await;
 
         let library_state = setup_library_state(&issuance_state).await;
         let template_id = create_test_template_with_status_and_format(
@@ -1686,7 +1180,7 @@ pub mod tests {
         )
         .await;
 
-        let mut app = router((issuance_state.clone(), library_state.state()));
+        let mut app = router(issuance_state.clone());
         let response =
             signed_credentials_with_template(&mut app, &template_id, &build_test_signed_jwt_vc_json(), None).await;
 
@@ -1698,13 +1192,12 @@ pub mod tests {
 
     #[tokio::test]
     async fn test_all_credentials_lists_created_credentials_and_rejects_invalid_ones() {
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
-        initialize(&issuance_state).await.unwrap();
+        let issuance_state = issuance_state().await;
+        initialize(&issuance_state).await;
 
         let library_state = setup_library_state(&issuance_state).await;
         let template_id = create_test_template(&library_state).await;
-        let mut app = router((issuance_state.clone(), library_state.state()));
+        let mut app = router(issuance_state.clone());
 
         async fn send(app: &mut Router, method: http::Method, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
             let response = app
@@ -1805,19 +1298,12 @@ pub mod tests {
         serde_json::from_slice(&body::to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap()
     }
 
-    async fn offer_view(
-        issuance_state: &Arc<IssuanceState>,
-        offer_id: &str,
-    ) -> Option<agent_issuance::offer::views::OfferView> {
-        query_handler(
-            issuance_state.authorization_checker.clone(),
-            None,
-            offer_id,
-            Some(offer_id),
-            &issuance_state.query.offer,
-        )
-        .await
-        .unwrap()
+    async fn offer_view(issuance_state: &Arc<IssuanceState>, offer_id: &str) -> Option<bc_issuance::offer::Offer> {
+        issuance_state
+            .issuance
+            .offer(&bc_issuance::access::Access::internal(), offer_id)
+            .await
+            .unwrap()
     }
 
     async fn credential_count(app: &mut Router) -> usize {
@@ -1886,39 +1372,13 @@ pub mod tests {
         }
     }
 
-    /// Fails the n-th `AddCredentials`, so a batch breaks part-way through one row.
-    struct FailNthAddCredentials {
-        inner: CommandHandler<Offer>,
-        fail_at: usize,
-        seen: std::sync::atomic::AtomicUsize,
-    }
-
-    #[async_trait::async_trait]
-    impl Command<Offer> for FailNthAddCredentials {
-        async fn execute_with_metadata(
-            &self,
-            aggregate_id: &str,
-            command: OfferCommand,
-            metadata: std::collections::HashMap<String, String>,
-        ) -> Result<(), AggregateError<OfferError>> {
-            if matches!(command, OfferCommand::AddCredentials { .. })
-                && self.seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1 == self.fail_at
-            {
-                return Err(AggregateError::AggregateConflict);
-            }
-
-            self.inner.execute_with_metadata(aggregate_id, command, metadata).await
-        }
-    }
-
     #[tokio::test]
     async fn test_batch_rejects_empty_and_oversized_batches() {
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
-        initialize(&issuance_state).await.unwrap();
+        let issuance_state = issuance_state().await;
+        initialize(&issuance_state).await;
         let library_state = setup_library_state(&issuance_state).await;
         let template_id = create_test_template(&library_state).await;
-        let mut app = router((issuance_state, library_state.state()));
+        let mut app = router(issuance_state.clone());
 
         for path in [VERIFY_BATCH, CREATE_BATCH] {
             let response =
@@ -1940,9 +1400,8 @@ pub mod tests {
 
     #[tokio::test]
     async fn test_batch_template_problems_fail_the_whole_request() {
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
-        initialize(&issuance_state).await.unwrap();
+        let issuance_state = issuance_state().await;
+        initialize(&issuance_state).await;
         let library_state = setup_library_state(&issuance_state).await;
         let draft_template_id = create_test_template_with_status_and_format(
             &library_state,
@@ -1951,7 +1410,7 @@ pub mod tests {
             "jwt_vc_json",
         )
         .await;
-        let mut app = router((issuance_state, library_state.state()));
+        let mut app = router(issuance_state.clone());
 
         for path in [VERIFY_BATCH, CREATE_BATCH] {
             let response = batch_request(
@@ -1976,12 +1435,11 @@ pub mod tests {
 
     #[tokio::test]
     async fn test_verify_batch_reports_every_row_and_creates_nothing() {
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
-        initialize(&issuance_state).await.unwrap();
+        let issuance_state = issuance_state().await;
+        initialize(&issuance_state).await;
         let library_state = setup_library_state(&issuance_state).await;
         let template_id = create_test_template(&library_state).await;
-        let mut app = router((issuance_state.clone(), library_state.state()));
+        let mut app = router(issuance_state.clone());
 
         let response = batch_request(
             &mut app,
@@ -2028,14 +1486,13 @@ pub mod tests {
 
     #[tokio::test]
     async fn test_verify_batch_reports_forbidden_commands() {
-        let mut issuance_state =
-            issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await;
-        issuance_state.authorization_checker = Arc::new(DenyOperation("issuance.offers.send"));
-        let issuance_state = Arc::new(issuance_state);
-        initialize(&issuance_state).await.unwrap();
+        let issuance_state = issuance_state()
+            .await
+            .with_checker(Arc::new(DenyOperation("issuance.offers.send")));
+        initialize(&issuance_state).await;
         let library_state = setup_library_state(&issuance_state).await;
         let template_id = create_test_template(&library_state).await;
-        let mut app = router((issuance_state.clone(), library_state.state()));
+        let mut app = router(issuance_state.clone());
 
         // Sending is only authorized when a row asks for an email.
         let response = batch_request(
@@ -2062,12 +1519,11 @@ pub mod tests {
 
     #[tokio::test]
     async fn test_create_batch_creates_one_credential_and_offer_per_row() {
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
-        initialize(&issuance_state).await.unwrap();
+        let issuance_state = issuance_state().await;
+        initialize(&issuance_state).await;
         let library_state = setup_library_state(&issuance_state).await;
         let template_id = create_test_template(&library_state).await;
-        let mut app = router((issuance_state.clone(), library_state.state()));
+        let mut app = router(issuance_state.clone());
 
         let response = batch_request(
             &mut app,
@@ -2123,12 +1579,11 @@ pub mod tests {
 
     #[tokio::test]
     async fn test_create_batch_creates_valid_rows_and_reports_invalid_ones() {
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
-        initialize(&issuance_state).await.unwrap();
+        let issuance_state = issuance_state().await;
+        initialize(&issuance_state).await;
         let library_state = setup_library_state(&issuance_state).await;
         let template_id = create_test_template(&library_state).await;
-        let mut app = router((issuance_state.clone(), library_state.state()));
+        let mut app = router(issuance_state.clone());
 
         let response = batch_request(
             &mut app,
@@ -2165,9 +1620,8 @@ pub mod tests {
     async fn test_template_with_nested_objects_lists_and_tables_issues_credentials() {
         use bc_library::test_utils::{structured_claims, structured_schema, structured_schema_properties_attributes};
 
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
-        initialize(&issuance_state).await.unwrap();
+        let issuance_state = issuance_state().await;
+        initialize(&issuance_state).await;
         let library_state = setup_library_state(&issuance_state).await;
 
         let response = crate::v0::library::router(library_state.clone())
@@ -2202,7 +1656,7 @@ pub mod tests {
             json!(structured_schema_properties_attributes())
         );
 
-        let mut app = router((issuance_state.clone(), library_state.state()));
+        let mut app = router(issuance_state.clone());
         let mut without_employer = structured_claims();
         without_employer["Work experience"][1]
             .as_object_mut()
@@ -2251,57 +1705,12 @@ pub mod tests {
     }
 
     #[tokio::test]
-    async fn test_create_batch_reports_what_a_failing_row_had_created() {
-        let mut issuance_state =
-            issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await;
-        issuance_state.command.offer = Arc::new(FailNthAddCredentials {
-            inner: issuance_state.command.offer.clone(),
-            fail_at: 2,
-            seen: Default::default(),
-        });
-        let issuance_state = Arc::new(issuance_state);
-        initialize(&issuance_state).await.unwrap();
-        let library_state = setup_library_state(&issuance_state).await;
-        let template_id = create_test_template(&library_state).await;
-        let mut app = router((issuance_state.clone(), library_state.state()));
-
-        let response = batch_request(
-            &mut app,
-            CREATE_BATCH,
-            &json!({ "templateId": template_id, "credentials": [valid_row(), valid_row(), valid_row()] }),
-        )
-        .await;
-
-        assert_eq!(response.status(), StatusCode::MULTI_STATUS);
-        let body = json_body(response).await;
-        let results = body.as_array().unwrap();
-        assert_eq!(results.len(), 3);
-
-        assert_created(&mut app, &issuance_state, &results[0], 0).await;
-        assert_created(&mut app, &issuance_state, &results[2], 2).await;
-
-        // Row 1 created its credential and offer, then failed to add one to the other.
-        assert_eq!(results[1]["index"], 1);
-        assert_eq!(results[1]["status"], 503);
-        assert!(results[1]["credentialId"].is_string());
-        assert!(results[1]["offerId"].is_string());
-        assert!(results[1].get("credentialOffer").is_none());
-        assert_eq!(results[1]["error"]["title"], "Aggregate Conflict");
-        assert_eq!(results[1]["error"]["type"], type_url("persistence#aggregate-conflict"));
-        let orphaned_offer = offer_view(&issuance_state, results[1]["offerId"].as_str().unwrap())
-            .await
-            .unwrap();
-        assert!(orphaned_offer.credential_ids.is_empty());
-    }
-
-    #[tokio::test]
     async fn test_create_batch_with_no_valid_row_is_a_problem() {
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
-        initialize(&issuance_state).await.unwrap();
+        let issuance_state = issuance_state().await;
+        initialize(&issuance_state).await;
         let library_state = setup_library_state(&issuance_state).await;
         let template_id = create_test_template(&library_state).await;
-        let mut app = router((issuance_state.clone(), library_state.state()));
+        let mut app = router(issuance_state.clone());
 
         let response = batch_request(
             &mut app,
@@ -2339,14 +1748,17 @@ pub mod tests {
 
         #[test]
         fn never_maps_to_never() {
-            let result = expiration_to_credential_expiry(&Expiration::Never).unwrap();
+            let result = expiration_to_credential_expiry(&Expiration::Never, chrono::Utc::now()).unwrap();
             assert!(matches!(result, CredentialExpiry::Never));
         }
 
         #[test]
         fn datetime_maps_to_fixed() {
-            let result =
-                expiration_to_credential_expiry(&Expiration::DateTime("2030-06-01T00:00:00Z".to_string())).unwrap();
+            let result = expiration_to_credential_expiry(
+                &Expiration::DateTime("2030-06-01T00:00:00Z".to_string()),
+                chrono::Utc::now(),
+            )
+            .unwrap();
             match result {
                 CredentialExpiry::Fixed(dt) => {
                     assert_eq!(dt.to_rfc3339(), "2030-06-01T00:00:00+00:00");
@@ -2357,7 +1769,8 @@ pub mod tests {
 
         #[test]
         fn invalid_datetime_returns_error() {
-            let result = expiration_to_credential_expiry(&Expiration::DateTime("not-a-date".to_string()));
+            let result =
+                expiration_to_credential_expiry(&Expiration::DateTime("not-a-date".to_string()), chrono::Utc::now());
             assert!(result.is_err());
             assert_eq!(
                 result.unwrap_err().into_api_error().status(),
@@ -2368,7 +1781,8 @@ pub mod tests {
         #[test]
         fn duration_days_maps_to_fixed_in_the_future() {
             let before = chrono::Utc::now();
-            let result = expiration_to_credential_expiry(&Expiration::Duration("P30D".to_string())).unwrap();
+            let result =
+                expiration_to_credential_expiry(&Expiration::Duration("P30D".to_string()), chrono::Utc::now()).unwrap();
             let after = chrono::Utc::now();
 
             match result {
@@ -2384,7 +1798,8 @@ pub mod tests {
         #[test]
         fn duration_weeks_maps_to_fixed_in_the_future() {
             let before = chrono::Utc::now();
-            let result = expiration_to_credential_expiry(&Expiration::Duration("P2W".to_string())).unwrap();
+            let result =
+                expiration_to_credential_expiry(&Expiration::Duration("P2W".to_string()), chrono::Utc::now()).unwrap();
             let after = chrono::Utc::now();
 
             match result {
@@ -2399,7 +1814,10 @@ pub mod tests {
 
         #[test]
         fn invalid_duration_returns_error() {
-            let result = expiration_to_credential_expiry(&Expiration::Duration("not-a-duration".to_string()));
+            let result = expiration_to_credential_expiry(
+                &Expiration::Duration("not-a-duration".to_string()),
+                chrono::Utc::now(),
+            );
             assert!(result.is_err());
             assert_eq!(
                 result.unwrap_err().into_api_error().status(),
@@ -2483,26 +1901,26 @@ pub mod tests {
     struct SignsTemplateAtCreation(String);
 
     #[async_trait::async_trait]
-    impl agent_issuance::application::signing_at_creation::SigningAtCreationPolicy for SignsTemplateAtCreation {
+    impl bc_issuance::templates::SigningAtCreationPolicy for SignsTemplateAtCreation {
         async fn signs_at_creation(&self, template_id: &str) -> bool {
             template_id == self.0
         }
     }
 
     async fn app_signing_at_creation(signs_at_creation: bool) -> (Router, String) {
-        let mut issuance_state =
-            issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await;
         // `create_test_template` creates a template with this id.
-        if signs_at_creation {
-            issuance_state.signing_at_creation = Arc::new(SignsTemplateAtCreation(TEMPLATE_ID.to_string()));
-        }
-        let issuance_state = Arc::new(issuance_state);
-        initialize(&issuance_state).await.unwrap();
+        let issuance_state = issuance_state_with(|settings| {
+            if signs_at_creation {
+                settings.signing_at_creation = Arc::new(SignsTemplateAtCreation(TEMPLATE_ID.to_string()));
+            }
+        })
+        .await;
+        initialize(&issuance_state).await;
         let library_state = setup_library_state(&issuance_state).await;
         let template_id = create_test_template(&library_state).await;
         assert_eq!(template_id, TEMPLATE_ID);
 
-        (router((issuance_state, library_state.state())), template_id)
+        (router(issuance_state.clone()), template_id)
     }
 
     async fn credential_by_id(app: &mut Router, credential_id: &str) -> Value {
@@ -2526,7 +1944,7 @@ pub mod tests {
         assert!(credential["credential_status"]["status_list_url"]
             .as_str()
             .unwrap()
-            .ends_with(&format!("/{}", agent_shared::config::TEST_STATUS_LIST_ID)));
+            .starts_with("https://my-domain.example.org/ietf-oauth-token-status-list/"));
     }
 
     #[tokio::test]

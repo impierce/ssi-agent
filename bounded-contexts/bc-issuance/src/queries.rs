@@ -176,8 +176,8 @@ pub fn credential_offer(offer: &Offer, public_offer: &PublicOffer) -> Option<Cre
     }
 }
 
-/// The answer of `get-credential-reissuance`, and an item of the `reissuances` read model: the fields of a
-/// reissuance, its ID as `id`.
+// The answer of `get-credential-reissuance`, and an item of the `reissuances` read model: the fields of a
+// reissuance, its ID as `id`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 #[schema(as = Reissuance)]
 pub struct ReissuanceItem {
@@ -383,4 +383,59 @@ fn claim_description_to_claims(
             Some(claim_metadata)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mandatory_claims_are_marked_mandatory() {
+        let claim_descriptions = serde_json::from_value(serde_json::json!([
+            { "path": ["credentialSubject", "first_name"], "mandatory": true },
+            { "path": ["credentialSubject", "last_name"] },
+        ]))
+        .unwrap();
+
+        assert_eq!(
+            serde_json::to_value(claim_description_to_claims(claim_descriptions, 2)).unwrap(),
+            serde_json::json!([
+                { "path": ["credentialSubject", "first_name"], "mandatory": true, "sd": "always" },
+                { "path": ["credentialSubject", "last_name"], "sd": "always" },
+            ])
+        );
+    }
+
+    /// Only a top-level claim is selectively disclosable: a claim inside one is disclosed with it.
+    #[rstest::rstest]
+    #[case::vc_sd_jwt(serde_json::json!(["credentialSubject"]))]
+    #[case::dc_sd_jwt(serde_json::json!([]))]
+    fn only_top_level_claims_are_selectively_disclosable(#[case] prefix: serde_json::Value) {
+        let path = |segments: serde_json::Value| {
+            let mut path = prefix.as_array().unwrap().clone();
+            path.extend(segments.as_array().unwrap().iter().cloned());
+            path
+        };
+        let claim_descriptions = serde_json::from_value(serde_json::json!([
+            { "path": path(serde_json::json!(["Address"])) },
+            { "path": path(serde_json::json!(["Address", "Street"])) },
+            { "path": path(serde_json::json!(["Courses"])) },
+            { "path": path(serde_json::json!(["Courses", null, "Code"])) },
+        ]))
+        .unwrap();
+
+        assert_eq!(
+            serde_json::to_value(claim_description_to_claims(
+                claim_descriptions,
+                prefix.as_array().unwrap().len() + 1
+            ))
+            .unwrap(),
+            serde_json::json!([
+                { "path": path(serde_json::json!(["Address"])), "sd": "always" },
+                { "path": path(serde_json::json!(["Address", "Street"])), "sd": "never" },
+                { "path": path(serde_json::json!(["Courses"])), "sd": "always" },
+                { "path": path(serde_json::json!(["Courses", null, "Code"])), "sd": "never" },
+            ])
+        );
+    }
 }

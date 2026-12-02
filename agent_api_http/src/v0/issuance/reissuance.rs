@@ -1,20 +1,13 @@
-use crate::error::IntoApiErrorExt;
+use crate::error::{type_url, IntoApiErrorExt};
 use crate::extractors::{JsonBody, PathParams, RequestActor};
-use crate::handlers::{caller, query_handler};
-use crate::v0::library::state::LibraryState;
-use agent_issuance::{
-    credential::aggregate::CredentialExpiry,
-    reissuance::{
-        service::{CreateReissuanceRequest, ReissuanceService},
-        views::ReissuanceView,
-    },
-    state::IssuanceState,
-};
-use axum::Extension;
+use crate::v0::issuance::state::IssuanceState;
 use axum::{
     extract::{Json, State},
     response::{IntoResponse, Response},
 };
+use bc_issuance::credential::CredentialExpiry;
+use bc_issuance::flows::{IssueError, ReissueRequest};
+use bc_issuance::queries::ReissuanceItem;
 use http_api_problem::ApiError;
 use hyper::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -64,7 +57,6 @@ pub struct CreateCredentialReissuanceResponse {
 pub(crate) async fn credential_reissuances(
     State(state): State<Arc<IssuanceState>>,
     RequestActor(actor): RequestActor,
-    Extension(library_state): Extension<Arc<LibraryState>>,
     JsonBody(CreateCredentialReissuanceRequest {
         original_credential_id,
         credential_configuration_id,
@@ -75,25 +67,34 @@ pub(crate) async fn credential_reissuances(
         triggered_by,
     }): JsonBody<CreateCredentialReissuanceRequest>,
 ) -> Result<Response, ApiError> {
-    let service = ReissuanceService::default();
-
-    let request = CreateReissuanceRequest {
-        reissuance_id: uuid::Uuid::new_v4().to_string(),
-        original_credential_id,
-        new_credential_id: uuid::Uuid::new_v4().to_string(),
-        offer_id: uuid::Uuid::new_v4().to_string(),
-        credential_configuration_id,
-        credential,
-        expires_at,
-        reason,
-        trigger_type,
-        triggered_by,
-    };
-
-    let response = service
-        .create(&state, library_state.as_ref(), caller(actor), request)
+    let response = state
+        .issuance
+        .reissue_credential(
+            &state.access(actor),
+            ReissueRequest {
+                original_credential_id: original_credential_id.clone(),
+                credential_configuration_id,
+                credential,
+                expires_at,
+                reason,
+                trigger_type,
+                triggered_by,
+            },
+        )
         .await
-        .map_err(IntoApiErrorExt::into_api_error)?;
+        .map_err(|error| match error {
+            IssueError::NotFound => ApiError::builder(StatusCode::NOT_FOUND)
+                .title("Original Credential Not Found")
+                .type_url(type_url("issuance#original-credential-not-found"))
+                .message(format!("Original credential `{original_credential_id}` was not found."))
+                .finish(),
+            IssueError::NoCredentialConfiguration(configuration_id) => ApiError::builder(StatusCode::NOT_FOUND)
+                .title("Credential Configuration Not Found")
+                .type_url(type_url("issuance#no-credential-configuration-found"))
+                .message(format!("Credential configuration `{configuration_id}` was not found."))
+                .finish(),
+            other => other.into_api_error(),
+        })?;
 
     Ok((
         StatusCode::CREATED,
@@ -115,7 +116,7 @@ pub(crate) async fn credential_reissuances(
     operation_id = "list_all_credential_reissuances",
     tags = ["Issuance"],
     responses(
-        (status = 200, description = "All credential reissuance relations retrieved successfully", body = [ReissuanceView])
+        (status = 200, description = "All credential reissuance relations retrieved successfully", body = [ReissuanceItem])
     )
 )]
 #[axum_macros::debug_handler]
@@ -123,16 +124,11 @@ pub(crate) async fn all_credential_reissuances(
     State(state): State<Arc<IssuanceState>>,
     RequestActor(actor): RequestActor,
 ) -> Result<Response, ApiError> {
-    let reissuances = query_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        "all_reissuances",
-        None,
-        &state.query.all_reissuances,
-    )
-    .await?
-    .map(|all_reissuances_view| all_reissuances_view.reissuances.into_values().collect::<Vec<_>>())
-    .unwrap_or_default();
+    let reissuances = state
+        .issuance
+        .list_reissuances(&state.access(actor))
+        .await
+        .map_err(IntoApiErrorExt::into_api_error)?;
 
     Ok((StatusCode::OK, Json(reissuances)).into_response())
 }
@@ -144,7 +140,7 @@ pub(crate) async fn all_credential_reissuances(
     params(("id" = String, Path, description = "Reissuance ID")),
     tags = ["Issuance"],
     responses(
-        (status = 200, description = "Credential reissuance relation retrieved successfully", body = ReissuanceView),
+        (status = 200, description = "Credential reissuance relation retrieved successfully", body = ReissuanceItem),
         (status = 404, description = "Credential reissuance relation not found")
     )
 )]
@@ -154,60 +150,75 @@ pub(crate) async fn credential_reissuance(
     RequestActor(actor): RequestActor,
     PathParams(reissuance_id): PathParams<String>,
 ) -> Result<Response, ApiError> {
-    query_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        &reissuance_id,
-        Some(&reissuance_id),
-        &state.query.reissuance,
-    )
-    .await?
-    .map(|reissuance_view| (StatusCode::OK, Json(reissuance_view)).into_response())
-    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND))
+    state
+        .issuance
+        .reissuance(&state.access(actor), &reissuance_id)
+        .await
+        .map_err(|failure| IssueError::from(failure).into_api_error())?
+        .map(|reissuance| (StatusCode::OK, Json(reissuance)).into_response())
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::v0::issuance::test_utils::{generate_nonce, initialize, issuance_state_with, TestIssuance};
     use crate::{
         tests::{holder_did, key_proof},
         v0::{
             authorization,
             authorization::authorization_server::token::tests::token,
-            issuance::{credential_issuer::credential::tests::TEST_NONCE, router},
+            issuance::{router, IssuanceState},
         },
         API_VERSION,
     };
-    use agent_issuance::{
-        credential::{aggregate::Status as CredentialStatus, command::CredentialCommand, entity::Data},
-        nonce::command::NonceCommand,
-        server_config::command::ServerConfigCommand,
-        services::IssuanceServices,
-        state::{initialize, issuance_state, SERVER_CONFIG_ID},
-    };
-    use agent_secret_manager::service::Service;
-    use agent_shared::{
-        config::CredentialConfiguration,
-        handlers::{public_command_handler as command_handler, public_query_handler as query_handler},
-    };
-    use agent_store::in_memory::InMemory;
+    use agent_shared::config::CredentialConfiguration;
     use axum::{
         body::{self, Body},
         http::{self, header, Method, Request},
     };
+    use bc_issuance::access::Access;
+    use bc_issuance::credential::Status as CredentialStatus;
+    use bc_issuance::flows::NewCredential;
+    use bc_issuance::templates::SigningAtCreationPolicy;
     use oid4vci::credential_offer::AuthorizationCode;
     use serde_json::{json, Value};
     use serial_test::serial;
     use tower::ServiceExt;
 
-    async fn test_state() -> Arc<IssuanceState> {
-        let state = Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
-        initialize(&state).await.unwrap();
-        add_sd_jwt_credential_configuration(&state).await;
-        state
+    /// Signs every credential at creation, so that the original credential is issued.
+    struct SignsAtCreation;
+
+    #[async_trait::async_trait]
+    impl SigningAtCreationPolicy for SignsAtCreation {
+        async fn signs_at_creation(&self, _template_id: &str) -> bool {
+            true
+        }
     }
 
-    async fn add_sd_jwt_credential_configuration(state: &IssuanceState) {
+    /// The issuance context with the `dc+sd-jwt` configuration `sd-jwt-vc` and its template, without a reaction to
+    /// template events, and an original credential of it, issued at creation.
+    struct Fixture {
+        issuance: TestIssuance,
+        _library: crate::tests::TestLibrary,
+        original_credential_id: String,
+    }
+
+    async fn test_state() -> Fixture {
+        let issuance = issuance_state_with(|settings| settings.signing_at_creation = Arc::new(SignsAtCreation)).await;
+        initialize(&issuance).await;
+        let library = test_library_state().await;
+        issuance.templates.set(Arc::new((*library.state()).clone()));
+        add_sd_jwt_credential_configuration(&issuance).await;
+        let original_credential_id = create_original_credential(&issuance).await;
+        Fixture {
+            issuance,
+            _library: library,
+            original_credential_id,
+        }
+    }
+
+    async fn add_sd_jwt_credential_configuration(state: &TestIssuance) {
         let credential_configuration = serde_json::from_value::<CredentialConfiguration>(json!({
             "credential_configuration_id": "sd-jwt-vc",
             "format": "dc+sd-jwt",
@@ -234,62 +245,33 @@ mod tests {
         }))
         .unwrap();
 
-        command_handler(
-            SERVER_CONFIG_ID,
-            &state.command.server_config,
-            ServerConfigCommand::UpdateCredentialConfiguration {
-                credential_configuration,
-                provisioned: false,
-            },
-        )
-        .await
-        .unwrap();
+        state
+            .issuance()
+            .update_credential_configuration(&Access::internal(), credential_configuration, false)
+            .await
+            .unwrap();
     }
 
-    async fn create_original_credential(state: &IssuanceState) {
-        let credential_configuration = query_handler(SERVER_CONFIG_ID, &state.query.server_config)
-            .await
-            .unwrap()
-            .unwrap()
-            .credential_configurations
-            .get("sd-jwt-vc")
-            .unwrap()
-            .1
-            .clone();
-
-        command_handler(
-            "11111111-1111-4111-8111-111111111111",
-            &state.command.credential,
-            CredentialCommand::CreateUnsignedCredential {
-                credential_id: "11111111-1111-4111-8111-111111111111".to_string(),
-                template_id: Some("template".to_string()),
-                data: Data {
-                    raw: json!({
+    /// Creates the original credential, signed at creation, and answers with its ID.
+    async fn create_original_credential(state: &TestIssuance) -> String {
+        state
+            .issuance()
+            .create_credential(
+                &Access::internal(),
+                "sd-jwt-vc",
+                "original-offer",
+                NewCredential::Unsigned {
+                    credential: json!({
                         "first_name": "Ferris",
                         "last_name": "Rustacean",
                         "dob": "2010-01-01"
                     }),
+                    expires_at: Some(CredentialExpiry::Never),
                 },
-                credential_configuration: Box::new(credential_configuration),
-                expires_at: CredentialExpiry::Never,
-            },
-        )
-        .await
-        .unwrap();
-        command_handler(
-            "11111111-1111-4111-8111-111111111111",
-            &state.command.credential,
-            CredentialCommand::SignCredential {
-                credential_id: "11111111-1111-4111-8111-111111111111".to_owned(),
-                subject_id: None,
-                overwrite: false,
-                proofs: None,
-                status_list_id: "status-list".to_owned(),
-                index: 0,
-            },
-        )
-        .await
-        .unwrap();
+            )
+            .await
+            .unwrap()
+            .credential_id
     }
 
     async fn test_library_state() -> crate::tests::TestLibrary {
@@ -312,9 +294,8 @@ mod tests {
         state
     }
 
-    async fn post_reissuance(state: Arc<IssuanceState>) -> (StatusCode, Value) {
-        let library = test_library_state().await;
-        let app = router((state, library.state()));
+    async fn post_reissuance(state: &Fixture) -> (StatusCode, Value) {
+        let app = router(state.issuance.clone());
         let response = app
             .oneshot(
                 Request::builder()
@@ -323,7 +304,7 @@ mod tests {
                     .header(http::header::CONTENT_TYPE, mime::APPLICATION_JSON.as_ref())
                     .body(Body::from(
                         serde_json::to_vec(&json!({
-                            "originalCredentialId": "11111111-1111-4111-8111-111111111111",
+                            "originalCredentialId": state.original_credential_id,
                             "credentialConfigurationId": "sd-jwt-vc",
                             "credential": {
                                 "first_name": "Ferris",
@@ -349,12 +330,11 @@ mod tests {
     #[tokio::test]
     async fn test_credential_reissuance_endpoint_prepares_offer_and_relation() {
         let state = test_state().await;
-        create_original_credential(&state).await;
 
-        let (status, body) = post_reissuance(state.clone()).await;
+        let (status, body) = post_reissuance(&state).await;
 
         assert_eq!(status, StatusCode::CREATED);
-        assert_eq!(body["originalCredentialId"], "11111111-1111-4111-8111-111111111111");
+        assert_eq!(body["originalCredentialId"], state.original_credential_id);
         assert_eq!(body["credentialConfigurationId"], "sd-jwt-vc");
         assert!(body["id"].is_string());
         assert!(body["newCredentialId"].is_string());
@@ -365,20 +345,17 @@ mod tests {
         let new_credential_id = body["newCredentialId"].as_str().unwrap();
         let offer_id = body["offerId"].as_str().unwrap();
 
-        let reissuance = query_handler(reissuance_id, &state.query.reissuance)
+        let internal = Access::internal();
+        let issuance = state.issuance.issuance();
+        let reissuance = issuance.reissuance(&internal, reissuance_id).await.unwrap().unwrap();
+        let new_credential = issuance
+            .credential(&internal, new_credential_id)
             .await
             .unwrap()
             .unwrap();
-        let new_credential = query_handler(new_credential_id, &state.query.credential)
-            .await
-            .unwrap()
-            .unwrap();
-        let offer = query_handler(offer_id, &state.query.offer).await.unwrap().unwrap();
+        let offer = issuance.offer(&internal, offer_id).await.unwrap().unwrap();
 
-        assert_eq!(
-            reissuance.original_credential_id,
-            "11111111-1111-4111-8111-111111111111"
-        );
+        assert_eq!(reissuance.original_credential_id, state.original_credential_id);
         assert_eq!(reissuance.new_credential_id, new_credential_id);
         assert_eq!(reissuance.offer_id, offer_id);
         assert_eq!(new_credential.data.unwrap().raw["last_name"], json!("Reissued"));
@@ -389,15 +366,15 @@ mod tests {
     #[serial]
     async fn test_reissued_credential_can_be_issued_through_oid4vci() {
         let state = test_state().await;
-        create_original_credential(&state).await;
 
-        let (status, body) = post_reissuance(state.clone()).await;
+        let (status, body) = post_reissuance(&state).await;
 
         assert_eq!(status, StatusCode::CREATED);
         let offer_id = body["offerId"].as_str().unwrap();
         let new_credential_id = body["newCredentialId"].as_str().unwrap();
 
-        let (mut authorization_app, _authorization_database) = authorization::tests::authorization_app(&state).await;
+        let (mut authorization_app, _authorization_database) =
+            authorization::tests::authorization_app(&state.issuance).await;
         let access_token = token(
             &mut authorization_app,
             false,
@@ -411,19 +388,9 @@ mod tests {
         )
         .await;
 
-        command_handler(
-            TEST_NONCE,
-            &state.command.nonce,
-            NonceCommand::GenerateNonce {
-                c_nonce: TEST_NONCE.to_string(),
-            },
-        )
-        .await
-        .unwrap();
-
-        let proof = key_proof("did:key", Some(holder_did("did:key").await), TEST_NONCE).await;
-        let library = test_library_state().await;
-        let app = router((state.clone(), library.state()));
+        let nonce = generate_nonce(&state.issuance).await;
+        let proof = key_proof("did:key", Some(holder_did("did:key").await), &nonce).await;
+        let app = router(state.issuance.clone());
         let response = app
             .oneshot(
                 Request::builder()
@@ -456,7 +423,10 @@ mod tests {
 
         assert!(body["credentials"][0]["credential"].is_string());
 
-        let credential = query_handler(new_credential_id, &state.query.credential)
+        let credential = state
+            .issuance
+            .issuance()
+            .credential(&Access::internal(), new_credential_id)
             .await
             .unwrap()
             .unwrap();
@@ -468,12 +438,10 @@ mod tests {
     #[tokio::test]
     async fn test_all_credential_reissuances_endpoint_returns_relations() {
         let state = test_state().await;
-        create_original_credential(&state).await;
-        let (status, created_body) = post_reissuance(state.clone()).await;
+        let (status, created_body) = post_reissuance(&state).await;
         assert_eq!(status, StatusCode::CREATED);
 
-        let library = test_library_state().await;
-        let app = router((state, library.state()));
+        let app = router(state.issuance.clone());
         let response = app
             .oneshot(
                 Request::builder()
@@ -491,22 +459,17 @@ mod tests {
 
         assert_eq!(body.as_array().unwrap().len(), 1);
         assert_eq!(body[0]["id"], created_body["id"]);
-        assert_eq!(
-            body[0]["original_credential_id"],
-            "11111111-1111-4111-8111-111111111111"
-        );
+        assert_eq!(body[0]["original_credential_id"], state.original_credential_id);
     }
 
     #[tokio::test]
     async fn test_credential_reissuance_endpoint_returns_relation_by_id() {
         let state = test_state().await;
-        create_original_credential(&state).await;
-        let (status, created_body) = post_reissuance(state.clone()).await;
+        let (status, created_body) = post_reissuance(&state).await;
         assert_eq!(status, StatusCode::CREATED);
 
         let reissuance_id = created_body["id"].as_str().unwrap();
-        let library = test_library_state().await;
-        let app = router((state, library.state()));
+        let app = router(state.issuance.clone());
         let response = app
             .oneshot(
                 Request::builder()
@@ -523,15 +486,14 @@ mod tests {
         let body: Value = serde_json::from_slice(&body).unwrap();
 
         assert_eq!(body["id"], created_body["id"]);
-        assert_eq!(body["original_credential_id"], "11111111-1111-4111-8111-111111111111");
+        assert_eq!(body["original_credential_id"], state.original_credential_id);
         assert_eq!(body["new_credential_id"], created_body["newCredentialId"]);
     }
 
     #[tokio::test]
     async fn test_credential_reissuance_endpoint_returns_not_found_for_unknown_id() {
         let state = test_state().await;
-        let library = test_library_state().await;
-        let app = router((state, library.state()));
+        let app = router(state.issuance.clone());
 
         let response = app
             .oneshot(
@@ -563,11 +525,11 @@ mod tests {
             }
         }
 
-        let mut state = test_state().await;
-        create_original_credential(&state).await;
-        Arc::get_mut(&mut state).unwrap().authorization_checker = Arc::new(DenyActor);
-        let library = test_library_state().await;
-        let app = router((state.clone(), library.state()));
+        let state = test_state().await;
+        let app = router(Arc::new(IssuanceState {
+            issuance: Arc::clone(state.issuance.issuance()),
+            authorization_checker: Arc::new(DenyActor),
+        }));
 
         for (method, path, body) in [
             (Method::GET, "/list-all-credential-reissuances", Body::empty()),
@@ -577,7 +539,7 @@ mod tests {
                 "/reissue-credential",
                 Body::from(
                     json!({
-                        "originalCredentialId": "11111111-1111-4111-8111-111111111111",
+                        "originalCredentialId": state.original_credential_id,
                         "credentialConfigurationId": "sd-jwt-vc",
                         "credential": {},
                         "expiresAt": "never"
@@ -597,14 +559,14 @@ mod tests {
             assert_eq!(response.status(), StatusCode::FORBIDDEN);
         }
 
-        assert!(query_handler("all_reissuances", &state.query.all_reissuances)
-            .await
-            .unwrap()
-            .is_none());
-        assert!(query_handler("all_offers", &state.query.all_offers)
-            .await
-            .unwrap()
-            .is_none());
+        let internal = Access::internal();
+        let issuance = state.issuance.issuance();
+        assert!(issuance.list_reissuances(&internal).await.unwrap().is_empty());
+        assert_eq!(
+            issuance.list_offers(&internal).await.unwrap().len(),
+            1,
+            "only the offer of the original credential"
+        );
     }
     #[test]
     fn reissuance_request_rejects_unsupported_status_action() {
@@ -616,34 +578,26 @@ mod tests {
 
     #[test]
     fn reissuance_errors_preserve_existing_api_statuses() {
-        use agent_issuance::reissuance::{error::ReissuanceError, service::ReissuanceServiceError};
-        use agent_shared::handlers::{CommandHandlerError, QueryHandlerError};
-        use cqrs_es::{persist::PersistenceError, AggregateError};
+        use bc_issuance::error::{CredentialError, ReissuanceError};
+        use eventsourcingdb::StoreFailure;
+
         assert_eq!(
-            ReissuanceServiceError::Credential(CommandHandlerError::Aggregate(AggregateError::UserError(
-                agent_issuance::credential::error::CredentialError::InvalidCredentialPayloadError(
-                    bc_library::json_schema_validation::JsonSchemaError::InvalidJsonData("invalid".to_owned())
-                )
-            )))
-            .into_api_error()
-            .status(),
+            IssueError::Credential(CredentialError::InvalidCredentialPayloadError("invalid".to_owned()))
+                .into_api_error()
+                .status(),
             StatusCode::BAD_REQUEST
         );
         assert_eq!(
-            ReissuanceServiceError::Reissuance(CommandHandlerError::Aggregate(AggregateError::AggregateConflict))
-                .into_api_error()
-                .status(),
-            StatusCode::SERVICE_UNAVAILABLE
-        );
-        assert_eq!(
-            ReissuanceServiceError::Query(QueryHandlerError::Persistence(PersistenceError::OptimisticLockError))
-                .into_api_error()
-                .status(),
+            IssueError::Store(StoreFailure::Conflict).into_api_error().status(),
             StatusCode::SERVICE_UNAVAILABLE
         );
         assert_eq!(
             ReissuanceError::AlreadyExists.into_api_error().status(),
             StatusCode::CONFLICT
+        );
+        assert_eq!(
+            ReissuanceError::TooLarge.into_api_error().status(),
+            StatusCode::PAYLOAD_TOO_LARGE
         );
     }
 }

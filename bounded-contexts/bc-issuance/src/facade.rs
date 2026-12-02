@@ -265,11 +265,13 @@ pub(crate) struct Inner {
     pub(crate) reissuances: Arc<projections::Reissuances>,
     pub(crate) reissuances_run: ProjectionRun,
     pub(crate) status_lists: Arc<projections::StatusLists>,
+    pub(crate) status_lists_run: ProjectionRun,
     pub(crate) credentials: Arc<projections::Credentials>,
     pub(crate) credentials_run: ProjectionRun,
     pub(crate) offers: Arc<projections::Offers>,
     pub(crate) offers_run: ProjectionRun,
     pub(crate) server_configs: Arc<projections::ServerConfigs>,
+    pub(crate) server_configs_run: ProjectionRun,
     pub(crate) status_list_signer: Arc<dyn StatusListSigner>,
     pub(crate) issuer: Arc<Issuer>,
     pub(crate) templates: Arc<dyn Templates>,
@@ -423,10 +425,10 @@ impl Issuance {
         let runs: Vec<ProjectionRun> = vec![
             public_offers_run.clone(),
             reissuances_run.clone(),
-            status_lists_run,
+            status_lists_run.clone(),
             credentials_run.clone(),
             offers_run.clone(),
-            server_configs_run,
+            server_configs_run.clone(),
         ];
         let Settings {
             services,
@@ -446,11 +448,13 @@ impl Issuance {
                 reissuances,
                 reissuances_run,
                 status_lists,
+                status_lists_run,
                 credentials,
                 credentials_run,
                 offers,
                 offers_run,
                 server_configs,
+                server_configs_run,
                 status_list_signer,
                 issuer,
                 templates,
@@ -634,6 +638,22 @@ impl Issuance {
             .await?;
         self.wait_for_public_offers(&written, deadline).await;
         Ok(())
+    }
+
+    /// For tests of other crates: makes the offer `offer_id` a public offer for `template_id` without checking the offer
+    /// and the template, as [`Issuance::create_public_offer`] does first.
+    ///
+    /// # Errors
+    ///
+    /// As [`Issuance::create_public_offer`] once its checks passed.
+    #[cfg(feature = "test_utils")]
+    pub async fn record_public_offer_unchecked(
+        &self,
+        access: &Access,
+        offer_id: &str,
+        template_id: &str,
+    ) -> Result<(), Failure<PublicOfferError>> {
+        self.record_public_offer(access, offer_id, template_id).await
     }
 
     /// `POST /v0/take-public-offer-offline`, `POST /v0/take-public-offer-online` and `POST /v0/delete-public-offer`:
@@ -844,12 +864,22 @@ impl Issuance {
         access
             .authorize_command(id.as_str(), CreateStatusList::OPERATION)
             .await?;
-        self.inner
+        let written = self
+            .inner
             .execute(
                 &self.inner.deciders.create_status_list,
                 CreateStatusList { id: id.clone() },
             )
             .await?;
+        // The next allocation chooses its list from the read model: it takes this one once the read model shows it.
+        read_your_writes(
+            &self.inner.status_lists.view,
+            &self.inner.status_lists_run,
+            &written,
+            deadline(),
+            "status-lists",
+        )
+        .await;
         Ok(id)
     }
 
@@ -902,7 +932,8 @@ impl Issuance {
         .map(Some)
     }
 
-    /// Executes `command` on the server config and answers whether it wrote anything.
+    /// Executes `command` on the server config, waits for the `server-configs` read model to show what it wrote, and
+    /// answers whether it wrote anything.
     async fn change_server_config(
         &self,
         access: &Access,
@@ -912,6 +943,16 @@ impl Issuance {
             .authorize_command(crate::server_config::AGGREGATE_ID, command.operation_name())
             .await?;
         let written = self.inner.execute(&self.inner.deciders.server_config, command).await?;
+        // The metadata routes read the `server-configs` read model, and the template routes answer once the reaction
+        // to their events has changed the server config: they then show the change, as before.
+        read_your_writes(
+            &self.inner.server_configs.view,
+            &self.inner.server_configs_run,
+            &written,
+            deadline(),
+            "server-configs",
+        )
+        .await;
         Ok(!written.is_empty())
     }
 
@@ -1090,6 +1131,8 @@ impl Issuance {
         &self,
     ) -> Result<Option<oid4vci::credential_issuer::credential_issuer_metadata::CredentialIssuerMetadata>, StoreFailure>
     {
+        // TODO: remove this once the Identity Bounded Context is the single source of truth for display data.
+        // This is a temporary workaround to ensure the credential issuer metadata has the correct display information.
         let display = agent_shared::config::config()
             .display
             .iter()
