@@ -1611,6 +1611,38 @@ scenarios:
         - event: origin-updated
           data: { template_id: template-1, origin: *origin }
 
+  - name: replace-content-clearing-display-name
+    description: >-
+      A display whose stored value changes is published, although it shows the same: the explicit name equals the
+      title, the empty name shows the title. Without the event, a later title change would not reach readers.
+    given:
+      - event: created
+        data:
+          <<: *draft
+          status: published
+          display: { name: Diploma }
+    when:
+      command: replace-content
+      data:
+        template_id: template-1
+        content:
+          title: Diploma
+          description: Awarded on graduation
+          display: { name: "" }
+          dataModel: w3c_vc_data_model_v2-0
+          holderType: individual
+          type: [VerifiableCredential]
+          tags: [degree]
+          credentialExpiration: { type: never }
+          schemaPropertiesAttributes: { /name: { selectivelyDisclosable: true } }
+        origin: null
+    then:
+      events:
+        - event: display-updated
+          data: { template_id: template-1, display: { name: "" } }
+        - event: origin-updated
+          data: { template_id: template-1, origin: null }
+
   - name: replace-content-with-blank-title
     given:
       - event: created

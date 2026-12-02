@@ -33,7 +33,7 @@ Each entry is fixed in `bc-library` only. `agent_library` keeps the behaviour un
   read", so of two creations under one new ID at the same time, one fails with a conflict instead of replacing the
   other (test `a_creation_racing_another_under_the_same_id_fails_with_a_conflict`).
 - **Over HTTP:** not reachable; the handlers generate every ID.
-- **Scenarios:** `create-catalog-again`, `create-template-again`, `create-template-again-after-deletion`
+- **Scenarios:** `create-catalog-again`, `create-catalog-again-after-deletion`, `create-template-again`, `create-template-again-after-deletion`
 
 ### L-B-2: Only a created template or catalog that is not deleted is changed or deleted
 
@@ -78,6 +78,17 @@ Each entry is fixed in `bc-library` only. `agent_library` keeps the behaviour un
 - **After:** the time EventSourcingDB stored the catalog's last event at. A rebuild keeps it (test
   `rebuilds_the_read_models_on_a_new_start`).
 - **Scenarios:** `list-catalogs-newest-first`, `list-leaves-out-deleted-catalogs`, `read-catalog-with-added-and-removed-templates`, `read-catalog-with-a-template-added-twice`, `read-private-catalog`
+
+### L-B-16: `replace-content` keeps a display whose stored value changes
+
+- **Type:** bug fix
+- **Before:** `replace-content` publishes the event of a field only if the public content of the template changes.
+  A display rendered alike is dropped: replacing an explicit name equal to the title by an empty name keeps the
+  explicit name, so a later change of the title does not reach readers of the display.
+- **After:** the event of the display is also published when the stored display changes. The other fields are
+  decided as before.
+- **Over HTTP:** not reachable; no route sends `replace-content`.
+- **Scenarios:** `replace-content-clearing-display-name`
 
 ## Commands and events
 

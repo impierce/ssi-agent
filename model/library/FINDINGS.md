@@ -16,7 +16,7 @@ out to be. The layout follows `model/FINDINGS.md`.
 - **Rule:** the model describes `bc-library` (section 8). Where `agent_library` differs, the scenario is a known
   difference, documented in `BEHAVIOUR-CHANGES.md`. Sections 1 to 7 were written for `agent_library` as it is; a
   finding of section 3 that `bc-library` fixes says so.
-- **Size:** 2 aggregates, 23 commands, 21 events, 26 invariants, 155 aggregate scenarios, 2 read models, 5 queries,
+- **Size:** 2 aggregates, 23 commands, 21 events, 26 invariants, 157 aggregate scenarios, 2 read models, 5 queries,
   19 read-model scenarios, 1 event handler, no policy.
 
 ## 1. Where the model differs from the code
@@ -80,6 +80,9 @@ only how the model was written:
 | `update-schema-properties-attributes` replaces the whole map. The attributes of non-removable properties that the new map leaves out are dropped, and with them the flag. | `UpdateSchemaPropertiesAttributes` | test: `update-attributes-of-open-badges-template` |
 | On creation, every leaf of an Open Badges 3.0 schema gets an attribute; a leaf added by `update-schema` gets none. | `CreateNewTemplate`, `UpdateSchema` | test: `create-open-badges-template`, `update-open-badges-schema` |
 | `replace-content` always publishes `origin-updated`, also for an unchanged origin; `update-origin` publishes nothing then. | `replace_content` | test: `replace-content-unchanged`, `update-origin-unchanged` |
+| `replace-content` drops the event of a field whose public content does not change. A display whose explicit name equals the title, replaced by one with an empty name, renders alike and is dropped: the explicit name stays, and a later title change does not reach readers of the display. Fixed in `bc-library` (L-B-16). | `replace_content` | test: `replace-content-clearing-display-name` |
+| A root schema that is an array only through a combinator, such as `{"allOf": [{"type": "array"}]}`, is taken: `is_array_schema` looks at the immediate `type` only. Holds for `bc-library` too, which uses the same function. | `is_array_schema`; `validate_json_schema` of `bc-library/src/rules.rs` | reading |
+| The check that no property of an Open Badges 3.0 schema is an array recurses only through direct `properties`; an array property under `allOf`, `anyOf`, `oneOf`, `items` or `$defs` passes. Holds for `bc-library` too, whose copy of the check recurses alike. | `validate_open_badges_schema_no_array_types` of `agent_library` and of `bc-library/src/rules.rs` | reading |
 | `source_template_id` is stored, but no query shows it. | `TemplateDto` | test: `read-template` |
 | The logo of a display and the icon of a catalog are unchecked strings; a `data:` URI is stored in the event. | `Display`, `CatalogDisplay` | test: `update-display` |
 | A template deleted from the library stays listed in every catalog that holds it. Draft and archived templates can be added to a catalog. | no such reaction; `check_all_templates_exist` | reading; test: `add-template-ids` |
@@ -89,7 +92,7 @@ only how the model was written:
 
 | Finding | Where | Verified |
 | --- | --- | --- |
-| A catalog created again after its deletion stays deleted: `CatalogCreated` does not clear `deleted`. Every later command is refused and the read model hides it. Not reachable through the API, which generates the ID. Fixed in `bc-library` (L-B-1). | `Catalog::apply` | test: `change-catalog-created-again-after-deletion` |
+| A catalog created again after its deletion stays deleted: `CatalogCreated` does not clear `deleted`. Every later command is refused and the read model hides it. Not reachable through the API, which generates the ID. Fixed in `bc-library` (L-B-1). | `Catalog::apply` | test: `change-catalog-created-again-after-deletion`, `create-catalog-again-after-deletion` |
 | `modified_at` of a catalog is the time the view applied its last event, not the time of a change; the events carry no time. Rebuilding the views sets every catalog to the time of the rebuild. The aggregate sets its own `modified_at` in `apply` and never reads it. Fixed in `bc-library` (L-B-4). | `CatalogView::update`, `Catalog::apply` | test: placeholder `<time of projection>`; reading |
 | An ID given twice in `add-template-ids` is added twice, and the catalog lists it twice. | `AddTemplateIds` | test: `add-template-id-twice`, `read-catalog-with-a-template-added-twice` |
 | `make-catalog-public`, `make-catalog-private` and `change-catalog-appearance` publish an event when nothing changes; the update commands of templates publish none then. | `Catalog::handle` | test: `make-public-catalog-public`, `change-catalog-appearance-to-the-same` |
@@ -200,6 +203,7 @@ and no other context calls it yet. What the crates share with `bc-holder` is in 
 | How are known differences named? | IDs `L-B-<n>`; `model-conformance` takes a prefix of capital letters before `B-`. | `B-<n>` continuing the holder's numbers | One file per context. |
 | How does `agent_library` run a model without `modified_at` and without `update-template`? | `TimedAdapter` adds `modified_at` to given events and checks and removes it from published ones; `Inventory::commands_not_in_code` skips `update-template`, whose scenarios are known differences that cannot be expressed. | Keep `modified_at` in the model | The model describes `bc-library`. |
 | How do the read-model features give times? | The n-th given event was stored at 2024-01-01 plus n - 1 days; both adapters stamp events so. The tie of two templates changed at the same time is no scenario any more. | Placeholders with fixtures | Literal times keep the results readable; a tie cannot be given with event times. |
+| When is the read of a command's answer authorized? | Before the command is written, after the questions the handler asked before it, so that the questions and their order stay those of the handler (L-B-17). | Answer from the written events without authorizing the read | The checker keeps the say over the read; a committed command is never answered with a refusal. |
 | May a command be retried after a conflict? | No; the store has no conflict retries. | Retries | As in the holder context; the deciders are cheap, but a retry would hide the race of L-B-6. |
 
 ### Workarounds and sacrifices
