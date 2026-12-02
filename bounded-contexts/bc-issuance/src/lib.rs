@@ -24,6 +24,8 @@ pub mod access;
 pub mod error;
 pub mod facade;
 pub mod nonce;
+pub mod projections;
+pub mod public_offer;
 pub mod queries;
 mod schemas;
 pub mod services;

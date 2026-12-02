@@ -33,5 +33,63 @@
       "is_redeemed"
     ],
     "type": "object"
+  },
+  "com.impierce.unicore.issuance.public-offer.created": {
+    "additionalProperties": false,
+    "properties": {
+      "created_at": {
+        "description": "RFC 3339, the time of the command; a placeholder in scenarios.",
+        "type": "string"
+      },
+      "offer_id": {
+        "description": "The ID of the offer, which names the subject.",
+        "type": "string"
+      },
+      "template_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "offer_id",
+      "template_id",
+      "created_at"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.public-offer.deleted": {
+    "additionalProperties": false,
+    "properties": {
+      "offer_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "offer_id"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.public-offer.taken-offline": {
+    "additionalProperties": false,
+    "properties": {
+      "offer_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "offer_id"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.public-offer.taken-online": {
+    "additionalProperties": false,
+    "properties": {
+      "offer_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "offer_id"
+    ],
+    "type": "object"
   }
 }

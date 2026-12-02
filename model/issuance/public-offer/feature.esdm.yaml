@@ -5,7 +5,7 @@ scope:
   domain: unicore
   boundedContext: issuance
   aggregate: public-offer
-description: Behaviour of a public offer, under the ID `public_offer:offer-1`.
+description: Behaviour of the public offer of the offer `offer-1`.
 scenarios:
   - name: create-public-offer
     given: []
@@ -88,7 +88,8 @@ scenarios:
       events: []
 
   - name: take-deleted-public-offer-offline
-    description: A deleted public offer that is online is taken offline.
+    description: >-
+      A deleted public offer is not taken offline.
     given:
       - event: created
         data: { offer_id: offer-1, template_id: template-1, created_at: "2026-01-01T00:00:00Z" }
@@ -99,14 +100,29 @@ scenarios:
       actor: api-client
       data: { offer_id: offer-1 }
     then:
-      events:
-        - event: taken-offline
-          data: { offer_id: offer-1 }
+      rejection:
+        invariant: public-offer-created
 
   - name: take-unknown-public-offer-offline
     given: []
     when:
       command: take-public-offer-offline
+      actor: api-client
+      data: { offer_id: offer-1 }
+    then:
+      rejection:
+        invariant: public-offer-created
+
+  - name: take-deleted-public-offer-online
+    description: >-
+      A deleted public offer is not taken online.
+    given:
+      - event: created
+        data: { offer_id: offer-1, template_id: template-1, created_at: "2026-01-01T00:00:00Z" }
+      - event: deleted
+        data: { offer_id: offer-1 }
+    when:
+      command: take-public-offer-online
       actor: api-client
       data: { offer_id: offer-1 }
     then:
@@ -163,7 +179,8 @@ scenarios:
           data: { offer_id: offer-1 }
 
   - name: delete-deleted-public-offer
-    description: A deleted public offer is deleted again.
+    description: >-
+      A deleted public offer is not deleted again.
     given:
       - event: created
         data: { offer_id: offer-1, template_id: template-1, created_at: "2026-01-01T00:00:00Z" }
@@ -174,9 +191,8 @@ scenarios:
       actor: api-client
       data: { offer_id: offer-1 }
     then:
-      events:
-        - event: deleted
-          data: { offer_id: offer-1 }
+      rejection:
+        invariant: public-offer-created
 
   - name: delete-unknown-public-offer
     given: []
@@ -190,8 +206,7 @@ scenarios:
 
   - name: take-public-offer-offline-under-other-offer-id
     description: >-
-      The `offer_id` of the command is recorded as given; the routes derive the aggregate's ID from it, so the two
-      agree.
+      A command for another offer is refused; its subject is derived from the offer ID, so in production another offer ID names another subject.
     given:
       - event: created
         data: { offer_id: offer-1, template_id: template-1, created_at: "2026-01-01T00:00:00Z" }
@@ -200,6 +215,5 @@ scenarios:
       actor: api-client
       data: { offer_id: offer-2 }
     then:
-      events:
-        - event: taken-offline
-          data: { offer_id: offer-2 }
+      rejection:
+        invariant: public-offer-created

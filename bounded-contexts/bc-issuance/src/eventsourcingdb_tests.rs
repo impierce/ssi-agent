@@ -185,3 +185,166 @@ mod nonces {
         again.redeem_nonce(&Access::public(), &c_nonce).await.unwrap();
     }
 }
+
+mod public_offers {
+    use super::*;
+    use crate::error::PublicOfferError;
+    use crate::public_offer::Change;
+    use crate::queries::PublicOfferStatus;
+
+    #[tokio::test]
+    async fn a_public_offer_is_created_changed_and_listed_on_a_hashed_subject() {
+        let database = Database::start().await;
+        let clock = ManualClock::default();
+        let issuance = start_with(&database, fixed_services(&clock)).await;
+        let access = Access::internal();
+        let offer_id = "offer/1?x";
+
+        issuance
+            .create_public_offer(&access, offer_id, "template-1")
+            .await
+            .unwrap();
+        // The list is read right after the write: the use case waited for the read model.
+        let listed = issuance.list_public_offers(&access).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, offer_id);
+        assert_eq!(listed[0].status, PublicOfferStatus::Active);
+
+        issuance
+            .change_public_offer(&access, offer_id, Change::TakeOffline)
+            .await
+            .unwrap();
+        issuance
+            .change_public_offer(&access, offer_id, Change::TakeOffline)
+            .await
+            .unwrap();
+        assert_eq!(
+            issuance.list_public_offers(&access).await.unwrap()[0].status,
+            PublicOfferStatus::Inactive
+        );
+        let item = issuance.public_offer(offer_id).await.unwrap().unwrap();
+        assert!(!item.active);
+        assert_eq!(item.created_at, Some(clock.now()));
+
+        issuance
+            .change_public_offer(&access, offer_id, Change::Delete)
+            .await
+            .unwrap();
+        assert!(issuance.list_public_offers(&access).await.unwrap().is_empty());
+        assert!(issuance.public_offer(offer_id).await.unwrap().unwrap().deleted);
+
+        assert_eq!(
+            stored_types(&database).await,
+            [
+                "public-offer.created",
+                "public-offer.taken-offline",
+                "public-offer.deleted"
+            ]
+        );
+        for event in stored(&database).await {
+            assert_eq!(event.subject(), crate::subjects::public_offer(offer_id).as_str());
+            assert_eq!(event.data()["offer_id"], offer_id);
+        }
+    }
+
+    #[tokio::test]
+    async fn refusals_depend_on_the_state_and_write_nothing() {
+        let database = Database::start().await;
+        let issuance = start(&database).await;
+        let access = Access::internal();
+
+        for change in [Change::TakeOffline, Change::TakeOnline, Change::Delete] {
+            assert!(matches!(
+                issuance.change_public_offer(&access, "offer-1", change).await,
+                Err(Failure::Refused(PublicOfferError::NotFound))
+            ));
+        }
+        issuance
+            .create_public_offer(&access, "offer-1", "template-1")
+            .await
+            .unwrap();
+        assert!(matches!(
+            issuance.create_public_offer(&access, "offer-1", "template-2").await,
+            Err(Failure::Refused(PublicOfferError::AlreadyExists))
+        ));
+        issuance
+            .change_public_offer(&access, "offer-1", Change::Delete)
+            .await
+            .unwrap();
+        for change in [Change::TakeOffline, Change::TakeOnline, Change::Delete] {
+            assert!(matches!(
+                issuance.change_public_offer(&access, "offer-1", change).await,
+                Err(Failure::Refused(PublicOfferError::NotFound))
+            ));
+        }
+        issuance
+            .create_public_offer(&access, "offer-1", "template-2")
+            .await
+            .unwrap();
+        assert_eq!(
+            issuance.public_offer("offer-1").await.unwrap().unwrap().template_id,
+            "template-2"
+        );
+        assert_eq!(
+            stored_types(&database).await,
+            ["public-offer.created", "public-offer.deleted", "public-offer.created"]
+        );
+    }
+
+    /// Two creations of one public offer that have both read it as missing, held at their decision point: one is
+    /// written, the other conflicts.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_public_offer_created_twice_at_once_is_created_once() {
+        let database = Database::start().await;
+        let hold = Arc::new(Hold::new(2));
+        let mut services = fixed_services(&ManualClock::default());
+        services.hold = Some(Arc::clone(&hold));
+        let issuance = Arc::new(start_with(&database, services).await);
+
+        let create = |template_id: &'static str| {
+            let issuance = Arc::clone(&issuance);
+            tokio::spawn(async move {
+                issuance
+                    .create_public_offer(&Access::internal(), "offer-1", template_id)
+                    .await
+            })
+        };
+        let (one, other) = (create("template-1"), create("template-2"));
+        let outcomes = [one.await.unwrap(), other.await.unwrap()];
+
+        assert!(hold.all_came(), "both deciders read the public offer");
+        assert_eq!(outcomes.iter().filter(|outcome| outcome.is_ok()).count(), 1);
+        assert!(outcomes
+            .iter()
+            .any(|outcome| matches!(outcome, Err(Failure::Store(eventsourcingdb::StoreFailure::Conflict)))));
+        assert_eq!(stored_types(&database).await, ["public-offer.created"]);
+    }
+
+    #[tokio::test]
+    async fn a_second_start_rebuilds_the_list_and_sees_the_state() {
+        let database = Database::start().await;
+        let first = start(&database).await;
+        first
+            .create_public_offer(&Access::internal(), "offer-1", "template-1")
+            .await
+            .unwrap();
+        first
+            .create_public_offer(&Access::internal(), "offer-2", "template-2")
+            .await
+            .unwrap();
+
+        let again = start(&database).await;
+        let listed = again.list_public_offers(&Access::internal()).await.unwrap();
+        assert_eq!(
+            listed.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(),
+            ["offer-2", "offer-1"]
+        );
+        assert!(matches!(
+            again
+                .create_public_offer(&Access::internal(), "offer-1", "template-1")
+                .await,
+            Err(Failure::Refused(PublicOfferError::AlreadyExists))
+        ));
+        assert!(again.supervision().is_ready());
+    }
+}

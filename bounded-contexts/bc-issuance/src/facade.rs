@@ -15,13 +15,21 @@
 //!   offers, never the nonce or the offer ID.
 
 use crate::access::Access;
-use crate::error::NonceError;
+use crate::error::{NonceError, PublicOfferError};
 use crate::nonce::{generate_nonce, redeem_nonce, GenerateNonce, NonceDecider, NonceEvent, RedeemNonce};
+use crate::projections;
+use crate::public_offer::{
+    self, change_public_offer, create_public_offer, Change, ChangePublicOffer, CreatePublicOffer, PublicOffer,
+    PublicOfferDecider, PublicOfferEvent,
+};
+use crate::queries::{self, PublicOfferItem, PublicOfferSummary};
 use crate::services::Services;
+use crate::subjects::{self, Aggregate};
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use architecturekit::{
     wait_caught_up, CancellationToken, CaughtUpError, Command, EventSchema, Events, ExecuteError, LoadError, Permanent,
-    Phase, ProjectionRun, Reconnect, RegisterSchemasError, Revisioned, State, Store, Subject,
+    Phase, ProjectionOptions, ProjectionRun, Reconnect, RegisterSchemasError, Revisioned, State, Store, Subject,
+    Subjects,
 };
 use eventsourcingdb::{classify, error_chain, EventSize, StoreFailure, Supervision};
 use shared_kernel::authorization::{AuthorizationError, CommandOperation};
@@ -38,7 +46,7 @@ pub use eventsourcingdb::read_your_writes::READ_YOUR_WRITES;
 /// The schemas of every event type of the issuance context, to register with `EventSourcingDB`.
 #[must_use]
 pub fn schemas() -> Vec<EventSchema> {
-    [NonceEvent::schemas()].concat()
+    [NonceEvent::schemas(), PublicOfferEvent::schemas()].concat()
 }
 
 /// Why the issuance context did not start. The cause is its [`std::error::Error::source`].
@@ -104,6 +112,8 @@ pub(crate) fn deadline() -> tokio::time::Instant {
 pub(crate) struct Deciders {
     pub(crate) generate_nonce: NonceDecider<GenerateNonce>,
     pub(crate) redeem_nonce: NonceDecider<RedeemNonce>,
+    pub(crate) create_public_offer: PublicOfferDecider<CreatePublicOffer>,
+    pub(crate) change_public_offer: PublicOfferDecider<ChangePublicOffer>,
 }
 
 impl Deciders {
@@ -111,6 +121,8 @@ impl Deciders {
         Self {
             generate_nonce: generate_nonce(size.clone(), services.clone()),
             redeem_nonce: redeem_nonce(size.clone(), services.clone()),
+            create_public_offer: create_public_offer(size.clone(), services.clone()),
+            change_public_offer: change_public_offer(size.clone(), services.clone()),
         }
     }
 }
@@ -120,6 +132,8 @@ pub(crate) struct Inner {
     pub(crate) store: Store,
     pub(crate) deciders: Deciders,
     pub(crate) services: Services,
+    pub(crate) public_offers: Arc<projections::PublicOffers>,
+    pub(crate) public_offers_run: ProjectionRun,
 }
 
 impl Inner {
@@ -204,13 +218,22 @@ impl Issuance {
             .map_err(StartError::RegisterSchemas)?;
 
         let token = CancellationToken::new();
-        let runs: Vec<ProjectionRun> = vec![];
+        let public_offers = Arc::new(projections::PublicOffers::default());
+        let public_offers_run = store.start_projection(
+            Subjects::tree(Aggregate::PublicOffer.root()),
+            Arc::clone(&public_offers),
+            token.clone(),
+            ProjectionOptions::named("issuance-public-offers"),
+        );
+        let runs: Vec<ProjectionRun> = vec![public_offers_run.clone()];
         let Settings { services } = settings;
         let issuance = Self {
             inner: Arc::new(Inner {
                 store,
                 deciders: Deciders::new(&size, &services),
                 services,
+                public_offers,
+                public_offers_run,
             }),
             token,
             supervision: Supervision::start("issuance", runs),
@@ -286,5 +309,102 @@ impl Issuance {
             Err(Failure::Store(StoreFailure::Conflict)) => Err(Failure::Refused(NonceError::AlreadyRedeemed)),
             Err(failure) => Err(failure),
         }
+    }
+
+    /// `POST /v0/create-public-offer`: makes the offer `offer_id` a public offer for `template_id`, online, unless it
+    /// is one and not deleted, and waits for the `public-offers` read model. The route checks the offer and the
+    /// template before.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not, the public offer exists ([`PublicOfferError::AlreadyExists`]) or is too large, or the
+    /// store fails.
+    pub async fn create_public_offer(
+        &self,
+        access: &Access,
+        offer_id: &str,
+        template_id: &str,
+    ) -> Result<(), Failure<PublicOfferError>> {
+        let deadline = deadline();
+        access
+            .authorize_command(&public_offer::aggregate_id(offer_id), CreatePublicOffer::OPERATION)
+            .await?;
+        let written = self
+            .inner
+            .execute(
+                &self.inner.deciders.create_public_offer,
+                CreatePublicOffer {
+                    offer_id: offer_id.to_string(),
+                    template_id: template_id.to_string(),
+                },
+            )
+            .await?;
+        self.wait_for_public_offers(&written, deadline).await;
+        Ok(())
+    }
+
+    /// `POST /v0/take-public-offer-offline`, `POST /v0/take-public-offer-online` and `POST /v0/delete-public-offer`:
+    /// changes the public offer of `offer_id`, which must exist and not be deleted, and waits for the `public-offers`
+    /// read model. Taking an offline offer offline, or an online one online, writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not, there is no such public offer, or it is deleted ([`PublicOfferError::NotFound`]), or
+    /// the store fails.
+    pub async fn change_public_offer(
+        &self,
+        access: &Access,
+        offer_id: &str,
+        change: Change,
+    ) -> Result<(), Failure<PublicOfferError>> {
+        let deadline = deadline();
+        access
+            .authorize_command(&public_offer::aggregate_id(offer_id), change.operation())
+            .await?;
+        let written = self
+            .inner
+            .execute(
+                &self.inner.deciders.change_public_offer,
+                ChangePublicOffer {
+                    offer_id: offer_id.to_string(),
+                    change,
+                },
+            )
+            .await?;
+        self.wait_for_public_offers(&written, deadline).await;
+        Ok(())
+    }
+
+    async fn wait_for_public_offers(&self, written: &[StoredEvent], deadline: tokio::time::Instant) {
+        read_your_writes(
+            &self.inner.public_offers.view,
+            &self.inner.public_offers_run,
+            written,
+            deadline,
+            "public-offers",
+        )
+        .await;
+    }
+
+    /// `get-public-offer`: the public offer of the offer `offer_id`, deleted or not, from the state of its subject;
+    /// `None` if the offer is no public offer. The credential offer route, the credential endpoint and the token
+    /// endpoint of the authorization context read it; none asks the checker.
+    ///
+    /// # Errors
+    ///
+    /// If the store fails.
+    pub async fn public_offer(&self, offer_id: &str) -> Result<Option<PublicOfferItem>, StoreFailure> {
+        let state: PublicOffer = self.inner.load(&subjects::public_offer(offer_id)).await?;
+        Ok(queries::public_offer(&state))
+    }
+
+    /// `GET /v0/get-all-public-offers`: every public offer that is not deleted, newest first.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not.
+    pub async fn list_public_offers(&self, access: &Access) -> Result<Vec<PublicOfferSummary>, AuthorizationError> {
+        access.authorize_query(None, "issuance.public_offers.list").await?;
+        Ok(queries::list_public_offers(&self.inner.public_offers.view).await)
     }
 }

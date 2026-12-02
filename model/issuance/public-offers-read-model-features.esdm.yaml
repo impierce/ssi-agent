@@ -7,7 +7,8 @@ scope:
   readModel: public-offers
 description: >-
   What the routes and the token endpoint read of public offers. The events of a scenario belong to the public offer
-  `public_offer:<offer_id>` their `offer_id` names.
+  of the offer their `offer_id` names. `get-public-offer` is answered from the state of that public offer, the list
+  from the read model.
 scenarios:
   - name: read-public-offer
     given:
@@ -92,8 +93,8 @@ scenarios:
 
   - name: list-deleted-public-offer-taken-offline
     description: >-
-      A deleted public offer taken offline is listed again, with an empty ID and template, since the view of all
-      keeps only what `taken-offline` sets.
+      A deleted public offer stays out of the list whatever event follows; the deciders write none but a new
+      `created` after `deleted`.
     given:
       - boundedContext: issuance
         aggregate: public-offer
@@ -111,8 +112,7 @@ scenarios:
       query: list-public-offers
       parameters: {}
     then:
-      result:
-        - { id: "", templateId: "", amountIssued: 0, status: Inactive }
+      result: []
 
   - name: list-no-public-offers
     given: []

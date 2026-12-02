@@ -74,9 +74,16 @@ async fn public_offer_behaves_as_modelled() {
     let adapter = CqrsAdapter::<PublicOffer>::new(&model, ISSUANCE, PUBLIC_OFFER, services, public_offer_command);
     let fixtures = Fixtures::new().matcher("<time of the command>", time_of_the_command());
 
-    run_features(&model, ISSUANCE, PUBLIC_OFFER, &fixtures, &[], &adapter)
-        .await
-        .assert_conforms();
+    run_features(
+        &model,
+        ISSUANCE,
+        PUBLIC_OFFER,
+        &fixtures,
+        &super::known_differences::of(PUBLIC_OFFER),
+        &adapter,
+    )
+    .await
+    .assert_conforms();
 }
 
 /// Feeds the events of public offers into the views of `state`, each under the ID of the public offer its `offer_id`
@@ -136,7 +143,7 @@ async fn public_offers_answer_as_modelled() {
         ISSUANCE,
         PUBLIC_OFFERS,
         &Fixtures::new(),
-        &[],
+        &super::known_differences::of(PUBLIC_OFFERS),
         &PublicOffersAdapter,
     )
     .await

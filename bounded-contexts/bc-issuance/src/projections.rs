@@ -1,0 +1,57 @@
+//! The read models of the issuance context that the facade keeps, in memory: those of the queries that list, or look
+//! up by something other than the ID a subject is named by. Each projection reads the subjects of one aggregate and
+//! keeps one item per instance, by the ID its events carry, in the order of the first event of each. They are rebuilt
+//! from the first event on every start. What each holds and what bounds it is in `model/issuance/FINDINGS.md`,
+//! section 8.
+
+use crate::public_offer::PublicOfferEvent;
+use crate::queries::PublicOfferItem;
+use architecturekit::{Envelope, InMemoryView, Projection, Revision, ViewError};
+
+/// `public-offers`, for `list-public-offers`: every public offer by its offer ID, deleted ones included, which the
+/// list leaves out.
+#[derive(Debug)]
+pub struct PublicOffers {
+    pub(crate) view: InMemoryView<String, PublicOfferItem>,
+}
+
+impl Default for PublicOffers {
+    fn default() -> Self {
+        Self {
+            view: InMemoryView::new(|item: &PublicOfferItem| item.id.clone()),
+        }
+    }
+}
+
+impl Projection for PublicOffers {
+    type Event = PublicOfferEvent;
+    type Error = ViewError;
+
+    /// A change of a public offer that was never created, which the deciders do not write, adds nothing.
+    async fn apply(&self, event: Envelope<PublicOfferEvent>) -> Result<(), ViewError> {
+        let offer_id = event.data.offer_id().to_string();
+        if let PublicOfferEvent::Created(created) = &event.data {
+            self.view.upsert(&offer_id, &event, |item| {
+                *item = PublicOfferItem {
+                    id: created.offer_id.clone(),
+                    template_id: created.template_id.clone(),
+                    active: true,
+                    deleted: false,
+                    created_at: Some(created.created_at),
+                };
+            })?;
+            return Ok(());
+        }
+        self.view.update(&offer_id, &event, |item| match &event.data {
+            PublicOfferEvent::TakenOffline(_) => item.active = false,
+            PublicOfferEvent::TakenOnline(_) => item.active = true,
+            PublicOfferEvent::Deleted(_) => item.deleted = true,
+            PublicOfferEvent::Created(_) => {}
+        })?;
+        Ok(())
+    }
+
+    fn seen(&self, event_id: Revision) {
+        self.view.seen(event_id);
+    }
+}

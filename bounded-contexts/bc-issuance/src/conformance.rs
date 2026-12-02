@@ -7,13 +7,18 @@
 //! aggregates `credential` and `offer` are not in this crate yet; [`NOT_YET_HERE`] lists what of the model they hold
 //! back, and the coverage check leaves it out.
 
-use crate::error::NonceError;
+use crate::error::{NonceError, PublicOfferError};
 use crate::event_types;
 use crate::nonce::{generate_nonce, redeem_nonce, GenerateNonce, Nonce, NonceEvent, RedeemNonce};
+use crate::projections::PublicOffers;
+use crate::public_offer::{
+    change_public_offer, create_public_offer, Change, ChangePublicOffer, CreatePublicOffer, PublicOffer,
+    PublicOfferEvent,
+};
 use crate::queries;
 use crate::services::Services;
 use crate::test_utils::{counted_ids, SeededRandomness};
-use architecturekit::testing::given;
+use architecturekit::testing::{given, project, stored_events_at};
 use architecturekit::{replay, Command, Decider, Events, ExecuteError, State};
 use eventsourcingdb::EventSize;
 use model_conformance::scenario::error_variant;
@@ -33,20 +38,22 @@ pub(crate) const ISSUANCE: &str = "issuance";
 /// The annotation of an event of the model with its `CloudEvents` type in `EventSourcingDB`.
 const CLOUDEVENTS_TYPE: &str = "cloudevents.type";
 const NONCE: &str = "nonce";
-const AGGREGATES: [&str; 1] = [NONCE];
-const READ_MODELS: [&str; 1] = ["nonces"];
+const PUBLIC_OFFER: &str = "public-offer";
+const AGGREGATES: [&str; 2] = [NONCE, PUBLIC_OFFER];
+const READ_MODELS: [&str; 2] = ["nonces", "public-offers"];
+
+/// The scenarios of read models that need the events of an aggregate not in this crate yet, by read model.
+const SCENARIOS_NOT_YET_HERE: [(&str, &str); 1] = [("public-offers", "list-public-offer-with-issuances")];
 
 /// What the model holds that this crate does not decide or answer yet: the aggregates `credential` and `offer` and
 /// their read models, which later steps of the migration bring, and those of this step not built yet.
-const NOT_YET_HERE: [&str; 12] = [
+const NOT_YET_HERE: [&str; 10] = [
     "`credential`",
     "`offer`",
     "`credentials`",
     "`offers`",
     "`status-list`",
     "`status-lists`",
-    "`public-offer`",
-    "`public-offers`",
     "`reissuance`",
     "`reissuances`",
     "`server-config`",
@@ -54,7 +61,18 @@ const NOT_YET_HERE: [&str; 12] = [
 ];
 
 /// The commands this crate decides, by aggregate, as the model names them.
-const COMMANDS: [(&str, &[&str]); 1] = [(NONCE, &["generate-nonce", "redeem-nonce"])];
+const COMMANDS: [(&str, &[&str]); 2] = [
+    (NONCE, &["generate-nonce", "redeem-nonce"]),
+    (
+        PUBLIC_OFFER,
+        &[
+            "create-public-offer",
+            "take-public-offer-offline",
+            "take-public-offer-online",
+            "delete-public-offer",
+        ],
+    ),
+];
 
 pub(crate) fn model() -> Model {
     Model::load().unwrap()
@@ -151,6 +169,19 @@ struct NonceData {
     c_nonce: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreatePublicOfferData {
+    offer_id: String,
+    template_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PublicOfferData {
+    offer_id: String,
+}
+
 /// Runs the scenarios of one aggregate, by the names of the model.
 pub(crate) struct Adapter {
     pub(crate) aggregate: &'static str,
@@ -169,6 +200,24 @@ impl ScenarioAdapter for Adapter {
                 let history = typed_events::<NonceEvent>(NONCE, history)?;
                 let NonceData { c_nonce } = data(when)?;
                 decide(&redeem_nonce(size(), services()), history, RedeemNonce { c_nonce }).await
+            }
+            (PUBLIC_OFFER, "create-public-offer") => {
+                let history = typed_events::<PublicOfferEvent>(PUBLIC_OFFER, history)?;
+                let CreatePublicOfferData { offer_id, template_id } = data(when)?;
+                let command = CreatePublicOffer { offer_id, template_id };
+                decide(&create_public_offer(size(), services()), history, command).await
+            }
+            (PUBLIC_OFFER, command) => {
+                let change = match command {
+                    "take-public-offer-offline" => Change::TakeOffline,
+                    "take-public-offer-online" => Change::TakeOnline,
+                    "delete-public-offer" => Change::Delete,
+                    other => return Err(format!("no command `{other}` of `{PUBLIC_OFFER}`")),
+                };
+                let history = typed_events::<PublicOfferEvent>(PUBLIC_OFFER, history)?;
+                let PublicOfferData { offer_id } = data(when)?;
+                let command = ChangePublicOffer { offer_id, change };
+                decide(&change_public_offer(size(), services()), history, command).await
             }
             (aggregate, other) => Err(format!("no command `{other}` of `{aggregate}`")),
         }
@@ -220,6 +269,26 @@ impl ReadModelAdapter for ReadModelsAdapter {
                 let state: Nonce = state_of(NONCE, &events, &parameter(&query, "c_nonce")?)?;
                 to_json(queries::nonce(&state))
             }
+            "get-public-offer" => {
+                let events = by_id(given, PUBLIC_OFFER, "offer_id")?;
+                let state: PublicOffer = state_of(PUBLIC_OFFER, &events, &parameter(&query, "offer_id")?)?;
+                to_json(queries::public_offer(&state))
+            }
+            "list-public-offers" => {
+                let public_offers = PublicOffers::default();
+                for (index, (offer_id, event)) in by_id(given, PUBLIC_OFFER, "offer_id")?.into_iter().enumerate() {
+                    let events = typed_events::<PublicOfferEvent>(PUBLIC_OFFER, vec![event])?;
+                    let subject = crate::subjects::public_offer(&offer_id);
+                    let event_id = u32::try_from(index).map_err(|error| error.to_string())?;
+                    project(
+                        &public_offers,
+                        stored_events_at(&subject, event_id, chrono::Utc::now(), events),
+                    )
+                    .await
+                    .map_err(|error| format!("{error:?}"))?;
+                }
+                to_json(queries::list_public_offers(&public_offers.view).await)
+            }
             other => Err(format!("no query `{other}`")),
         }
     }
@@ -266,6 +335,7 @@ fn names_are_those_of_the_model() {
         assert_eq!(coded, modelled, "the event types of `{aggregate}`");
     };
     check_events(NONCE, NonceEvent::EVENT_TYPES);
+    check_events(PUBLIC_OFFER, PublicOfferEvent::EVENT_TYPES);
 
     for (aggregate, commands) in COMMANDS {
         let modelled: BTreeSet<&str> = model
@@ -319,6 +389,7 @@ fn every_refusal_is_named_by_one_invariant() {
     use strum::VariantNames as _;
 
     assert_one_invariant_per_error(NONCE, "NonceError", NonceError::VARIANTS);
+    assert_one_invariant_per_error(PUBLIC_OFFER, "PublicOfferError", PublicOfferError::VARIANTS);
 }
 
 /// The schemas the store registers are the data schemas of the events of the model.
@@ -386,15 +457,69 @@ pub(crate) async fn aggregate_behaves_as_modelled(aggregate: &'static str, fixtu
         .assert_conforms();
 }
 
+/// The model without the scenarios of [`SCENARIOS_NOT_YET_HERE`].
+fn model_of_this_crate() -> Model {
+    let mut model = model();
+    for feature in &mut model.read_model_features {
+        let read_model = feature.scope.read_model.clone().unwrap_or_default();
+        feature
+            .scenarios
+            .retain(|scenario| !SCENARIOS_NOT_YET_HERE.contains(&(read_model.as_str(), scenario.name.as_str())));
+    }
+    model
+}
+
+#[test]
+fn the_scenarios_held_back_are_scenarios_of_the_model() {
+    let model = model();
+    for (_, scenario) in SCENARIOS_NOT_YET_HERE {
+        assert!(model.has_scenario(ISSUANCE, scenario), "{scenario}");
+    }
+}
+
 pub(crate) async fn read_model_answers_as_modelled(read_model: &str, fixtures: &Fixtures) {
-    run_read_model_features(&model(), ISSUANCE, read_model, fixtures, &[], &ReadModelsAdapter)
-        .await
-        .assert_conforms();
+    run_read_model_features(
+        &model_of_this_crate(),
+        ISSUANCE,
+        read_model,
+        fixtures,
+        &[],
+        &ReadModelsAdapter,
+    )
+    .await
+    .assert_conforms();
 }
 
 #[tokio::test]
 async fn nonce_behaves_as_modelled() {
     aggregate_behaves_as_modelled(NONCE, &Fixtures::new()).await;
+}
+
+/// Checks that a value is an RFC 3339 time between the time the matcher was made, before the scenarios run, and the
+/// time it is called, after the command.
+pub(crate) fn time_of_the_command() -> impl Fn(&Value) -> Result<(), String> {
+    let earliest = chrono::Utc::now();
+    move |value| {
+        let text = value.as_str().ok_or_else(|| format!("{value} is no string"))?;
+        let time = chrono::DateTime::parse_from_rfc3339(text).map_err(|error| format!("`{text}`: {error}"))?;
+        let latest = chrono::Utc::now();
+        if (earliest..=latest).contains(&time.to_utc()) {
+            Ok(())
+        } else {
+            Err(format!("`{text}` is not between {earliest} and {latest}"))
+        }
+    }
+}
+
+#[tokio::test]
+async fn public_offer_behaves_as_modelled() {
+    let fixtures = Fixtures::new().matcher("<time of the command>", time_of_the_command());
+    aggregate_behaves_as_modelled(PUBLIC_OFFER, &fixtures).await;
+}
+
+#[tokio::test]
+async fn public_offers_answer_as_modelled() {
+    read_model_answers_as_modelled("public-offers", &Fixtures::new()).await;
 }
 
 #[tokio::test]

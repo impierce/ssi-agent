@@ -37,6 +37,31 @@ pub(super) fn known_differences() -> Vec<KnownDifference> {
             "S-B-1",
             [("redeemed", nonce("example-other-nonce", true))],
         ),
+        KnownDifference::events(
+            "public-offer",
+            "take-deleted-public-offer-offline",
+            "S-B-3",
+            [("taken-offline", json!({ "offer_id": "offer-1" }))],
+        ),
+        KnownDifference::events("public-offer", "take-deleted-public-offer-online", "S-B-3", []),
+        KnownDifference::events(
+            "public-offer",
+            "delete-deleted-public-offer",
+            "S-B-3",
+            [("deleted", json!({ "offer_id": "offer-1" }))],
+        ),
+        KnownDifference::events(
+            "public-offer",
+            "take-public-offer-offline-under-other-offer-id",
+            "S-B-4",
+            [("taken-offline", json!({ "offer_id": "offer-2" }))],
+        ),
+        KnownDifference::result(
+            "public-offers",
+            "list-deleted-public-offer-taken-offline",
+            "S-B-5",
+            json!([{ "id": "", "templateId": "", "amountIssued": 0, "status": "Inactive" }]),
+        ),
     ]
 }
 

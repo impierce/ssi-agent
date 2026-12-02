@@ -73,9 +73,10 @@ scope:
   domain: unicore
   boundedContext: issuance
 description: >-
-  Every public offer, by the ID of its aggregate, with its template and whether it is online and deleted. The view of
-  all public offers holds the same per ID, in the order of their first event, without deleted ones: `deleted` takes a
-  public offer out of it, and a later event puts an entry back that has only what that event sets.
+  Every public offer, by the ID of its offer, with its template and whether it is online and deleted, in the order of
+  their first event; the list leaves out deleted ones. `get-public-offer` is answered from the state of the public
+  offer's subject instead. `agent_issuance` keeps a view per public offer and a view of all without deleted ones,
+  into which a later event puts an entry back that has only what that event sets.
 paradigm: document
 schema:
   type: object
@@ -103,7 +104,7 @@ projections:
   - boundedContext: issuance
     aggregate: public-offer
     event: deleted
-    rule: Set deleted; take it out of the view of all.
+    rule: Set deleted.
 metadata:
   annotations:
     unicore.rust-views: >-

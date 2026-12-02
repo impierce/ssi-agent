@@ -45,3 +45,32 @@ behind them are in `FINDINGS.md`, section 8.
   redeemed again. The route draws 64 random hexadecimal characters, so it does not happen in practice.
 - **After:** it is refused with `NonceError::AlreadyGenerated`.
 - **Scenarios:** `generate-redeemed-nonce-again`
+
+### S-B-3: A deleted public offer is not changed
+
+- **Type:** bug fix
+- **Before:** a deleted public offer is taken offline and online, and deleted again on every call (finding "A deleted
+  public offer is taken offline and online, and deleted again"); the routes answer `204`.
+- **After:** taking it offline or online, or deleting it, is refused with `PublicOfferError::NotFound`, which the routes
+  answer `404`, as for a public offer never created. A deleted public offer is still created again.
+- **Scenarios:** `take-deleted-public-offer-offline`, `take-deleted-public-offer-online`, `delete-deleted-public-offer`
+
+### S-B-4: A command on a public offer names its offer
+
+- **Type:** bug fix
+- **Before:** the events record the `offer_id` of the command, which is not compared with the aggregate's; the routes
+  derive the aggregate's ID from it, so the two agree.
+- **After:** a command whose offer is not the one the public offer was created for is refused with
+  `PublicOfferError::NotFound`. In production the subject is derived from the offer ID of the command, so it cannot
+  happen; no client observes a difference.
+- **Scenarios:** `take-public-offer-offline-under-other-offer-id`
+
+### S-B-5: The list of public offers keeps deleted ones out
+
+- **Type:** bug fix
+- **Before:** `deleted` takes a public offer out of the view of all, and a later event puts an entry back with only
+  what that event sets, which `GET /v0/get-all-public-offers` lists with an empty ID and template (finding
+  "`deleted` takes a public offer out of the view of all").
+- **After:** the read model keeps a deleted public offer as deleted, whatever event follows, and the list leaves it out.
+  Since S-B-3 no such event follows but a new `created`.
+- **Scenarios:** `list-deleted-public-offer-taken-offline`
