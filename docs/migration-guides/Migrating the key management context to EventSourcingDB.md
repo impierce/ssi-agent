@@ -90,6 +90,9 @@ every method has its key.
 | two `POST /v0/adopt-key` for one key at the same time | both record it, under two IDs | one records it, the other answers `503` `persistence#aggregate-conflict` or `409` `kms#key-already-recorded` |
 | `POST /v0/create-key` in the in-memory provider under the label of a recorded key the provider lost on a restart | `201`, a second record | `409` `kms#key-already-recorded`; delete the recorded key first |
 | `POST /v0/adopt-key` for a key recorded with other STACKIT settings of the same key ring (another service account) | `201`, a second record | `409` `kms#key-already-recorded` |
+| `POST /v0/delete-key`, `POST /v0/add-key-provider` or `POST /v0/remove-key-provider` racing another request on the same key or on the providers | a conflict only with the PostgreSQL or MongoDB event store | `503` `persistence#aggregate-conflict` with every configuration; `delete-key` also when the key was deleted and adopted again meanwhile |
+| `POST /v0/test-key-provider-connection`, `GET /v0/get-key-provider-keys/{provider_type}` while EventSourcingDB cannot be read | answered from the event store | `500` `persistence#database-connection-error`; the provider is not asked |
+| `GET /v0/get-all-key-providers`, `GET /v0/get-all-keys` while a store fails | `500` when the event store fails | answered from memory; `/readyz` tells whether the read models are current |
 | an authorization checker asked about creating or adopting a key | asked twice, on a new random key ID | asked once, on the provider type (`in_memory`, `aws_kms_ambient`, `stackit_kms`) |
 
 New server errors: `persistence#outcome-unknown`, `persistence#event-verification-failed` and
