@@ -337,6 +337,7 @@ Through the HTTP API, with the same binary:
 | `agent_api_http/tests/holder.rs`, `eventsourcingdb::*` (12 tests) | Every holder API test body passes on `bc-holder` as on `agent_holder`, but for the outcomes of B-20, B-21, B-27 and B-28, which differ as documented; the authorization requests of every route are those of `agent_holder` and of the handlers before the port (also checked against the code before the port). |
 | `eventsourcingdb_answers_a_conflict_with_503`, `eventsourcingdb_answers_a_stopped_database_with_500` | A real race answers `503` `persistence#aggregate-conflict`; a stopped database answers `500` `persistence#database-connection-error`. |
 | `signed_presentation_is_subject_to_authorization_on_eventsourcingdb` | A replaced checker is asked and its refusal answered with `403`. |
+| `publishes_signed_presentations_of_the_holder_on_eventsourcingdb` (`agent_application`, also on `cqrs-es`) | The identity context reads a signed presentation of the holder through the port, without the checker of the holder routes, and `None` for an unknown ID. |
 | `agent_application/tests/eventsourcingdb.rs` | The application's real router, with the holder on EventSourcingDB by configuration and the other contexts on the in-memory event store: receive an offer on the public endpoint, accept it, read the credential, create a presentation and read it back, signed too; a second start on the same database rebuilds the offer and the presentation. A database that cannot be reached stops the start, with its cause in the error. |
 
 Not verified:

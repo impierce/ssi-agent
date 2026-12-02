@@ -641,6 +641,63 @@ mod tests {
     use agent_shared::config::set_config;
     use serial_test::serial;
 
+    /// Publishes the signed presentations of `holder` as the identity context reads them: a presentation the holder
+    /// created, and none for an unknown ID, without asking the checker of the holder routes.
+    async fn publishes_signed_presentations(
+        holder: Arc<dyn agent_holder::port::HolderPort>,
+        services: &HolderServices,
+    ) {
+        let credential = agent_holder::test_utils::credential_jwt(&services.holder, None).await;
+        let added = holder
+            .add_credential(&Access::public(), credential.parse().unwrap())
+            .await
+            .unwrap();
+        let presentation = holder
+            .create_presentation(&Access::public(), vec![added.holder_credential_id])
+            .await
+            .unwrap();
+
+        let mut state = HolderState::new(holder);
+        state.authorization_checker = Arc::new(RefuseAll);
+        let source = HolderPresentations(Arc::new(state));
+        assert_eq!(
+            source.signed_presentation(&presentation.presentation_id).await.unwrap(),
+            presentation.signed
+        );
+        assert!(presentation.signed.is_some());
+        assert_eq!(source.signed_presentation("unknown").await.unwrap(), None);
+    }
+
+    struct RefuseAll;
+
+    #[async_trait::async_trait]
+    impl shared_kernel::authorization::AuthorizationChecker for RefuseAll {
+        async fn is_authorized(
+            &self,
+            _: &shared_kernel::authorization::AuthorizationRequest,
+        ) -> Result<(), shared_kernel::authorization::AuthorizationError> {
+            Err(shared_kernel::authorization::AuthorizationError::Forbidden)
+        }
+    }
+
+    #[tokio::test]
+    async fn publishes_signed_presentations_of_the_holder_on_cqrs_es() {
+        let services = HolderServices::default().await;
+        let holder = agent_holder::state::cqrs_holder(&InMemory, services.clone(), &Default::default()).await;
+        publishes_signed_presentations(Arc::new(holder), &services).await;
+    }
+
+    #[cfg(feature = "docker-tests")]
+    #[tokio::test]
+    async fn publishes_signed_presentations_of_the_holder_on_eventsourcingdb() {
+        let database = bc_holder::test_database::Database::start().await;
+        let services = HolderServices::default().await;
+        let holder = bc_holder::facade::Holder::start(database.client(), "https://unicore.test", services.clone())
+            .await
+            .unwrap();
+        publishes_signed_presentations(Arc::new(holder), &services).await;
+    }
+
     #[tokio::test]
     #[serial]
     async fn builds_the_kms_only_when_its_feature_flag_is_enabled() {
