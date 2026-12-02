@@ -8,10 +8,10 @@ use crate::port::{Access, HolderError, HolderPort};
 use crate::presentation::{aggregate::Presentation, command::PresentationCommand};
 use crate::state::CqrsHolder;
 use agent_shared::application_state::CommandHandler;
+use agent_shared::custom_queries::newest_first;
 use agent_shared::handlers::{command_handler, query_handler, CommandHandlerError, QueryHandlerError};
 use cqrs_es::{Aggregate, View};
 use identity_kit::vc::Jwt;
-use indexmap::IndexMap;
 use oid4vci::credential_offer::CredentialOffer;
 use shared_kernel::authorization::{CommandOperation, QueryOperation};
 use shared_kernel::view_repository::DynViewRepository;
@@ -76,11 +76,6 @@ where
     )
     .await
     .map_err(Into::into)
-}
-
-/// The values of an insertion-ordered map, newest first.
-fn newest_first<V>(values: IndexMap<String, V>) -> Vec<V> {
-    values.into_values().rev().collect()
 }
 
 #[async_trait::async_trait]
@@ -232,7 +227,7 @@ impl HolderPort for CqrsHolder {
         Ok(
             query(access, "all_received_offers", None, &self.query.all_received_offers)
                 .await?
-                .map(|view| newest_first(view.received_offers))
+                .map(|view| newest_first(view.received_offers).collect())
                 .unwrap_or_default(),
         )
     }
@@ -255,7 +250,7 @@ impl HolderPort for CqrsHolder {
             &self.query.all_holder_credentials,
         )
         .await?
-        .map(|view| newest_first(view.credentials))
+        .map(|view| newest_first(view.credentials).collect())
         .unwrap_or_default())
     }
 
@@ -276,7 +271,7 @@ impl HolderPort for CqrsHolder {
     async fn presentations(&self, access: &Access) -> Result<Vec<Presentation>, HolderError> {
         Ok(query(access, "all_presentations", None, &self.query.all_presentations)
             .await?
-            .map(|view| newest_first(view.presentations))
+            .map(|view| newest_first(view.presentations).collect())
             .unwrap_or_default())
     }
 

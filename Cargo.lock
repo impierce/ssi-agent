@@ -442,6 +442,7 @@ dependencies = [
  "dotenvy",
  "flate2",
  "identity-kit",
+ "indexmap 2.14.2",
  "jsonwebtoken",
  "oid4vc-core",
  "oid4vci",

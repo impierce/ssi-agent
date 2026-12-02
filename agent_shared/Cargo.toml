@@ -21,6 +21,7 @@ cqrs-es.workspace = true
 dotenvy = { version = "0.15" }
 flate2.workspace = true
 identity-kit.workspace = true
+indexmap.workspace = true
 jsonwebtoken.workspace = true
 oid4vc-core.workspace = true
 oid4vci.workspace = true

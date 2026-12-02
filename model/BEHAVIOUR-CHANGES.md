@@ -144,7 +144,8 @@ sign a presentation of no credential.
 
 No difference found in what the queries answer. The 16 read-model scenarios
 (`model/holder/read-model-features.esdm.yaml`) pass against the views of `agent_holder`, fed through `GenericQuery`
-and `ListAllQuery` and read as the HTTP handlers read them, and against the projections and queries of `bc-holder`.
+and `ListAllQuery` and read through the holder port of `CqrsHolder`, as the HTTP handlers read them, and against the
+projections and queries of `bc-holder`.
 They cover every query: the shape of the answers, the newest-first order of the lists, an empty list, and `null` for
 an unknown ID. A second receipt of an offer, which `bc-holder` no longer writes (B-22) but may find in stored events,
 replaces the offer and keeps status and token response in both (`read-offer-received-again`).

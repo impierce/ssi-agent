@@ -9,19 +9,19 @@ use crate::credential::queries::{all_credentials::AllHolderCredentialsView, Hold
 use crate::credential::{aggregate::Credential, command::CredentialCommand, event::CredentialEvent};
 use crate::offer::queries::{all_offers::AllReceivedOffersView, ReceivedOfferView};
 use crate::offer::{aggregate::Offer, command::OfferCommand, event::OfferEvent};
+use crate::port::{Access, HolderError, HolderPort as _};
 use crate::presentation::views::{all_presentations::AllPresentationsView, PresentationView};
 use crate::presentation::{aggregate::Presentation, command::PresentationCommand, event::PresentationEvent};
 use crate::services::HolderServices;
+use crate::state::{cqrs_holder, CqrsHolder};
 use crate::test_utils::cqrs_adapter::{credential_command, offer_command, presentation_command, CqrsAdapter};
 use crate::test_utils::{
     holder_credential_fixtures, presentation_fixtures, read_model_fixtures, received_offer_fixtures,
 };
-use agent_api_http::utils::newest_first;
 use agent_secret_manager::service::Service as _;
 use agent_shared::custom_queries::ListAllQuery;
 use agent_shared::generic_query::generic_query;
 use agent_store::in_memory::InMemory;
-use cqrs_es::persist::ViewRepository as _;
 use cqrs_es::{Aggregate, EventEnvelope, Query as _, View};
 use model_conformance::scenario::tag;
 use model_conformance::{
@@ -126,9 +126,9 @@ fn known_differences_are_those_documented() {
     assert_documented(&markdown, BEHAVIOUR_CHANGES, &model(), HOLDER, &known_differences());
 }
 
-/// Answers the queries of a read model with the views of this crate, fed through the queries the application
-/// registers for them (`GenericQuery` for the view of one aggregate, `ListAllQuery` for the view of all), and read
-/// as the HTTP handlers read them.
+/// Answers the queries of a read model through the [`HolderPort`] of [`CqrsHolder`], as the HTTP handlers do, on the
+/// views of this crate, fed through the queries the application registers for them (`GenericQuery` for the view of
+/// one aggregate, `ListAllQuery` for the view of all).
 struct ViewsAdapter {
     read_model: &'static str,
 }
@@ -138,7 +138,7 @@ async fn views<A, V, AV>(
     aggregate: &str,
     id_field: &str,
     given: Vec<ScopedMessage>,
-) -> Result<(Arc<BoxedViewRepository<V, A>>, Arc<BoxedViewRepository<AV, A>>, String), String>
+) -> Result<(Arc<BoxedViewRepository<V, A>>, Arc<BoxedViewRepository<AV, A>>), String>
 where
     A: Aggregate + 'static,
     A::Event: DeserializeOwned,
@@ -179,7 +179,7 @@ where
         one_query.dispatch(&aggregate_id, std::slice::from_ref(&envelope)).await;
         all_query.dispatch(&aggregate_id, &[envelope]).await;
     }
-    Ok((one, all, all_name))
+    Ok((one, all))
 }
 
 fn parameter(query: &Message, name: &str) -> Result<String, String> {
@@ -193,75 +193,80 @@ fn to_json(value: impl Serialize) -> Result<Value, String> {
     serde_json::to_value(value).map_err(|error| error.to_string())
 }
 
+/// The adapter on `cqrs-es`, with the views of `views` and in-memory views for the rest.
+async fn holder() -> CqrsHolder {
+    cqrs_holder(&InMemory, HolderServices::default().await, &Default::default()).await
+}
+
 impl ReadModelAdapter for ViewsAdapter {
     async fn query(&self, given: Vec<ScopedMessage>, query: Message) -> Result<Value, String> {
-        let failed = |error: cqrs_es::persist::PersistenceError| error.to_string();
+        let failed = |error: HolderError| error.to_string();
+        let access = Access::public();
         match (self.read_model, query.name.as_str()) {
             ("received-offers", name) => {
-                let (one, all, all_name) = views::<Offer, ReceivedOfferView, AllReceivedOffersView>(
+                let (one, all) = views::<Offer, ReceivedOfferView, AllReceivedOffersView>(
                     RECEIVED_OFFER,
                     "received_offer_id",
                     given,
                 )
                 .await?;
+                let mut holder = holder().await;
+                (holder.query.received_offer, holder.query.all_received_offers) = (one, all);
                 match name {
-                    "get-all-holder-credential-offers" => to_json(
-                        all.load(&all_name)
-                            .await
-                            .map_err(failed)?
-                            .map(|view| newest_first(view.received_offers).collect::<Vec<_>>())
-                            .unwrap_or_default(),
-                    ),
-                    "get-holder-offer-by-id" => {
-                        to_json(one.load(&parameter(&query, "offer_id")?).await.map_err(failed)?)
+                    "get-all-holder-credential-offers" => {
+                        to_json(holder.received_offers(&access).await.map_err(failed)?)
                     }
+                    "get-holder-offer-by-id" => to_json(
+                        holder
+                            .received_offer(&access, &parameter(&query, "offer_id")?)
+                            .await
+                            .map_err(failed)?,
+                    ),
                     other => Err(format!("no query `{other}` of `received-offers`")),
                 }
             }
             ("holder-credentials", name) => {
-                let (one, all, all_name) = views::<Credential, HolderCredentialView, AllHolderCredentialsView>(
+                let (one, all) = views::<Credential, HolderCredentialView, AllHolderCredentialsView>(
                     "holder-credential",
                     "holder_credential_id",
                     given,
                 )
                 .await?;
+                let mut holder = holder().await;
+                (holder.query.holder_credential, holder.query.all_holder_credentials) = (one, all);
                 match name {
-                    "get-all-holder-credentials" => to_json(
-                        all.load(&all_name)
+                    "get-all-holder-credentials" => to_json(holder.holder_credentials(&access).await.map_err(failed)?),
+                    "get-holder-credential-by-id" => to_json(
+                        holder
+                            .holder_credential(&access, &parameter(&query, "credential_id")?)
                             .await
-                            .map_err(failed)?
-                            .map(|view| newest_first(view.credentials).collect::<Vec<_>>())
-                            .unwrap_or_default(),
+                            .map_err(failed)?,
                     ),
-                    "get-holder-credential-by-id" => {
-                        to_json(one.load(&parameter(&query, "credential_id")?).await.map_err(failed)?)
-                    }
                     other => Err(format!("no query `{other}` of `holder-credentials`")),
                 }
             }
             ("presentations", name) => {
-                let (one, all, all_name) = views::<Presentation, PresentationView, AllPresentationsView>(
+                let (one, all) = views::<Presentation, PresentationView, AllPresentationsView>(
                     "presentation",
                     "presentation_id",
                     given,
                 )
                 .await?;
+                let mut holder = holder().await;
+                (holder.query.presentation, holder.query.all_presentations) = (one, all);
                 match name {
-                    "get-all-holder-presentations" => to_json(
-                        all.load(&all_name)
+                    "get-all-holder-presentations" => to_json(holder.presentations(&access).await.map_err(failed)?),
+                    "get-holder-presentation-by-id" => to_json(
+                        holder
+                            .presentation(&access, &parameter(&query, "presentation_id")?)
                             .await
-                            .map_err(failed)?
-                            .map(|view| newest_first(view.presentations).collect::<Vec<_>>())
-                            .unwrap_or_default(),
+                            .map_err(failed)?,
                     ),
-                    "get-holder-presentation-by-id" => {
-                        to_json(one.load(&parameter(&query, "presentation_id")?).await.map_err(failed)?)
-                    }
                     "get-signed-holder-presentation" => to_json(
-                        one.load(&parameter(&query, "presentation_id")?)
+                        holder
+                            .signed_presentation(&access, &parameter(&query, "presentation_id")?)
                             .await
-                            .map_err(failed)?
-                            .and_then(|presentation| presentation.signed),
+                            .map_err(failed)?,
                     ),
                     other => Err(format!("no query `{other}` of `presentations`")),
                 }
