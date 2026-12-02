@@ -146,7 +146,7 @@ paths:
         '409':
           description: A provider of this type, or with this name, already exists
         '413':
-          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
+          description: 'Request body larger than `max_request_body_bytes` (2 MiB by default), or the provider is too large to be kept: an event of it would exceed 64 KiB'
         '415':
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
@@ -337,13 +337,15 @@ paths:
         '409':
           description: The key is already recorded
         '413':
-          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
+          description: 'Request body larger than `max_request_body_bytes` (2 MiB by default), or the key is too large to be kept: an event of it would exceed 64 KiB'
         '415':
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
         '502':
           description: The provider could not be asked for the key
+        '503':
+          description: The key was recorded by another request at the same time, or the key providers changed meanwhile
   /v0/authorization_requests:
     get:
       tags:
@@ -769,13 +771,15 @@ paths:
         '409':
           description: The provider already has a key with this label
         '413':
-          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
+          description: 'Request body larger than `max_request_body_bytes` (2 MiB by default), or the key is too large to be kept: an event of it would exceed 64 KiB'
         '415':
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
         '502':
           description: The provider could not create the key
+        '503':
+          description: The key providers changed while the key was created; the key was deleted again
   /v0/create-new-catalog:
     post:
       tags:

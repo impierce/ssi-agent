@@ -33,7 +33,7 @@ projections:
     rule: Take out the name and the settings of the provider type, keeping the order of the others.
 metadata:
   annotations:
-    unicore.rust-views: agent_kms::key_provider::views::KeyProvidersView
+    unicore.rust-views: bc_key_management::projections::KeyProviders
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: read-model
@@ -73,4 +73,4 @@ projections:
     rule: Take the key out, keeping the order of the others.
 metadata:
   annotations:
-    unicore.rust-views: agent_kms::key::views::KeyView, agent_kms::key::views::AllKeysView
+    unicore.rust-views: bc_key_management::projections::Keys

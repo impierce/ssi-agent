@@ -37,5 +37,4 @@ invariants:
       (`KeyError::NotFound`).
 metadata:
   annotations:
-    unicore.rust-type: agent_kms::key::aggregate::Key
     unicore.aggregate-type: key

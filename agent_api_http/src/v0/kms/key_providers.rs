@@ -1,37 +1,18 @@
 use crate::error::{type_url, IntoApiErrorExt};
 use crate::extractors::{JsonBody, PathParams, RequestActor};
-use crate::handlers::{caller, command_handler};
-use agent_kms::adapter::ProviderKeys;
-use agent_kms::key_provider::{
-    aggregate::{KeyProviderType, KeyProviders},
-    command::KeyProviderCommand,
-    settings::KeyProviderSettings,
-};
-use agent_kms::state::{
-    get_key_providers, list_key_provider_keys, remove_key_provider as remove,
-    test_key_provider_connection as test_connection,
-};
-use agent_kms::KmsState;
+use crate::handlers::caller;
+use crate::v0::kms::state::KmsState;
 use axum::{
     extract::State,
     response::{IntoResponse, Response},
     Json,
 };
+pub use bc_key_management::responses::KeyProviderDto;
+use bc_key_management::values::{KeyProviderSettings, KeyProviderType, ProviderKeys};
 use http::StatusCode;
 use http_api_problem::ApiError;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-
-/// A key provider this instance is connected to.
-#[derive(Debug, Serialize, Deserialize, utoipa::ToSchema)]
-#[serde(rename_all = "camelCase")]
-#[schema(as = KeyProvider)]
-pub struct KeyProviderDto {
-    pub provider_type: KeyProviderType,
-    pub name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub settings: Option<KeyProviderSettings>,
-}
 
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -75,6 +56,7 @@ pub struct ConnectionTestResult {
         (status = 201, description = "Key provider added", body = KeyProviderDto),
         (status = 400, description = "Missing name or settings, settings for another provider type, or a provider type that is not available in this profile"),
         (status = 409, description = "A provider of this type, or with this name, already exists"),
+        (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the provider is too large to be kept: an event of it would exceed 64 KiB"),
         (status = 422, description = "Request body does not match the expected schema"),
     )
 )]
@@ -88,28 +70,18 @@ pub(crate) async fn add_key_provider(
         settings,
     }): JsonBody<AddKeyProviderRequest>,
 ) -> Result<Response, ApiError> {
-    let name = KeyProviders::normalize_name(&name);
-    command_handler(
-        state.authorization_checker.clone(),
-        actor,
-        KeyProviders::ID,
-        &state.command.key_providers,
-        KeyProviderCommand::AddKeyProvider {
-            provider_type,
-            name: name.clone(),
-            settings: settings.clone(),
-        },
-    )
-    .await?;
+    let added = state
+        .key_management
+        .add_key_provider(&state.access(caller(actor)), provider_type, &name, settings)
+        .await
+        .map_err(IntoApiErrorExt::into_api_error)?;
 
-    // Answer from the accepted command rather than the view: the event is stored at this point, but a failed view
-    // update would otherwise turn a successful add into an error.
     Ok((
         StatusCode::CREATED,
         Json(KeyProviderDto {
-            provider_type,
-            name,
-            settings,
+            provider_type: added.provider_type,
+            name: added.name,
+            settings: added.settings,
         }),
     )
         .into_response())
@@ -132,17 +104,13 @@ pub(crate) async fn get_all_key_providers(
     State(state): State<Arc<KmsState>>,
     RequestActor(actor): RequestActor,
 ) -> Result<Response, ApiError> {
-    let mut view = get_key_providers(&state, caller(actor))
+    let providers: Vec<KeyProviderDto> = state
+        .key_management
+        .key_providers(&state.access(caller(actor)))
         .await
-        .map_err(IntoApiErrorExt::into_api_error)?;
-    let providers: Vec<KeyProviderDto> = view
-        .providers
+        .map_err(IntoApiErrorExt::into_api_error)?
         .into_iter()
-        .map(|(provider_type, name)| KeyProviderDto {
-            provider_type,
-            name,
-            settings: view.settings.shift_remove(&provider_type),
-        })
+        .map(KeyProviderDto::from)
         .collect();
 
     Ok((StatusCode::OK, Json(providers)).into_response())
@@ -171,7 +139,9 @@ pub(crate) async fn remove_key_provider(
     RequestActor(actor): RequestActor,
     JsonBody(KeyProviderTypeRequest { provider_type }): JsonBody<KeyProviderTypeRequest>,
 ) -> Result<Response, ApiError> {
-    remove(&state, caller(actor), provider_type)
+    state
+        .key_management
+        .remove_key_provider(&state.access(caller(actor)), provider_type)
         .await
         .map_err(IntoApiErrorExt::into_api_error)?;
 
@@ -200,7 +170,9 @@ pub(crate) async fn test_key_provider_connection(
     RequestActor(actor): RequestActor,
     JsonBody(KeyProviderTypeRequest { provider_type }): JsonBody<KeyProviderTypeRequest>,
 ) -> Result<Response, ApiError> {
-    let result = match test_connection(&state, caller(actor), provider_type)
+    let result = match state
+        .key_management
+        .test_key_provider_connection(&state.access(caller(actor)), provider_type)
         .await
         .map_err(IntoApiErrorExt::into_api_error)?
     {
@@ -240,7 +212,9 @@ pub(crate) async fn get_key_provider_keys(
     RequestActor(actor): RequestActor,
     PathParams(provider_type): PathParams<KeyProviderType>,
 ) -> Result<Response, ApiError> {
-    let keys = list_key_provider_keys(&state, caller(actor), provider_type)
+    let keys = state
+        .key_management
+        .key_provider_keys(&state.access(caller(actor)), provider_type)
         .await
         .map_err(IntoApiErrorExt::into_api_error)?
         .map_err(|error| {

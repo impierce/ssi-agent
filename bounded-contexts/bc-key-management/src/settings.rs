@@ -1,7 +1,7 @@
 //! What a key provider is set up with when it is added. Settings say where the provider keeps keys and who this
 //! instance acts as there; none of them are secret, so they are recorded in events and shown through the API.
 
-use crate::key_provider::aggregate::KeyProviderType;
+use crate::values::KeyProviderType;
 use serde::{Deserialize, Deserializer, Serialize};
 use strum::Display;
 use utoipa::ToSchema;

@@ -4,9 +4,9 @@ pub mod error;
 pub mod key_providers;
 pub mod keys;
 pub mod openapi;
+pub mod state;
 
 use crate::API_VERSION;
-use agent_kms::KmsState;
 use axum::{
     routing::{get, post},
     Router,
@@ -15,6 +15,7 @@ use key_providers::{
     add_key_provider, get_all_key_providers, get_key_provider_keys, remove_key_provider, test_key_provider_connection,
 };
 use keys::{adopt_key, create_key, delete_key, get_all_keys};
+pub use state::KmsState;
 use std::sync::Arc;
 
 pub fn router(kms_state: Arc<KmsState>) -> Router {
@@ -38,21 +39,24 @@ pub fn router(kms_state: Arc<KmsState>) -> Router {
 #[cfg(test)]
 mod tests {
     use crate::{app_with_base_path, ApiState};
-    use agent_kms::adapter::InMemoryKeyStore;
-    use agent_kms::adapter::{KeyProviderAdapter, KeyProviderAdapters, UnreachableKeyProvider};
-    use agent_kms::key_provider::aggregate::KeyProviderType;
-    use agent_kms::kms_state;
-    use agent_store::in_memory::InMemory;
     use axum::{body::Body, Router};
+    use bc_key_management::facade::{KeyManagement, Settings};
+    use bc_key_management::test_database::Database;
+    use bc_key_management::usage::Unused;
+    use bc_key_management::values::{
+        InMemoryKeyStore, KeyProviderAdapter, KeyProviderAdapters, KeyProviderType, UnreachableKeyProvider,
+    };
     use http::{Request, StatusCode};
     use http_body_util::BodyExt;
     use serde_json::{json, Value};
     use shared_kernel::authorization::NoActorExtractor;
-    use shared_kernel::event_bus::EventBusHandle;
     use std::sync::Arc;
     use tower::ServiceExt;
 
-    async fn app_with_kms() -> Router {
+    /// The app with the key management context on a database of its own, under the `development` profile, with the
+    /// in-memory provider and an AWS KMS provider that cannot be reached. The database lives as long as the app.
+    async fn app_with_kms() -> (Router, Database) {
+        let database = Database::start().await;
         let adapters: KeyProviderAdapters = [
             (
                 KeyProviderType::InMemory,
@@ -64,23 +68,27 @@ mod tests {
             ),
         ]
         .into();
-        let kms_state = kms_state(
-            &InMemory,
-            &EventBusHandle::default(),
-            true,
-            adapters,
-            Arc::new(agent_kms::key::usage::Unused),
+        let key_management = KeyManagement::start(
+            database.client(),
+            "https://unicore.test",
+            Settings {
+                development_providers_allowed: true,
+                adapters,
+                key_usage: Arc::new(Unused),
+            },
         )
-        .await;
+        .await
+        .unwrap();
 
-        app_with_base_path(
+        let app = app_with_base_path(
             ApiState {
-                kms_state: Some(Arc::new(kms_state)),
+                kms_state: Some(Arc::new(super::KmsState::new(Arc::new(key_management)))),
                 ..Default::default()
             },
             Arc::new(NoActorExtractor),
             "/",
-        )
+        );
+        (app, database)
     }
 
     async fn send(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
@@ -130,7 +138,7 @@ mod tests {
 
     #[tokio::test]
     async fn adding_a_provider_answers_with_the_trimmed_name() {
-        let app = app_with_kms().await;
+        let (app, _database) = app_with_kms().await;
 
         let body = json!({ "providerType": "in_memory", "name": "  Local keys  " });
         let response = send(&app, "POST", "/v0/add-key-provider", Some(body)).await;
@@ -146,7 +154,7 @@ mod tests {
 
     #[tokio::test]
     async fn lists_added_providers() {
-        let app = app_with_kms().await;
+        let (app, _database) = app_with_kms().await;
         add(&app, "in_memory").await;
 
         let response = send(&app, "GET", "/v0/get-all-key-providers", None).await;
@@ -171,7 +179,7 @@ mod tests {
 
     #[tokio::test]
     async fn adding_a_provider_answers_with_its_settings() {
-        let app = app_with_kms().await;
+        let (app, _database) = app_with_kms().await;
 
         let body = json!({ "providerType": "stackit_kms", "name": "Customer keys", "settings": stackit_settings() });
         let response = send(&app, "POST", "/v0/add-key-provider", Some(body)).await;
@@ -187,7 +195,7 @@ mod tests {
 
     #[tokio::test]
     async fn lists_a_provider_with_its_settings() {
-        let app = app_with_kms().await;
+        let (app, _database) = app_with_kms().await;
         let body = json!({ "providerType": "stackit_kms", "name": "Customer keys", "settings": stackit_settings() });
         send(&app, "POST", "/v0/add-key-provider", Some(body)).await;
 
@@ -204,7 +212,7 @@ mod tests {
 
     #[tokio::test]
     async fn names_what_is_wrong_with_settings() {
-        let app = app_with_kms().await;
+        let (app, _database) = app_with_kms().await;
         let mut settings = stackit_settings();
         settings.as_object_mut().unwrap().remove("keyRingId");
 
@@ -223,7 +231,7 @@ mod tests {
 
     #[tokio::test]
     async fn refuses_settings_for_a_provider_type_without_settings() {
-        let app = app_with_kms().await;
+        let (app, _database) = app_with_kms().await;
 
         let body =
             json!({ "providerType": "aws_kms_ambient", "name": "Production keys", "settings": stackit_settings() });
@@ -240,7 +248,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_reachable_provider_is_reported_without_a_message() {
-        let app = app_with_kms().await;
+        let (app, _database) = app_with_kms().await;
         add(&app, "in_memory").await;
 
         let body = json!({ "providerType": "in_memory" });
@@ -251,7 +259,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_unreachable_provider_is_reported_with_the_reason() {
-        let app = app_with_kms().await;
+        let (app, _database) = app_with_kms().await;
         add(&app, "aws_kms_ambient").await;
 
         let body = json!({ "providerType": "aws_kms_ambient" });
@@ -268,7 +276,7 @@ mod tests {
 
     #[tokio::test]
     async fn listing_the_keys_of_an_unreachable_provider_is_a_bad_gateway() {
-        let app = app_with_kms().await;
+        let (app, _database) = app_with_kms().await;
         add(&app, "aws_kms_ambient").await;
 
         let (status, body) = send(&app, "GET", "/v0/get-key-provider-keys/aws_kms_ambient", None).await;
@@ -288,7 +296,7 @@ mod tests {
 
     #[tokio::test]
     async fn creating_a_key_answers_with_its_reference() {
-        let app = app_with_kms().await;
+        let (app, _database) = app_with_kms().await;
         add(&app, "in_memory").await;
 
         let body = json!({ "providerType": "in_memory", "algorithm": "ES256", "label": "issuer" });
@@ -316,7 +324,7 @@ mod tests {
 
     #[tokio::test]
     async fn creating_a_key_for_an_algorithm_keys_are_not_created_for_does_not_match_the_schema() {
-        let app = app_with_kms().await;
+        let (app, _database) = app_with_kms().await;
         add(&app, "in_memory").await;
 
         let body = json!({ "providerType": "in_memory", "algorithm": "ES384" });
@@ -327,7 +335,7 @@ mod tests {
 
     #[tokio::test]
     async fn lists_created_keys() {
-        let app = app_with_kms().await;
+        let (app, _database) = app_with_kms().await;
         add(&app, "in_memory").await;
         let key = create(&app, "issuer").await;
 
@@ -338,7 +346,7 @@ mod tests {
 
     #[tokio::test]
     async fn deleting_a_key_answers_without_content() {
-        let app = app_with_kms().await;
+        let (app, _database) = app_with_kms().await;
         add(&app, "in_memory").await;
         let key = create(&app, "issuer").await;
 
@@ -349,7 +357,7 @@ mod tests {
 
     #[tokio::test]
     async fn adopting_an_unknown_label_is_not_found() {
-        let app = app_with_kms().await;
+        let (app, _database) = app_with_kms().await;
         add(&app, "in_memory").await;
 
         let body = json!({ "providerType": "in_memory", "label": "missing" });
@@ -360,6 +368,21 @@ mod tests {
             (
                 StatusCode::NOT_FOUND,
                 &json!(crate::error::type_url("kms#key-not-found"))
+            )
+        );
+    }
+    #[tokio::test]
+    async fn a_provider_too_large_to_be_kept_is_refused_as_too_large() {
+        let (app, _database) = app_with_kms().await;
+
+        let body = json!({ "providerType": "in_memory", "name": "n".repeat(64 * 1024) });
+        let (status, problem) = send(&app, "POST", "/v0/add-key-provider", Some(body)).await;
+
+        assert_eq!(
+            (status, &problem["type"]),
+            (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                &json!(crate::error::type_url("kms#key-provider-too-large"))
             )
         );
     }

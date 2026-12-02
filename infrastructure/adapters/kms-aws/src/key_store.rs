@@ -6,7 +6,6 @@
 //! counts as deleted here, and can still be restored in AWS KMS until the waiting period ends.
 
 use crate::{describe, AwsKmsAmbientKeyProvider, MAX_ALIAS_NAME};
-use agent_kms::adapter::{KeyProviderAdapter as _, KeyRefusal};
 use async_trait::async_trait;
 use aws_sdk_kms::{
     error::{ProvideErrorMetadata, SdkError},
@@ -14,6 +13,7 @@ use aws_sdk_kms::{
     types::{KeyMetadata, KeySpec as AwsKeySpec, KeyState, KeyUsageType, MessageType, SigningAlgorithmSpec, Tag},
     Client,
 };
+use bc_key_management::adapter::{KeyProviderAdapter as _, KeyRefusal};
 use identity_kit::{
     jose::{ecdsa_signature_from_der, Jwk, JwsAlgorithm, KeyType},
     keys::{KeyId, KeySpec, KeyStore, KeyStoreCapabilities, KeyStoreError},
@@ -350,7 +350,7 @@ pub(crate) fn aws_key_spec(spec: &KeySpec) -> Result<AwsKeySpec, KeyStoreError> 
 }
 
 /// Creates a key and names it by its label, returning its ARN. See
-/// [`KeyProviderAdapter::create_key`](agent_kms::adapter::KeyProviderAdapter::create_key) for what happens when it
+/// [`KeyProviderAdapter::create_key`](bc_key_management::adapter::KeyProviderAdapter::create_key) for what happens when it
 /// can't be named.
 pub(crate) async fn create_named_key(
     client: Client,

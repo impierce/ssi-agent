@@ -2,11 +2,10 @@
 
 use agent_application::{router, state, ApplicationState};
 use agent_identity::document::command::DocumentCommand;
-use agent_kms::key::{aggregate::KeyReference, command::KeyCommand};
-use agent_kms::key_provider::aggregate::KeyProviderType;
 use agent_secret_manager::subject::Subject;
 use agent_shared::config::{config_mut, EventStoreConfig, EventStoreType, SupportedDidMethod, ToggleOptions};
 use axum::{body::Body, extract::Request, http::StatusCode, Router};
+use bc_key_management::values::{KeyProviderType, KeyReference};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -107,30 +106,25 @@ pub async fn assert_state_survives_a_restart(type_: EventStoreType, connection_s
     let publisher_id = publisher["id"].as_str().unwrap().to_string();
 
     // Recorded directly: a key can't be created in AWS KMS here, and in-memory keys need the `development` profile.
-    agent_shared::handlers::command_handler(
-        kms.authorization_checker.clone(),
-        shared_kernel::authorization::Caller::Internal,
-        "persisted-key",
-        &kms.command.keys,
-        KeyCommand::CreateKey {
-            reference: KeyReference {
-                provider_type: KeyProviderType::AwsKmsAmbient,
-                settings: None,
-                provider_key_id: "arn:aws:kms:eu-central-1:123456789012:key/persisted".into(),
-                label: Some("issuer".to_string()),
-                algorithm: identity_kit::jose::JwsAlgorithm::ES256,
-                public_key: serde_json::from_value(json!({
-                    "kty": "EC",
-                    "crv": "P-256",
-                    "x": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU",
-                    "y": "x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"
-                }))
-                .unwrap(),
-            },
-        },
-    )
-    .await
-    .unwrap();
+    let key_id = kms
+        .key_management
+        .record_key(KeyReference {
+            provider_type: KeyProviderType::AwsKmsAmbient,
+            settings: None,
+            provider_key_id: "arn:aws:kms:eu-central-1:123456789012:key/persisted".into(),
+            label: Some("issuer".to_string()),
+            algorithm: identity_kit::jose::JwsAlgorithm::ES256,
+            public_key: serde_json::from_value(json!({
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU",
+                "y": "x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"
+            }))
+            .unwrap(),
+        })
+        .await
+        .unwrap()
+        .id;
 
     // Added and selected directly, like the key: the AWS KMS provider can't be asked for it here.
     let (status, documents) = send(
@@ -158,7 +152,7 @@ pub async fn assert_state_survives_a_restart(type_: EventStoreType, connection_s
                 }))
                 .unwrap(),
             ),
-            key_id: "persisted-key".to_string(),
+            key_id: key_id.clone(),
         },
         DocumentCommand::SelectSigningKey {
             verification_method_id: method.parse().unwrap(),
@@ -236,7 +230,7 @@ pub async fn assert_state_survives_a_restart(type_: EventStoreType, connection_s
 
     let (status, keys) = send(&app, Request::get("/v0/get-all-keys").body(Body::empty()).unwrap()).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(keys[0]["id"], "persisted-key");
+    assert_eq!(keys[0]["id"], json!(&key_id));
 
     let (status, documents) = send(
         &app,
@@ -248,7 +242,7 @@ pub async fn assert_state_survives_a_restart(type_: EventStoreType, connection_s
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         (&documents[0]["added_keys"], &documents[0]["signing_methods"]),
-        (&json!({ &method: "persisted-key" }), &json!({ "ES256": &method }))
+        (&json!({ &method: &key_id }), &json!({ "ES256": &method }))
     );
 
     // The key can't be loaded from AWS KMS here, so the configured key signs instead of the selected one.

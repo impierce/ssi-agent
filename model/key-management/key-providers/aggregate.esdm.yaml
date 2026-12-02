@@ -54,5 +54,4 @@ invariants:
       A provider is removed only if one of its type is added and visible (`KeyProviderError::NotFound`).
 metadata:
   annotations:
-    unicore.rust-type: agent_kms::key_provider::aggregate::KeyProviders
     unicore.aggregate-type: key_providers

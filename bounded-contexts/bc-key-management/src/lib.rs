@@ -1,5 +1,8 @@
-//! The `key-management` bounded context on `ArchitectureKit` and `EventSourcingDB`: the key providers an instance is
-//! connected to, and the keys it created in them or adopted from them. The private keys never leave the providers.
+//! The `key-management` bounded context on `ArchitectureKit` and `EventSourcingDB`, the only implementation of the
+//! context since the cut-over: the key providers an instance is connected to, and the keys it created in them or
+//! adopted from them. The private keys never leave the providers. It owns its values ([`values`], [`settings`]) and
+//! the port through which it talks to key providers ([`adapter`]), which the crates `kms-aws` and `kms-stackit`
+//! implement. Its routes exist only with the `kms` feature flag.
 //!
 //! # Decisions
 //!
@@ -21,6 +24,7 @@
 //! - **Facade**: [`facade::KeyManagement`] executes the use cases of the HTTP routes and of the identity context.
 
 pub mod access;
+pub mod adapter;
 pub mod error;
 pub mod facade;
 pub mod key;
@@ -29,6 +33,7 @@ pub mod projections;
 pub mod queries;
 pub mod responses;
 mod schemas;
+pub mod settings;
 #[cfg(feature = "test_utils")]
 pub mod test_utils;
 pub mod usage;

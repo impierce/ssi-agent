@@ -3,8 +3,8 @@
 
 use crate::sign_in::{tests::TokenFile, SignIn};
 use crate::StackitKmsKeyProvider;
-use agent_kms::key_provider::settings::{StackitKmsSettings, StackitRegion};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+use bc_key_management::settings::{StackitKmsSettings, StackitRegion};
 use p256::ecdsa::signature::Signer as _;
 use p256::pkcs8::EncodePublicKey as _;
 use serde_json::{json, Value};

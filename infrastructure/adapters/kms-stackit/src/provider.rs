@@ -3,11 +3,11 @@
 use crate::api::{Key, KeyState, KmsApi, StackitKmsError, Version, KMS_URL};
 use crate::key_name::{label_refusal, KeyName};
 use crate::sign_in::{AccessTokens, SignIn};
-use agent_kms::adapter::{
+use async_trait::async_trait;
+use bc_key_management::adapter::{
     ConnectionError, KeyProviderAdapter, KeyProviderFactory, KeyRefusal, ProviderKey, ProviderKeyState, ProviderKeys,
 };
-use agent_kms::key_provider::settings::{KeyProviderSettings, StackitKmsSettings};
-use async_trait::async_trait;
+use bc_key_management::settings::{KeyProviderSettings, StackitKmsSettings};
 use identity_kit::{
     jose::JwsAlgorithm,
     keys::{KeyId, KeySpec, KeyStoreError},
@@ -366,7 +366,7 @@ mod tests {
             &Url::parse(KMS_URL).unwrap(),
             &StackitKmsSettings {
                 project_id: "project".to_string(),
-                region: agent_kms::key_provider::settings::StackitRegion::Eu01,
+                region: bc_key_management::settings::StackitRegion::Eu01,
                 key_ring_id: "key-ring".to_string(),
                 service_account_email: "unicore-kms@sa.stackit.cloud".to_string(),
             },

@@ -7,11 +7,11 @@ pub mod handlers;
 pub mod metrics;
 pub mod utils;
 
+use crate::v0::kms::KmsState;
 use crate::v0::library::state::LibraryState;
 use agent_authorization::state::AuthorizationState;
 use agent_identity::{document::key_source::KeySource, state::IdentityState};
 use agent_issuance::state::IssuanceState;
-use agent_kms::KmsState;
 use agent_shared::config::{config, log_sensitive_values};
 use agent_verification::state::VerificationState;
 use axum::{

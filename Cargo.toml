@@ -6,7 +6,6 @@ members = [
     "agent_authorization",
     "agent_identity",
     "agent_issuance",
-    "agent_kms",
     "agent_macros",
     "agent_secret_manager",
     "agent_shared",

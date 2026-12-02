@@ -11,18 +11,12 @@ use agent_authorization::services::{AuthorizationServices, OAuth2AuthorizationRe
 use agent_identity::document::key_source::{KeySource, NoKeys};
 use agent_identity::services::{IdentityServices, LinkedVerifiablePresentationSource};
 use agent_issuance::services::IssuanceServices;
-use agent_kms::{
-    adapter::{InMemoryKeyStore, KeyProviderAdapter, KeyProviderAdapters},
-    key::usage::KeyUsage,
-    key_provider::aggregate::KeyProviderType,
-    kms_state, KmsState,
-};
 use agent_secret_manager::{service::Service as _, subject::Subject};
 use agent_shared::{
     config::{config, EventStoreType},
     profile::ApplicationProfile,
 };
-use agent_store::{in_memory::InMemory, mongodb::MongoDB, postgres::Postgres, CqrsComponentBuilder};
+use agent_store::{in_memory::InMemory, mongodb::MongoDB, postgres::Postgres};
 use agent_verification::services::VerificationServices;
 use bc_event_publishing::{
     application::{
@@ -31,6 +25,9 @@ use bc_event_publishing::{
     domain::event_publisher::services::KnownEventTypes,
 };
 use bc_holder::{access::Access, services::HolderServices};
+use bc_key_management::facade::KeyManagement;
+use bc_key_management::usage::KeyUsage;
+use bc_key_management::values::{InMemoryKeyStore, KeyProviderAdapter, KeyProviderAdapters, KeyProviderType};
 use document_keys::{DocumentKeyUsage, KmsKeySource};
 pub use event_verification::{core_event_verifiers, EventVerificationError, EventVerificationReport, EventVerifier};
 use eventsourcingdb::Connection;
@@ -52,6 +49,7 @@ use tracing::{error, info, warn};
 use verification_authorization::VerificationAuthorizationAdapter;
 
 // Re-export states
+pub use agent_api_http::v0::kms::KmsState;
 pub use agent_api_http::v0::library::state::LibraryState;
 pub use agent_authorization::state::AuthorizationState;
 pub use agent_identity::state::IdentityState;
@@ -191,7 +189,6 @@ pub async fn state_with_holder_services(
 
     let event_store_type = config().event_store.type_.clone();
     let event_verification;
-    let kms_state;
     let readiness = ReadinessState::default();
 
     // TODO: Refactor this to reduce code duplication.
@@ -234,8 +231,6 @@ pub async fn state_with_holder_services(
                 verification_state,
                 event_publishing_context,
             );
-            kms_state =
-                kms_state_if_enabled(&builder, &event_bus, Arc::new(DocumentKeyUsage(states.0.clone()))).await?;
             event_verification = EventVerification::Postgres(builder);
             states
         }
@@ -277,8 +272,6 @@ pub async fn state_with_holder_services(
                 verification_state,
                 event_publishing_context,
             );
-            kms_state =
-                kms_state_if_enabled(&builder, &event_bus, Arc::new(DocumentKeyUsage(states.0.clone()))).await?;
             event_verification = EventVerification::MongoDb(builder);
             states
         }
@@ -311,8 +304,6 @@ pub async fn state_with_holder_services(
                 verification_state,
                 event_publishing_context,
             );
-            kms_state =
-                kms_state_if_enabled(&InMemory, &event_bus, Arc::new(DocumentKeyUsage(states.0.clone()))).await?;
             event_verification = EventVerification::InMemory;
             states
         }
@@ -326,9 +317,12 @@ pub async fn state_with_holder_services(
     agent_authorization::state::initialize(&authorization_state)
         .await
         .unwrap();
-    let kms_keys = kms_state
+    // The key management context starts after the holder context, on the same EventSourcingDB, and before the identity
+    // context loads the keys of its documents from it.
+    let key_management = key_management_if_enabled(Arc::new(DocumentKeyUsage(identity_state.clone()))).await?;
+    let kms_keys = key_management
         .clone()
-        .map(|kms_state| Arc::new(KmsKeySource(kms_state)) as Arc<dyn KeySource>);
+        .map(|key_management| Arc::new(KmsKeySource(key_management)) as Arc<dyn KeySource>);
     let key_source = kms_keys.clone().unwrap_or_else(|| Arc::new(NoKeys));
     agent_identity::state::initialize(&identity_state, key_source.as_ref())
         .await
@@ -342,9 +336,12 @@ pub async fn state_with_holder_services(
     let library = library::start_library().await?;
     let (library_tasks, template_reaction) =
         LibraryTasks::start(Arc::clone(&library), issuance_state.clone(), event_bus.clone()).await;
-    let readiness = readiness
+    let mut readiness = readiness
         .with_projections(holder_state.holder.supervision().clone())
         .with_projections(library.supervision().clone());
+    if let Some(key_management) = &key_management {
+        readiness = readiness.with_projections(key_management.supervision().clone());
+    }
     let mut library_state = LibraryState::new(library);
     library_state.template_reactions.push(template_reaction);
     let library_state = Arc::new(library_state);
@@ -361,7 +358,7 @@ pub async fn state_with_holder_services(
                 agent_api_http::v0::events::EventsState::from(event_bus.clone())
                     .with_event_publishing(event_publishing_context),
             )),
-            kms_state,
+            kms_state: key_management.map(|key_management| Arc::new(KmsState::new(key_management))),
             key_source: kms_keys,
         },
         event_bus,
@@ -436,29 +433,35 @@ where
         .map_err(|err| io::Error::other(format!("Failed to build EventPublishingContext: {err}")))
 }
 
-/// Builds the Key Management System, which stays hidden unless the `kms` feature flag is enabled. `key_usage`, the
-/// identity's documents, keeps a key from being deleted while it signs for them.
+/// Starts the key management context on the EventSourcingDB of the configuration, which stays hidden unless the `kms`
+/// feature flag is enabled. `key_usage`, the identity's documents, keeps a key from being deleted while it signs for
+/// them.
 ///
-/// Fails when the deployment alias can't scope keys in AWS KMS, so that keys are never created outside it.
-async fn kms_state_if_enabled<CCB: CqrsComponentBuilder>(
-    builder: &CCB,
-    event_bus: &shared_kernel::event_bus::EventBusHandle,
-    key_usage: Arc<dyn KeyUsage>,
-) -> io::Result<Option<Arc<KmsState>>> {
-    if !config().feature.kms {
+/// Fails when the deployment alias cannot scope keys in AWS KMS, so that keys are never created outside it, and when
+/// the context cannot start on EventSourcingDB.
+async fn key_management_if_enabled(key_usage: Arc<dyn KeyUsage>) -> io::Result<Option<Arc<KeyManagement>>> {
+    let (enabled, deployment_alias, stackit_federated_token_file, eventsourcingdb, public_url) = {
+        let config = config();
+        (
+            config.feature.kms,
+            config.deployment_alias.clone(),
+            config.stackit_federated_token_file.clone(),
+            config.eventsourcingdb.clone(),
+            config.public_url.clone(),
+        )
+    };
+    if !enabled {
         return Ok(None);
     }
 
     info!("Key Management System enabled");
 
-    let deployment_alias = config().deployment_alias.clone();
     let aws_kms = match deployment_alias {
         Some(alias) => AwsKmsAmbientKeyProvider::new()
             .with_deployment_alias(&alias)
             .map_err(io::Error::other)?,
         None => AwsKmsAmbientKeyProvider::new(),
     };
-
     let adapters = KeyProviderAdapters::from([
         (
             KeyProviderType::InMemory,
@@ -468,13 +471,46 @@ async fn kms_state_if_enabled<CCB: CqrsComponentBuilder>(
     ])
     .with_factory(
         KeyProviderType::StackitKms,
-        StackitKmsFactory::new(config().stackit_federated_token_file.clone()),
+        StackitKmsFactory::new(stackit_federated_token_file),
     );
     let development_providers_allowed = matches!(ApplicationProfile::load(), ApplicationProfile::Development);
 
-    Ok(Some(Arc::new(
-        kms_state(builder, event_bus, development_providers_allowed, adapters, key_usage).await,
-    )))
+    let Some(eventsourcingdb) = eventsourcingdb else {
+        return Err(io::Error::other(
+            "Failed to start the key management context: the configuration has no `eventsourcingdb` section. UniCore \
+             requires EventSourcingDB; set `eventsourcingdb.url` and `eventsourcingdb.api_token` \
+             (`UNICORE__EVENTSOURCINGDB__URL`, `UNICORE__EVENTSOURCINGDB__API_TOKEN`)",
+        ));
+    };
+    info!(
+        host = eventsourcingdb.url.host_str(),
+        "Key management context runs on EventSourcingDB"
+    );
+    let Connection {
+        client,
+        source,
+        start_timeout,
+    } = Connection::from_config(&eventsourcingdb, &public_url);
+    let settings = bc_key_management::facade::Settings {
+        development_providers_allowed,
+        adapters,
+        key_usage,
+    };
+    let key_management = tokio::time::timeout(start_timeout, KeyManagement::start(client, source, settings))
+        .await
+        .map_err(|_| {
+            io::Error::other(format!(
+                "Failed to start the key management context on EventSourcingDB: its read models did not catch up \
+                 within {start_timeout:?} (`eventsourcingdb.start_timeout_ms`)"
+            ))
+        })?
+        .map_err(|error| {
+            io::Error::other(format!(
+                "Failed to start the key management context on EventSourcingDB: {}",
+                eventsourcingdb::error_chain(&error)
+            ))
+        })?;
+    Ok(Some(Arc::new(key_management)))
 }
 
 /// Builds the full core SSI agent Router (app + metadata + probes).
@@ -596,8 +632,8 @@ pub async fn start_server(alias: String, router: axum::Router, port: u16) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_kms::key::usage::Unused;
     use agent_shared::config::set_config;
+    use bc_key_management::usage::Unused;
     use serial_test::serial;
 
     /// Publishes the signed presentations of the holder as the identity context reads them: a presentation the
@@ -645,30 +681,24 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn builds_the_kms_only_when_its_feature_flag_is_enabled() {
-        let event_bus = shared_kernel::event_bus::EventBusHandle::default();
+        let _database = bc_holder::test_utils::configure_test_database().await;
 
         set_config().feature.kms = false;
-        assert!(kms_state_if_enabled(&InMemory, &event_bus, Arc::new(Unused))
-            .await
-            .unwrap()
-            .is_none());
+        assert!(key_management_if_enabled(Arc::new(Unused)).await.unwrap().is_none());
 
         set_config().feature.kms = true;
-        let enabled = kms_state_if_enabled(&InMemory, &event_bus, Arc::new(Unused))
-            .await
-            .unwrap();
+        let enabled = key_management_if_enabled(Arc::new(Unused)).await;
         set_config().feature.kms = false;
-        assert!(enabled.is_some());
+        assert!(enabled.unwrap().is_some());
     }
 
     #[tokio::test]
     #[serial]
     async fn refuses_to_build_the_kms_under_a_deployment_alias_aws_kms_cannot_scope_keys_to() {
-        let event_bus = shared_kernel::event_bus::EventBusHandle::default();
         set_config().feature.kms = true;
         set_config().deployment_alias = Some("eridani/eu".to_string());
 
-        let result = kms_state_if_enabled(&InMemory, &event_bus, Arc::new(Unused)).await;
+        let result = key_management_if_enabled(Arc::new(Unused)).await;
         set_config().feature.kms = false;
         set_config().deployment_alias = None;
 

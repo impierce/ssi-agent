@@ -213,9 +213,9 @@ async fn read_your_writes<V: Revisioned<Error = Infallible>>(view: &V, written: 
     }
 }
 
-struct Deciders {
+pub(crate) struct Deciders {
     add_key_provider: KeyProvidersDecider<AddKeyProvider>,
-    remove_key_provider: KeyProvidersDecider<RemoveKeyProvider>,
+    pub(crate) remove_key_provider: KeyProvidersDecider<RemoveKeyProvider>,
     create_key: KeyDecider<CreateKey>,
     adopt_key: KeyDecider<AdoptKey>,
     delete_key: KeyDecider<DeleteKey>,
@@ -239,9 +239,9 @@ struct Creation {
 }
 
 /// What the use cases share, also with the task that finishes a creation.
-struct Inner {
+pub(crate) struct Inner {
     store: Store,
-    deciders: Deciders,
+    pub(crate) deciders: Deciders,
     key_providers: Arc<projections::KeyProviders>,
     keys: Arc<projections::Keys>,
     adapters: KeyProviderAdapters,
@@ -250,7 +250,7 @@ struct Inner {
 }
 
 impl Inner {
-    async fn execute<C, S, D>(
+    pub(crate) async fn execute<C, S, D>(
         &self,
         decider: &architecturekit::Decider<C, S, D>,
         command: C,
@@ -353,7 +353,7 @@ impl Inner {
 
 /// The key management context, running.
 pub struct KeyManagement {
-    inner: Arc<Inner>,
+    pub(crate) inner: Arc<Inner>,
     token: CancellationToken,
     supervision: Supervision,
 }

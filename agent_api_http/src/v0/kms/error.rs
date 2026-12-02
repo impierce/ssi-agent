@@ -1,11 +1,7 @@
 use crate::error::{type_url, IntoApiErrorExt};
-use agent_kms::adapter::KeyRefusal;
-use agent_kms::key::{
-    error::KeyError,
-    service::{DeleteKeyError, RecordKeyError},
-};
-use agent_kms::key_provider::error::KeyProviderError;
-use agent_kms::state::{KeyProviderAccessError, RemoveKeyProviderError};
+use bc_key_management::error::{KeyError, KeyProviderError};
+use bc_key_management::facade::KeyManagementError;
+use bc_key_management::values::KeyRefusal;
 use http_api_problem::ApiError;
 use hyper::StatusCode;
 use identity_kit::keys::KeyStoreError;
@@ -63,43 +59,14 @@ impl IntoApiErrorExt for KeyProviderError {
                 "Wrong Key Provider Settings",
                 "wrong-key-provider-settings",
             ),
+            KeyProviderError::TooLarge => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Key Provider Too Large",
+                "key-provider-too-large",
+            ),
         };
 
         problem(status, title, anchor, self)
-    }
-}
-
-impl IntoApiErrorExt for KeyProviderAccessError {
-    fn into_api_error(self) -> ApiError {
-        match self {
-            KeyProviderAccessError::Authorization(error) => error.into_api_error(),
-            KeyProviderAccessError::Query(error) => error.into_api_error(),
-            KeyProviderAccessError::NotFound(provider_type) => {
-                KeyProviderError::NotFound(provider_type).into_api_error()
-            }
-            KeyProviderAccessError::Unsupported(_) => problem(
-                StatusCode::NOT_IMPLEMENTED,
-                "Key Provider Not Supported",
-                "key-provider-not-supported",
-                self,
-            ),
-        }
-    }
-}
-
-impl IntoApiErrorExt for RemoveKeyProviderError {
-    fn into_api_error(self) -> ApiError {
-        match self {
-            RemoveKeyProviderError::Authorization(error) => error.into_api_error(),
-            RemoveKeyProviderError::Persistence(error) => error.into_api_error(),
-            RemoveKeyProviderError::HasKeys(_) => problem(
-                StatusCode::CONFLICT,
-                "Key Provider Has Keys",
-                "key-provider-has-keys",
-                self,
-            ),
-            RemoveKeyProviderError::Command(error) => error.into_api_error(),
-        }
     }
 }
 
@@ -143,69 +110,75 @@ impl IntoApiErrorExt for KeyError {
         let (status, title, anchor) = match &self {
             KeyError::AlreadyRecorded => (StatusCode::CONFLICT, "Key Already Recorded", "key-already-recorded"),
             KeyError::NotFound => (StatusCode::NOT_FOUND, "Key Not Found", "key-not-found"),
+            KeyError::TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "Key Too Large", "key-too-large"),
         };
 
         problem(status, title, anchor, self)
     }
 }
 
-impl IntoApiErrorExt for RecordKeyError {
+impl IntoApiErrorExt for KeyManagementError {
     fn into_api_error(self) -> ApiError {
         match self {
-            RecordKeyError::Authorization(error) => error.into_api_error(),
-            RecordKeyError::Access(error) => error.into_api_error(),
-            RecordKeyError::Persistence(error) => error.into_api_error(),
-            RecordKeyError::UnsupportedAlgorithm(_) => problem(
+            KeyManagementError::Authorization(error) => error.into_api_error(),
+            KeyManagementError::KeyProvider(error) => error.into_api_error(),
+            KeyManagementError::Key(error) => error.into_api_error(),
+            KeyManagementError::Unsupported(_) => problem(
+                StatusCode::NOT_IMPLEMENTED,
+                "Key Provider Not Supported",
+                "key-provider-not-supported",
+                self,
+            ),
+            KeyManagementError::HasKeys(_) => problem(
+                StatusCode::CONFLICT,
+                "Key Provider Has Keys",
+                "key-provider-has-keys",
+                self,
+            ),
+            KeyManagementError::UnsupportedAlgorithm(_) => problem(
                 StatusCode::BAD_REQUEST,
                 "Unsupported Key Algorithm",
                 "unsupported-key-algorithm",
                 self,
             ),
-            RecordKeyError::UnsupportedKey(_) => {
+            KeyManagementError::UnsupportedKey(_) => {
                 problem(StatusCode::BAD_REQUEST, "Unsupported Key", "unsupported-key", self)
             }
-            RecordKeyError::Refused(error) => error.into_api_error(),
-            RecordKeyError::Provider(error) => error.into_api_error(),
-            RecordKeyError::LabelNotFound(_) => problem(StatusCode::NOT_FOUND, "Key Not Found", "key-not-found", self),
-            RecordKeyError::AlreadyRecorded(_) => problem(
+            KeyManagementError::Refused(error) => error.into_api_error(),
+            KeyManagementError::Provider(error) => error.into_api_error(),
+            KeyManagementError::LabelNotFound(_) | KeyManagementError::KeyNotFound(_) => {
+                problem(StatusCode::NOT_FOUND, "Key Not Found", "key-not-found", self)
+            }
+            KeyManagementError::AlreadyRecorded(_) => problem(
                 StatusCode::CONFLICT,
                 "Key Already Recorded",
                 "key-already-recorded",
                 self,
             ),
-            RecordKeyError::Record(error) => error.into_api_error(),
+            KeyManagementError::InUse { .. } => problem(StatusCode::CONFLICT, "Key In Use", "key-in-use", self),
+            KeyManagementError::KeyUsage(error) => ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
+                .title("Unexpected Error")
+                .type_url(type_url("unexpected#unexpected-error"))
+                .message(error.to_string())
+                .source(error)
+                .finish(),
             // The key is left in the provider unrecorded; the message names it, so an operator can adopt or delete it.
-            RecordKeyError::Abandoned { .. } => ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
+            KeyManagementError::Abandoned { .. } => ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
                 .title("Unexpected Error")
                 .type_url(type_url("unexpected#unexpected-error"))
                 .message(self.to_string())
                 .source(self)
                 .finish(),
+            KeyManagementError::Store(failure) => failure.into_api_error(),
         }
     }
 }
-
-impl IntoApiErrorExt for DeleteKeyError {
-    fn into_api_error(self) -> ApiError {
-        match self {
-            DeleteKeyError::Authorization(error) => error.into_api_error(),
-            DeleteKeyError::Persistence(error) => error.into_api_error(),
-            DeleteKeyError::NotFound(_) => problem(StatusCode::NOT_FOUND, "Key Not Found", "key-not-found", self),
-            DeleteKeyError::InUse { .. } => problem(StatusCode::CONFLICT, "Key In Use", "key-in-use", self),
-            DeleteKeyError::Unsupported(provider_type) => {
-                KeyProviderAccessError::Unsupported(provider_type).into_api_error()
-            }
-            DeleteKeyError::Provider(error) => error.into_api_error(),
-            DeleteKeyError::Record(error) => error.into_api_error(),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::error::tests::assert_problems;
-    use agent_kms::key_provider::aggregate::KeyProviderType;
+    use bc_key_management::values::KeyProviderType;
+    use eventsourcingdb::StoreFailure;
     use identity_kit::jose::{JwsAlgorithm, KeyType};
     use identity_kit::keys::KeyId;
 
@@ -251,32 +224,12 @@ mod tests {
                 StatusCode::BAD_REQUEST,
                 Some("kms#wrong-key-provider-settings"),
             ),
-        ]);
-    }
-
-    #[test]
-    fn key_provider_access_errors_successfully_convert_to_problem_details() {
-        assert_problems([
             (
-                KeyProviderAccessError::NotFound(KeyProviderType::AwsKmsAmbient),
-                StatusCode::NOT_FOUND,
-                Some("kms#key-provider-not-found"),
-            ),
-            (
-                KeyProviderAccessError::Unsupported(KeyProviderType::AwsKmsAmbient),
-                StatusCode::NOT_IMPLEMENTED,
-                Some("kms#key-provider-not-supported"),
+                KeyProviderError::TooLarge,
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Some("kms#key-provider-too-large"),
             ),
         ]);
-    }
-
-    #[test]
-    fn remove_key_provider_errors_successfully_convert_to_problem_details() {
-        assert_problems([(
-            RemoveKeyProviderError::HasKeys(KeyProviderType::AwsKmsAmbient),
-            StatusCode::CONFLICT,
-            Some("kms#key-provider-has-keys"),
-        )]);
     }
 
     #[test]
@@ -337,64 +290,74 @@ mod tests {
                 Some("kms#key-already-recorded"),
             ),
             (KeyError::NotFound, StatusCode::NOT_FOUND, Some("kms#key-not-found")),
+            (
+                KeyError::TooLarge,
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Some("kms#key-too-large"),
+            ),
         ]);
     }
 
     #[test]
-    fn record_key_errors_successfully_convert_to_problem_details() {
+    fn key_management_errors_successfully_convert_to_problem_details() {
         assert_problems([
             (
-                RecordKeyError::UnsupportedAlgorithm(JwsAlgorithm::ES384),
+                KeyManagementError::KeyProvider(KeyProviderError::NotFound(KeyProviderType::AwsKmsAmbient)),
+                StatusCode::NOT_FOUND,
+                Some("kms#key-provider-not-found"),
+            ),
+            (
+                KeyManagementError::Unsupported(KeyProviderType::AwsKmsAmbient),
+                StatusCode::NOT_IMPLEMENTED,
+                Some("kms#key-provider-not-supported"),
+            ),
+            (
+                KeyManagementError::HasKeys(KeyProviderType::AwsKmsAmbient),
+                StatusCode::CONFLICT,
+                Some("kms#key-provider-has-keys"),
+            ),
+            (
+                KeyManagementError::UnsupportedAlgorithm(JwsAlgorithm::ES384),
                 StatusCode::BAD_REQUEST,
                 Some("kms#unsupported-key-algorithm"),
             ),
             (
-                RecordKeyError::UnsupportedKey("issuer".to_string()),
+                KeyManagementError::UnsupportedKey("issuer".to_string()),
                 StatusCode::BAD_REQUEST,
                 Some("kms#unsupported-key"),
             ),
             (
-                RecordKeyError::Refused(KeyRefusal::InvalidLabel("no spaces".to_string())),
+                KeyManagementError::Refused(KeyRefusal::InvalidLabel("no spaces".to_string())),
                 StatusCode::BAD_REQUEST,
                 Some("kms#invalid-key-label"),
             ),
             (
-                RecordKeyError::Refused(KeyRefusal::AlgorithmRefused("4096 bytes at most".to_string())),
+                KeyManagementError::Refused(KeyRefusal::AlgorithmRefused("4096 bytes at most".to_string())),
                 StatusCode::BAD_REQUEST,
                 Some("kms#key-algorithm-refused-by-provider"),
             ),
             (
-                RecordKeyError::LabelNotFound("issuer".to_string()),
+                KeyManagementError::LabelNotFound("issuer".to_string()),
                 StatusCode::NOT_FOUND,
                 Some("kms#key-not-found"),
             ),
             (
-                RecordKeyError::AlreadyRecorded("issuer".to_string()),
+                KeyManagementError::KeyNotFound("key-id".to_string()),
+                StatusCode::NOT_FOUND,
+                Some("kms#key-not-found"),
+            ),
+            (
+                KeyManagementError::AlreadyRecorded("issuer".to_string()),
                 StatusCode::CONFLICT,
                 Some("kms#key-already-recorded"),
             ),
             (
-                RecordKeyError::Abandoned {
-                    key: KeyId::new("issuer"),
-                    cause: Box::new(RecordKeyError::Provider(provider_failure())),
-                    deletion: provider_failure(),
-                },
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Some("unexpected#unexpected-error"),
-            ),
-        ]);
-    }
-
-    #[test]
-    fn delete_key_errors_successfully_convert_to_problem_details() {
-        assert_problems([
-            (
-                DeleteKeyError::NotFound("key-id".to_string()),
-                StatusCode::NOT_FOUND,
-                Some("kms#key-not-found"),
+                KeyManagementError::Key(KeyError::TooLarge),
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Some("kms#key-too-large"),
             ),
             (
-                DeleteKeyError::InUse {
+                KeyManagementError::InUse {
                     id: "key-id".to_string(),
                     user: "did:web:example.org#key".to_string(),
                 },
@@ -402,9 +365,23 @@ mod tests {
                 Some("kms#key-in-use"),
             ),
             (
-                DeleteKeyError::Unsupported(KeyProviderType::AwsKmsAmbient),
-                StatusCode::NOT_IMPLEMENTED,
-                Some("kms#key-provider-not-supported"),
+                KeyManagementError::Abandoned {
+                    key: KeyId::new("issuer"),
+                    cause: Box::new(KeyManagementError::Provider(provider_failure())),
+                    deletion: provider_failure(),
+                },
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Some("unexpected#unexpected-error"),
+            ),
+            (
+                KeyManagementError::Store(StoreFailure::Conflict),
+                StatusCode::SERVICE_UNAVAILABLE,
+                Some("persistence#aggregate-conflict"),
+            ),
+            (
+                KeyManagementError::Store(StoreFailure::OutcomeUnknown("failed".to_string())),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Some("persistence#outcome-unknown"),
             ),
         ]);
     }

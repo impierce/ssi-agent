@@ -1,7 +1,8 @@
-//! The port through which the KMS talks to key providers, how adapters are built from a provider's settings, and the
+//! The port through which the key management context talks to key providers, how adapters are built from a provider's settings, and the
 //! in-memory provider.
 
-use crate::key_provider::{aggregate::KeyProviderType, settings::KeyProviderSettings};
+use crate::settings::KeyProviderSettings;
+use crate::values::KeyProviderType;
 use async_trait::async_trait;
 use identity_kit::jose::{Jwk, JwsAlgorithm};
 pub use identity_kit::keys::InMemoryKeyStore;
@@ -288,7 +289,7 @@ impl KeyProviderAdapter for UnreachableKeyProvider {
 #[cfg(any(test, feature = "test_utils"))]
 pub mod test_utils {
     use super::{ConnectionError, InMemoryKeyStore, KeyProviderAdapter, KeyProviderFactory};
-    use crate::key_provider::settings::KeyProviderSettings;
+    use crate::settings::KeyProviderSettings;
     use std::sync::{Arc, Mutex};
 
     /// Builds an in-memory provider for each settings, and records the settings of every build it is asked for. Fails
@@ -314,7 +315,7 @@ pub mod test_utils {
 mod tests {
     use super::test_utils::InMemoryFactory;
     use super::*;
-    use crate::key_provider::settings::tests::stackit;
+    use crate::settings::tests::stackit;
 
     fn adapters(factory: &InMemoryFactory) -> KeyProviderAdapters {
         KeyProviderAdapters::default().with_factory(KeyProviderType::StackitKms, factory.clone())

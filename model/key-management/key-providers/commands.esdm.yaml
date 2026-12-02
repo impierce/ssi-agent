@@ -39,7 +39,6 @@ constraints:
     rule: Adding a provider does not contact it; `test-key-provider-connection` of `key-provider-access` does.
 metadata:
   annotations:
-    unicore.rust-type: agent_kms::key_provider::command::KeyProviderCommand::AddKeyProvider
     unicore.operation: kms.key_providers.add
     unicore.openapi-operation-id: add_key_provider
 ---
@@ -74,6 +73,5 @@ constraints:
       none can be left, by the check above.
 metadata:
   annotations:
-    unicore.rust-type: agent_kms::key_provider::command::KeyProviderCommand::RemoveKeyProvider
     unicore.operation: kms.key_providers.remove
     unicore.openapi-operation-id: remove_key_provider

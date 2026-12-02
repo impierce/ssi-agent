@@ -91,7 +91,6 @@ constraints:
       provider key ID and public key the provider returned.
 metadata:
   annotations:
-    unicore.rust-type: agent_kms::key::command::KeyCommand::CreateKey
     unicore.operation: kms.keys.create
     unicore.openapi-operation-id: create_key
 ---
@@ -173,7 +172,6 @@ constraints:
       provider key ID, algorithm and public key the provider gave.
 metadata:
   annotations:
-    unicore.rust-type: agent_kms::key::command::KeyCommand::AdoptKey
     unicore.operation: kms.keys.adopt
     unicore.openapi-operation-id: adopt_key
 ---
@@ -212,6 +210,5 @@ constraints:
       recorded. AWS KMS schedules the deletion and frees the alias.
 metadata:
   annotations:
-    unicore.rust-type: agent_kms::key::command::KeyCommand::DeleteKey
     unicore.operation: kms.keys.delete
     unicore.openapi-operation-id: delete_key

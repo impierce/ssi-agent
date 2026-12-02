@@ -9,7 +9,6 @@ authors.workspace = true
 publish = false
 
 [dependencies]
-agent_kms = { path = "../../agent_kms" }
 agent_shared = { path = "../../agent_shared" }
 eventsourcingdb = { path = "../../infrastructure/stores/eventsourcingdb" }
 shared-kernel.workspace = true
@@ -23,6 +22,7 @@ indexmap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+strum = { workspace = true, features = ["derive"] }
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
@@ -30,7 +30,6 @@ utoipa.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-agent_kms = { path = "../../agent_kms", features = ["test_utils"] }
 bc-key-management = { path = ".", features = ["test_utils"] }
 model-conformance = { path = "../../model-conformance" }
 

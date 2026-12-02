@@ -3,13 +3,16 @@
 //! [`FakeProvider`]s, which record what they are asked.
 
 use crate::access::Access;
+use crate::adapter::test_utils::InMemoryFactory;
 use crate::error::{KeyError, KeyProviderError};
 use crate::facade::{KeyManagement, KeyManagementError, RecordedKey, Settings, SigningKeyError};
 use crate::key::key_id;
+use crate::key_providers::RemoveKeyProvider;
+use crate::settings::tests::stackit;
 use crate::test_database::Database;
 use crate::test_utils::{Failures, FakeProvider};
 use crate::usage::{KeyUsage, KeyUsageError, Unused};
-use crate::values::{KeyProviderAdapter, KeyProviderAdapters, KeyProviderType, KeyRefusal};
+use crate::values::{KeyProviderAdapter, KeyProviderAdapters, KeyProviderType, KeyReference, KeyRefusal};
 use architecturekit::eventsourcingdb::request_options::ReadEventsOptions;
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use async_trait::async_trait;
@@ -975,6 +978,244 @@ async fn a_stopped_database_is_unavailable() {
         "{created:?}"
     );
     assert!(!provider.calls().contains(&"create_key"));
+}
+
+// Ported from the tests of the services of `agent_kms`.
+
+#[tokio::test]
+async fn refuses_an_algorithm_it_does_not_create_keys_for() {
+    let database = Database::start().await;
+    let provider = Arc::new(FakeProvider::default());
+    let key_management = with_provider(&database, &provider).await;
+
+    let result = key_management
+        .create_key(internal(), IN_MEMORY, JwsAlgorithm::ES256K, None)
+        .await;
+
+    assert!(
+        matches!(
+            result,
+            Err(KeyManagementError::UnsupportedAlgorithm(JwsAlgorithm::ES256K))
+        ),
+        "{result:?}"
+    );
+    assert!(!provider.calls().contains(&"create_key"));
+}
+
+#[tokio::test]
+async fn adopts_an_ed25519_key_for_eddsa() {
+    let database = Database::start().await;
+    let provider = Arc::new(FakeProvider::default());
+    let key_management = with_provider(&database, &provider).await;
+    provider
+        .store
+        .generate(KeySpec::new(KeyType::Ed25519, JwsAlgorithm::EdDSA).with_label("issuer"))
+        .await
+        .unwrap();
+
+    let key = key_management
+        .adopt_key(internal(), IN_MEMORY, "issuer".to_string())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        (key.reference.provider_key_id.as_str(), key.reference.algorithm),
+        ("issuer", JwsAlgorithm::EdDSA)
+    );
+}
+
+/// The reference of a key in the provider `provider`, as recorded, with `algorithm`.
+async fn reference_of(
+    provider: &FakeProvider,
+    provider_type: KeyProviderType,
+    algorithm: JwsAlgorithm,
+) -> KeyReference {
+    let key = provider
+        .store
+        .generate(KeySpec::new(KeyType::P256, JwsAlgorithm::ES256))
+        .await
+        .unwrap();
+    KeyReference {
+        provider_type,
+        settings: None,
+        public_key: provider.store.public_jwk(&key).await.unwrap(),
+        provider_key_id: key,
+        label: None,
+        algorithm,
+    }
+}
+
+#[tokio::test]
+async fn a_key_signs_with_the_adapter_of_its_provider() {
+    let database = Database::start().await;
+    let provider = Arc::new(FakeProvider::default());
+    let aws = Arc::new(FakeProvider::default());
+    let adapters = KeyProviderAdapters::from([
+        (IN_MEMORY, Arc::clone(&provider) as Arc<dyn KeyProviderAdapter>),
+        (
+            KeyProviderType::AwsKmsAmbient,
+            Arc::clone(&aws) as Arc<dyn KeyProviderAdapter>,
+        ),
+    ]);
+    let key_management = KeyManagement::start(
+        database.client(),
+        SOURCE,
+        Settings {
+            development_providers_allowed: true,
+            adapters,
+            key_usage: Arc::new(Unused),
+        },
+    )
+    .await
+    .unwrap();
+    let key = key_management
+        .record_key(reference_of(&aws, KeyProviderType::AwsKmsAmbient, JwsAlgorithm::ES256).await)
+        .await
+        .unwrap();
+
+    let signer = key_management.signing_key(&key.id).await.unwrap();
+
+    let token = encode_compact(&JwsHeader::new(JwsAlgorithm::ES256), b"{}", &signer)
+        .await
+        .unwrap();
+    assert!(CompactJws::decode(&token)
+        .unwrap()
+        .verify(&DefaultVerifier, &key.reference.public_key)
+        .is_ok());
+    assert!(aws.calls().contains(&"sign"));
+    assert!(!provider.calls().contains(&"sign"));
+}
+
+#[tokio::test]
+async fn a_key_without_an_adapter_or_of_another_algorithm_cannot_sign() {
+    let database = Database::start().await;
+    let provider = Arc::new(FakeProvider::default());
+    let key_management = with_provider(&database, &provider).await;
+    let without_adapter = key_management
+        .record_key(reference_of(&provider, KeyProviderType::AwsKmsAmbient, JwsAlgorithm::ES256).await)
+        .await
+        .unwrap();
+    let other_algorithm = key_management
+        .record_key(reference_of(&provider, IN_MEMORY, JwsAlgorithm::EdDSA).await)
+        .await
+        .unwrap();
+
+    assert!(matches!(
+        key_management.signing_key(&without_adapter.id).await,
+        Err(SigningKeyError::Unsupported(KeyProviderType::AwsKmsAmbient))
+    ));
+    assert!(matches!(
+        key_management.signing_key(&other_algorithm.id).await,
+        Err(SigningKeyError::Unusable(_))
+    ));
+}
+
+/// The context with STACKIT KMS added with the settings of the key ring `key_ring`, its adapters built by `factory`.
+async fn with_stackit(database: &Database, factory: &InMemoryFactory, key_ring: &str) -> KeyManagement {
+    let key_management = KeyManagement::start(
+        database.client(),
+        SOURCE,
+        Settings {
+            development_providers_allowed: false,
+            adapters: KeyProviderAdapters::default().with_factory(KeyProviderType::StackitKms, factory.clone()),
+            key_usage: Arc::new(Unused),
+        },
+    )
+    .await
+    .unwrap();
+    key_management
+        .add_key_provider(
+            internal(),
+            KeyProviderType::StackitKms,
+            "Customer keys",
+            Some(stackit(key_ring)),
+        )
+        .await
+        .unwrap();
+    key_management
+}
+
+#[tokio::test]
+async fn builds_the_adapter_from_the_settings_the_provider_was_added_with() {
+    let database = Database::start().await;
+    let factory = InMemoryFactory::default();
+    let key_management = with_stackit(&database, &factory, "key-ring").await;
+
+    key_management
+        .test_key_provider_connection(internal(), KeyProviderType::StackitKms)
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(*factory.builds.lock().unwrap(), [stackit("key-ring")]);
+}
+
+#[tokio::test]
+async fn a_provider_whose_adapter_cannot_be_built_is_reported_unreachable() {
+    let database = Database::start().await;
+    let factory = InMemoryFactory {
+        failure: Some("no workload identity token".to_string()),
+        ..InMemoryFactory::default()
+    };
+    let key_management = with_stackit(&database, &factory, "key-ring").await;
+
+    let result = key_management
+        .test_key_provider_connection(internal(), KeyProviderType::StackitKms)
+        .await
+        .unwrap();
+
+    assert_eq!(result.unwrap_err().to_string(), "no workload identity token");
+}
+
+/// Removes the STACKIT KMS provider although it has keys, which `remove_key_provider` refuses, as a removal racing
+/// the record of a key can.
+async fn remove_stackit(key_management: &KeyManagement) {
+    key_management
+        .inner
+        .execute(
+            &key_management.inner.deciders.remove_key_provider,
+            RemoveKeyProvider {
+                provider_type: KeyProviderType::StackitKms,
+            },
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_key_signs_after_its_provider_is_removed_with_the_settings_it_was_created_with() {
+    let database = Database::start().await;
+    let factory = InMemoryFactory::default();
+    let key_management = with_stackit(&database, &factory, "key-ring").await;
+    let key = key_management
+        .create_key(
+            internal(),
+            KeyProviderType::StackitKms,
+            JwsAlgorithm::ES256,
+            Some("issuer".to_string()),
+        )
+        .await
+        .unwrap();
+    remove_stackit(&key_management).await;
+    assert!(key_management.signing_key(&key.id).await.is_ok());
+
+    key_management
+        .add_key_provider(
+            internal(),
+            KeyProviderType::StackitKms,
+            "Customer keys",
+            Some(stackit("other-key-ring")),
+        )
+        .await
+        .unwrap();
+
+    let result = key_management.signing_key(&key.id).await;
+    assert!(result.is_ok(), "{:?}", result.err());
+    assert_eq!(
+        *factory.builds.lock().unwrap(),
+        [stackit("key-ring")],
+        "the key is reached with the settings it was created with"
+    );
 }
 
 /// The container path of the test database (feature `docker-tests`): the context starts on a database in a Docker
