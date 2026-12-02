@@ -62,6 +62,15 @@ invariants:
       An offer is accepted only if the issuer's metadata, as it was received with the offer, lists the credential
       configuration it offers (`OfferError::MissingCredentialConfigurationError`). Accepting checks this before the
       issuer is called. The credential request keeps the same check for an offer accepted otherwise.
+  - name: offer-fits-an-event
+    rule: >-
+      An offer is received only if its event, with the credential configurations of the issuer's metadata, fits into
+      an event of EventSourcingDB, 64 KiB as stored (`OfferError::CredentialOfferTooLargeError`). Nothing is kept.
+  - name: token-response-fits-an-event
+    rule: >-
+      An offer is accepted only if the token response fits into an event of EventSourcingDB, 64 KiB as stored
+      (`OfferError::TokenResponseTooLargeError`). The token request has redeemed the pre-authorized code; nothing is
+      published, and the offer keeps its status.
   - name: pending-before-rejection
     rule: >-
       An offer is rejected only while the status is `Pending`

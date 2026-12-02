@@ -51,6 +51,10 @@ pub enum OfferError {
     CredentialOfferNotAcceptableError,
     #[error("The received credential is too large to be kept")]
     CredentialTooLargeError,
+    #[error("The Credential Offer is too large to be kept")]
+    CredentialOfferTooLargeError,
+    #[error("The Token Response is too large to be kept")]
+    TokenResponseTooLargeError,
 }
 
 /// - `Domain`: the offer or what the issuer offers or sends does not allow it, for example a credential configuration
@@ -75,6 +79,8 @@ impl Categorized for OfferError {
             | Self::CredentialOfferAlreadyReceivedError
             | Self::CredentialOfferNotAcceptableError
             | Self::CredentialTooLargeError
+            | Self::CredentialOfferTooLargeError
+            | Self::TokenResponseTooLargeError
             | Self::MissingCredentialConfigurationError => Some(Category::Domain),
             Self::CredentialOfferByReferenceRetrievalError
             | Self::CredentialIssuerMetadataRetrievalError

@@ -160,6 +160,19 @@ impl IntoApiErrorExt for OfferError {
                 .message("The credential the issuer sent is too large to be kept.")
                 .source(self)
                 .finish(),
+            // The issuer offered or sent more than an event can keep.
+            OfferError::CredentialOfferTooLargeError => ApiError::builder(StatusCode::BAD_GATEWAY)
+                .title("Credential Offer Too Large")
+                .type_url(type_url("holder#credential-offer-too-large"))
+                .message("The credential offer, with the credential configurations of the issuer, is too large to be kept.")
+                .source(self)
+                .finish(),
+            OfferError::TokenResponseTooLargeError => ApiError::builder(StatusCode::BAD_GATEWAY)
+                .title("Token Response Too Large")
+                .type_url(type_url("holder#token-response-too-large"))
+                .message("The token response of the issuer is too large to be kept.")
+                .source(self)
+                .finish(),
         }
     }
 }
@@ -388,6 +401,24 @@ mod tests {
             })
         );
         assert_problem_details!(
+            OfferError::CredentialOfferTooLargeError,
+            json!({
+                "type": type_url("holder#credential-offer-too-large"),
+                "title": "Credential Offer Too Large",
+                "status": 502,
+                "detail": "The credential offer, with the credential configurations of the issuer, is too large to be kept."
+            })
+        );
+        assert_problem_details!(
+            OfferError::TokenResponseTooLargeError,
+            json!({
+                "type": type_url("holder#token-response-too-large"),
+                "title": "Token Response Too Large",
+                "status": 502,
+                "detail": "The token response of the issuer is too large to be kept."
+            })
+        );
+        assert_problem_details!(
             CredentialError::CredentialTooLarge,
             json!({
                 "type": type_url("holder#credential-too-large"),
@@ -582,6 +613,16 @@ mod tests {
                 Offer(OfferError::CredentialTooLargeError),
                 StatusCode::BAD_GATEWAY,
                 Some("holder#credential-too-large"),
+            ),
+            (
+                Offer(OfferError::CredentialOfferTooLargeError),
+                StatusCode::BAD_GATEWAY,
+                Some("holder#credential-offer-too-large"),
+            ),
+            (
+                Offer(OfferError::TokenResponseTooLargeError),
+                StatusCode::BAD_GATEWAY,
+                Some("holder#token-response-too-large"),
             ),
             (
                 Presentation(PresentationError::PresentationTooLargeError),

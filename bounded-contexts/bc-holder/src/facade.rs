@@ -247,8 +247,8 @@ impl Holder {
         let holder = Self {
             store,
             deciders: Deciders {
-                receive_credential_offer: receive_credential_offer(Arc::clone(&services)),
-                accept_credential_offer: accept_credential_offer(Arc::clone(&services)),
+                receive_credential_offer: receive_credential_offer(Arc::clone(&services), size.clone()),
+                accept_credential_offer: accept_credential_offer(Arc::clone(&services), size.clone()),
                 send_credential_request: send_credential_request(
                     Arc::clone(&services),
                     Id::generate,

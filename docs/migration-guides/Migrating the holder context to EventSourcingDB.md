@@ -60,6 +60,8 @@ The other settings, `source` and `start_timeout_ms`, are optional. See
 | `POST /v0/holder/credentials` with a credential of about 40 KiB or more | `201` | `413` `holder#credential-too-large` |
 | `POST /v0/holder/offers/{offer_id}/accept` when the issuer sends a credential too large to be kept | `201` | `502` `holder#credential-too-large` |
 | `POST /v0/holder/presentations` of credentials of about 48 KiB together or more | `201` | `422` `holder#presentation-too-large` |
+| `GET /credential_offer` of an offer whose issuer metadata, for the offered configuration, takes about 64 KiB or more | `200` | `502` `holder#credential-offer-too-large` |
+| `POST /v0/holder/offers/{offer_id}/accept` when the token response takes about 64 KiB or more | `201` | `502` `holder#token-response-too-large`; the pre-authorized code is redeemed, the offer stays as it was |
 | a caller who may not accept offers accepting an unknown offer | `404` | `403` |
 
 New server errors: `persistence#outcome-unknown` and `persistence#event-verification-failed` (`500`); see

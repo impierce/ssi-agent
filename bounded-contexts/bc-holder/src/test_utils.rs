@@ -354,8 +354,34 @@ pub async fn received_offer_fixtures(holder: &Subject, generated_holder_credenti
         json!({ "credentials": [{ "credential": vc_sd_jwt }] }),
     )
     .await;
+    // More than an event of 64 KiB can keep, in the issuer's metadata of `badge` and in its token response.
+    let oversized = "x".repeat(70 * 1024);
+    let oversized_metadata_issuer_url = serve_fake_issuer(
+        json!({ "badge": {
+            "format": "jwt_vc_json",
+            "credential_definition": { "type": ["VerifiableCredential"] },
+            "scope": oversized,
+        }}),
+        json!({ "access_token": "token-1", "token_type": "bearer" }),
+        json!({ "credentials": [{ "credential": credential }] }),
+    )
+    .await;
+    let oversized_token_issuer_url = serve_fake_issuer(
+        json!({ "badge": configuration }),
+        json!({ "access_token": oversized, "token_type": "bearer" }),
+        json!({ "credentials": [{ "credential": credential }] }),
+    )
+    .await;
     Fixtures::new()
         .value("<credential issuer URL>", issuer_url.as_str().trim_end_matches('/'))
+        .value(
+            "<credential issuer URL with oversized metadata>",
+            oversized_metadata_issuer_url.as_str().trim_end_matches('/'),
+        )
+        .value(
+            "<credential issuer URL with an oversized token response>",
+            oversized_token_issuer_url.as_str().trim_end_matches('/'),
+        )
         .value(
             "<vc+sd-jwt credential issuer URL>",
             vc_sd_jwt_issuer_url.as_str().trim_end_matches('/'),

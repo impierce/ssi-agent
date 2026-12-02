@@ -10,9 +10,10 @@ use crate::error::OfferError::{
     self, AuthorizationServerMetadataRetrievalError, BatchCredentialRequestError,
     CredentialIssuerMetadataRetrievalError, CredentialOfferAlreadyReceivedError,
     CredentialOfferByReferenceRetrievalError, CredentialOfferNotAcceptableError, CredentialOfferStatusNotAcceptedError,
-    CredentialOfferStatusNotPendingError, CredentialResponseError, CredentialTooLargeError, InvalidCredentialError,
-    MissingCredentialConfigurationError, MissingCredentialConfigurationsError, MissingCredentialOfferError,
-    MissingPreAuthorizedCodeError, MissingTokenEndpointError, MissingTokenResponseError, TokenResponseError,
+    CredentialOfferStatusNotPendingError, CredentialOfferTooLargeError, CredentialResponseError,
+    CredentialTooLargeError, InvalidCredentialError, MissingCredentialConfigurationError,
+    MissingCredentialConfigurationsError, MissingCredentialOfferError, MissingPreAuthorizedCodeError,
+    MissingTokenEndpointError, MissingTokenResponseError, TokenResponseError, TokenResponseTooLargeError,
     UnsupportedCredentialFormatError, UnsupportedDeferredCredentialResponseError,
 };
 use crate::holder_credential::CredentialAdded;
@@ -173,15 +174,21 @@ impl Command for ReceiveCredentialOffer {
 }
 
 /// Fetches the offer if it is sent by reference, and the issuer's metadata, through the wallet of `services`, unless
-/// an offer was received under the ID before.
+/// an offer was received under the ID before. An offer whose event, with the credential configurations of the
+/// issuer, would not fit into the database (`size`) is refused.
 #[must_use]
-pub fn receive_credential_offer(services: Arc<HolderServices>) -> ReceivedOfferDecider<ReceiveCredentialOffer> {
+pub fn receive_credential_offer(
+    services: Arc<HolderServices>,
+    size: EventSize,
+) -> ReceivedOfferDecider<ReceiveCredentialOffer> {
     Decider::new(move |command: ReceiveCredentialOffer, offer: ReceivedOffer| {
         let services = Arc::clone(&services);
+        let size = size.clone();
         async move {
             if offer.credential_offer.is_some() {
                 return Err(CredentialOfferAlreadyReceivedError);
             }
+            let subject = command.subject();
             let wallet = &services.wallet;
             let credential_offer = match command.credential_offer {
                 oid4vci::credential_offer::CredentialOffer::CredentialOfferUri(uri) => wallet
@@ -201,13 +208,15 @@ pub fn receive_credential_offer(services: Arc<HolderServices>) -> ReceivedOfferD
                 .map(|(id, configuration)| (id, CredentialConfiguration::new(configuration)))
                 .collect();
 
-            Ok(vec![ReceivedOfferEvent::CredentialOfferReceived(
-                CredentialOfferReceived {
-                    received_offer_id: command.received_offer_id.into(),
-                    credential_offer: CredentialOffer::new(credential_offer),
-                    credential_configurations,
-                },
-            )])
+            let received = CredentialOfferReceived {
+                received_offer_id: command.received_offer_id.into(),
+                credential_offer: CredentialOffer::new(credential_offer),
+                credential_configurations,
+            };
+            if !size.fits(&subject, &received) {
+                return Err(CredentialOfferTooLargeError);
+            }
+            Ok(vec![ReceivedOfferEvent::CredentialOfferReceived(received)])
         }
     })
 }
@@ -249,11 +258,16 @@ impl Command for AcceptCredentialOffer {
 /// An offer is accepted while it is pending, and again while it is accepted, which retries a flow that failed after
 /// acceptance; a rejected offer and one whose credentials were received are refused. An offer of several credential
 /// configurations, and one whose configuration the issuer's metadata did not list when it was received, are refused
-/// before the issuer is called, since their credentials cannot be requested.
+/// before the issuer is called, since their credentials cannot be requested. A token response whose event would not
+/// fit into the database (`size`) is refused after the token request, which has redeemed the code.
 #[must_use]
-pub fn accept_credential_offer(services: Arc<HolderServices>) -> ReceivedOfferDecider<AcceptCredentialOffer> {
+pub fn accept_credential_offer(
+    services: Arc<HolderServices>,
+    size: EventSize,
+) -> ReceivedOfferDecider<AcceptCredentialOffer> {
     Decider::new(move |command: AcceptCredentialOffer, offer: ReceivedOffer| {
         let services = Arc::clone(&services);
+        let size = size.clone();
         async move {
             let credential_offer = require_received(&offer)?;
             match offer.status {
@@ -314,8 +328,9 @@ pub fn accept_credential_offer(services: Arc<HolderServices>) -> ReceivedOfferDe
                 "Received token response"
             );
 
+            let subject = command.subject();
             let received_offer_id = String::from(command.received_offer_id);
-            Ok(vec![
+            let events = vec![
                 ReceivedOfferEvent::CredentialOfferAccepted(CredentialOfferAccepted {
                     received_offer_id: received_offer_id.clone(),
                     status: AcceptedStatus,
@@ -324,7 +339,11 @@ pub fn accept_credential_offer(services: Arc<HolderServices>) -> ReceivedOfferDe
                     received_offer_id,
                     token_response: TokenResponse::new(token_response),
                 }),
-            ])
+            ];
+            if !size.all_fit(&subject, &events) {
+                return Err(TokenResponseTooLargeError);
+            }
+            Ok(events)
         }
     })
 }
@@ -628,6 +647,33 @@ mod tests {
         HolderServices::default().await
     }
 
+    fn size() -> EventSize {
+        EventSize::new("https://unicore.test")
+    }
+
+    /// `credential-offer-rejected` and `credential-offer-accepted` hold only the ID and a status, so they fit into the
+    /// database with the longest ID and a long source, and their deciders do not check them.
+    #[test]
+    fn events_of_bounded_size_fit_with_the_longest_id() {
+        let longest = "a".repeat(Id::MAX_LEN);
+        let subject = RECEIVED_OFFERS.build(&[&longest]);
+        let size = EventSize::new(&format!("https://{}.example", "s".repeat(4_000)));
+        assert!(size.fits(
+            &subject,
+            &CredentialOfferRejected {
+                received_offer_id: longest.clone(),
+                status: RejectedStatus,
+            }
+        ));
+        assert!(size.fits(
+            &subject,
+            &CredentialOfferAccepted {
+                received_offer_id: longest,
+                status: AcceptedStatus,
+            }
+        ));
+    }
+
     #[tokio::test]
     async fn refuses_a_second_receipt_before_calling_the_issuer() {
         let received = received_from_unreachable_issuer(&["badge"]).await;
@@ -642,11 +688,11 @@ mod tests {
             )),
         };
 
-        given(&receive_credential_offer(services().await), [received.clone()])
+        given(&receive_credential_offer(services().await, size()), [received.clone()])
             .when(again.clone())
             .await
             .then_failed(CredentialOfferAlreadyReceivedError);
-        given(&receive_credential_offer(services().await), [])
+        given(&receive_credential_offer(services().await, size()), [])
             .when(again)
             .await
             .then_failed(CredentialIssuerMetadataRetrievalError);
@@ -655,7 +701,7 @@ mod tests {
     #[tokio::test]
     async fn refuses_to_accept_an_offer_it_cannot_obtain_before_calling_the_issuer() {
         given(
-            &accept_credential_offer(services().await),
+            &accept_credential_offer(services().await, size()),
             [received_from_unreachable_issuer(&["badge", "diploma"]).await],
         )
         .when(AcceptCredentialOffer {
@@ -664,7 +710,7 @@ mod tests {
         .await
         .then_failed(BatchCredentialRequestError);
         given(
-            &accept_credential_offer(services().await),
+            &accept_credential_offer(services().await, size()),
             [received_from_unreachable_issuer(&["badge"]).await],
         )
         .when(AcceptCredentialOffer {
@@ -677,7 +723,7 @@ mod tests {
             unreachable!()
         };
         given(
-            &accept_credential_offer(services().await),
+            &accept_credential_offer(services().await, size()),
             [ReceivedOfferEvent::CredentialOfferReceived(CredentialOfferReceived {
                 credential_configurations: HashMap::new(),
                 ..unlisted
