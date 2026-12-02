@@ -147,6 +147,175 @@
     ],
     "type": "object"
   },
+  "com.impierce.unicore.issuance.server-config.credential-configuration-removed": {
+    "additionalProperties": false,
+    "properties": {
+      "credential_configuration_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "credential_configuration_id"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.server-config.credential-configuration-updated": {
+    "additionalProperties": false,
+    "properties": {
+      "authorization": {
+        "properties": {
+          "pre_authorized": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "pre_authorized"
+        ],
+        "type": "object"
+      },
+      "credential_configuration": {
+        "description": "The `credential_configurations_supported` object of the configuration; fields without value are left out.",
+        "type": "object"
+      },
+      "credential_configuration_id": {
+        "type": "string"
+      },
+      "provisioned": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "credential_configuration_id",
+      "provisioned",
+      "credential_configuration",
+      "authorization"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.server-config.cryptographic-binding-methods-updated": {
+    "additionalProperties": false,
+    "properties": {
+      "cryptographic_binding_methods_supported": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "cryptographic_binding_methods_supported"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.server-config.issuer-display-updated": {
+    "additionalProperties": false,
+    "properties": {
+      "display": {
+        "items": {
+          "type": "object"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "display"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.server-config.issuer-url-updated": {
+    "additionalProperties": false,
+    "properties": {
+      "url": {
+        "description": "The URL.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "url"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.server-config.server-metadata-initialized": {
+    "additionalProperties": false,
+    "properties": {
+      "authorization_server_metadata": {
+        "description": "RFC 8414 authorization server metadata; fields without value are left out.",
+        "properties": {
+          "issuer": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "issuer"
+        ],
+        "type": "object"
+      },
+      "credential_issuer_metadata": {
+        "description": "OpenID4VCI credential issuer metadata, with `credential_configurations_supported`; fields without value are left out.",
+        "properties": {
+          "credential_configurations_supported": {
+            "type": "object"
+          },
+          "credential_endpoint": {
+            "type": "string"
+          },
+          "credential_issuer": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "credential_issuer",
+          "credential_endpoint",
+          "credential_configurations_supported"
+        ],
+        "type": "object"
+      },
+      "cryptographic_binding_methods_supported": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "signing_algorithms_supported": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "authorization_server_metadata",
+      "credential_issuer_metadata",
+      "cryptographic_binding_methods_supported",
+      "signing_algorithms_supported"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.server-config.signing-algorithms-updated": {
+    "additionalProperties": false,
+    "properties": {
+      "credential_signing_alg_values_supported": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "signing_algorithms_supported": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "signing_algorithms_supported",
+      "credential_signing_alg_values_supported"
+    ],
+    "type": "object"
+  },
   "com.impierce.unicore.issuance.status-list.created": {
     "additionalProperties": false,
     "properties": {

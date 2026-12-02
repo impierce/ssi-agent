@@ -5,12 +5,23 @@
 use crate::nonce::Nonce;
 use crate::public_offer::PublicOffer;
 use crate::reissuance::{Reissuance, ReissuanceCreated};
+use crate::server_config::{Configuration, ServerConfig};
 use crate::status_list::StatusListState;
 use architecturekit::View;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::{DateTime, Utc};
 use futures::TryStreamExt as _;
+use identity_kit::sd_jwt_vc::{ClaimDisplay, ClaimMetadata, ClaimPath, DisplayMetadata, SdPolicy, TypeMetadata};
 use identity_kit::status_list::StatusList;
+use jsonwebtoken::Algorithm;
+use oid4vci::credential_format_profiles::CredentialFormats;
+use oid4vci::credential_issuer::authorization_server_metadata::AuthorizationServerMetadata;
+use oid4vci::credential_issuer::credential_configurations_supported::{
+    ClaimDescription, CredentialConfigurationsSupportedDisplay,
+};
+use oid4vci::credential_issuer::credential_issuer_metadata::CredentialIssuerMetadata;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 
 /// The answer of `get-nonce`: the nonce and whether it was redeemed.
@@ -168,4 +179,134 @@ pub fn status_list(state: &StatusListState) -> Option<StatusListItem> {
 pub async fn list_status_lists<V: View<StatusListItem, Error = Infallible>>(view: &V) -> Vec<StatusListItem> {
     let Ok(items) = view.all().try_collect::<Vec<_>>().await;
     items
+}
+
+/// The answer of `get-server-config`: the fields of the server config, the configurations as `[provisioned,
+/// configuration, holder authorization]`, as `agent_issuance`'s view has them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ServerConfigItem {
+    pub authorization_server_metadata: AuthorizationServerMetadata,
+    pub credential_issuer_metadata: CredentialIssuerMetadata,
+    pub credential_configurations: BTreeMap<String, Configuration>,
+    pub cryptographic_binding_methods_supported: Vec<String>,
+    pub signing_algorithms_supported: Vec<Algorithm>,
+}
+
+/// `get-server-config`, from the state of its subject: `None` before its first event.
+#[must_use]
+pub fn server_config(state: &ServerConfig) -> Option<ServerConfigItem> {
+    state.exists.then(|| ServerConfigItem {
+        authorization_server_metadata: state.authorization_server_metadata.clone(),
+        credential_issuer_metadata: state.credential_issuer_metadata.clone(),
+        credential_configurations: state.credential_configurations.clone(),
+        cryptographic_binding_methods_supported: state.cryptographic_binding_methods_supported.clone(),
+        signing_algorithms_supported: state.signing_algorithms_supported.clone(),
+    })
+}
+
+/// `get-credential-issuer-metadata`: the credential issuer metadata of the state with `display` replaced by `display`,
+/// every `display` entry of the configuration; `None` before the first event of the server config.
+#[must_use]
+pub fn credential_issuer_metadata(
+    state: &ServerConfig,
+    display: Vec<serde_json::Value>,
+) -> Option<CredentialIssuerMetadata> {
+    state.exists.then(|| {
+        let mut credential_issuer_metadata = state.credential_issuer_metadata.clone();
+        credential_issuer_metadata.display = Some(display);
+        credential_issuer_metadata
+    })
+}
+
+/// `get-authorization-server-metadata`: `None` before the first event of the server config.
+#[must_use]
+pub fn authorization_server_metadata(state: &ServerConfig) -> Option<AuthorizationServerMetadata> {
+    state.exists.then(|| state.authorization_server_metadata.clone())
+}
+
+/// `get-sd-jwt-vc-type-metadata`: the SD-JWT VC type metadata of the configuration whose ID `encoded_id` is, in
+/// base64url without padding, with `vct` under `public_url`; `None` for an ID that does not decode or names no
+/// configuration.
+#[must_use]
+pub fn type_metadata(state: &ServerConfig, encoded_id: &str, version: &str, public_url: &str) -> Option<TypeMetadata> {
+    let credential_configuration_id = URL_SAFE_NO_PAD
+        .decode(encoded_id)
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())?;
+    let (_, credential_configuration, _) = state
+        .credential_configurations
+        .get(&credential_configuration_id)?
+        .clone();
+
+    // Issuance conceals each top-level property of the credential subject (`vc+sd-jwt`) or of the credential
+    // (`dc+sd-jwt`) as a whole.
+    let top_level_path_len = match credential_configuration.credential_format {
+        CredentialFormats::VcSdJwt(_) => 2,
+        _ => 1,
+    };
+    let (display, claims) = credential_configuration
+        .credential_metadata
+        .map(|credential_metadata| {
+            let display = credential_metadata
+                .display
+                .map(credential_configuration_display_to_display_metadata)
+                .unwrap_or_default();
+            let claims = credential_metadata
+                .claims
+                .map(|claims| claim_description_to_claims(claims, top_level_path_len))
+                .unwrap_or_default();
+
+            (display, claims)
+        })
+        .unwrap_or_default();
+
+    // TODO: Fill in more of these fields once the library context supports it.
+    // TODO: instead of contructing `TypeMetadata` here, we should store it as a View/Read Model and simply query it here.
+    let vct = format!("{public_url}vct/{encoded_id}/{version}");
+    let mut type_metadata = TypeMetadata::new(vct).with_name(credential_configuration_id);
+    type_metadata.display = display;
+    type_metadata.claims = claims;
+    Some(type_metadata)
+}
+
+fn credential_configuration_display_to_display_metadata(
+    supported_display: Vec<CredentialConfigurationsSupportedDisplay>,
+) -> Vec<DisplayMetadata> {
+    supported_display
+        .into_iter()
+        .map(|display| {
+            let mut display_metadata = DisplayMetadata::new(display.locale.unwrap_or_default(), display.name);
+            display_metadata.description = display.description;
+            display_metadata
+        })
+        .collect()
+}
+
+/// Converts claims descriptions to the claims of type metadata. A top-level claim, whose path has
+/// `top_level_path_len` elements, is always selectively disclosable; a claim inside one never is.
+fn claim_description_to_claims(
+    claim_descriptions: Vec<ClaimDescription>,
+    top_level_path_len: usize,
+) -> Vec<ClaimMetadata> {
+    claim_descriptions
+        .into_iter()
+        .filter_map(|claim| {
+            let sd = if claim.path.as_ref().len() == top_level_path_len {
+                SdPolicy::Always
+            } else {
+                SdPolicy::Never
+            };
+            let path: ClaimPath = serde_json::from_value(serde_json::json!(claim.path)).ok()?;
+
+            let mut claim_metadata = ClaimMetadata::new(path).with_sd(sd);
+            claim_metadata.mandatory = claim.mandatory.then_some(true);
+            claim_metadata.display = claim
+                .display
+                .into_iter()
+                .filter_map(|display| Some(ClaimDisplay::new(display.locale.unwrap_or_default(), display.name?)))
+                .collect();
+
+            Some(claim_metadata)
+        })
+        .collect()
 }

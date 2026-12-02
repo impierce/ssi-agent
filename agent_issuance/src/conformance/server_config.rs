@@ -79,9 +79,26 @@ async fn server_config_behaves_as_modelled() {
     let services = ::agent_issuance::services::IssuanceServices::default().await;
     let adapter = CqrsAdapter::<ServerConfig>::new(&model, ISSUANCE, SERVER_CONFIG, services, server_config_command);
 
-    run_features(&model, ISSUANCE, SERVER_CONFIG, &Fixtures::new(), &[], &adapter)
-        .await
-        .assert_conforms();
+    run_features(
+        &model,
+        ISSUANCE,
+        SERVER_CONFIG,
+        &Fixtures::new(),
+        &super::known_differences::of(SERVER_CONFIG),
+        &AsIsAdapter(adapter),
+    )
+    .await
+    .assert_conforms();
+}
+
+/// Runs a scenario with its `given` events as this crate writes them (S-B-9).
+struct AsIsAdapter(CqrsAdapter<ServerConfig>);
+
+impl model_conformance::ScenarioAdapter for AsIsAdapter {
+    async fn run(&self, given: Vec<Message>, when: Message) -> Result<model_conformance::Outcome, String> {
+        let given = super::known_differences::as_is_given(SERVER_CONFIG, given)?;
+        self.0.run(given, when).await
+    }
 }
 
 /// Feeds the events of the server config into the view of `state`, under `SERVER-CONFIG-001`, and returns the others.
@@ -102,12 +119,33 @@ pub(super) async fn feed_server_config(
     Ok(rest)
 }
 
+/// The `given` events of a read-model scenario as this crate writes them (S-B-9).
+fn as_is_scoped(given: Vec<ScopedMessage>) -> Result<Vec<ScopedMessage>, String> {
+    let Some(first) = given.first() else {
+        return Ok(given);
+    };
+    let (bounded_context, aggregate) = (first.bounded_context.clone(), first.aggregate.clone());
+    if given.iter().any(|scoped| scoped.aggregate != aggregate) {
+        return Err("events of several aggregates".to_string());
+    }
+    let messages = given.into_iter().map(|scoped| scoped.event).collect();
+    Ok(super::known_differences::as_is_given(SERVER_CONFIGS, messages)?
+        .into_iter()
+        .map(|event| ScopedMessage {
+            bounded_context: bounded_context.clone(),
+            aggregate: aggregate.clone(),
+            event,
+        })
+        .collect())
+}
+
 /// Answers the queries of the server config: `get-server-config` as the services read the view, the others through
 /// the routes of `agent_api_http`.
 struct ServerConfigsAdapter;
 
 impl ReadModelAdapter for ServerConfigsAdapter {
     async fn query(&self, given: Vec<ScopedMessage>, query: Message) -> Result<Value, String> {
+        let given = as_is_scoped(given)?;
         let mut state = issuance_state().await;
         let rest = feed_server_config(&mut state, given).await?;
         if let Some(other) = rest.first() {

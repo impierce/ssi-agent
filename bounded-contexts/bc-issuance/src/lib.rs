@@ -29,6 +29,7 @@ pub mod public_offer;
 pub mod queries;
 pub mod reissuance;
 mod schemas;
+pub mod server_config;
 pub mod services;
 pub mod signing;
 pub mod status_list;

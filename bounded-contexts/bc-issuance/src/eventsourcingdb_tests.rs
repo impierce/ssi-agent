@@ -651,3 +651,159 @@ mod status_lists {
         assert_ne!(first.index, second.index);
     }
 }
+
+mod server_config {
+    use super::*;
+    use crate::error::ServerConfigError;
+    use agent_shared::config::{Authorization, CredentialConfiguration};
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+
+    pub(crate) fn template(id: &str, format: &str) -> CredentialConfiguration {
+        serde_json::from_value(serde_json::json!({
+            "credential_configuration_id": id,
+            "format": format,
+            "type": ["VerifiableCredential", "ExampleCredential"],
+            "display": [{ "name": "Example" }],
+            "authorization": { "pre_authorized": true }
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_start_initializes_once_and_a_second_start_writes_nothing() {
+        let database = Database::start().await;
+        let issuance = start(&database).await;
+        issuance.prepare_server_config(&Access::internal()).await.unwrap();
+        assert_eq!(
+            stored_types(&database).await,
+            ["server-config.server-metadata-initialized"]
+        );
+        let metadata = issuance.credential_issuer_metadata().await.unwrap().unwrap();
+        assert_eq!(
+            metadata.credential_endpoint.as_str(),
+            "https://my-domain.example.org/openid4vci/credential"
+        );
+        assert!(issuance.authorization_server_metadata().await.unwrap().is_some());
+
+        let again = start(&database).await;
+        again.prepare_server_config(&Access::internal()).await.unwrap();
+        assert_eq!(
+            stored_types(&database).await.len(),
+            1,
+            "nothing changed, nothing is written"
+        );
+        assert_eq!(
+            stored(&database).await[0].subject(),
+            "/issuance/server-config/SERVER-CONFIG-001"
+        );
+    }
+
+    #[tokio::test]
+    async fn nothing_is_answered_before_the_first_event() {
+        let database = Database::start().await;
+        let issuance = start(&database).await;
+        assert_eq!(issuance.credential_issuer_metadata().await.unwrap(), None);
+        assert_eq!(issuance.authorization_server_metadata().await.unwrap(), None);
+        assert!(!issuance.server_config().await.unwrap().exists);
+    }
+
+    #[tokio::test]
+    async fn configurations_are_written_only_when_they_change_and_are_advertised() {
+        let database = Database::start().await;
+        let issuance = start(&database).await;
+        let access = Access::internal();
+        issuance.prepare_server_config(&access).await.unwrap();
+
+        assert!(issuance
+            .update_credential_configuration(&access, template("template-1", "dc+sd-jwt"), false)
+            .await
+            .unwrap());
+        assert!(!issuance
+            .update_credential_configuration(&access, template("template-1", "dc+sd-jwt"), false)
+            .await
+            .unwrap());
+        assert!(!issuance
+            .remove_credential_configuration(&access, "template-2", false)
+            .await
+            .unwrap());
+        let metadata = issuance.credential_issuer_metadata().await.unwrap().unwrap();
+        assert!(metadata.credential_configurations_supported.contains_key("template-1"));
+        let encoded = URL_SAFE_NO_PAD.encode("template-1");
+        let type_metadata = issuance.type_metadata(&encoded, "0").await.unwrap().unwrap();
+        assert_eq!(
+            serde_json::to_value(&type_metadata).unwrap()["vct"],
+            format!("https://my-domain.example.org/vct/{encoded}/0")
+        );
+        assert_eq!(issuance.type_metadata("not base64!", "0").await.unwrap(), None);
+
+        assert!(issuance
+            .remove_credential_configuration(&access, "template-1", false)
+            .await
+            .unwrap());
+        assert_eq!(
+            stored_types(&database).await,
+            [
+                "server-config.server-metadata-initialized",
+                "server-config.credential-configuration-updated",
+                "server-config.credential-configuration-removed"
+            ]
+        );
+        let updated = &stored(&database).await[1];
+        assert_eq!(
+            updated.data().as_object().unwrap().keys().collect::<Vec<_>>(),
+            [
+                "authorization",
+                "credential_configuration",
+                "credential_configuration_id",
+                "provisioned"
+            ],
+            "the event carries the one configuration, its members in lexicographic order"
+        );
+    }
+
+    #[tokio::test]
+    async fn refusals_depend_on_the_state() {
+        let database = Database::start().await;
+        let issuance = start(&database).await;
+        let access = Access::internal();
+        issuance
+            .update_credential_configuration(&access, template("provisioned", "vc+sd-jwt"), true)
+            .await
+            .unwrap();
+        assert!(matches!(
+            issuance
+                .update_credential_configuration(&access, template("provisioned", "jwt_vc_json"), false)
+                .await,
+            Err(Failure::Refused(
+                ServerConfigError::UpdateProvisionedCredentialConfigurationError
+            ))
+        ));
+        assert!(matches!(
+            issuance
+                .remove_credential_configuration(&access, "provisioned", false)
+                .await,
+            Err(Failure::Refused(
+                ServerConfigError::RemoveProvisionedCredentialConfigurationError
+            ))
+        ));
+        assert!(matches!(
+            issuance
+                .update_credential_configuration(&access, template("other", "ldp_vc"), false)
+                .await,
+            Err(Failure::Refused(
+                ServerConfigError::UnsupportedCredentialFormatIdentifierError(_)
+            ))
+        ));
+        let state = issuance.server_config().await.unwrap();
+        let (provisioned, _, authorization) = &state.credential_configurations["provisioned"];
+        assert!(*provisioned);
+        assert_eq!(
+            *authorization,
+            Authorization {
+                pre_authorized: true,
+                tx_code_constraints: None
+            }
+        );
+        assert_eq!(stored_types(&database).await.len(), 1);
+    }
+}

@@ -154,7 +154,9 @@ scope:
   domain: unicore
   boundedContext: issuance
 description: >-
-  The server config under `SERVER-CONFIG-001`, with the fields of the aggregate. The code discards the view of all.
+  The server config under `SERVER-CONFIG-001`, with the fields of the aggregate, as the state of its subject gives it:
+  no projection keeps it, and every query is answered from the state the store loads. `agent_issuance` keeps a view,
+  and discards the view of all.
 paradigm: document
 schema:
   type: object
@@ -170,31 +172,31 @@ projections:
   - boundedContext: issuance
     aggregate: server-config
     event: server-metadata-initialized
-    rule: Set both metadata documents, the binding methods and the signing algorithms.
+    rule: Set both metadata documents, the binding methods and the signing algorithms; advertise every configuration.
   - boundedContext: issuance
     aggregate: server-config
     event: issuer-url-updated
-    rule: Set both metadata documents.
+    rule: Move the issuer and the endpoints of both metadata documents to the URL.
   - boundedContext: issuance
     aggregate: server-config
     event: issuer-display-updated
-    rule: Set the credential issuer metadata.
+    rule: Set the display of the credential issuer metadata.
   - boundedContext: issuance
     aggregate: server-config
     event: cryptographic-binding-methods-updated
-    rule: Set the binding methods, the credential issuer metadata and the configurations.
+    rule: Set the binding methods, in every configuration too.
   - boundedContext: issuance
     aggregate: server-config
     event: signing-algorithms-updated
-    rule: Set the signing algorithms, the credential issuer metadata and the configurations.
+    rule: Set the signing algorithms; every configuration gets their proof signing algorithms and the credential signing algorithms of the event.
   - boundedContext: issuance
     aggregate: server-config
     event: credential-configuration-updated
-    rule: Set the credential issuer metadata and the configurations.
+    rule: Set the configuration; advertise it.
   - boundedContext: issuance
     aggregate: server-config
     event: credential-configuration-removed
-    rule: Set the credential issuer metadata and the configurations.
+    rule: Remove the configuration and its advertisement.
 metadata:
   annotations:
     unicore.rust-views: agent_issuance::server_config::views::ServerConfigView

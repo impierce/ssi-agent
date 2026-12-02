@@ -202,10 +202,10 @@ scope:
   domain: unicore
   boundedContext: issuance
 description: >-
-  Reads the server config. No route returns it: the start reads it to decide which commands to send, the credential
-  configuration projection to skip commands that change nothing, the credential endpoint for the metadata it verifies
-  proofs against, and the creation of credentials and reissuances for a template's configuration and holder
-  authorization.
+  Reads the server config from the state of its subject. No route returns it: the start reads it to decide whether to
+  initialize, the credential endpoint for the metadata it verifies proofs against, and the creation of credentials and
+  reissuances for a template's configuration and holder authorization. The deciders write nothing for a command that
+  changes nothing, so the reaction to template events reads it no more.
 readModel: server-configs
 parameters:
   type: object

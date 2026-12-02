@@ -104,3 +104,43 @@ behind them are in `FINDINGS.md`, section 8.
   (`model/issuance/FINDINGS.md`, section 8, D3). An allocation that took the list to 70% is unchanged
   (`add-index-up-to-the-limit`).
 - **Scenarios:** `add-index-beyond-the-limit`
+
+### S-B-9: Server config events carry what changed
+
+- **Type:** choice (D4 of `model/issuance/FINDINGS.md`, section 8), for the size limit of EventSourcingDB
+- **Before:** every event of the server config but the initialization carries the whole credential issuer metadata,
+  and those that change configurations every configuration a second time, so an event passes 64 KiB at about 70
+  templates, or 13 with claim descriptions (finding "Each configuration-changing event carries every configuration
+  twice").
+- **After:** `issuer-url-updated` carries the URL, `issuer-display-updated` the display,
+  `cryptographic-binding-methods-updated` the binding methods, `signing-algorithms-updated` the signing algorithms and
+  the credential signing algorithms the configurations get, `credential-configuration-updated` the one configuration
+  with whether it is provisioned and its holder authorization, `credential-configuration-removed` its ID. The state
+  derives the metadata, which advertise every configuration; what the metadata routes and `get-server-config` answer is
+  unchanged. The size limit now applies to one configuration (finding section 8, "Event sizes"). No client reads the
+  events; the event payloads of `agent_issuance` are listed in `agent_issuance/src/conformance/server_config_as_is.json`.
+- **Scenarios:** `update-issuer-url`, `update-issuer-url-of-metadata-without-endpoints`, `update-issuer-display`, `remove-issuer-display`, `update-cryptographic-binding-methods`, `update-signing-algorithms`, `add-vc-sd-jwt-credential-configuration`, `add-jwt-vc-json-credential-configuration`, `add-dc-sd-jwt-credential-configuration`, `add-second-credential-configuration`, `replace-credential-configuration`, `replace-provisioned-credential-configuration-by-provisioned`, `provision-credential-configuration`, `add-credential-configuration-before-initialization`, `remove-credential-configuration`, `remove-provisioned-credential-configuration-as-provisioned`
+
+### S-B-10: The server metadata are initialized once
+
+- **Type:** bug fix
+- **Before:** `initialize-server-metadata` sent again replaces the metadata and keeps the credential configurations,
+  which the new metadata then do not advertise (finding "`initialize-server-metadata` is not checked to be new"); the
+  start sends it only when the read model has no server config, so a read model behind the events at start could send
+  it again.
+- **After:** it is refused with `ServerConfigError::AlreadyInitialized`, and the start decides from the state of the
+  server config. The metadata always advertise every configuration of the state, also one added before the
+  initialization.
+- **Scenarios:** `initialize-server-metadata-again`
+
+### S-B-11: A server config command that changes nothing writes nothing
+
+- **Type:** bug fix
+- **Before:** every command of the server config writes its event, also one that changes nothing, and removing a
+  configuration that is not there writes `credential-configuration-removed` (finding "Removing a configuration that is
+  not there writes the event all the same"); the start and the reaction to template events read the read model first
+  to leave out commands that change nothing.
+- **After:** the deciders write nothing for a URL, display, binding methods or signing algorithms the server config
+  has, a configuration equal to the one it has, or a configuration it does not have. The start sends its commands
+  without reading a read model, and so can the reaction to template events (D7).
+- **Scenarios:** `remove-unknown-credential-configuration`, `update-issuer-url-unchanged`, `update-issuer-display-unchanged`, `update-cryptographic-binding-methods-unchanged`, `update-signing-algorithms-unchanged`, `update-credential-configuration-unchanged`

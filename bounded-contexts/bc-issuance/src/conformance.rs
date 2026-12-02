@@ -7,7 +7,7 @@
 //! aggregates `credential` and `offer` are not in this crate yet; [`NOT_YET_HERE`] lists what of the model they hold
 //! back, and the coverage check leaves it out.
 
-use crate::error::{NonceError, PublicOfferError, ReissuanceError, StatusListError};
+use crate::error::{NonceError, PublicOfferError, ReissuanceError, ServerConfigError, StatusListError};
 use crate::event_types;
 use crate::nonce::{generate_nonce, redeem_nonce, GenerateNonce, Nonce, NonceEvent, RedeemNonce};
 use crate::projections::StatusLists;
@@ -18,6 +18,7 @@ use crate::public_offer::{
 };
 use crate::queries;
 use crate::reissuance::{create_reissuance, CreateReissuance, NewReissuance, Reissuance, ReissuanceEvent};
+use crate::server_config::{ServerConfig, ServerConfigCommand, ServerConfigEvent, ServerMetadataInitialized};
 use crate::services::Services;
 use crate::status_list::{
     add_index, create_status_list, update_index, AddIndex, CreateStatusList, StatusListEvent, StatusListState,
@@ -49,8 +50,15 @@ const NONCE: &str = "nonce";
 const PUBLIC_OFFER: &str = "public-offer";
 const REISSUANCE: &str = "reissuance";
 const STATUS_LIST: &str = "status-list";
-const AGGREGATES: [&str; 4] = [NONCE, PUBLIC_OFFER, REISSUANCE, STATUS_LIST];
-const READ_MODELS: [&str; 4] = ["nonces", "public-offers", "reissuances", "status-lists"];
+const SERVER_CONFIG: &str = "server-config";
+const AGGREGATES: [&str; 5] = [NONCE, PUBLIC_OFFER, REISSUANCE, STATUS_LIST, SERVER_CONFIG];
+const READ_MODELS: [&str; 5] = [
+    "nonces",
+    "public-offers",
+    "reissuances",
+    "status-lists",
+    "server-configs",
+];
 
 /// The list of the scenarios of a status list, whose commands name none.
 const STATUS_LIST_OF_SCENARIOS: &str = "status-list-1";
@@ -60,17 +68,10 @@ const SCENARIOS_NOT_YET_HERE: [(&str, &str); 1] = [("public-offers", "list-publi
 
 /// What the model holds that this crate does not decide or answer yet: the aggregates `credential` and `offer` and
 /// their read models, which later steps of the migration bring, and those of this step not built yet.
-const NOT_YET_HERE: [&str; 6] = [
-    "`credential`",
-    "`offer`",
-    "`credentials`",
-    "`offers`",
-    "`server-config`",
-    "`server-configs`",
-];
+const NOT_YET_HERE: [&str; 4] = ["`credential`", "`offer`", "`credentials`", "`offers`"];
 
 /// The commands this crate decides, by aggregate, as the model names them.
-const COMMANDS: [(&str, &[&str]); 4] = [
+const COMMANDS: [(&str, &[&str]); 5] = [
     (NONCE, &["generate-nonce", "redeem-nonce"]),
     (
         PUBLIC_OFFER,
@@ -83,6 +84,18 @@ const COMMANDS: [(&str, &[&str]); 4] = [
     ),
     (REISSUANCE, &["create-reissuance"]),
     (STATUS_LIST, &["create-status-list", "add-index", "update-index"]),
+    (
+        SERVER_CONFIG,
+        &[
+            "initialize-server-metadata",
+            "update-issuer-url",
+            "update-issuer-display",
+            "update-cryptographic-binding-methods",
+            "update-signing-algorithms",
+            "update-credential-configuration",
+            "remove-credential-configuration",
+        ],
+    ),
 ];
 
 pub(crate) fn model() -> Model {
@@ -191,6 +204,86 @@ struct CreatePublicOfferData {
 #[serde(deny_unknown_fields)]
 struct PublicOfferData {
     offer_id: String,
+}
+
+/// The command `name` of the server config from its data, with the public URL and the preferred signing algorithm of
+/// the test configuration, as the facade reads them.
+fn server_config_command(name: &str, when: Value) -> Result<ServerConfigCommand, String> {
+    use agent_shared::config::{config, get_preferred_signing_algorithm, CredentialConfiguration};
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Url {
+        url: url::Url,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Display {
+        display: Option<Vec<Value>>,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Methods {
+        cryptographic_binding_methods_supported: Vec<String>,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Algorithms {
+        signing_algorithms_supported: Vec<jsonwebtoken::Algorithm>,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Update {
+        credential_configuration: CredentialConfiguration,
+        provisioned: bool,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Remove {
+        credential_configuration_id: String,
+        provisioned: bool,
+    }
+    Ok(match name {
+        "initialize-server-metadata" => {
+            ServerConfigCommand::InitializeServerMetadata(Box::new(data::<ServerMetadataInitialized>(when)?))
+        }
+        "update-issuer-url" => ServerConfigCommand::UpdateIssuerUrl {
+            url: data::<Url>(when)?.url,
+        },
+        "update-issuer-display" => ServerConfigCommand::UpdateIssuerDisplay {
+            display: data::<Display>(when)?.display,
+        },
+        "update-cryptographic-binding-methods" => ServerConfigCommand::UpdateCryptographicBindingMethods {
+            cryptographic_binding_methods_supported: data::<Methods>(when)?.cryptographic_binding_methods_supported,
+        },
+        "update-signing-algorithms" => ServerConfigCommand::UpdateSigningAlgorithms {
+            signing_algorithms_supported: data::<Algorithms>(when)?.signing_algorithms_supported,
+            preferred_signing_algorithm: get_preferred_signing_algorithm(),
+        },
+        "update-credential-configuration" => {
+            let Update {
+                credential_configuration,
+                provisioned,
+            } = data(when)?;
+            ServerConfigCommand::UpdateCredentialConfiguration {
+                credential_configuration: Box::new(credential_configuration),
+                provisioned,
+                public_url: config().public_url.clone(),
+                preferred_signing_algorithm: get_preferred_signing_algorithm(),
+            }
+        }
+        "remove-credential-configuration" => {
+            let Remove {
+                credential_configuration_id,
+                provisioned,
+            } = data(when)?;
+            ServerConfigCommand::RemoveCredentialConfiguration {
+                credential_configuration_id,
+                provisioned,
+            }
+        }
+        other => return Err(format!("no command `{other}` of `{SERVER_CONFIG}`")),
+    })
 }
 
 #[derive(Deserialize)]
@@ -308,6 +401,11 @@ impl ScenarioAdapter for Adapter {
                     }
                     other => Err(format!("no command `{other}` of `{STATUS_LIST}`")),
                 }
+            }
+            (SERVER_CONFIG, command) => {
+                let history = typed_events::<ServerConfigEvent>(SERVER_CONFIG, history)?;
+                let command = server_config_command(command, when)?;
+                decide(&crate::server_config::decide(size(), services()), history, command).await
             }
             (aggregate, other) => Err(format!("no command `{other}` of `{aggregate}`")),
         }
@@ -445,6 +543,45 @@ impl ReadModelAdapter for ReadModelsAdapter {
                 }
                 Ok(Value::Object(by_id))
             }
+            "get-server-config"
+            | "get-credential-issuer-metadata"
+            | "get-authorization-server-metadata"
+            | "get-sd-jwt-vc-type-metadata" => {
+                let events = given
+                    .into_iter()
+                    .map(|ScopedMessage { aggregate, event, .. }| {
+                        if aggregate.as_deref() == Some(SERVER_CONFIG) {
+                            Ok(event)
+                        } else {
+                            Err(format!(
+                                "event `{}` of `{aggregate:?}` is no event of the server config",
+                                event.name
+                            ))
+                        }
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let state: ServerConfig = replay(typed_events::<ServerConfigEvent>(SERVER_CONFIG, events)?)
+                    .map_err(|error| error.to_string())?;
+                let config = agent_shared::config::config();
+                match query.name.as_str() {
+                    "get-server-config" => to_json(queries::server_config(&state)),
+                    "get-credential-issuer-metadata" => {
+                        let display = config
+                            .display
+                            .iter()
+                            .map(|display| serde_json::json!(display))
+                            .collect();
+                        to_json(queries::credential_issuer_metadata(&state, display))
+                    }
+                    "get-authorization-server-metadata" => to_json(queries::authorization_server_metadata(&state)),
+                    _ => to_json(queries::type_metadata(
+                        &state,
+                        &parameter(&query, "credential_configuration_id")?,
+                        &parameter(&query, "version")?,
+                        config.public_url.as_str(),
+                    )),
+                }
+            }
             other => Err(format!("no query `{other}`")),
         }
     }
@@ -494,6 +631,7 @@ fn names_are_those_of_the_model() {
     check_events(PUBLIC_OFFER, PublicOfferEvent::EVENT_TYPES);
     check_events(REISSUANCE, ReissuanceEvent::EVENT_TYPES);
     check_events(STATUS_LIST, StatusListEvent::EVENT_TYPES);
+    check_events(SERVER_CONFIG, ServerConfigEvent::EVENT_TYPES);
 
     for (aggregate, commands) in COMMANDS {
         let modelled: BTreeSet<&str> = model
@@ -550,6 +688,7 @@ fn every_refusal_is_named_by_one_invariant() {
     assert_one_invariant_per_error(PUBLIC_OFFER, "PublicOfferError", PublicOfferError::VARIANTS);
     assert_one_invariant_per_error(REISSUANCE, "ReissuanceError", ReissuanceError::VARIANTS);
     assert_one_invariant_per_error(STATUS_LIST, "StatusListError", StatusListError::VARIANTS);
+    assert_one_invariant_per_error(SERVER_CONFIG, "ServerConfigError", ServerConfigError::VARIANTS);
 }
 
 /// The schemas the store registers are the data schemas of the events of the model.
@@ -806,6 +945,16 @@ async fn status_lists_answer_as_modelled() {
             status_list_token("status-list-1", list_with(&[(123, 1)])),
         );
     read_model_answers_as_modelled("status-lists", &fixtures).await;
+}
+
+#[tokio::test]
+async fn server_config_behaves_as_modelled() {
+    aggregate_behaves_as_modelled(SERVER_CONFIG, &Fixtures::new()).await;
+}
+
+#[tokio::test]
+async fn server_configs_answer_as_modelled() {
+    read_model_answers_as_modelled("server-configs", &Fixtures::new()).await;
 }
 
 #[tokio::test]

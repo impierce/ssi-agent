@@ -15,7 +15,7 @@
 //!   offers, never the nonce or the offer ID.
 
 use crate::access::Access;
-use crate::error::{NonceError, PublicOfferError, ReissuanceError, StatusListError};
+use crate::error::{NonceError, PublicOfferError, ReissuanceError, ServerConfigError, StatusListError};
 use crate::nonce::{generate_nonce, redeem_nonce, GenerateNonce, NonceDecider, NonceEvent, RedeemNonce};
 use crate::projections;
 use crate::public_offer::{
@@ -26,6 +26,9 @@ use crate::queries::{self, PublicOfferItem, PublicOfferSummary, ReissuanceItem};
 use crate::reissuance::{
     create_reissuance, CreateReissuance, NewReissuance, Reissuance, ReissuanceCreated, ReissuanceDecider,
     ReissuanceEvent,
+};
+use crate::server_config::{
+    ServerConfig, ServerConfigCommand, ServerConfigDecider, ServerConfigEvent, ServerMetadataInitialized,
 };
 use crate::services::Services;
 use crate::signing::StatusListSigner;
@@ -63,6 +66,7 @@ pub fn schemas() -> Vec<EventSchema> {
         PublicOfferEvent::schemas(),
         ReissuanceEvent::schemas(),
         StatusListEvent::schemas(),
+        ServerConfigEvent::schemas(),
     ]
     .concat()
 }
@@ -188,6 +192,7 @@ pub(crate) struct Deciders {
     pub(crate) create_status_list: StatusListDecider<CreateStatusList>,
     pub(crate) add_index: StatusListDecider<AddIndex>,
     pub(crate) update_index: StatusListDecider<UpdateIndex>,
+    pub(crate) server_config: ServerConfigDecider,
 }
 
 impl Deciders {
@@ -201,6 +206,7 @@ impl Deciders {
             create_status_list: create_status_list(size.clone(), services.clone()),
             add_index: add_index(size.clone(), services.clone()),
             update_index: update_index(size.clone(), services.clone()),
+            server_config: crate::server_config::decide(size.clone(), services.clone()),
         }
     }
 }
@@ -710,5 +716,226 @@ impl Issuance {
         )
         .await
         .map(Some)
+    }
+
+    /// Executes `command` on the server config and answers whether it wrote anything.
+    async fn change_server_config(
+        &self,
+        access: &Access,
+        command: ServerConfigCommand,
+    ) -> Result<bool, Failure<ServerConfigError>> {
+        access
+            .authorize_command(crate::server_config::AGGREGATE_ID, command.operation_name())
+            .await?;
+        let written = self.inner.execute(&self.inner.deciders.server_config, command).await?;
+        Ok(!written.is_empty())
+    }
+
+    /// The start: initializes the metadata of the server config from the configuration if they were not initialized,
+    /// or else moves them to the configured public URL and sets the first display entry of the configuration; then
+    /// sets the enabled DID methods, sorted, as binding methods and the enabled signing algorithms. It decides from the
+    /// state of the server config, and each decider writes nothing for a command that changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not, a command is refused, or the store fails.
+    pub async fn prepare_server_config(&self, access: &Access) -> Result<(), Failure<ServerConfigError>> {
+        use agent_shared::config::{
+            config, get_all_enabled_did_methods, get_all_enabled_signing_algorithms_supported,
+            get_preferred_signing_algorithm,
+        };
+        use agent_shared::UrlAppendHelpers as _;
+        use oid4vci::credential_issuer::authorization_server_metadata::AuthorizationServerMetadata;
+        use oid4vci::credential_issuer::credential_issuer_metadata::CredentialIssuerMetadata;
+
+        let public_url = config().public_url.clone();
+        let display = config().display.first().map(|display| vec![serde_json::json!(display)]);
+        let mut cryptographic_binding_methods_supported: Vec<_> = get_all_enabled_did_methods()
+            .into_iter()
+            .map(|did_method| did_method.to_string())
+            .collect();
+        cryptographic_binding_methods_supported.sort();
+        let signing_algorithms_supported = get_all_enabled_signing_algorithms_supported();
+
+        let state: ServerConfig = self.inner.load(&subjects::server_config()).await?;
+        if state.initialized {
+            self.change_server_config(
+                access,
+                ServerConfigCommand::UpdateIssuerUrl {
+                    url: public_url.clone(),
+                },
+            )
+            .await?;
+            self.change_server_config(access, ServerConfigCommand::UpdateIssuerDisplay { display })
+                .await?;
+        } else {
+            // If `enable_interactive_authorization_flow` is enabled, then the `require_pushed_authorization_requests`
+            // field will be set to `None`, and the `interactive_authorization_endpoint` and
+            // `require_interactive_authorization_request` fields will be set to the corresponding values. If
+            // `enable_interactive_authorization_flow` is disabled, then the `require_pushed_authorization_requests`
+            // field will be set to `Some(true)`, and the `interactive_authorization_endpoint` and
+            // `require_interactive_authorization_request` fields will be set to `None`.
+            // Keep in mind: the pre-authorized code flow is still supported, independent of what is enabled/required here.
+            let (
+                require_pushed_authorization_requests,
+                interactive_authorization_endpoint,
+                require_interactive_authorization_request,
+            ) = if config().enable_interactive_authorization_flow {
+                (None, Some(public_url.append_path_segment("auth/par")), Some(true))
+            } else {
+                (Some(true), None, None)
+            };
+            let initialized = ServerMetadataInitialized {
+                // TODO: Move this to `agent_authorization`.
+                authorization_server_metadata: Box::new(AuthorizationServerMetadata {
+                    issuer: public_url.clone(),
+                    authorization_endpoint: Some(public_url.append_path_segment("auth/authorize")),
+                    token_endpoint: Some(public_url.append_path_segment("auth/token")),
+                    pushed_authorization_request_endpoint: Some(public_url.append_path_segment("auth/par")),
+                    require_pushed_authorization_requests,
+                    interactive_authorization_endpoint,
+                    require_interactive_authorization_request,
+                    ..Default::default()
+                }),
+                credential_issuer_metadata: Box::new(CredentialIssuerMetadata {
+                    credential_issuer: public_url.clone().into(),
+                    credential_endpoint: public_url.append_path_segment("openid4vci/credential"),
+                    nonce_endpoint: Some(public_url.append_path_segment("openid4vci/nonce")),
+                    display,
+                    ..Default::default()
+                }),
+                cryptographic_binding_methods_supported: cryptographic_binding_methods_supported.clone(),
+                signing_algorithms_supported: signing_algorithms_supported.clone(),
+            };
+            self.change_server_config(
+                access,
+                ServerConfigCommand::InitializeServerMetadata(Box::new(initialized)),
+            )
+            .await?;
+        }
+        self.change_server_config(
+            access,
+            ServerConfigCommand::UpdateCryptographicBindingMethods {
+                cryptographic_binding_methods_supported,
+            },
+        )
+        .await?;
+        self.change_server_config(
+            access,
+            ServerConfigCommand::UpdateSigningAlgorithms {
+                signing_algorithms_supported,
+                preferred_signing_algorithm: get_preferred_signing_algorithm(),
+            },
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// The reaction to template events: adds or replaces the configuration of a template, with the public URL and the
+    /// preferred signing algorithm of the configuration, and answers whether anything was written.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not, the command is refused, or the store fails.
+    pub async fn update_credential_configuration(
+        &self,
+        access: &Access,
+        credential_configuration: agent_shared::config::CredentialConfiguration,
+        provisioned: bool,
+    ) -> Result<bool, Failure<ServerConfigError>> {
+        self.change_server_config(
+            access,
+            ServerConfigCommand::UpdateCredentialConfiguration {
+                credential_configuration: Box::new(credential_configuration),
+                provisioned,
+                public_url: agent_shared::config::config().public_url.clone(),
+                preferred_signing_algorithm: agent_shared::config::get_preferred_signing_algorithm(),
+            },
+        )
+        .await
+    }
+
+    /// The reaction to template events: removes the configuration of a template, and answers whether anything was
+    /// written.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not, the command is refused, or the store fails.
+    pub async fn remove_credential_configuration(
+        &self,
+        access: &Access,
+        credential_configuration_id: &str,
+        provisioned: bool,
+    ) -> Result<bool, Failure<ServerConfigError>> {
+        self.change_server_config(
+            access,
+            ServerConfigCommand::RemoveCredentialConfiguration {
+                credential_configuration_id: credential_configuration_id.to_string(),
+                provisioned,
+            },
+        )
+        .await
+    }
+
+    /// The server config, from the state of its subject, for the decisions of other use cases.
+    ///
+    /// # Errors
+    ///
+    /// If the store fails.
+    pub async fn server_config(&self) -> Result<ServerConfig, StoreFailure> {
+        self.inner.load(&subjects::server_config()).await
+    }
+
+    /// `GET /.well-known/openid-credential-issuer`: the credential issuer metadata with every `display` entry of the
+    /// configuration; `None` before the server config has an event.
+    ///
+    /// # Errors
+    ///
+    /// If the store fails.
+    pub async fn credential_issuer_metadata(
+        &self,
+    ) -> Result<Option<oid4vci::credential_issuer::credential_issuer_metadata::CredentialIssuerMetadata>, StoreFailure>
+    {
+        let display = agent_shared::config::config()
+            .display
+            .iter()
+            .map(|display| serde_json::json!(display))
+            .collect();
+        Ok(queries::credential_issuer_metadata(
+            &self.server_config().await?,
+            display,
+        ))
+    }
+
+    /// `GET /.well-known/oauth-authorization-server`; `None` before the server config has an event.
+    ///
+    /// # Errors
+    ///
+    /// If the store fails.
+    pub async fn authorization_server_metadata(
+        &self,
+    ) -> Result<
+        Option<oid4vci::credential_issuer::authorization_server_metadata::AuthorizationServerMetadata>,
+        StoreFailure,
+    > {
+        Ok(queries::authorization_server_metadata(&self.server_config().await?))
+    }
+
+    /// `GET /vct/<credential_configuration_id>/<version>`: the SD-JWT VC type metadata of a configuration.
+    ///
+    /// # Errors
+    ///
+    /// If the store fails.
+    pub async fn type_metadata(
+        &self,
+        encoded_credential_configuration_id: &str,
+        version: &str,
+    ) -> Result<Option<identity_kit::sd_jwt_vc::TypeMetadata>, StoreFailure> {
+        Ok(queries::type_metadata(
+            &self.server_config().await?,
+            encoded_credential_configuration_id,
+            version,
+            agent_shared::config::config().public_url.as_str(),
+        ))
     }
 }
