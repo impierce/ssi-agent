@@ -246,7 +246,9 @@ implementations pass the model is `abfb59c2`.
 | Database tests (EventSourcingDB 1.3.0 binary), `eventsourcingdb_tests.rs` | Every use case of the facade, with subject, type and source of the written events; a key signs as soon as its creation has answered; two adoptions of one key record it once (the race of finding "Whether a key is adopted already ..." closed); another version of a key is the same key; two deletions of one key record it once; a deleted key adopted again keeps its ID; the read models are rebuilt on a new start; events too large are refused before anything is written, and the key deleted again; a refused question of any use case leaves the provider unasked and nothing written; the questions of every use case; a creation failing at each step (refusal, `create_key`, `public_jwk`, `public_jwk` and `delete`), refused by the decider, or racing a change of the providers; a creation the caller gives up on is recorded; an adoption failing at each step; a deletion failing at each step (`KeyUsage` failing, key in use, `delete` failing) and retried after the provider lost the key; signing while the provider fails or lost the key; calls that record nothing; a stopped database. |
 
 The fake provider (`test_utils::FakeProvider`) is the in-memory provider of `identity-kit` that records every call of
-the port in order and fails or refuses what a test tells it, optionally naming keys by version as STACKIT KMS does. It
+the port in order and fails or refuses what a test tells it, optionally naming keys by version as STACKIT KMS does (a
+created key as version 1, a key found by its label as version 2), and holds a creation at a gate until the test
+releases it, so that no test orders calls by waiting. It
 checks what is asked of a provider and in which order, what is left in it when a later step fails, and which ID a key
 gets. It does not check the behaviour of AWS KMS or STACKIT KMS, which the tests of `kms-aws` and `kms-stackit` check
 against their own fakes of the providers' HTTP APIs.
