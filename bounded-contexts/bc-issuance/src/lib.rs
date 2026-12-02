@@ -26,6 +26,7 @@ pub mod credential;
 pub mod error;
 pub mod facade;
 pub mod flows;
+pub mod integration_events;
 pub mod nonce;
 pub mod offer;
 pub mod openapi;
