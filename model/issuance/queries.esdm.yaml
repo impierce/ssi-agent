@@ -5,8 +5,8 @@ scope:
   domain: unicore
   boundedContext: issuance
 description: >-
-  Reads one nonce, as `NonceValidationService` does for the credential endpoint before it redeems the nonce. No route
-  reads it.
+  Reads one nonce from the state of its subject. No route or use case reads it; `agent_issuance` reads it
+  (`NonceValidationService`) for the credential endpoint before it redeems the nonce.
 readModel: nonces
 parameters:
   type: object

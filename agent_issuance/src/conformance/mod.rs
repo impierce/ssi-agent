@@ -3,7 +3,8 @@
 //! run with the `cqrs-es` test framework, and those of the read models' features (layer 3), answered by the HTTP API
 //! of `agent_api_http` where a route shapes the answer, or as the services that read the views read them.
 //!
-//! The model describes this crate as it is, so there are no known differences.
+//! The model describes `bc-issuance`. Where this crate behaves differently, the scenario is listed as a known difference
+//! (`known_differences`), documented in `model/issuance/BEHAVIOUR-CHANGES.md`.
 //!
 //! The scenarios run against `::agent_issuance`, the build of this crate that `agent_api_http` uses. Every build of
 //! the tests has the feature `test_utils`, which fixes times, notification IDs, the root ID of W3C credentials, the
@@ -11,6 +12,7 @@
 //! accept what this build produces. One module per aggregate.
 
 mod credential;
+mod known_differences;
 mod nonce;
 mod offer;
 mod public_offer;
@@ -77,7 +79,8 @@ fn scenario_data_match_the_schemas() {
 }
 
 /// Each error variant some command of `aggregate` returns is named by exactly one invariant of the aggregate in the
-/// model, each invariant names one, and none names a variant of `unreturned`, which no command returns.
+/// model, each invariant names one, and none names a variant of `unreturned`, which no command returns; the invariants
+/// for refusals of `bc-issuance` that this crate does not make are left out.
 fn assert_one_invariant_per_error(aggregate: &str, error_enum: &str, variants: &[&str], unreturned: &[&str]) {
     let model = model();
     let found = model.aggregate(ISSUANCE, aggregate).unwrap();
@@ -105,6 +108,9 @@ fn assert_one_invariant_per_error(aggregate: &str, error_enum: &str, variants: &
         }
     }
     for invariant in &found.invariants {
+        if known_differences::INVARIANTS_NOT_IN_THIS_CRATE.contains(&invariant.name.as_str()) {
+            continue;
+        }
         if !variants.iter().any(|variant| invariant.rule.contains(&named(variant))) {
             problems.push(format!(
                 "invariant `{}` names no variant of `{error_enum}`",

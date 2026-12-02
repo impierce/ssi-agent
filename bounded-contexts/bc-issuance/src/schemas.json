@@ -1,0 +1,37 @@
+{
+  "com.impierce.unicore.issuance.nonce.generated": {
+    "additionalProperties": false,
+    "properties": {
+      "c_nonce": {
+        "type": "string"
+      },
+      "is_redeemed": {
+        "const": false,
+        "description": "Always `false`."
+      }
+    },
+    "required": [
+      "c_nonce",
+      "is_redeemed"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.nonce.redeemed": {
+    "additionalProperties": false,
+    "properties": {
+      "c_nonce": {
+        "description": "The nonce, as generated.",
+        "type": "string"
+      },
+      "is_redeemed": {
+        "const": true,
+        "description": "Always `true`."
+      }
+    },
+    "required": [
+      "c_nonce",
+      "is_redeemed"
+    ],
+    "type": "object"
+  }
+}

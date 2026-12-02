@@ -5,8 +5,9 @@ scope:
   domain: unicore
   boundedContext: issuance
 description: >-
-  Every nonce, by its ID, with whether it was redeemed. Nonces are never taken out. The code registers a second view
-  of the same type that nothing reads.
+  Every nonce, by its ID, with whether it was redeemed, as the state of the nonce's subject gives it: no projection
+  keeps it, and nothing in production reads it, since the decider of `redeem-nonce` refuses an unknown or redeemed
+  nonce itself. `agent_issuance` keeps a view per nonce and a second view of the same type that nothing reads.
 paradigm: document
 schema:
   type: object

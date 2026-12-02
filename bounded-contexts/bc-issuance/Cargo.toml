@@ -1,0 +1,57 @@
+[package]
+name = "bc-issuance"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+agent_secret_manager = { path = "../../agent_secret_manager" }
+agent_shared = { path = "../../agent_shared" }
+eventsourcingdb = { path = "../../infrastructure/stores/eventsourcingdb" }
+shared-kernel.workspace = true
+
+identity-kit.workspace = true
+oid4vci.workspace = true
+
+architecturekit = "1.0.2"
+async-trait.workspace = true
+base64.workspace = true
+chrono.workspace = true
+futures.workspace = true
+jsonwebtoken.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+strum = { workspace = true, features = ["derive"] }
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+agent_secret_manager = { path = "../../agent_secret_manager", features = ["test_utils"] }
+agent_shared = { path = "../../agent_shared", features = ["test_utils"] }
+bc-issuance = { path = ".", features = ["test_utils"] }
+model-conformance = { path = "../../model-conformance" }
+
+identity-kit = { workspace = true, features = ["in-memory"] }
+
+architecturekit = { version = "1.0.2", features = ["testing"] }
+tracing-subscriber.workspace = true
+tracing-test.workspace = true
+
+[features]
+# Runs the test that starts EventSourcingDB in a Docker container, whatever `EVENTSOURCINGDB_BINARY` says. The other
+# database tests run in every test run, on the binary that `EVENTSOURCINGDB_BINARY` names, or else in a container.
+docker-tests = ["test_utils"]
+# The test helpers: `test_database` and services of fixed values (a clock, an ID source and randomness), for the
+# tests of this crate and of the crates that run the issuance context.
+test_utils = ["eventsourcingdb/test_utils"]
+
+[lints]
+workspace = true

@@ -1,0 +1,290 @@
+//! The application facade of the issuance context: executes its commands through an `ArchitectureKit` [`Store`], keeps
+//! the read models up to date with projections, and offers one method per use case.
+//!
+//! - **Order:** a use case asks the checker first, reads what it decides on, gathers what it needs from outside (the
+//!   time, new IDs, the configuration), then executes its commands.
+//! - **Answers:** a command answers from what it wrote, never from a read model.
+//! - **Reads of state:** what a use case decides on, or a query that looks up one instance by its ID, is read from the
+//!   events of its subject ([`Store::load`]), which do not lag as a read model may.
+//! - **Read your writes:** a use case of the routes waits until the read models show the events it wrote, up to
+//!   [`READ_YOUR_WRITES`] for all its commands together, and not at all, or no longer, while a projection has stopped.
+//!   A read model that does not catch up in time is logged, and the use case answers as carried out, which it was.
+//! - **Conflicts:** no command is decided again after a conflict, but for the index allocation, which chooses another
+//!   index, as before. The store has no conflict retries.
+//! - **Log:** the commands are logged by the last segment of their subject: the hashed segment for nonces and public
+//!   offers, never the nonce or the offer ID.
+
+use crate::access::Access;
+use crate::error::NonceError;
+use crate::nonce::{generate_nonce, redeem_nonce, GenerateNonce, NonceDecider, NonceEvent, RedeemNonce};
+use crate::services::Services;
+use architecturekit::eventsourcingdb::Event as StoredEvent;
+use architecturekit::{
+    wait_caught_up, CancellationToken, CaughtUpError, Command, EventSchema, Events, ExecuteError, LoadError, Permanent,
+    Phase, ProjectionRun, Reconnect, RegisterSchemasError, Revisioned, State, Store, Subject,
+};
+use eventsourcingdb::{classify, error_chain, EventSize, StoreFailure, Supervision};
+use shared_kernel::authorization::{AuthorizationError, CommandOperation};
+use std::convert::Infallible;
+use std::fmt;
+use std::sync::Arc;
+use tracing::warn;
+
+/// The client of the database the issuance context runs on.
+pub use architecturekit::eventsourcingdb::Client as DatabaseClient;
+/// How long the use cases of the routes wait for their read models to show what they wrote.
+pub use eventsourcingdb::read_your_writes::READ_YOUR_WRITES;
+
+/// The schemas of every event type of the issuance context, to register with `EventSourcingDB`.
+#[must_use]
+pub fn schemas() -> Vec<EventSchema> {
+    [NonceEvent::schemas()].concat()
+}
+
+/// Why the issuance context did not start. The cause is its [`std::error::Error::source`].
+#[derive(Debug, thiserror::Error)]
+pub enum StartError {
+    #[error("the schemas of the issuance event types could not be registered")]
+    RegisterSchemas(#[source] RegisterSchemasError),
+    #[error("a read model of the issuance context could not be built")]
+    CaughtUp(#[source] CaughtUpError),
+}
+
+/// Why a use case failed: the caller may not, a decider refused, or the store failed.
+#[derive(Debug, thiserror::Error)]
+pub enum Failure<D: std::error::Error + 'static> {
+    #[error(transparent)]
+    Unauthorized(#[from] AuthorizationError),
+    #[error(transparent)]
+    Refused(D),
+    #[error(transparent)]
+    Store(#[from] StoreFailure),
+}
+
+impl<D: std::error::Error + 'static> From<ExecuteError<D>> for Failure<D> {
+    fn from(error: ExecuteError<D>) -> Self {
+        match classify(error) {
+            Ok(refusal) => Self::Refused(refusal),
+            Err(failure) => Self::Store(failure),
+        }
+    }
+}
+
+/// What the context runs with besides its database.
+pub struct Settings {
+    /// The time, new IDs and random values.
+    pub services: Services,
+}
+
+/// Logs a projection that reads again after reading failed, at `warn`: it may pass, and needs attention if it repeats.
+fn log_reconnect(reconnect: &Reconnect) {
+    warn!(
+        projection = reconnect.projection.as_deref().unwrap_or_default(),
+        attempt = reconnect.attempt,
+        delay_ms = u64::try_from(reconnect.delay.as_millis()).unwrap_or(u64::MAX),
+        error = error_chain(&*reconnect.error),
+        "Issuance projection reconnects"
+    );
+}
+
+/// The failure of the store a failed load is. A load writes nothing, so none is of unknown outcome.
+pub(crate) fn load_failure(error: LoadError) -> StoreFailure {
+    match error {
+        LoadError::Transient(error) => StoreFailure::Unavailable(error),
+        LoadError::Permanent(error @ Permanent::Unverified(_)) => StoreFailure::Unverified(error),
+        LoadError::Permanent(error) => StoreFailure::Unexpected(Box::new(error)),
+    }
+}
+
+/// The deadline of the waits of a use case that starts now: [`READ_YOUR_WRITES`] from now.
+pub(crate) fn deadline() -> tokio::time::Instant {
+    tokio::time::Instant::now() + READ_YOUR_WRITES
+}
+
+pub(crate) struct Deciders {
+    pub(crate) generate_nonce: NonceDecider<GenerateNonce>,
+    pub(crate) redeem_nonce: NonceDecider<RedeemNonce>,
+}
+
+impl Deciders {
+    pub(crate) fn new(size: &EventSize, services: &Services) -> Self {
+        Self {
+            generate_nonce: generate_nonce(size.clone(), services.clone()),
+            redeem_nonce: redeem_nonce(size.clone(), services.clone()),
+        }
+    }
+}
+
+/// What the use cases share.
+pub(crate) struct Inner {
+    pub(crate) store: Store,
+    pub(crate) deciders: Deciders,
+    pub(crate) services: Services,
+}
+
+impl Inner {
+    pub(crate) async fn execute<C, S, D>(
+        &self,
+        decider: &architecturekit::Decider<C, S, D>,
+        command: C,
+    ) -> Result<Vec<StoredEvent>, Failure<D>>
+    where
+        C: Command + CommandOperation + Clone,
+        S: State,
+        D: std::error::Error + 'static,
+    {
+        Ok(eventsourcingdb::execute(&self.store, decider, command).await?)
+    }
+
+    /// The state of `subject` as its events say, read by the store.
+    pub(crate) async fn load<S: State>(&self, subject: &Subject) -> Result<S, StoreFailure> {
+        self.store.load(subject).await.map_err(load_failure)
+    }
+}
+
+/// Waits until `view` shows `written`, until `deadline` at the latest, and not at all, or no longer, once `run`, the
+/// projection of the view, has stopped, which its supervision logs. A view that does not show it in time is no
+/// failure: the commands were carried out, and their answer does not come from the view.
+pub(crate) async fn read_your_writes<V: Revisioned<Error = Infallible> + ?Sized>(
+    view: &V,
+    run: &ProjectionRun,
+    written: &[StoredEvent],
+    deadline: tokio::time::Instant,
+    read_model: &'static str,
+) {
+    if run.status().phase == Phase::Stopped {
+        return;
+    }
+    let revision = architecturekit::revision_of(written);
+    tokio::select! {
+        waited = eventsourcingdb::read_your_writes::wait_until(view, revision, deadline) => {
+            if let Err(error) = waited {
+                warn!(read_model, error = %error, "Issuance read model behind a command");
+            }
+        }
+        () = run.done() => {}
+    }
+}
+
+/// The issuance context, running.
+pub struct Issuance {
+    pub(crate) inner: Arc<Inner>,
+    token: CancellationToken,
+    supervision: Supervision,
+}
+
+impl fmt::Debug for Issuance {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Issuance")
+            .field("runs", &self.supervision.runs())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Issuance {
+    /// Starts the issuance context on the database of `client`: registers the schemas of the events, starts the
+    /// projections, which rebuild the read models from the first event on, and returns once they have caught up.
+    /// Every event is written with `source`, the public URL of the `UniCore` instance.
+    ///
+    /// # Errors
+    ///
+    /// If the schemas cannot be registered, or a projection fails before it has caught up. Wrap the call in
+    /// `tokio::time::timeout` to wait for a limited time only.
+    pub async fn start(
+        client: DatabaseClient,
+        source: impl Into<String>,
+        settings: Settings,
+    ) -> Result<Self, StartError> {
+        let source = source.into();
+        let size = EventSize::new(&source);
+        let store = Store::builder(client, source).reconnect_observer(log_reconnect).build();
+        store
+            .register_schemas(schemas())
+            .await
+            .map_err(StartError::RegisterSchemas)?;
+
+        let token = CancellationToken::new();
+        let runs: Vec<ProjectionRun> = vec![];
+        let Settings { services } = settings;
+        let issuance = Self {
+            inner: Arc::new(Inner {
+                store,
+                deciders: Deciders::new(&size, &services),
+                services,
+            }),
+            token,
+            supervision: Supervision::start("issuance", runs),
+        };
+        wait_caught_up(&issuance.supervision.runs().iter().collect::<Vec<_>>())
+            .await
+            .map_err(StartError::CaughtUp)?;
+        Ok(issuance)
+    }
+
+    /// The projections of the read models, watched since the start: a run that ends with a failure has been logged at
+    /// `error`, and [`Supervision::is_ready`] tells the readiness probe whether the read models can be relied on.
+    #[must_use]
+    pub fn supervision(&self) -> &Supervision {
+        &self.supervision
+    }
+
+    /// Stops the projections and waits until they have stopped.
+    pub async fn stop(&self) {
+        self.token.cancel();
+        for run in self.supervision.runs() {
+            run.done().await;
+        }
+    }
+
+    /// `POST /openid4vci/nonce`: generates a nonce of 64 hexadecimal characters from 32 random bytes, records it and
+    /// answers with it.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not, the nonce is refused (a nonce drawn twice), or the store fails.
+    pub async fn generate_nonce(&self, access: &Access) -> Result<String, Failure<NonceError>> {
+        let mut bytes = [0_u8; 32];
+        self.inner.services.randomness().fill(&mut bytes);
+        let c_nonce = bytes.iter().fold(String::with_capacity(64), |mut hex, byte| {
+            use std::fmt::Write as _;
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        });
+        access.authorize_command(&c_nonce, GenerateNonce::OPERATION).await?;
+        self.inner
+            .execute(
+                &self.inner.deciders.generate_nonce,
+                GenerateNonce {
+                    c_nonce: c_nonce.clone(),
+                },
+            )
+            .await?;
+        Ok(c_nonce)
+    }
+
+    /// The credential endpoint: redeems the nonce of a key proof, once. A nonce that was never generated is refused as
+    /// [`NonceError::NotGenerated`], one already redeemed as [`NonceError::AlreadyRedeemed`]; of two redemptions at the
+    /// same time, the one that loses the race is refused as redeemed, since only a redemption writes on a generated
+    /// nonce.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not, the nonce is refused, or the store fails.
+    pub async fn redeem_nonce(&self, access: &Access, c_nonce: &str) -> Result<(), Failure<NonceError>> {
+        access.authorize_command(c_nonce, RedeemNonce::OPERATION).await?;
+        match self
+            .inner
+            .execute(
+                &self.inner.deciders.redeem_nonce,
+                RedeemNonce {
+                    c_nonce: c_nonce.to_string(),
+                },
+            )
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(Failure::Store(StoreFailure::Conflict)) => Err(Failure::Refused(NonceError::AlreadyRedeemed)),
+            Err(failure) => Err(failure),
+        }
+    }
+}

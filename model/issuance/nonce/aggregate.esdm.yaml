@@ -5,20 +5,31 @@ scope:
   domain: unicore
   boundedContext: issuance
 description: >-
-  A `c_nonce` served at the nonce endpoint. Its ID is the nonce itself: 64 random hexadecimal characters the route
-  generates. It is never expired.
+  A `c_nonce` served at the nonce endpoint. Its ID is the nonce itself: 64 hexadecimal characters of 32 random bytes
+  the nonce endpoint draws; at redemption, the `nonce` a key proof presents. Its subject is named by a segment derived
+  from the nonce. It is never expired. Every command is refused with `NonceError::TooLarge` if its event would exceed
+  the size limit of an event of 64 KiB, which a nonce that was generated cannot.
 identifiedBy:
   source: generated
   generator: random-hex-64
 state:
   type: object
-  description: >-
-    The aggregate keeps the nonce and whether it was redeemed; no decision reads them. Every command is taken,
-    whatever the state.
+  description: The nonce, once generated, and whether it was redeemed.
   properties:
-    c_nonce: { type: string, default: "" }
+    c_nonce: { type: [string, "null"], default: null }
     is_redeemed: { type: boolean, default: false }
   required: [c_nonce, is_redeemed]
+invariants:
+  - name: generated-once
+    rule: A nonce is generated only if it was never generated (`NonceError::AlreadyGenerated`).
+  - name: nonce-generated
+    rule: >-
+      A nonce is redeemed only if it was generated, with the value of the command
+      (`NonceError::NotGenerated`). This is checked first.
+  - name: redeemed-once
+    rule: >-
+      A nonce is redeemed only once (`NonceError::AlreadyRedeemed`). Of two redemptions at the same time, one is
+      written and the other refused so.
 metadata:
   annotations:
     unicore.rust-type: agent_issuance::nonce::aggregate::Nonce

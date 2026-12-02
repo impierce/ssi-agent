@@ -54,9 +54,16 @@ async fn nonce_behaves_as_modelled() {
     let services = ::agent_issuance::services::IssuanceServices::default().await;
     let adapter = CqrsAdapter::<Nonce>::new(&model, ISSUANCE, NONCE, services, nonce_command);
 
-    run_features(&model, ISSUANCE, NONCE, &Fixtures::new(), &[], &adapter)
-        .await
-        .assert_conforms();
+    run_features(
+        &model,
+        ISSUANCE,
+        NONCE,
+        &Fixtures::new(),
+        &super::known_differences::of(NONCE),
+        &adapter,
+    )
+    .await
+    .assert_conforms();
 }
 
 /// Answers the query of the nonces as `NonceValidationService` reads the view; the events of a nonce are fed under

@@ -19,12 +19,9 @@ actors:
 constraints:
   - name: generated-by-the-route
     rule: >-
-      `POST /openid4vci/nonce` generates 64 random hexadecimal characters, sends the command to the aggregate of that
-      ID as `Caller::Anonymous` and answers `200` with `{"c_nonce": ...}` and `Cache-Control: no-store`. A failure is a
-      `500` without body.
-  - name: not-checked-to-be-new
-    rule: >-
-      The command is not checked to be new; for an existing ID, the nonce is recorded again as not redeemed.
+      `POST /openid4vci/nonce` draws 32 random bytes from the randomness of the context, writes them as 64
+      hexadecimal characters, sends the command for that nonce as `Caller::Anonymous` and answers `200` with
+      `{"c_nonce": ...}` and `Cache-Control: no-store`. A failure is a `500` without body.
 metadata:
   annotations:
     unicore.rust-type: agent_issuance::nonce::command::NonceCommand::GenerateNonce
@@ -53,17 +50,14 @@ constraints:
   - name: checked-by-the-credential-endpoint
     rule: >-
       `POST /openid4vci/credential`, after the access token is validated, reads the `nonce` claim of every key proof
-      without verifying its signature. No proof, or a proof without `nonce`, a malformed proof, nonces that differ, a
-      nonce the `nonces` read model does not hold, or one it holds as redeemed are refused with `400`
-      `invalid_nonce`. Otherwise the route sends the command to the aggregate named by the nonce, as
-      `Caller::Anonymous`; a failure is also `invalid_nonce`. The read and the command are not atomic.
+      without verifying its signature. No proof, or a proof without `nonce`, a malformed proof, or nonces that differ
+      are refused with `400` `invalid_nonce`. Otherwise the route sends the command for the nonce, as
+      `Caller::Anonymous`; a refusal (`nonce-generated`, `redeemed-once`) or failure is also `invalid_nonce`. No read
+      model is read before.
   - name: before-the-proof-is-verified
     rule: >-
       The nonce is redeemed before the credential request's key proof is verified; a request refused later has used
       the nonce up.
-  - name: anything-taken
-    rule: >-
-      The aggregate takes the command in any state: for a nonce never generated, and for one already redeemed.
 metadata:
   annotations:
     unicore.rust-type: agent_issuance::nonce::command::NonceCommand::RedeemNonce

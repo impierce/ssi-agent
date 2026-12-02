@@ -1,0 +1,431 @@
+//! Runs the scenarios of the model of the `issuance` bounded context under `model/issuance` against the deciders of
+//! this crate, with the given-when-then support of `ArchitectureKit`, and those of its read models against the
+//! projections of this crate, or against the state of a subject for the queries that look up one instance by its ID.
+//!
+//! The time of a command is the time of the machine; the IDs are counted and the random values come from a fixed
+//! seed (`test_utils`). The model describes this crate, so no scenario is listed as a known difference here. The
+//! aggregates `credential` and `offer` are not in this crate yet; [`NOT_YET_HERE`] lists what of the model they hold
+//! back, and the coverage check leaves it out.
+
+use crate::error::NonceError;
+use crate::event_types;
+use crate::nonce::{generate_nonce, redeem_nonce, GenerateNonce, Nonce, NonceEvent, RedeemNonce};
+use crate::queries;
+use crate::services::Services;
+use crate::test_utils::{counted_ids, SeededRandomness};
+use architecturekit::testing::given;
+use architecturekit::{replay, Command, Decider, Events, ExecuteError, State};
+use eventsourcingdb::EventSize;
+use model_conformance::scenario::error_variant;
+use model_conformance::scenario_data::{scenario_data, validate, DataOf};
+use model_conformance::{
+    check_coverage, check_scenario_data, run_features, run_read_model_features, Fixtures, Message, Model, Outcome,
+    ReadModelAdapter, ScenarioAdapter, ScopedMessage, Tested,
+};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeSet, HashMap};
+use std::fmt::Debug;
+use std::sync::Arc;
+
+pub(crate) const ISSUANCE: &str = "issuance";
+/// The annotation of an event of the model with its `CloudEvents` type in `EventSourcingDB`.
+const CLOUDEVENTS_TYPE: &str = "cloudevents.type";
+const NONCE: &str = "nonce";
+const AGGREGATES: [&str; 1] = [NONCE];
+const READ_MODELS: [&str; 1] = ["nonces"];
+
+/// What the model holds that this crate does not decide or answer yet: the aggregates `credential` and `offer` and
+/// their read models, which later steps of the migration bring, and those of this step not built yet.
+const NOT_YET_HERE: [&str; 12] = [
+    "`credential`",
+    "`offer`",
+    "`credentials`",
+    "`offers`",
+    "`status-list`",
+    "`status-lists`",
+    "`public-offer`",
+    "`public-offers`",
+    "`reissuance`",
+    "`reissuances`",
+    "`server-config`",
+    "`server-configs`",
+];
+
+/// The commands this crate decides, by aggregate, as the model names them.
+const COMMANDS: [(&str, &[&str]); 1] = [(NONCE, &["generate-nonce", "redeem-nonce"])];
+
+pub(crate) fn model() -> Model {
+    Model::load().unwrap()
+}
+
+/// The size limit of the events of a store with the source of the database tests.
+pub(crate) fn size() -> EventSize {
+    EventSize::new("https://unicore.test")
+}
+
+/// The services of the scenarios: the clock of the machine, counted IDs, randomness of a fixed seed.
+pub(crate) fn services() -> Services {
+    Services::new(
+        Arc::new(chrono::Utc::now),
+        counted_ids(),
+        Arc::new(SeededRandomness::new(0)),
+    )
+}
+
+/// The typed events of `aggregate` for the `given` events of a scenario, named as the model names them.
+pub(crate) fn typed_events<E: Events>(aggregate: &str, messages: Vec<Message>) -> Result<Vec<E>, String> {
+    messages
+        .into_iter()
+        .map(|message| {
+            let event_type = event_types::of(aggregate, &message.name);
+            E::from_data(&event_type, message.data)
+                .ok_or_else(|| format!("no event type `{event_type}`"))?
+                .map_err(|error| format!("event `{}` does not deserialize: {error}", message.name))
+        })
+        .collect()
+}
+
+/// An event as the model names it, with the data the store writes, after checking that data against the schema
+/// `EventSourcingDB` would check it against.
+pub(crate) fn message<E: Events>(event: &E) -> Result<Message, String> {
+    let event_type = event.event_type();
+    let (_, name) = event_types::name_of(event_type).ok_or_else(|| format!("`{event_type}` is no issuance type"))?;
+    let data = event.to_data().map_err(|error| error.to_string())?;
+    let schema = E::schemas()
+        .into_iter()
+        .find(|schema| schema.event_type() == event_type)
+        .ok_or_else(|| format!("no schema for `{event_type}`"))?;
+    validate(schema.schema(), &data, &format!("the data of `{event_type}`"))?;
+    Ok(Message {
+        name: name.to_string(),
+        data,
+    })
+}
+
+/// Decides on `command` given `history`, as executing it would, and returns what the code did.
+pub(crate) async fn decide<C, S, E>(
+    decider: &Decider<C, S, E>,
+    history: Vec<S::Event>,
+    command: C,
+) -> Result<Outcome, String>
+where
+    C: Command,
+    S: State,
+    E: Debug,
+{
+    let decision = given(decider, history).when(command).await;
+    match decision.result() {
+        Ok(events) => events
+            .iter()
+            .map(message)
+            .collect::<Result<_, _>>()
+            .map(Outcome::Events),
+        Err(ExecuteError::Decider(error)) => Ok(Outcome::Rejected {
+            error: error_variant(error),
+        }),
+        Err(failure) => Err(format!("the kit refused the command: {failure:?}")),
+    }
+}
+
+pub(crate) fn data<T: DeserializeOwned>(data: Value) -> Result<T, String> {
+    serde_json::from_value(data).map_err(|error| format!("the command does not deserialize: {error}"))
+}
+
+pub(crate) fn to_json(value: impl Serialize) -> Result<Value, String> {
+    serde_json::to_value(value).map_err(|error| error.to_string())
+}
+
+/// The value of the string parameter `name` of `query`.
+pub(crate) fn parameter(query: &Message, name: &str) -> Result<String, String> {
+    query.data[name]
+        .as_str()
+        .map(ToString::to_string)
+        .ok_or_else(|| format!("query `{}` without the parameter `{name}`", query.name))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NonceData {
+    c_nonce: String,
+}
+
+/// Runs the scenarios of one aggregate, by the names of the model.
+pub(crate) struct Adapter {
+    pub(crate) aggregate: &'static str,
+}
+
+impl ScenarioAdapter for Adapter {
+    async fn run(&self, history: Vec<Message>, when: Message) -> Result<Outcome, String> {
+        let Message { name, data: when } = when;
+        match (self.aggregate, name.as_str()) {
+            (NONCE, "generate-nonce") => {
+                let history = typed_events::<NonceEvent>(NONCE, history)?;
+                let NonceData { c_nonce } = data(when)?;
+                decide(&generate_nonce(size(), services()), history, GenerateNonce { c_nonce }).await
+            }
+            (NONCE, "redeem-nonce") => {
+                let history = typed_events::<NonceEvent>(NONCE, history)?;
+                let NonceData { c_nonce } = data(when)?;
+                decide(&redeem_nonce(size(), services()), history, RedeemNonce { c_nonce }).await
+            }
+            (aggregate, other) => Err(format!("no command `{other}` of `{aggregate}`")),
+        }
+    }
+}
+
+/// The given events of a read-model scenario that belong to `aggregate`, by the ID their field `field` names, in
+/// order; an event of another aggregate fails.
+pub(crate) fn by_id(given: Vec<ScopedMessage>, aggregate: &str, field: &str) -> Result<Vec<(String, Message)>, String> {
+    given
+        .into_iter()
+        .map(
+            |ScopedMessage {
+                 aggregate: of, event, ..
+             }| {
+                if of.as_deref() != Some(aggregate) {
+                    return Err(format!(
+                        "event `{}` of `{of:?}` is no event of `{aggregate}`",
+                        event.name
+                    ));
+                }
+                Ok((parameter(&event, field)?, event))
+            },
+        )
+        .collect()
+}
+
+/// The state of the instance `id`, folded from those of `events` that belong to it, as the store loads it.
+pub(crate) fn state_of<S: State>(aggregate: &str, events: &[(String, Message)], id: &str) -> Result<S, String> {
+    let history = typed_events::<S::Event>(
+        aggregate,
+        events
+            .iter()
+            .filter(|(of, _)| of == id)
+            .map(|(_, event)| event.clone())
+            .collect(),
+    )?;
+    replay(history).map_err(|error| error.to_string())
+}
+
+/// The read models of this crate after `given`, and the answer to a query.
+struct ReadModelsAdapter;
+
+impl ReadModelAdapter for ReadModelsAdapter {
+    async fn query(&self, given: Vec<ScopedMessage>, query: Message) -> Result<Value, String> {
+        match query.name.as_str() {
+            "get-nonce" => {
+                let events = by_id(given, NONCE, "c_nonce")?;
+                let state: Nonce = state_of(NONCE, &events, &parameter(&query, "c_nonce")?)?;
+                to_json(queries::nonce(&state))
+            }
+            other => Err(format!("no query `{other}`")),
+        }
+    }
+}
+
+/// Every aggregate and read model of the model that this crate holds is tested here, and every invariant, command,
+/// event and query of the model is exercised by a scenario; what [`NOT_YET_HERE`] names is left out.
+#[test]
+fn every_issuance_aggregate_and_read_model_is_tested() {
+    let problems: Vec<String> = check_coverage(
+        &model(),
+        &Tested {
+            bounded_context: ISSUANCE,
+            aggregates: &AGGREGATES,
+            read_models: &READ_MODELS,
+        },
+    )
+    .into_iter()
+    .filter(|problem| !NOT_YET_HERE.iter().any(|name| problem.contains(name)))
+    .collect();
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// The name inventory: the event types of each `Events` enum are those of the events of its aggregate in the model,
+/// no more and no fewer, each the `cloudevents.type` annotation of its event; the commands this crate decides are
+/// those of the model.
+#[test]
+fn names_are_those_of_the_model() {
+    let model = model();
+    let check_events = |aggregate: &str, event_types: &[&str]| {
+        let modelled: BTreeSet<String> = model
+            .events_of(ISSUANCE, aggregate)
+            .map(|event| {
+                let annotated = event
+                    .metadata
+                    .annotations
+                    .get(CLOUDEVENTS_TYPE)
+                    .unwrap_or_else(|| panic!("event `{}` without `{CLOUDEVENTS_TYPE}`", event.name));
+                assert_eq!(*annotated, event_types::of(aggregate, &event.name), "{}", event.name);
+                annotated.clone()
+            })
+            .collect();
+        let coded: BTreeSet<String> = event_types.iter().map(ToString::to_string).collect();
+        assert_eq!(coded, modelled, "the event types of `{aggregate}`");
+    };
+    check_events(NONCE, NonceEvent::EVENT_TYPES);
+
+    for (aggregate, commands) in COMMANDS {
+        let modelled: BTreeSet<&str> = model
+            .commands_of(ISSUANCE, aggregate)
+            .map(|command| command.name.as_str())
+            .collect();
+        let coded: BTreeSet<&str> = commands.iter().copied().collect();
+        assert_eq!(coded, modelled, "the commands of `{aggregate}`");
+    }
+}
+
+/// Each error variant of an aggregate is named by exactly one invariant of the aggregate in the model, but for
+/// `TooLarge`, which the description of the aggregate names; and each invariant names a variant of the error enum.
+pub(crate) fn assert_one_invariant_per_error(aggregate: &str, enum_name: &str, variants: &[&str]) {
+    let model = model();
+    let found = model.aggregate(ISSUANCE, aggregate).unwrap();
+    let mut problems = Vec::new();
+    for variant in variants {
+        let named = format!("`{enum_name}::{variant}`");
+        let invariants: Vec<&str> = found
+            .invariants
+            .iter()
+            .filter(|invariant| invariant.rule.contains(&named))
+            .map(|invariant| invariant.name.as_str())
+            .collect();
+        let expected = usize::from(*variant != "TooLarge");
+        if invariants.len() != expected {
+            problems.push(format!("{named} is named by the invariants {invariants:?}"));
+        }
+    }
+    for invariant in &found.invariants {
+        if !variants
+            .iter()
+            .any(|variant| invariant.rule.contains(&format!("`{enum_name}::{variant}`")))
+        {
+            problems.push(format!(
+                "invariant `{}` names no variant of `{enum_name}`",
+                invariant.name
+            ));
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "invariants and errors of aggregate `{aggregate}` disagree:\n  - {}",
+        problems.join("\n  - ")
+    );
+}
+
+#[test]
+fn every_refusal_is_named_by_one_invariant() {
+    use strum::VariantNames as _;
+
+    assert_one_invariant_per_error(NONCE, "NonceError", NonceError::VARIANTS);
+}
+
+/// The schemas the store registers are the data schemas of the events of the model.
+#[test]
+fn registered_schemas_are_those_of_the_model() {
+    let model = model();
+    let modelled: HashMap<String, Value> = AGGREGATES
+        .iter()
+        .flat_map(|aggregate| {
+            model.events_of(ISSUANCE, aggregate).map(|event| {
+                (
+                    event_types::of(aggregate, &event.name),
+                    event.data.clone().unwrap_or(Value::Null),
+                )
+            })
+        })
+        .collect();
+    let registered: HashMap<String, Value> = crate::facade::schemas()
+        .into_iter()
+        .map(|schema| (schema.event_type().to_string(), schema.schema().clone()))
+        .collect();
+    assert_eq!(
+        registered,
+        modelled,
+        "`src/schemas.json` differs from the model; it should be:\n{}",
+        serde_json::to_string_pretty(&modelled).unwrap()
+    );
+    assert_eq!(crate::schemas::all().len(), registered.len());
+}
+
+/// The data of every event and command in the scenarios of the model matches the schema the model gives it, and the
+/// data of every event of an aggregate of this crate also the schema this crate registers for its type.
+#[test]
+fn scenario_data_match_the_schemas() {
+    let model = model();
+    let registered: HashMap<String, Value> = crate::facade::schemas()
+        .into_iter()
+        .map(|schema| (schema.event_type().to_string(), schema.schema().clone()))
+        .collect();
+    let mut mismatches = check_scenario_data(&model, ISSUANCE);
+    for datum in scenario_data(&model, ISSUANCE) {
+        let DataOf::Event {
+            bounded_context: ISSUANCE,
+            aggregate,
+            event,
+        } = datum.of
+        else {
+            continue;
+        };
+        if !AGGREGATES.contains(&aggregate) {
+            continue;
+        }
+        let what = datum.describe();
+        match registered.get(&event_types::of(aggregate, event)) {
+            Some(schema) => mismatches.extend(validate(schema, datum.data, &format!("{what}, registered")).err()),
+            None => mismatches.push(format!("{what}: no registered schema")),
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+pub(crate) async fn aggregate_behaves_as_modelled(aggregate: &'static str, fixtures: &Fixtures) {
+    run_features(&model(), ISSUANCE, aggregate, fixtures, &[], &Adapter { aggregate })
+        .await
+        .assert_conforms();
+}
+
+pub(crate) async fn read_model_answers_as_modelled(read_model: &str, fixtures: &Fixtures) {
+    run_read_model_features(&model(), ISSUANCE, read_model, fixtures, &[], &ReadModelsAdapter)
+        .await
+        .assert_conforms();
+}
+
+#[tokio::test]
+async fn nonce_behaves_as_modelled() {
+    aggregate_behaves_as_modelled(NONCE, &Fixtures::new()).await;
+}
+
+#[tokio::test]
+async fn nonces_answer_as_modelled() {
+    read_model_answers_as_modelled("nonces", &Fixtures::new()).await;
+}
+
+/// Every entry of `model/issuance/BEHAVIOUR-CHANGES.md` with a heading of its own names the scenarios that show it,
+/// and each is a scenario of the model of the context, which this crate passes.
+#[test]
+fn behaviour_changes_with_a_heading_name_scenarios_of_the_model() {
+    let path = Model::default_directory().join("issuance/BEHAVIOUR-CHANGES.md");
+    let markdown = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let documented = model_conformance::differences::documented_scenarios(&markdown).unwrap();
+    let model = model();
+    let headed: BTreeSet<&str> = markdown
+        .lines()
+        .filter_map(|line| line.strip_prefix("### "))
+        .filter_map(|heading| heading.split_once(':').map(|(id, _)| id))
+        .collect();
+    assert!(!headed.is_empty());
+    for entry in &headed {
+        let scenarios = documented
+            .get(*entry)
+            .unwrap_or_else(|| panic!("{entry} names no scenario"));
+        assert!(!scenarios.is_empty(), "{entry} names no scenario");
+        for scenario in scenarios {
+            assert!(
+                model.has_scenario(ISSUANCE, scenario),
+                "{entry} names `{scenario}`, which no feature of `{ISSUANCE}` has"
+            );
+        }
+    }
+}
