@@ -25,7 +25,8 @@ context's `BEHAVIOUR-CHANGES.md`. After the cut-over, the `beta` branch remains 
 before.
 
 `holder` was built with both implementations behind one port, chosen by configuration. Its cut-over is still to
-do.
+do. `library` was built without a port: `bc-library` offers a facade with one method per use case, and step 3
+switches the handlers and the issuance context to it and removes `agent_library`, without a configuration switch.
 
 ## Rules
 
@@ -66,7 +67,7 @@ do.
 | # | Context | Crate today | Aggregates | Commands | State |
 | --- | --- | --- | --- | --- | --- |
 | 1 | holder | `agent_holder` | 3 | 6 | steps 1, 2 and 4 done; both implementations behind a port; cut-over open |
-| 2 | library | `agent_library` | 2 | 22 | step 1 done |
+| 2 | library | `agent_library` | 2 | 23 | steps 1 and 2 done; `bc-library` next to `agent_library`, not called by the application; cut-over open |
 | 3 | key management | `agent_kms` | 2 | 5 | not started |
 | 4 | identity | `agent_identity` | 4 | 25 | not started |
 | 5 | authorization | `agent_authorization` | 4 | 8 | not started |
@@ -92,3 +93,16 @@ event publishing shares.
   there is cut over.
 - Once the first context is cut over, the application does not start without EventSourcingDB, and the API tests of
   that context need a database.
+- Cut-over of `library` (step 3): the handlers of `agent_api_http/src/v0/library`, `v0/templates` and
+  `public/templates.rs` call `bc_library::facade::Library`; issuance reads templates through `Library::template`
+  (`template_issuance.rs`, `reissuance/service.rs`) and reacts to template events through
+  `Library::observe_template_events` instead of `CredentialConfigurationProjection` as a query of `cqrs-es`, with
+  `resync_credential_configurations` at start; the template integration events of the event bus come from the same
+  stream. Status codes are to be chosen for the refusals only `bc-library` makes (`TemplateAlreadyCreated`,
+  `CatalogAlreadyCreated`, `TemplateTooLarge`, `CatalogTooLarge`) and for its store failures; the value types and the
+  Open Badges checks move from `agent_library` into `bc-library`; `agent_application::event_verification` and the
+  tests of other contexts that create templates through `agent_library` change with it.
+- Each context on EventSourcingDB has an authorization helper of its own (`Access` of the holder port, `Access` of
+  `bc-library`), as long as their errors differ.
+- The design questions of section 3 of `model/library/FINDINGS.md` (two ways to delete a template, the lifecycle
+  against the glossary, public drafts, duplicate IDs in a catalog, events published for no change) are open.

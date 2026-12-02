@@ -6,14 +6,18 @@ out to be. The layout follows `model/FINDINGS.md`.
 
 - **Covered:** the aggregates `catalog` and `template`, the read models `catalogs` and `templates`, their five
   queries, and the integration events of templates.
-- **How the model is checked:** `agent_library/src/conformance.rs` compares names with the code, runs every
-  scenario of both aggregates with the `cqrs-es` test framework, answers every read-model scenario through the HTTP
-  API of `agent_api_http` on the views of this crate, validates the scenario data against the model's schemas, and
-  fails on an aggregate, read model, invariant, command, event or query that no test runs.
-- **Rule:** the model describes `agent_library` as it is. There is no second implementation yet, so there are no
-  known differences. A finding listed here is not fixed by changing the model.
-- **Size:** 2 aggregates, 22 commands, 21 events, 24 invariants, 150 aggregate scenarios, 2 read models, 5 queries,
-  20 read-model scenarios, 1 event handler, no policy.
+- **How the model is checked:** `bc-library/src/conformance.rs` runs every scenario of both aggregates against the
+  deciders of `bc-library` and every read-model scenario against its projections and queries, checks its event types
+  and commands against the model, and its registered schemas against the model's event schemas.
+  `agent_library/src/conformance.rs` compares names with the code, runs every scenario with the `cqrs-es` test
+  framework and answers every read-model scenario through the HTTP API of `agent_api_http`, with the known
+  differences of `BEHAVIOUR-CHANGES.md`. Both validate the scenario data against the model's schemas and fail on an
+  aggregate, read model, invariant, command, event or query that no test runs.
+- **Rule:** the model describes `bc-library` (section 8). Where `agent_library` differs, the scenario is a known
+  difference, documented in `BEHAVIOUR-CHANGES.md`. Sections 1 to 7 were written for `agent_library` as it is; a
+  finding of section 3 that `bc-library` fixes says so.
+- **Size:** 2 aggregates, 23 commands, 21 events, 26 invariants, 155 aggregate scenarios, 2 read models, 5 queries,
+  19 read-model scenarios, 1 event handler, no policy.
 
 ## 1. Where the model differs from the code
 
@@ -26,12 +30,12 @@ code, as in the holder model.
 | Aggregate identity | ID passed in by the caller, a UUID generated in the HTTP handler | `identifiedBy: generated, uuid` |
 | Read models | two views per aggregate, one by ID and one of all; public templates are filtered from the view of all at query time | one read model per aggregate; `templates` has three queries, public templates among them |
 | Query results | the views, turned into response types by the HTTP handlers, which also sort the lists | the results of the HTTP API, since the handlers decide shape and order |
-| Checks before a command | the HTTP handlers read the catalog or template from its view first and answer `404` | constraints on the command (`catalog-read-first`, `sent-by-update-template`, `template-read-first`); the scenarios show what the aggregate does without them |
-| `POST /v0/update-template` | one command per field given, sent in turn by the handler | each command on its own, with the constraint `one-command-per-field`. It is no policy: it reacts to no event. |
-| Template existence for catalogs | `CatalogServices::check_all_templates_exist` reads the view of templates | the invariant `listed-templates-exist` of `catalog`, with the templates the scenarios assume named in the feature's description |
-| Time of a change | `modified_at` taken from the clock inside the aggregate, fixed to `2024-01-01T00:00:00Z` under `#[cfg(test)]` | the placeholder `<time of the change>`, checked to be RFC 3339 |
+| Checks before a command | the HTTP handlers read the catalog or template from its view first and answer `404` | the invariants `template-exists` and `catalog-exists` of `bc-library` (L-B-2); `agent_library` shows the as-is outcome as known differences |
+| `POST /v0/update-template` | one command per field given, sent in turn by the handler | the command `update-template` of `bc-library` (L-B-3); the per-field commands stay, with the constraint `sent-by-update-template` |
+| Template existence for catalogs | `CatalogServices::check_all_templates_exist` reads the view of templates | the invariant `listed-templates-exist` of `catalog`, with the templates the scenarios assume named in the feature's description; in `bc-library` they come with the command (L-B-6) |
+| Time of a change | `modified_at` taken from the clock inside the aggregate, fixed to `2024-01-01T00:00:00Z` under `#[cfg(test)]` | no time in the events (L-B-5); the read-model features give the n-th event the time 2024-01-01 plus n - 1 days |
 | Integration events | `TemplateIntegrationEvent`, published by `EventBusHandle` as a query of `cqrs-es` | the event handler `publish-template-integration-events` in `model/integration` |
-| Event types of EventSourcingDB | none yet | no `cloudevents.type` annotation; it is decided with the new implementation |
+| Event types of EventSourcingDB | none | `cloudevents.type` on every event, `com.impierce.unicore.library.<aggregate>.<event>` |
 
 | Annotation | On | Names | Checked by |
 | --- | --- | --- | --- |
@@ -63,11 +67,11 @@ only how the model was written:
 
 | Finding | Where | Verified |
 | --- | --- | --- |
-| `POST /v0/update-template` is not atomic. It sends one command per field, in a fixed order, and stops at the first refusal; the commands before it stay written and the request fails. `{status: archived, visibility: public}` archives the template and is then refused. | `update_template` in `agent_api_http/src/v0/templates/mod.rs` | reading; the refusal by scenario `update-visibility-of-archived-template` |
+| `POST /v0/update-template` is not atomic. It sends one command per field, in a fixed order, and stops at the first refusal; the commands before it stay written and the request fails. `{status: archived, visibility: public}` archives the template and is then refused. Fixed in `bc-library` (L-B-3). | `update_template` in `agent_api_http/src/v0/templates/mod.rs` | reading; the refusal by scenario `update-visibility-of-archived-template` |
 | A template is deleted in two ways with different results. `delete-template` publishes `deleted`, resets the state and emits the integration event `template.deleted`. The status `deleted`, which `POST /v0/update-template` accepts for a draft or archived template, publishes `status-updated`, keeps the content and emits `template.status_updated`. | `UpdateStatus`, `DeleteTemplate` | test: `delete-draft-template-by-status`, `delete-template-deleted-by-status`, `read-template-deleted-by-status` |
 | The lifecycle is not the one of the glossary (`Draft → Published → Archived → Deleted`). A draft can be archived or deleted without being published, and an archived template published again. | `ensure_status_transition_allowed`; `docs/glossary/ubiquitous-language.md` | test: `archive-draft-template`, `publish-archived-template` |
 | A template can be created as a public draft, which `update-visibility` refuses to make (`DraftTemplateCannotBePublic`). The two rules contradict each other. | `CreateNewTemplate`, `UpdateVisibility` | test: `create-public-draft-template`, `make-draft-template-public` |
-| The aggregate does not check that a template exists. An update or a deletion of a template that was never created succeeds; a creation under an existing ID replaces the template, also after its deletion. Only the HTTP handlers prevent this: they read the view first and generate the ID. `ReplaceContent` has no handler in this repository. | `Template::decide` | test: `update-title-of-unknown-template`, `delete-unknown-template`, `create-template-again`, `create-template-again-after-deletion` |
+| The aggregate does not check that a template exists. An update or a deletion of a template that was never created succeeds; a creation under an existing ID replaces the template, also after its deletion. Only the HTTP handlers prevent this: they read the view first and generate the ID. `ReplaceContent` has no handler in this repository. Fixed in `bc-library` (L-B-1, L-B-2). | `Template::decide` | test: `update-title-of-unknown-template`, `delete-unknown-template`, `create-template-again`, `create-template-again-after-deletion` |
 | A schema that describes no object, such as `{type: string}`, is taken. The code's comment says the schema describes an object; only an array is refused. | `validate_json_schema` | test: `create-template-with-schema-of-a-string` |
 | Credential types are not trimmed; only blank entries are dropped. `docs/template-model.md` says entries are trimmed. | `normalize_and_validate_type` | test: `update-type-with-spaces` |
 | A credential expiration in the past is taken. | `validate_expiration` | test: `update-credential-expiration-to-past-date` |
@@ -85,12 +89,12 @@ only how the model was written:
 
 | Finding | Where | Verified |
 | --- | --- | --- |
-| A catalog created again after its deletion stays deleted: `CatalogCreated` does not clear `deleted`. Every later command is refused and the read model hides it. Not reachable through the API, which generates the ID. | `Catalog::apply` | test: `change-catalog-created-again-after-deletion` |
-| `modified_at` of a catalog is the time the view applied its last event, not the time of a change; the events carry no time. Rebuilding the views sets every catalog to the time of the rebuild. The aggregate sets its own `modified_at` in `apply` and never reads it. | `CatalogView::update`, `Catalog::apply` | test: placeholder `<time of projection>`; reading |
+| A catalog created again after its deletion stays deleted: `CatalogCreated` does not clear `deleted`. Every later command is refused and the read model hides it. Not reachable through the API, which generates the ID. Fixed in `bc-library` (L-B-1). | `Catalog::apply` | test: `change-catalog-created-again-after-deletion` |
+| `modified_at` of a catalog is the time the view applied its last event, not the time of a change; the events carry no time. Rebuilding the views sets every catalog to the time of the rebuild. The aggregate sets its own `modified_at` in `apply` and never reads it. Fixed in `bc-library` (L-B-4). | `CatalogView::update`, `Catalog::apply` | test: placeholder `<time of projection>`; reading |
 | An ID given twice in `add-template-ids` is added twice, and the catalog lists it twice. | `AddTemplateIds` | test: `add-template-id-twice`, `read-catalog-with-a-template-added-twice` |
 | `make-catalog-public`, `make-catalog-private` and `change-catalog-appearance` publish an event when nothing changes; the update commands of templates publish none then. | `Catalog::handle` | test: `make-public-catalog-public`, `change-catalog-appearance-to-the-same` |
-| The aggregate takes every command for a catalog that was never created; `CatalogNotFound` means "deleted". | `Catalog::handle` | test: `change-appearance-of-unknown-catalog`, `delete-unknown-catalog` |
-| Whether a template exists is read from the view of templates, which may lag behind the template's events: a template created a moment before can be refused, one deleted a moment before added. | `CatalogServiceImpl` | reading |
+| The aggregate takes every command for a catalog that was never created; `CatalogNotFound` means "deleted". Fixed in `bc-library` (L-B-2). | `Catalog::handle` | test: `change-appearance-of-unknown-catalog`, `delete-unknown-catalog` |
+| Whether a template exists is read from the view of templates, which may lag behind the template's events: a template created a moment before can be refused, one deleted a moment before added. Fixed in `bc-library` (L-B-6). | `CatalogServiceImpl` | reading |
 | `CatalogError::MissingCatalogName` carries a message its `Display` does not show. | `catalog/error.rs` | reading |
 
 ### Across the context
@@ -101,7 +105,7 @@ only how the model was written:
 | Catalogs are listed by when they were created, templates by their last change. | `get_all_catalogs`, `get_templates` | test: `list-catalogs-newest-first`, `list-templates-newest-change-first` |
 | Catalog events have no integration events. | `integration_events.rs` | reading |
 | The command enums deserialize untagged, which cannot tell variants of the same fields apart: `{catalog_id}` is always `MakeCatalogPublic`. Nothing in production deserializes them; the tests build commands per variant. | `CatalogCommand`, `TemplateCommand` | reading |
-| `modified_at` is taken from the clock under `#[cfg(not(test))]` and fixed under `#[cfg(test)]`, so the unit tests of the crate never run the code path of production. | `Template::decide`, `replace_content` | reading |
+| `modified_at` is taken from the clock under `#[cfg(not(test))]` and fixed under `#[cfg(test)]`, so the unit tests of the crate never run the code path of production. Fixed in `bc-library` (L-B-5). | `Template::decide`, `replace_content` | reading |
 | No command removes a catalog's or a template's events; deleting keeps the full history. | no such command | reading |
 
 ## 4. Findings about the tooling
@@ -167,3 +171,68 @@ None of the other sides is modelled yet, so there is no context mapping.
 | event publishing | Template integration events reach event publishing and server-sent events through the event bus. | `publish-template-integration-events` | integration events |
 | application | The stored events of both aggregates are checked to deserialize at start. | `agent_application::event_verification` | start-up check |
 | holder, authorization | Tests create templates to issue credentials. | tests of `agent_holder::offer`, `v0/authorization` | tests only |
+
+## 8. The new implementation: `bc-library`
+
+`bounded-contexts/bc-library` implements the library context a second time, on ArchitectureKit 1.0.2 and
+EventSourcingDB 1.3.0, next to `agent_library`. The model describes it. Its behaviour is the as-is behaviour, findings
+of section 3 included, but for the bugs it fixes and what the new stack changes (`BEHAVIOUR-CHANGES.md`). No route
+and no other context calls it yet. What the crates share with `bc-holder` is in the crate `eventsourcingdb`
+(`infrastructure/stores/eventsourcingdb`).
+
+### Decisions
+
+| Question | Decision | Alternative not taken | Why |
+| --- | --- | --- | --- |
+| Which subjects and event types? | `/library/catalog/<id>`, `/library/template/<id>`; `com.impierce.unicore.library.<aggregate>.<event>`. | Plural subjects; the Rust variant names | As the holder context; the types follow from the model. |
+| Where do decisions get the time from? | Nowhere: no decider reads a clock. The events carry no `modified_at`; the read model takes the time of the event from the envelope (L-B-5, L-B-4). | A clock passed to the deciders, as in the holder context | A decision does not depend on the time; the database records it anyway. |
+| How is existence checked? | By the deciders, from a `created` flag of the state, with "state as read" on every command (L-B-1, L-B-2). | `on_pristine_subject` and `on_populated_subject` | Their failure is a conflict, not the refusal the model names, and a deleted subject is populated. |
+| How are the templates of `add-template-ids` checked? | The facade reads each from its events and puts those that exist, with the ID of their last event, into the command; the decider refuses the others, and the command requires each to be on that event (`on_event_id`) (L-B-6). | An `isEventQlQueryTrue` precondition per template; reading the read model | The query precondition makes every other write wait while it runs and fails as a conflict, not as `TemplateNotFound`; the read model lags. |
+| What does a deleted template answer? | `TemplateNotFound`, as the HTTP API did; `DeletedTemplateTerminal` is not returned (L-B-2). | Keep `DeletedTemplateTerminal` for deleted templates | Decided for the migration; through the API the handler answered `404` already. |
+| How is `update-template` decided? | One command with the optional fields; each field decided by the rules of its own command on the evolving template, in the order of the handler; one write (L-B-3). | A list of per-field commands executed in one write with `Store::write` | `Store::write` decides nothing; one decider keeps the rules in one place and the precondition on the state read. |
+| Which error types? | `bc-library` owns `CatalogError` and `TemplateError`, with the variants and messages of `agent_library`, the new variants `CatalogAlreadyCreated`, `CatalogTooLarge`, `TemplateAlreadyCreated`, `TemplateTooLarge`, all `Domain`. | The enums of `agent_library` | They lack the new refusals; changing them changes `agent_library`. |
+| What is reused from `agent_library`? | The value types, the template as callers see it (`Template`, `CatalogView`), the public content, the origin check, the JSON Schema validator and the Open Badges 3.0 checks, which were made `pub` for it. The other rules are copied into `rules.rs`. | Copy everything; reuse `Template::decide` | The Open Badges checks are 600 lines; `Template::decide` reads a clock. |
+| How are the event schemas written? | `schemas.json`, the data schemas of the model's events, implemented by hand for each event; a test compares them with the model. | The `Event` derive | The value types belong to other crates and cannot derive `Schema`; the model already holds the schemas. |
+| What does the facade answer with? | The types callers use today: `Template` and `CatalogView` of `agent_library`. A command answers from the events it wrote, folded from the database. | Own answer types | Step 3 can switch the handlers and issuance without new conversions. |
+| How is authorization done? | `Access` of `bc-library`, as `Access` of the holder port, asking the same questions as the handlers, with the operation names of `agent_library` and its view types for queries. | Authorization in the handlers | As in the holder context; a test compares the questions of every use case with the handlers. |
+| How do other contexts get template events? | `Library::observe_template_events(after)`: a resumable projection over the tree of templates that hands each typed event with its envelope to a stream. | Reading `observe_events` of the client | The projection verifies events, reconnects and runs upcasters as the read models do. |
+| How are known differences named? | IDs `L-B-<n>`; `model-conformance` takes a prefix of capital letters before `B-`. | `B-<n>` continuing the holder's numbers | One file per context. |
+| How does `agent_library` run a model without `modified_at` and without `update-template`? | `TimedAdapter` adds `modified_at` to given events and checks and removes it from published ones; `Inventory::commands_not_in_code` skips `update-template`, whose scenarios are known differences that cannot be expressed. | Keep `modified_at` in the model | The model describes `bc-library`. |
+| How do the read-model features give times? | The n-th given event was stored at 2024-01-01 plus n - 1 days; both adapters stamp events so. The tie of two templates changed at the same time is no scenario any more. | Placeholders with fixtures | Literal times keep the results readable; a tie cannot be given with event times. |
+| May a command be retried after a conflict? | No; the store has no conflict retries. | Retries | As in the holder context; the deciders are cheap, but a retry would hide the race of L-B-6. |
+
+### Workarounds and sacrifices
+
+| What | Where | Why | What would remove it |
+| --- | --- | --- | --- |
+| Hand-written `Event` and `Schema` implementations for every event. | `schemas.rs`, `catalog.rs`, `template.rs` | The value types belong to `agent_library` and `agent_shared`. | Value types owned by `bc-library` after the cut-over, deriving `Schema`. |
+| The event data repeat the ID, and the visibility events their constant value. | `catalog.rs`, `template.rs` | The scenarios compare the as-is data. | Leaner events under new types. |
+| `add-template-ids` refuses with a conflict when a listed template changed in any way between the read and the write. | `catalog.rs` | `on_event_id` checks the last event, not whether the template is deleted. | A precondition "subject has no event of type X", cheaper than an EventQL query. |
+| `update-template` has an operation name, `library.templates.update`, only for the log. | `template.rs` | `execute` logs the operation of a command; authorization asks per field. | None needed. |
+| The facade folds stored events itself to answer with the time of the last event. | `facade.rs` (`fold`) | `Store::load` hands out the state without the envelope. | A load that returns the last event with the state. |
+| Read models are rebuilt from the first event at every start. | `facade.rs` | As decided for the holder context. | A view in a database with a checkpoint. |
+| The Open Badges 3.0 checks of `agent_library` are `pub` now, for `bc-library`. | `agent_library/src/template/open_badges.rs` | Copying 600 lines would risk drift. | Moving them into `bc-library` with the cut-over. |
+
+### Wishes for ArchitectureKit and EventSourcingDB
+
+- A precondition that a subject has no event of a given type (or none of a set of types), checked from the index as
+  `isSubjectOnEventId` is. It would express "the template is not deleted" without failing on other changes.
+- A load of a state together with the envelope of its last event (ID and time).
+- A schema for a field at its use site, or a derive that takes a schema for a foreign type.
+- The `Event` derive taking an event type prefix from the enum.
+
+### What is verified
+
+| Test | Verified |
+| --- | --- |
+| `bc-library` conformance (no database) | The 155 aggregate scenarios against the deciders, the 19 read-model scenarios against the projections and queries in the shapes of the HTTP API, the event types and commands against the model, the registered schemas equal to the model's, the scenario data against the model's and the registered schemas, coverage. |
+| `agent_library` conformance | The same scenarios against `agent_library`, with the 32 known differences of `BEHAVIOUR-CHANGES.md`, and that list against the file. |
+| `a_structured_template_is_decided_alike` | A template with nested objects, lists and tables through its life, step by step in both implementations. |
+| Database tests (`docker-tests`, EventSourcingDB 1.3.0 binary) | Every use case of the facade; subject, type and source of written events; a racing creation fails with a conflict; a template changed between read and write fails `add-template-ids` with a conflict; `update-template` writes all fields or none, and the handler of `agent_library` writes some; the read models are rebuilt on a new start; too-large events are refused before anything is written; the observe stream from the start and after an event; commands answer while the read model lags; every use case asks the authorization checker what the handler asks. |
+
+Not verified:
+
+- the facade behind the HTTP routes, the issuance context on it, and its answers over HTTP (step 3);
+- a database restart while projections run, large numbers of events, several instances on one database;
+- an unknown outcome or a failed verification of an event;
+- the `isEventQlQueryTrue` alternative of the template check, which was not built.

@@ -14,7 +14,7 @@ it. The decisions behind them are in `FINDINGS.md`, section 8.
   `agent_library/src/conformance.rs` lists the outcome `agent_library` shows instead, and the tests check it.
 - **Kept in step by a test:** the scenarios each entry names under "Scenarios" are exactly those listed as known
   differences in `agent_library/src/conformance.rs` (`known_differences_are_those_documented`).
-- **Both pass:** at commit `b77c2e8b` both implementations pass the model with these differences.
+- **Both pass:** at commit `a84ddb3f` both implementations pass the model with these differences.
 - **Unchanged as-is behaviour:** the findings of section 3 of `FINDINGS.md` hold for both implementations, unless an
   entry here says otherwise. They are design questions and were left open.
 
