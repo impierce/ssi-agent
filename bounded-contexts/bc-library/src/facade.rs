@@ -16,8 +16,9 @@
 use crate::access::Access;
 use crate::catalog::{
     add_template_ids, change_catalog_appearance, create_catalog, delete_catalog, make_catalog_private,
-    make_catalog_public, remove_template_ids, AddTemplateIds, CatalogDecider, CatalogEvent, ChangeCatalogAppearance,
-    CreateCatalog, DeleteCatalog, ExistingTemplates, MakeCatalogPrivate, MakeCatalogPublic, RemoveTemplateIds,
+    make_catalog_public, remove_template_ids, template_ids_added_fit, AddTemplateIds, CatalogDecider, CatalogEvent,
+    ChangeCatalogAppearance, CreateCatalog, DeleteCatalog, ExistingTemplates, MakeCatalogPrivate, MakeCatalogPublic,
+    RemoveTemplateIds,
 };
 use crate::error::{CatalogError, TemplateError};
 use crate::origin::TemplateOrigin;
@@ -236,6 +237,7 @@ pub struct Library {
     pub(crate) catalogs: Arc<Catalogs>,
     token: CancellationToken,
     supervision: Supervision,
+    size: EventSize,
 }
 
 impl fmt::Debug for Library {
@@ -293,13 +295,14 @@ impl Library {
                 remove_template_ids: remove_template_ids(size.clone()),
                 delete_catalog: delete_catalog(),
                 create_new_template: create_new_template(size.clone()),
-                update_template: update_template(size),
+                update_template: update_template(size.clone()),
                 delete_template: delete_template(),
             },
             templates,
             catalogs,
             token,
             supervision: Supervision::start("library", runs),
+            size,
         };
         wait_caught_up(&library.supervision.runs().iter().collect::<Vec<_>>())
             .await
@@ -795,6 +798,17 @@ impl Library {
             .authorize_catalog_command(access, catalog_id, AddTemplateIds::OPERATION)
             .await?;
         authorize_answer(&access.internal(), &catalog_id).await?;
+        // An event that cannot be written is refused before the templates are read, one subject each.
+        if !template_ids_added_fit(&self.size, &catalog_id, &[], &template_ids) {
+            let listed = self
+                .load_catalog(&catalog_id)
+                .await?
+                .map(|catalog| catalog.template_ids)
+                .unwrap_or_default();
+            if !template_ids_added_fit(&self.size, &catalog_id, &listed, &template_ids) {
+                return Err(LibraryError::Catalog(CatalogError::CatalogTooLarge));
+            }
+        }
         let mut existing_templates = ExistingTemplates::new();
         for template_id in &template_ids {
             let Ok(id) = Id::new(template_id.as_str()) else {

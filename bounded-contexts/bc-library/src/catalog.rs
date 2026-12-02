@@ -354,6 +354,18 @@ pub fn add_template_ids(size: EventSize) -> CatalogDecider<AddTemplateIds> {
     })
 }
 
+/// Whether the event `add-template-ids` would write for `template_ids` fits into the database, for a catalog that lists
+/// `listed`: the IDs it does not list, in the given order, duplicates included, as [`add_template_ids`] decides. The
+/// facade asks it before it reads the templates, which bounds the reads a request can cause.
+#[must_use]
+pub fn template_ids_added_fit(size: &EventSize, catalog_id: &Id, listed: &[String], template_ids: &[String]) -> bool {
+    let event = CatalogEvent::TemplateIdsAdded(TemplateIdsAdded {
+        id: catalog_id.to_string(),
+        template_ids: template_ids.iter().filter(|id| !listed.contains(id)).cloned().collect(),
+    });
+    size.all_fit(&subject(catalog_id), &[event])
+}
+
 /// Removes templates from a catalog, by their IDs.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
