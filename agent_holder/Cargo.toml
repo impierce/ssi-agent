@@ -73,6 +73,7 @@ tracing-test.workspace = true
 [features]
 test_utils = [
     "agent_secret_manager/test_utils",
+    "agent_shared/test_utils",
     "dep:axum",
     "dep:model-conformance",
     "dep:reqwest_0_13",

@@ -444,6 +444,7 @@ dependencies = [
  "identity-kit",
  "indexmap 2.14.2",
  "jsonwebtoken",
+ "model-conformance",
  "oid4vc-core",
  "oid4vci",
  "oid4vp",
@@ -4361,6 +4362,7 @@ dependencies = [
 name = "model-conformance"
 version = "0.1.0"
 dependencies = [
+ "jsonschema 0.46.10",
  "serde",
  "serde_json",
  "serde_norway",
