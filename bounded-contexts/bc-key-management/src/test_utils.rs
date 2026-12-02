@@ -25,7 +25,7 @@ pub struct Failures {
     pub public_jwk: bool,
     pub exists: bool,
     pub delete: bool,
-    /// Holds every creation of a key until the test releases it.
+    /// Holds every creation of a key, once the provider holds the key, until the test releases it.
     pub creation_gate: Option<Arc<Gate>>,
 }
 
@@ -180,13 +180,13 @@ impl KeyProviderAdapter for FakeProvider {
 
     async fn create_key(&self, spec: KeySpec) -> Result<KeyId, KeyStoreError> {
         let failures = self.call("create_key");
-        if let Some(gate) = &failures.creation_gate {
-            gate.pass().await;
-        }
         if failures.create_key {
             return Err(failure("create_key"));
         }
         let key = self.store.generate(spec).await?;
+        if let Some(gate) = &failures.creation_gate {
+            gate.pass().await;
+        }
         Ok(self.versioned_id(key, 1))
     }
 

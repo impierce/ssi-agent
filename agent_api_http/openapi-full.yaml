@@ -1303,7 +1303,7 @@ paths:
         '502':
           description: The provider could not create the key
         '503':
-          description: A key provider, this one or any other, was added or removed while the key was created, or another request recorded the key at the same time; the key was deleted from the provider again. If that deletion fails, the answer is `500` and names the key
+          description: A key provider, this one or any other, was added or removed while the key was created; the key was deleted from the provider again. If that deletion fails, the answer is `500` and names the key
   /v0/create-new-catalog:
     post:
       tags:

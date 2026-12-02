@@ -75,7 +75,7 @@ pub struct DeleteKeyRequest {
         (status = 409, description = "The provider already has a key with this label, or the key it created is already recorded: the in-memory provider, under the label of a recorded key it lost on a restart. Such a key is deleted from the provider again"),
         (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the key is too large to be kept: an event of it would exceed 64 KiB"),
         (status = 502, description = "The provider could not create the key"),
-        (status = 503, description = "A key provider, this one or any other, was added or removed while the key was created, or another request recorded the key at the same time; the key was deleted from the provider again. If that deletion fails, the answer is `500` and names the key"),
+        (status = 503, description = "A key provider, this one or any other, was added or removed while the key was created; the key was deleted from the provider again. If that deletion fails, the answer is `500` and names the key"),
     )
 )]
 #[axum_macros::debug_handler]

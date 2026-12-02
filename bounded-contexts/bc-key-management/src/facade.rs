@@ -405,8 +405,10 @@ impl Inner {
     }
 
     /// Settles a key the provider created as `key` whose record failed with `cause`: answers with the key if it is
-    /// recorded after all, else deletes it from the provider again. A key whose record may have been written is read
-    /// first; if that read fails too, the key is kept in the provider.
+    /// recorded after all, else deletes it from the provider again. A key that may be recorded ([`may_be_recorded`])
+    /// is read first: recorded with the public key the provider gave, it is this key, by this request or another one,
+    /// and kept; recorded with another public key, it is another key under the same name, as one the in-memory
+    /// provider lost on a restart, and this one is deleted. If that read fails, the key is kept in the provider.
     pub(crate) async fn settle_unrecorded(
         &self,
         adapter: &dyn KeyProviderAdapter,
@@ -460,9 +462,15 @@ pub(crate) enum RecordFailure {
     Written(KeyManagementError),
 }
 
-/// Whether a key whose record failed with `cause` may be recorded nonetheless: the store cannot tell whether it wrote.
+/// Whether a key whose record failed with `cause` may be recorded nonetheless: the store cannot tell whether it wrote,
+/// or the key's subject changed or was found recorded, as when another request adopted the key by its label while it
+/// was being created.
 fn may_be_recorded(cause: &KeyManagementError) -> bool {
-    matches!(cause, KeyManagementError::Store(StoreFailure::OutcomeUnknown(_)))
+    matches!(
+        cause,
+        KeyManagementError::Store(StoreFailure::OutcomeUnknown(_) | StoreFailure::Conflict)
+            | KeyManagementError::Key(KeyError::AlreadyRecorded)
+    )
 }
 
 /// The key management context, running.
@@ -687,9 +695,10 @@ impl KeyManagement {
     ///
     /// Once the provider is asked to create the key, creating and recording it finish even when the returned future is
     /// dropped. A key that cannot be recorded is deleted from the provider again, which frees its label too. When the
-    /// store cannot tell whether it recorded the key, the key's events are read: a key recorded is answered, one not
-    /// recorded is deleted again, and if the read fails too, the key is kept in the provider
-    /// ([`KeyManagementError::Unresolved`]). A key whose record was written is never deleted.
+    /// store cannot tell whether it recorded the key, or the record conflicts or finds the key recorded, the key's
+    /// events are read: a key recorded with the public key the provider gave, also by another request that adopted
+    /// it meanwhile, is answered, any other is deleted again, and if the read fails too, the key is kept in the
+    /// provider ([`KeyManagementError::Unresolved`]). A key whose record was written is never deleted.
     ///
     /// # Errors
     ///

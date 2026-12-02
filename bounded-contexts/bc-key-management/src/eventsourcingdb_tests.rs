@@ -812,6 +812,43 @@ async fn a_creation_whose_record_was_written_keeps_the_key() {
     assert!(provider.store.exists(&"issuer".into()).await.unwrap());
 }
 
+/// A key adopted by its label while its creation runs is the key the creation made: the creation answers with it as
+/// recorded, and does not delete it from the provider, where the adopted record names it.
+#[tokio::test]
+async fn a_key_adopted_while_it_is_created_is_kept() {
+    let database = Database::start().await;
+    let provider = Arc::new(FakeProvider::default());
+    let key_management = Arc::new(with_provider(&database, &provider).await);
+    let gate = Arc::new(Gate::default());
+    provider.fail(Failures {
+        creation_gate: Some(Arc::clone(&gate)),
+        ..Failures::default()
+    });
+    let creating = {
+        let key_management = Arc::clone(&key_management);
+        tokio::spawn(async move {
+            key_management
+                .create_key(internal(), IN_MEMORY, JwsAlgorithm::ES256, Some("issuer".to_string()))
+                .await
+        })
+    };
+    gate.entered().await;
+    provider.fail(Failures::default());
+
+    let adopted = key_management
+        .adopt_key(internal(), IN_MEMORY, "issuer".to_string())
+        .await
+        .unwrap();
+    gate.release();
+    let created = creating.await.unwrap().unwrap();
+
+    assert_eq!(created, adopted);
+    assert!(!provider.calls().contains(&"delete"));
+    assert!(provider.store.exists(&"issuer".into()).await.unwrap());
+    assert_eq!(ids(&key_management).await, std::slice::from_ref(&adopted.id));
+    assert!(key_management.signing_key(&adopted.id).await.is_ok());
+}
+
 /// A creation during which the list of providers changes fails with a conflict when it records the key, and deletes
 /// the key from the provider again: no key is recorded with settings that may no longer be those of its provider.
 #[tokio::test]
