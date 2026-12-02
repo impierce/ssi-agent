@@ -381,13 +381,16 @@ eventsourcingdb:
 For local development, EventSourcingDB runs in a container next to UniCore, for example:
 
 ```bash
-docker run -d -p 3000:3000 thenativeweb/eventsourcingdb:1.3.0 run \
-  --api-token=change-me-local-dev-token --data-directory-temporary --http-enabled --https-enabled=false
+docker run -d -p 3000:3000 -v eventsourcingdb:/var/lib/eventsourcingdb thenativeweb/eventsourcingdb:1.3.0 run \
+  --api-token=change-me-local-dev-api-token-0123 --data-directory=/var/lib/eventsourcingdb \
+  --http-enabled --https-enabled=false
 ```
 
 with `UNICORE__EVENTSOURCINGDB__URL=http://localhost:3000` and
-`UNICORE__EVENTSOURCINGDB__API_TOKEN=change-me-local-dev-token`. `agent_application/docker/compose.yaml` starts it the
-same way.
+`UNICORE__EVENTSOURCINGDB__API_TOKEN=change-me-local-dev-api-token-0123`. A data directory that is kept requires an API
+token of at least 32 characters. With `--data-directory-temporary` instead, the events are lost whenever
+EventSourcingDB stops, while the read models of a running UniCore still hold them. `agent_application/docker/compose.yaml`
+starts it with a volume, as above.
 
 ### Maximum request body size
 

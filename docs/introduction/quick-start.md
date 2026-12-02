@@ -48,16 +48,19 @@ services:
       timeout: 5s
       retries: 5
 
-  # The holder context of UniCore runs on EventSourcingDB, in evaluation mode without a licence.
+  # The holder context of UniCore runs on EventSourcingDB, in evaluation mode without a licence. Its data is kept in
+  # the volume `eventsourcingdb`, which requires an API token of at least 32 characters; replace the placeholder.
   eventsourcingdb:
     image: thenativeweb/eventsourcingdb:1.3.0
     restart: always
     command: >
       run
-      --api-token=local-dev-eventsourcingdb-token
-      --data-directory-temporary
+      --api-token=local-dev-eventsourcingdb-api-token
+      --data-directory=/var/lib/eventsourcingdb
       --http-enabled
       --https-enabled=false
+    volumes:
+      - eventsourcingdb:/var/lib/eventsourcingdb
 
   ssi-agent:
     image: impiercetechnologies/ssi-agent:1.0.0-beta.13
@@ -73,8 +76,11 @@ services:
       UNICORE__EVENT_STORE__TYPE: mongodb
       UNICORE__EVENT_STORE__CONNECTION_STRING: mongodb://mongodb:27017/ssi-agent?directConnection=true&retryWrites=false&replicaSet=rs0
       UNICORE__EVENTSOURCINGDB__URL: http://eventsourcingdb:3000
-      UNICORE__EVENTSOURCINGDB__API_TOKEN: local-dev-eventsourcingdb-token
+      UNICORE__EVENTSOURCINGDB__API_TOKEN: local-dev-eventsourcingdb-api-token
       UNICORE__SECRET_MANAGER__STRONGHOLD_PASSWORD: "secure_password"
+
+volumes:
+  eventsourcingdb:
 ```
 
 :::info

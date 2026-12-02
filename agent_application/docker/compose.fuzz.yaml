@@ -35,7 +35,8 @@ services:
   fuzz-eventsourcingdb:
     image: thenativeweb/eventsourcingdb:1.3.0
     networks: [fuzz]
-    # Evaluation mode, without a licence; the events are thrown away after every run.
+    # Evaluation mode, without a licence. A temporary data directory on purpose: every fuzz run starts from an empty
+    # database, and its events are thrown away when the container stops.
     command: >
       run
       --api-token=fuzz-only-eventsourcingdb-token
