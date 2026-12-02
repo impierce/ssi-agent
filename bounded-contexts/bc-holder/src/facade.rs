@@ -25,9 +25,9 @@ use agent_holder::services::HolderServices;
 use agent_shared::config::{get_preferred_did_method, get_preferred_signing_algorithm};
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use architecturekit::{
-    decode, wait_caught_up, wait_for_written, CancellationToken, CaughtUpError, Command, Decider, Event as _,
-    EventSchema, Events, ExecuteError, InMemoryView, LoadError, NotCaughtUp, ProjectionOptions, ProjectionRun,
-    Reconnect, RegisterSchemasError, Revisioned, State, Store, Subjects,
+    decode, wait_caught_up, wait_for_written, CancellationToken, Categorized, Category, CaughtUpError, Command,
+    Decider, Event as _, EventSchema, Events, ExecuteError, InMemoryView, LoadError, NotCaughtUp, ProjectionOptions,
+    ProjectionRun, Reconnect, RegisterSchemasError, Revisioned, State, Store, Subjects,
 };
 use shared_kernel::authorization::CommandOperation;
 use std::convert::Infallible;
@@ -107,11 +107,60 @@ pub enum AcceptError<E = Infallible> {
     Stopped(E),
 }
 
+impl<E: fmt::Display> fmt::Display for AcceptError<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Offer(error) => write!(f, "accepting the offer or requesting its credential failed: {error}"),
+            Self::Credential(error) => write!(f, "adding a received credential failed: {error}"),
+            Self::Stopped(error) => write!(f, "a step of accepting the offer was refused: {error}"),
+        }
+    }
+}
+
+impl<E: std::error::Error + 'static> std::error::Error for AcceptError<E> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Offer(error) => Some(error),
+            Self::Credential(error) => Some(error),
+            Self::Stopped(error) => Some(error),
+        }
+    }
+}
+
+/// The category of the step that failed; a refused step has the category of its refusal.
+impl<E: Categorized> Categorized for AcceptError<E> {
+    fn category(&self) -> Option<Category> {
+        match self {
+            Self::Offer(error) => error.category(),
+            Self::Credential(error) => error.category(),
+            Self::Stopped(error) => error.category(),
+        }
+    }
+}
+
 /// Why accepting an offer failed, and what it wrote before, by read model.
 #[derive(Debug)]
 pub struct AcceptFailure<E> {
     pub error: AcceptError<E>,
     pub written: Accepted,
+}
+
+impl<E: fmt::Display> fmt::Display for AcceptFailure<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl<E: std::error::Error + 'static> std::error::Error for AcceptFailure<E> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
+}
+
+impl<E: Categorized> Categorized for AcceptFailure<E> {
+    fn category(&self) -> Option<Category> {
+        self.error.category()
+    }
 }
 
 /// A step of the accept flow after the offer was accepted, which a caller checks before it is taken (see
@@ -505,5 +554,30 @@ impl Holder {
 impl Drop for Holder {
     fn drop(&mut self) {
         self.token.cancel();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::error::Error as _;
+
+    #[test]
+    fn a_failed_accept_names_its_step_and_keeps_its_category_and_cause() {
+        let failure = AcceptFailure::<Infallible> {
+            error: AcceptError::Offer(ExecuteError::Decider(OfferError::BatchCredentialRequestError)),
+            written: Accepted::default(),
+        };
+        assert_eq!(failure.category(), Some(Category::Domain));
+        assert_eq!(
+            failure.to_string(),
+            "accepting the offer or requesting its credential failed: Batch Credential Request are not supported"
+        );
+        assert!(failure.source().is_some());
+        assert_eq!(
+            AcceptError::<Infallible>::Credential(ExecuteError::Decider(CredentialError::CredentialTooLarge))
+                .category(),
+            Some(Category::Domain)
+        );
     }
 }
