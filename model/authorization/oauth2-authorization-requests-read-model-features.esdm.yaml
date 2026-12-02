@@ -111,7 +111,7 @@ scenarios:
           authorization_details: null
           code_challenge: null
           code_challenge_method: null
-          expires_at: 1767225600
+          expires_at: 4102444800
           openid4vp_request: null
       - boundedContext: authorization
         aggregate: oauth2-authorization-request
@@ -138,16 +138,31 @@ scenarios:
         authorization_details: null
         code_challenge: null
         code_challenge_method: null
-        expires_at: 1767225600
+        expires_at: 4102444800
         consent_status: Rejected
         openid4vp_request: null
 
   - name: read-expired-request
+    description: >-
+      A request whose expiry has passed by the time of an event the read model applies, its own events included, is
+      taken out; the events of the scenarios are written now.
     given:
       - boundedContext: authorization
         aggregate: oauth2-authorization-request
         event: created
-        data: *request
+        data:
+          oauth2_authorization_request_id: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
+          response_type: code
+          state: ""
+          client_id: example-client
+          redirect_uri: null
+          scope: null
+          issuer_state: null
+          authorization_details: null
+          code_challenge: null
+          code_challenge_method: null
+          expires_at: 1767225600
+          openid4vp_request: null
       - boundedContext: authorization
         aggregate: oauth2-authorization-request
         event: expired
@@ -158,20 +173,7 @@ scenarios:
       query: get-oauth2-authorization-request-by-id
       parameters: { oauth2_authorization_request_id: "urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f" }
     then:
-      result:
-        id: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
-        response_type: code
-        state: ""
-        client_id: example-client
-        redirect_uri: null
-        scope: null
-        issuer_state: null
-        authorization_details: null
-        code_challenge: null
-        code_challenge_method: null
-        expires_at: 1767225600
-        consent_status: Expired
-        openid4vp_request: null
+      result: null
 
   - name: read-unknown-request
     given: []
@@ -263,8 +265,10 @@ scenarios:
         authorization_details: null
         request_uri: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
 
-  - name: show-consent-page-of-decided-expired-request
-    description: The page is shown for a request whose consent was granted and whose expiry has passed.
+  - name: refuse-consent-page-of-expired-request
+    description: >-
+      A request whose expiry has passed is refused as unknown, whatever its consent status, whether the read model
+      still has it or has taken it out.
     given:
       - boundedContext: authorization
         aggregate: client
@@ -296,11 +300,7 @@ scenarios:
       query: get-consent-page
       parameters: { request_uri: "urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f" }
     then:
-      result:
-        client_id: unime
-        client_name: UniMe
-        authorization_details: null
-        request_uri: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
+      result: { error: invalid_request }
 
   - name: show-consent-page-of-unregistered-client
     given:

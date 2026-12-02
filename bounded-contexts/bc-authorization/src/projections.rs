@@ -1,8 +1,12 @@
-//! The read models of the authorization context (`model/authorization/read-models.esdm.yaml`), in memory, rebuilt from
-//! the first event on every start. Each projection reads the subjects of one aggregate and keeps one item per
-//! instance, by the ID its events carry, in the shape in which the services of the routes read the views before the
-//! move to `EventSourcingDB`. An event changes the item of its ID, or makes one from the defaults: the read models take
+//! The read models of the authorization context (`model/authorization/read-models.esdm.yaml`), in memory. Each
+//! projection reads the subjects of one aggregate and keeps one item per instance, by the ID its events carry, in the
+//! shape in which the services of the routes read the views before the move to `EventSourcingDB`. The read models take
 //! histories the deciders do not write, as the views did.
+//!
+//! The facade runs [`Clients`] and [`Requests`], rebuilt from the first event on every start. [`Requests`] keeps only
+//! the requests whose expiry has not passed by the time of the latest event it applied. [`Codes`] and [`Tokens`] are
+//! not kept by a running instance: no use case reads them; they answer the model's queries of a code and a token,
+//! which have no route.
 
 use crate::client::{ClientEvent, ClientRegistered};
 use crate::code::CodeEvent;
@@ -109,19 +113,20 @@ read_model!(
     Requests,
     RequestItem,
     oauth2_authorization_request_id,
-    "`oauth2-authorization-requests`: every request, by its ID. Requests are never taken out."
+    "`oauth2-authorization-requests`: every request whose expiry has not passed by the time of the latest event applied, \
+     by its ID."
 );
 read_model!(
     Codes,
     CodeItem,
     authorization_code_id,
-    "`authorization-codes`: every code, by the code. Codes are never taken out."
+    "`authorization-codes`: every code, by the code. Not kept by a running instance."
 );
 read_model!(
     Tokens,
     TokenItem,
     access_token_id,
-    "`access-tokens`: every issued token, by its ID. Tokens are never taken out, also after they expire."
+    "`access-tokens`: every issued token, by its ID. Not kept by a running instance."
 );
 
 impl Projection for Clients {
@@ -159,41 +164,45 @@ impl Projection for Requests {
     type Event = RequestEvent;
     type Error = ViewError;
 
+    /// Applies `event`, and takes out every request whose expiry has passed by the time of `event`, its own included:
+    /// a request no route can use any more. The time is that of the event, so that a rebuild keeps the same requests.
+    /// An event of a request that is not kept changes nothing.
     async fn apply(&self, event: Envelope<RequestEvent>) -> Result<(), ViewError> {
+        let time = event.time.timestamp();
+        let expired = |expires_at: i64| expires_at < time;
+        self.view.delete_where(|item| expired(item.expires_at), &event);
         match &event.data {
             RequestEvent::Created(created) => {
-                self.view
-                    .upsert(&created.oauth2_authorization_request_id, &event, |item| {
-                        *item = RequestItem {
-                            oauth2_authorization_request_id: created.oauth2_authorization_request_id.clone(),
-                            response_type: created.response_type.clone(),
-                            state: created.state.clone(),
-                            client_id: created.client_id.clone(),
-                            redirect_uri: created.redirect_uri.clone(),
-                            scope: created.scope.clone(),
-                            issuer_state: created.issuer_state.clone(),
-                            authorization_details: created.authorization_details.clone(),
-                            code_challenge: created.code_challenge.clone(),
-                            code_challenge_method: created.code_challenge_method.clone(),
-                            expires_at: created.expires_at,
-                            consent_status: item.consent_status,
-                            openid4vp_request: created.openid4vp_request.clone(),
-                        };
-                    })?;
-            }
-            other => {
-                let (id, status) = match other {
-                    RequestEvent::Expired(crate::request::RequestExpired(changed))
-                    | RequestEvent::ConsentGranted(crate::request::ConsentGranted(changed))
-                    | RequestEvent::ConsentRejected(crate::request::ConsentRejected(changed)) => {
-                        (&changed.oauth2_authorization_request_id, changed.consent_status)
-                    }
-                    RequestEvent::Created(_) => unreachable!("handled above"),
-                };
+                let id = &created.oauth2_authorization_request_id;
+                if expired(created.expires_at) {
+                    self.view.delete(id, &event);
+                    return Ok(());
+                }
                 self.view.upsert(id, &event, |item| {
-                    item.oauth2_authorization_request_id.clone_from(id);
-                    item.consent_status = status;
+                    *item = RequestItem {
+                        oauth2_authorization_request_id: id.clone(),
+                        response_type: created.response_type.clone(),
+                        state: created.state.clone(),
+                        client_id: created.client_id.clone(),
+                        redirect_uri: created.redirect_uri.clone(),
+                        scope: created.scope.clone(),
+                        issuer_state: created.issuer_state.clone(),
+                        authorization_details: created.authorization_details.clone(),
+                        code_challenge: created.code_challenge.clone(),
+                        code_challenge_method: created.code_challenge_method.clone(),
+                        expires_at: created.expires_at,
+                        consent_status: item.consent_status,
+                        openid4vp_request: created.openid4vp_request.clone(),
+                    };
                 })?;
+            }
+            RequestEvent::Expired(crate::request::RequestExpired(changed))
+            | RequestEvent::ConsentGranted(crate::request::ConsentGranted(changed))
+            | RequestEvent::ConsentRejected(crate::request::ConsentRejected(changed)) => {
+                self.view
+                    .update(&changed.oauth2_authorization_request_id, &event, |item| {
+                        item.consent_status = changed.consent_status;
+                    })?;
             }
         }
         Ok(())
@@ -262,5 +271,88 @@ impl Projection for Tokens {
 
     fn seen(&self, event_id: Revision) {
         self.view.seen(event_id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::request::{subject, ConsentChanged, ConsentGranted, RequestCreated};
+    use architecturekit::testing::{project, stored_events_at};
+    use chrono::{DateTime, TimeDelta, Utc};
+
+    fn created(id: &str, expires_at: i64) -> RequestEvent {
+        RequestEvent::Created(RequestCreated {
+            oauth2_authorization_request_id: id.to_string(),
+            response_type: "code".to_string(),
+            state: String::new(),
+            client_id: "unime".to_string(),
+            redirect_uri: None,
+            scope: None,
+            issuer_state: None,
+            authorization_details: None,
+            code_challenge: None,
+            code_challenge_method: None,
+            expires_at,
+            openid4vp_request: None,
+        })
+    }
+
+    fn granted(id: &str) -> RequestEvent {
+        RequestEvent::ConsentGranted(ConsentGranted(ConsentChanged {
+            oauth2_authorization_request_id: id.to_string(),
+            consent_status: ConsentStatus::Granted,
+        }))
+    }
+
+    async fn apply_at(requests: &Requests, id: u32, at: DateTime<Utc>, event: RequestEvent) {
+        let request_id = match &event {
+            RequestEvent::Created(created) => created.oauth2_authorization_request_id.clone(),
+            RequestEvent::ConsentGranted(ConsentGranted(changed)) => changed.oauth2_authorization_request_id.clone(),
+            _ => unreachable!("not used here"),
+        };
+        project(requests, stored_events_at(&subject(&request_id), id, at, [event]))
+            .await
+            .unwrap();
+    }
+
+    async fn kept(requests: &Requests, id: &str) -> Option<RequestItem> {
+        let Ok(item) = crate::queries::request(&requests.view, id).await;
+        item
+    }
+
+    #[tokio::test]
+    async fn a_request_is_taken_out_by_the_first_event_after_its_expiry() {
+        let start = DateTime::from_timestamp(1_767_225_600, 0).unwrap();
+        let expires_at = start.timestamp() + 3600;
+        let requests = Requests::default();
+
+        apply_at(&requests, 1, start, created("first", expires_at)).await;
+        apply_at(
+            &requests,
+            2,
+            start + TimeDelta::seconds(3600),
+            created("second", expires_at + 3600),
+        )
+        .await;
+        assert!(kept(&requests, "first").await.is_some(), "kept up to its expiry");
+
+        apply_at(&requests, 3, start + TimeDelta::seconds(3601), granted("second")).await;
+        assert!(kept(&requests, "first").await.is_none(), "taken out after it");
+        assert_eq!(
+            kept(&requests, "second").await.map(|item| item.consent_status),
+            Some(ConsentStatus::Granted)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_request_expired_at_its_own_event_is_not_kept_and_a_decision_on_it_adds_nothing() {
+        let start = DateTime::from_timestamp(1_767_225_600, 0).unwrap();
+        let requests = Requests::default();
+
+        apply_at(&requests, 1, start, created("late", start.timestamp() - 1)).await;
+        apply_at(&requests, 2, start, granted("late")).await;
+
+        assert!(kept(&requests, "late").await.is_none());
     }
 }

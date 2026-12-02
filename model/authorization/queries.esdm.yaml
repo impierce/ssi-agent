@@ -74,16 +74,19 @@ result:
       required: [client_id, client_name, authorization_details, request_uri]
     - type: object
       description: >-
-        The error body of a `400`: `invalid_request` for an unknown request, `unauthorized_client` for a request whose
-        client is not registered.
+        The error body of a `400`: `invalid_request` for an unknown or expired request, `unauthorized_client` for a
+        request whose client is not registered.
       properties:
         error: { enum: [invalid_request, unauthorized_client] }
       required: [error]
 constraints:
   - name: any-consent-status
     rule: >-
-      The page is shown whatever the consent status and expiry of the request; the error text of an unknown request
-      says "not found or expired", but the expiry is not looked at.
+      The page is shown whatever the consent status of the request.
+  - name: refused-after-expiry
+    rule: >-
+      A request whose expiry has passed by the clock of the facade's settings is refused as an unknown one, with
+      `invalid_request`, whether the read model still has it or has taken it out.
 actors:
   - end-user
 metadata:
@@ -99,7 +102,8 @@ scope:
   boundedContext: authorization
 description: >-
   Reads one authorization code. Internal: it has no route and is not authorized. The token endpoint reads the issuer
-  state of a code it has just redeemed from the code's events instead; the facade answers this query for tests.
+  state of a code it has just redeemed from the code's events instead; the facade answers this query for tests, by
+  the projection of the read model over the events of the code's subject.
 readModel: authorization-codes
 parameters:
   type: object
@@ -123,8 +127,9 @@ scope:
   boundedContext: authorization
 description: >-
   Reads one access token. Internal: it has no route and is not authorized. The token endpoint signs a token from the
-  values it records and reads nothing back; the facade answers this query for tests. The issuance context checks
-  access tokens by their signature, not with this query.
+  values it records and reads nothing back; the facade answers this query for tests, by the projection of the read
+  model over the events of the token's subject. The issuance context checks access tokens by their signature, not
+  with this query.
 readModel: access-tokens
 parameters:
   type: object

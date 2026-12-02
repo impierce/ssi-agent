@@ -114,7 +114,7 @@ pub struct ConsentPageViewModel {
     pub request_uri: String,
 }
 
-/// The time now, in Unix seconds. The facade takes every time a decision compares or records from it.
+/// The time now, in Unix seconds. The facade and the deciders take every time a decision compares or records from it.
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
 /// The clock of the machine.

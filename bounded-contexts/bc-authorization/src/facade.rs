@@ -38,13 +38,13 @@ use crate::values::{
 };
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use architecturekit::{
-    step_stored, wait_caught_up, CancellationToken, CaughtUpError, Command, EventSchema, Events, ExecuteError,
-    Permanent, ProjectionOptions, ProjectionRun, ReadError, ReadOptions, Reconnect, RegisterSchemasError, Revisioned,
-    State, Store, Subject, Subjects,
+    wait_caught_up, CancellationToken, CaughtUpError, Command, EventSchema, Events, ExecuteError, LoadError, Permanent,
+    ProjectionOptions, ProjectionRun, ReadError, ReadOptions, Reconnect, RegisterSchemasError, Revisioned, State,
+    Store, Subject, Subjects,
 };
 use eventsourcingdb::read_your_writes::written_event;
 use eventsourcingdb::{classify, error_chain, EventSize, StoreFailure, Supervision};
-use futures::StreamExt as _;
+use futures::TryStreamExt as _;
 use oid4vc_core::utils::form_urlencoded::to_form_urlencoded_string;
 use oid4vci::authorization_request::AuthorizationRequest;
 use oid4vci::token_request::TokenRequest;
@@ -58,7 +58,7 @@ use shared_kernel::authorization::CommandOperation;
 use std::convert::Infallible;
 use std::fmt;
 use std::sync::Arc;
-use tracing::{debug, error, warn};
+use tracing::{debug, warn};
 use url::Url;
 
 /// The client of the database the authorization context runs on.
@@ -154,6 +154,15 @@ fn read_failure(error: ReadError) -> StoreFailure {
     }
 }
 
+/// The failure of the store a failed load is. A load writes nothing, so none is of unknown outcome.
+fn load_failure(error: LoadError) -> StoreFailure {
+    match error {
+        LoadError::Transient(error) => StoreFailure::Unavailable(error),
+        LoadError::Permanent(error @ Permanent::Unverified(_)) => StoreFailure::Unverified(error),
+        LoadError::Permanent(error) => StoreFailure::Unexpected(Box::new(error)),
+    }
+}
+
 /// The failure of a command, a refusal of its decider or a failure of the store.
 pub(crate) enum Failed<D> {
     Refused(D),
@@ -194,8 +203,6 @@ pub(crate) struct Inner {
     deciders: Deciders,
     clients: Arc<projections::Clients>,
     requests: Arc<projections::Requests>,
-    codes: Arc<projections::Codes>,
-    tokens: Arc<projections::Tokens>,
     presentations: Arc<dyn OpenId4VpPresentationService>,
     offers: Arc<dyn Offers>,
     signer: Arc<dyn TokenSigner>,
@@ -218,18 +225,9 @@ impl Inner {
             .map_err(Failed::from)
     }
 
-    /// The state of `subject` as its events say.
+    /// The state of `subject` as its events say, read by the store.
     pub(crate) async fn load<S: State>(&self, subject: &Subject) -> Result<S, StoreFailure> {
-        let subjects = Subjects::exact(subject.clone());
-        let options = ReadOptions::default();
-        let events = self.store.read(&subjects, &options).await.map_err(read_failure)?;
-        let mut events = std::pin::pin!(events);
-        let mut state = S::default();
-        while let Some(stored) = events.next().await {
-            let stored = stored.map_err(read_failure)?;
-            state = step_stored(&state, &stored).map_err(|error| read_failure(error.into()))?;
-        }
-        Ok(state)
+        self.store.load(subject).await.map_err(load_failure)
     }
 
     fn now(&self) -> i64 {
@@ -328,7 +326,6 @@ impl Inner {
                 },
             )
             .await?;
-        read_your_writes(&self.codes.view, &written, "authorization-codes").await;
         Ok(the_written::<CodeCreated>(&written)
             .map_err(Failed::Store)?
             .authorization_code_id)
@@ -439,8 +436,6 @@ impl Authorization {
         let token = CancellationToken::new();
         let clients = Arc::new(projections::Clients::default());
         let requests = Arc::new(projections::Requests::default());
-        let codes = Arc::new(projections::Codes::default());
-        let tokens = Arc::new(projections::Tokens::default());
         let runs: Vec<ProjectionRun> = vec![
             store.start_projection(
                 Subjects::tree(Aggregate::Client.root()),
@@ -453,18 +448,6 @@ impl Authorization {
                 Arc::clone(&requests),
                 token.clone(),
                 ProjectionOptions::named("authorization-oauth2-authorization-requests"),
-            ),
-            store.start_projection(
-                Subjects::tree(Aggregate::AuthorizationCode.root()),
-                Arc::clone(&codes),
-                token.clone(),
-                ProjectionOptions::named("authorization-authorization-codes"),
-            ),
-            store.start_projection(
-                Subjects::tree(Aggregate::AccessToken.root()),
-                Arc::clone(&tokens),
-                token.clone(),
-                ProjectionOptions::named("authorization-access-tokens"),
             ),
         ];
         let Settings {
@@ -479,17 +462,19 @@ impl Authorization {
                 deciders: Deciders {
                     register_client: register_client(size.clone()),
                     create_request: create_request(size.clone()),
-                    grant_consent: grant_consent(size.clone()),
-                    reject_consent: reject_consent(size.clone()),
-                    submit_openid4vp_response: submit_openid4vp_response(size.clone(), Arc::clone(&presentations)),
+                    grant_consent: grant_consent(size.clone(), Arc::clone(&clock)),
+                    reject_consent: reject_consent(size.clone(), Arc::clone(&clock)),
+                    submit_openid4vp_response: submit_openid4vp_response(
+                        size.clone(),
+                        Arc::clone(&presentations),
+                        Arc::clone(&clock),
+                    ),
                     create_code: create_code(size.clone()),
-                    redeem_code: redeem_code(size.clone()),
+                    redeem_code: redeem_code(size.clone(), Arc::clone(&clock)),
                     issue_token: issue_token(size),
                 },
                 clients,
                 requests,
-                codes,
-                tokens,
                 presentations,
                 offers,
                 signer,
@@ -532,13 +517,11 @@ impl Authorization {
         registration: ClientRegistration,
     ) -> Result<bool, RegistrationError> {
         let client_id = registration.client_id.clone();
-        let client: Client = self
-            .inner
-            .load(&crate::client::subject(&client_id))
-            .await
-            .map_err(RegistrationError::Store)?;
+        let subject = crate::client::subject(&client_id);
+        let client: Client = self.inner.load(&subject).await.map_err(RegistrationError::Store)?;
         if client.registration.is_some() {
             debug!(client_id, "Client already registered");
+            self.wait_for_registration(&subject).await?;
             return Ok(false);
         }
         access
@@ -557,11 +540,32 @@ impl Authorization {
             // Registered by another instance meanwhile.
             Err(Failed::Refused(ClientError::AlreadyRegistered) | Failed::Store(StoreFailure::Conflict)) => {
                 debug!(client_id, "Client already registered");
+                self.wait_for_registration(&subject).await?;
                 Ok(false)
             }
             Err(Failed::Refused(refusal)) => Err(RegistrationError::Client(refusal)),
             Err(Failed::Store(failure)) => Err(RegistrationError::Store(failure)),
         }
+    }
+
+    /// Waits until the `clients` read model shows the events of the client `subject`, written by another start, so that
+    /// the routes find the client once the start has registered it. It reads the events themselves, which a load of
+    /// the state does not give.
+    async fn wait_for_registration(&self, subject: &Subject) -> Result<(), RegistrationError> {
+        let subjects = Subjects::exact(subject.clone());
+        let options = ReadOptions::default();
+        let events = self
+            .inner
+            .store
+            .read(&subjects, &options)
+            .await
+            .map_err(|error| RegistrationError::Store(read_failure(error)))?;
+        let written: Vec<StoredEvent> = events
+            .try_collect()
+            .await
+            .map_err(|error| RegistrationError::Store(read_failure(error)))?;
+        read_your_writes(&self.inner.clients.view, &written, "clients").await;
+        Ok(())
     }
 
     /// `POST /auth/par` with a pushed authorization request: records it under a new ID, its `request_uri`, valid for an
@@ -669,7 +673,6 @@ impl Authorization {
                 SubmitOpenId4VpResponse {
                     id: auth_session,
                     openid4vp_response,
-                    now: self.inner.now(),
                 },
             )
             .await
@@ -742,27 +745,21 @@ impl Authorization {
             ConsentStatus::Expired => Err(OAuth2AuthorizationError::ExpiredAuthorizationRequestError),
             ConsentStatus::Granted => {
                 let redirect_uri = self.inner.registered_redirect_uri(&record).await?;
-                match self.inner.create_code(&record, Some(redirect_uri.clone())).await {
-                    Ok(code) => Ok(AuthorizationRedirect::ToClient(redirect_to_client(
+                if let Ok(code) = self.inner.create_code(&record, Some(redirect_uri.clone())).await {
+                    return Ok(AuthorizationRedirect::ToClient(redirect_to_client(
                         redirect_uri,
                         ("code", &code),
                         &record.state,
-                    ))),
-                    // The redirect URI is validated, so the failure is reported to the client (RFC 6749, section
-                    // 4.1.2.1).
-                    Err(failure) => {
-                        let error = match failure {
-                            Failed::Refused(refusal) => refusal.to_string(),
-                            Failed::Store(failure) => error_chain(&failure),
-                        };
-                        error!(error, "Failed to create authorization code");
-                        Ok(AuthorizationRedirect::ToClient(redirect_to_client(
-                            redirect_uri,
-                            ("error", "server_error"),
-                            &record.state,
-                        )))
-                    }
+                    )));
                 }
+                // The redirect URI is validated, so the failure is reported to the client (RFC 6749, section
+                // 4.1.2.1). `eventsourcingdb::execute` has logged the refusal or the failure.
+                debug!("Authorization code not created; redirecting to the client with `server_error`");
+                Ok(AuthorizationRedirect::ToClient(redirect_to_client(
+                    redirect_uri,
+                    ("error", "server_error"),
+                    &record.state,
+                )))
             }
             ConsentStatus::Rejected => {
                 let redirect_uri = self.inner.registered_redirect_uri(&record).await?;
@@ -776,13 +773,19 @@ impl Authorization {
     }
 
     /// `get-consent-page`, `GET /auth/consent`: what the consent page shows of the request `request_uri`, whatever its
-    /// consent status and expiry, from the read models.
+    /// consent status, from the read models. A request whose expiry has passed is refused as unknown.
     ///
     /// # Errors
     ///
-    /// If there is no such request, or its client is not registered.
+    /// If there is no such request, its expiry has passed, or its client is not registered.
     pub async fn consent_page(&self, request_uri: &str) -> Result<ConsentPageViewModel, ConsentQueryError> {
-        queries::consent_page(&self.inner.requests.view, &self.inner.clients.view, request_uri).await
+        queries::consent_page(
+            &self.inner.requests.view,
+            &self.inner.clients.view,
+            request_uri,
+            self.inner.now(),
+        )
+        .await
     }
 
     /// `POST /auth/consent`: records the end-user's decision on the request `request_uri` of `client_id`, and answers
@@ -818,15 +821,14 @@ impl Authorization {
         if request.consent_status.is_decided() {
             return Err(ConsentError::ConsentAlreadyDecided);
         }
-        let now = self.inner.now();
         let id = request_uri.clone();
         let result = if consent_given {
             self.inner
-                .execute(&self.inner.deciders.grant_consent, GrantConsent { id, now })
+                .execute(&self.inner.deciders.grant_consent, GrantConsent { id })
                 .await
         } else {
             self.inner
-                .execute(&self.inner.deciders.reject_consent, RejectConsent { id, now })
+                .execute(&self.inner.deciders.reject_consent, RejectConsent { id })
                 .await
         };
         // The decider refuses a second decision, and "state as read" a concurrent one, so of two concurrent decisions
@@ -960,7 +962,6 @@ impl Authorization {
                 }
                 Failed::Store(failure) => TokenIssuanceError::Store(failure),
             })?;
-        read_your_writes(&self.inner.tokens.view, &written, "access-tokens").await;
         if the_written::<TokenIssued>(&written).map_err(TokenIssuanceError::Store)? != record {
             return Err(Internal("the access token was recorded with other values".to_string()));
         }
@@ -1020,8 +1021,7 @@ impl Authorization {
         redirect_uri: Option<Url>,
         code_verifier: Option<String>,
     ) -> Result<Option<String>, TokenIssuanceError> {
-        let written = self
-            .inner
+        self.inner
             .execute(
                 &self.inner.deciders.redeem_code,
                 RedeemCode {
@@ -1029,7 +1029,6 @@ impl Authorization {
                     client_id,
                     redirect_uri,
                     code_verifier,
-                    now: self.inner.now(),
                 },
             )
             .await
@@ -1039,7 +1038,6 @@ impl Authorization {
                     Failed::Store(failure) => failure.to_string(),
                 })
             })?;
-        read_your_writes(&self.inner.codes.view, &written, "authorization-codes").await;
         let redeemed: Code = self
             .inner
             .load(&crate::code::subject(&code))
@@ -1067,18 +1065,44 @@ impl Authorization {
         request
     }
 
-    /// `get-authorization-code-by-id`.
+    /// `get-authorization-code-by-id`, answered by the projection of `authorization-codes` over the events of the
+    /// code's subject, since no running instance keeps that read model.
     #[cfg(feature = "test_utils")]
     pub async fn code(&self, code: &str) -> Option<projections::CodeItem> {
-        let Ok(code) = queries::code(&self.inner.codes.view, code).await;
+        let codes = self
+            .project_subject(crate::code::subject(code), projections::Codes::default())
+            .await?;
+        let Ok(code) = queries::code(&codes.view, code).await;
         code
     }
 
-    /// `get-access-token-by-id`.
+    /// `get-access-token-by-id`, answered by the projection of `access-tokens` over the events of the token's subject,
+    /// since no running instance keeps that read model.
     #[cfg(feature = "test_utils")]
     pub async fn access_token(&self, id: &str) -> Option<projections::TokenItem> {
-        let Ok(token) = queries::access_token(&self.inner.tokens.view, id).await;
+        let tokens = self
+            .project_subject(crate::token::subject(id), projections::Tokens::default())
+            .await?;
+        let Ok(token) = queries::access_token(&tokens.view, id).await;
         token
+    }
+
+    /// `projection` after the events of `subject`, by a run of it that stops once it has caught up; `None` if the run
+    /// fails before.
+    #[cfg(feature = "test_utils")]
+    async fn project_subject<P: architecturekit::Projection>(&self, subject: Subject, projection: P) -> Option<Arc<P>> {
+        let projection = Arc::new(projection);
+        let token = CancellationToken::new();
+        let run = self.inner.store.start_projection(
+            Subjects::exact(subject),
+            Arc::clone(&projection),
+            token.clone(),
+            ProjectionOptions::default(),
+        );
+        let caught_up = wait_caught_up(&[&run]).await;
+        token.cancel();
+        run.done().await;
+        caught_up.ok().map(|()| projection)
     }
 }
 

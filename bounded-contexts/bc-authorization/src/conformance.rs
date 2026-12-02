@@ -20,7 +20,7 @@ use crate::request::{
 use crate::subjects::{self, Aggregate};
 use crate::test_utils::FakeVerifier;
 use crate::token::{issue_token, IssueToken, TokenEvent};
-use crate::values::ClientRegistration;
+use crate::values::{system_clock, ClientRegistration};
 use architecturekit::testing::{given, project, stored_events_at};
 use architecturekit::{Command, Decider, Events, ExecuteError, State};
 use eventsourcingdb::EventSize;
@@ -82,9 +82,10 @@ fn code_challenge() -> String {
     oid4vci::pkce::code_challenge(CODE_VERIFIER.as_bytes())
 }
 
-/// The time of every event of a read-model scenario, which no query of this context shows.
+/// The time of the events of a read-model scenario: the time of the machine, as `EventSourcingDB` gives its events, by
+/// which the requests read model takes out a request whose expiry has passed. No query shows it.
 fn time_of_event() -> chrono::DateTime<chrono::Utc> {
-    chrono::DateTime::UNIX_EPOCH
+    chrono::Utc::now()
 }
 
 pub(crate) fn model() -> Model {
@@ -259,9 +260,8 @@ impl ScenarioAdapter for Adapter {
                     client_id,
                     redirect_uri,
                     code_verifier,
-                    now: now(),
                 };
-                decide(&redeem_code(size()), history, command).await
+                decide(&redeem_code(size(), system_clock()), history, command).await
             }
             (TOKEN, "issue-access-token") => {
                 let history = typed_events::<TokenEvent>(TOKEN, history)?;
@@ -321,20 +321,21 @@ async fn request_outcome(history: Vec<Message>, command: &str, when: Value) -> R
         }
         "grant-consent" => {
             let Nothing {} = data(when)?;
-            decide(&grant_consent(size()), history, GrantConsent { id, now: now() }).await
+            decide(&grant_consent(size(), system_clock()), history, GrantConsent { id }).await
         }
         "reject-consent" => {
             let Nothing {} = data(when)?;
-            decide(&reject_consent(size()), history, RejectConsent { id, now: now() }).await
+            decide(&reject_consent(size(), system_clock()), history, RejectConsent { id }).await
         }
         "submit-openid4vp-response" => {
             let SubmitData { openid4vp_response } = data(when)?;
-            let command = SubmitOpenId4VpResponse {
-                id,
-                openid4vp_response,
-                now: now(),
-            };
-            decide(&submit_openid4vp_response(size(), verifier), history, command).await
+            let command = SubmitOpenId4VpResponse { id, openid4vp_response };
+            decide(
+                &submit_openid4vp_response(size(), verifier, system_clock()),
+                history,
+                command,
+            )
+            .await
         }
         other => Err(format!("no command `{other}` of `{REQUEST}`")),
     }
@@ -436,7 +437,7 @@ impl ReadModelAdapter for ProjectionsAdapter {
             }
             "get-consent-page" => {
                 let request_uri = parameter(&query, "request_uri")?;
-                match queries::consent_page(&requests.view, &clients.view, &request_uri).await {
+                match queries::consent_page(&requests.view, &clients.view, &request_uri, now()).await {
                     Ok(page) => to_json(page),
                     Err(error) => Ok(consent_page_error(&error)),
                 }
@@ -727,7 +728,7 @@ fn behaviour_changes_with_a_heading_name_scenarios_of_the_model() {
         .collect();
     assert_eq!(
         headed,
-        BTreeSet::from(["A-B-1", "A-B-2", "A-B-3", "A-B-4", "A-B-5", "A-B-6"])
+        BTreeSet::from(["A-B-1", "A-B-2", "A-B-3", "A-B-4", "A-B-5", "A-B-6", "A-B-23"])
     );
     for entry in &headed {
         let scenarios = documented

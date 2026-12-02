@@ -1157,7 +1157,7 @@ dependencies = [
  "thiserror 1.0.69",
  "tokio",
  "tracing",
- "tracing-test",
+ "tracing-subscriber",
  "url",
  "urlencoding",
  "uuid",
@@ -3704,7 +3704,8 @@ dependencies = [
  "anyhow",
  "async-trait",
  "bc-authorization",
- "serde_json",
+ "oid4vci",
+ "shared-kernel",
  "tokio",
 ]
 

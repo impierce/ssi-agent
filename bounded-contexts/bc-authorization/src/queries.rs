@@ -42,16 +42,18 @@ pub async fn access_token<V: KeyedView<str, TokenItem>>(view: &V, id: &str) -> R
     view.get(id).await
 }
 
-/// `get-consent-page`: what the consent page shows of the request `request_uri`, whatever its consent status and
-/// expiry.
+/// `get-consent-page`: what the consent page shows of the request `request_uri` at `now`, Unix seconds, whatever its
+/// consent status. A request whose expiry has passed by `now` is refused as unknown, whether the read model still has
+/// it or has taken it out.
 ///
 /// # Errors
 ///
-/// If there is no such request, its client is not registered, or a view fails.
+/// If there is no such request, its expiry has passed, its client is not registered, or a view fails.
 pub async fn consent_page<R, C>(
     requests: &R,
     clients: &C,
     request_uri: &str,
+    now: i64,
 ) -> Result<ConsentPageViewModel, ConsentQueryError>
 where
     R: KeyedView<str, RequestItem>,
@@ -63,6 +65,7 @@ where
         .get(request_uri)
         .await
         .map_err(|error| ConsentQueryError::Internal(error.to_string()))?
+        .filter(|request| now <= request.expires_at)
         .ok_or(ConsentQueryError::RequestNotFound)?;
     let client = clients
         .get(&request.client_id)

@@ -76,7 +76,8 @@ constraints:
     rule: >-
       `POST /auth/token` with `grant_type` `authorization_code` reads the client of `client_id` from the `clients`
       read model (`401` `invalid_client` if it is not registered) and sends the command to the aggregate named by
-      `code`, with the request's `redirect_uri` and `code_verifier` and the time now. Nothing else of the client is
+      `code`, with the request's `redirect_uri` and `code_verifier`; the aggregate reads the time from the clock of the
+      facade's settings when it decides. Nothing else of the client is
       checked. Any failure of the command, a conflict or a failure of the store included, is a `400` `invalid_grant`.
   - name: checks-in-order
     rule: >-
