@@ -1,8 +1,9 @@
 # Findings from modelling the issuance context
 
-**State:** step 2 in progress: `bounded-contexts/bc-issuance` holds five of the seven aggregates (`nonce`,
-`status-list`, `public-offer`, `reissuance`, `server-config`); `credential` and `offer` follow (section 8). Step 1 is
-done: all seven aggregates, their read models, the integration events and the flows of the routes are modelled and
+**State:** step 2 done: `bounded-contexts/bc-issuance` holds all seven aggregates, their read models and every use
+case of the routes, the start and the other contexts as a method of its facade, next to `agent_issuance`, which the
+application still runs (section 8). Both pass the model; the cut-over (part 3 of step 2, then step 3) follows. Step 1
+is done: all seven aggregates, their read models, the integration events and the flows of the routes are modelled and
 tested.
 
 What came up while the `issuance` bounded context (`agent_issuance`) was written down as an ESDM model: where the model
@@ -22,22 +23,20 @@ out to be. The layout follows `model/authorization/FINDINGS.md`.
   `agent_api_http` where a route answers, and as the services read the views otherwise, validates the scenario data
   against the model's schemas, and fails on an aggregate, read model, invariant, command, event or query that no test
   runs.
-- **Rule:** the model described `agent_issuance` as it is until step 2 began. For the aggregates `nonce`,
-  `status-list`, `public-offer`, `reissuance` and `server-config` and their read models it now describes `bc-issuance`,
-  and `agent_issuance` passes it with the known differences of `BEHAVIOUR-CHANGES.md` (section 8); for `credential` and
-  `offer` it still describes `agent_issuance`. A finding of section 3 is fixed only by an entry of
-  `BEHAVIOUR-CHANGES.md`.
-- **Size:** 7 aggregates, 27 commands, 30 events, 28 invariants, 122 aggregate scenarios, 7 read models, 17 queries,
-  50 read-model scenarios, 2 event handlers, 6 policies, 1 context mapping.
+- **Rule:** the model described `agent_issuance` as it is until step 2 began. It now describes `bc-issuance`, and
+  `agent_issuance` passes it with the known differences of `BEHAVIOUR-CHANGES.md` (section 8). A finding of section 3
+  is fixed only by an entry of `BEHAVIOUR-CHANGES.md`.
+- **Size:** 7 aggregates, 27 commands, 30 events, 36 invariants, 130 aggregate scenarios, 7 read models, 17 queries,
+  49 read-model scenarios, 2 event handlers, 6 policies, 1 context mapping.
 
 | Aggregate | Commands | Events | Invariants | Scenarios |
 | --- | --- | --- | --- | --- |
-| `nonce` | 2 | 2 | 0 | 6 |
-| `status-list` | 3 | 3 | 4 | 13 |
-| `public-offer` | 4 | 4 | 2 | 15 |
+| `nonce` | 2 | 2 | 3 | 6 |
+| `status-list` | 3 | 3 | 7 | 15 |
+| `public-offer` | 4 | 4 | 2 | 16 |
 | `reissuance` | 1 | 1 | 1 | 3 |
-| `server-config` | 7 | 7 | 3 | 23 |
-| `credential` | 5 | 5 | 7 | 30 |
+| `server-config` | 7 | 7 | 4 | 28 |
+| `credential` | 5 | 5 | 8 | 30 |
 | `offer` | 5 | 8 | 11 | 32 |
 
 ## 1. Where the model differs from the code
@@ -57,7 +56,7 @@ code, as in the other models.
 | Work of the routes and services around a command | the credential endpoint, the creation of credentials and offers, the reissuance service, the index allocation, the start | constraints on the commands and six policies, "as is, not a subscriber" |
 | The projection of template events | a projection of ArchitectureKit on the template events in EventSourcingDB (`TemplateReaction`), which the application runs, since the cut-over of the library; a query of `cqrs-es` on the library's aggregate before | the policy `derive-credential-configurations-from-templates`, conformist to the library |
 | Read models | a view by ID and a view of all per aggregate | one read model per aggregate; queries for what routes and services read |
-| Event types of EventSourcingDB | `bc-issuance` writes `com.impierce.unicore.issuance.<aggregate>.<event>` | the `cloudevents.type` annotation on the events of the five aggregates in `bc-issuance` (section 8); none yet on those of `credential` and `offer` |
+| Event types of EventSourcingDB | `bc-issuance` writes `com.impierce.unicore.issuance.<aggregate>.<event>` | the `cloudevents.type` annotation on every event (section 8) |
 
 | Annotation | On | Names | Checked by |
 | --- | --- | --- | --- |
@@ -322,10 +321,10 @@ What issuance uses of other contexts:
 `bounded-contexts/bc-issuance` implements the issuance context a second time, on ArchitectureKit 1.0.2 and
 EventSourcingDB 1.3.0, next to `agent_issuance`, which the application still runs (step 2 of `model/MIGRATION.md`).
 The context is the largest, so step 2 is done in three parts: the aggregates `nonce`, `status-list`, `public-offer`,
-`reissuance` and `server-config` (this part), then `credential` and `offer` with the credential endpoint, then the
-routes and the cut-over. The model describes `bc-issuance` for the five aggregates and their read models; their
-behaviour is the as-is behaviour, findings of section 3 included, but for what `BEHAVIOUR-CHANGES.md` lists (S-B-1 to
-S-B-11). `agent_issuance` passes the same scenarios with the known differences listed there
+`reissuance` and `server-config` (part 1), then `credential` and `offer` with every use case of the routes as a method
+of the facade (part 2), then the routes and the cut-over (part 3). The model describes `bc-issuance` for all seven
+aggregates and their read models; their behaviour is the as-is behaviour, findings of section 3 included, but for what
+`BEHAVIOUR-CHANGES.md` lists (S-B-1 to S-B-24). `agent_issuance` passes the same scenarios with the known differences listed there
 (`agent_issuance/src/conformance/known_differences.rs`). What it shares with the other contexts is in the crate
 `eventsourcingdb` (`infrastructure/stores/eventsourcingdb`).
 
@@ -336,6 +335,10 @@ S-B-11). `agent_issuance` passes the same scenarios with the known differences l
   `take-deleted-public-offer-online`, `add-index-up-to-the-limit`, `add-index-beyond-the-limit`, and five
   `*-unchanged` of the server config; 11 changed to refusals or to no events), 5 read models, 12 queries, 32
   read-model scenarios (one changed: `list-deleted-public-offer-taken-offline`).
+- **Size of `credential` and `offer` (part 2):** 10 commands, 13 events, 19 invariants (1 added: `credential-created`),
+  62 aggregate scenarios (1 changed to a refusal: `add-notification-to-unknown-credential`), 2 read models, 5
+  queries, 17 read-model scenarios (none changed); and the 6 policies of the flows as use cases of the facade
+  (`src/flows.rs`).
 
 ### Decisions
 
@@ -367,7 +370,21 @@ D1 to D11 are those of the brief of the team for step 2; the others were taken w
 | How do the use cases ask the checker? | `Access`, under the operation names and with the aggregate IDs `agent_issuance` used: the nonce, `public_offer:<offer ID>`, the ID of the list or reissuance, `SERVER-CONFIG-001`; the lists with the query operation names `issuance.public_offers.list` and `issuance.credential_reissuances.list`, a reissuance with `issuance.credential_reissuances.get`. | | The routes keep their authorization when they are switched. |
 | How is the Status List Token signed? | Through the port `signing::StatusListSigner`; `InstanceSigner` signs with the instance's key for the preferred DID method and signing algorithm, as `TokenStatusListService` did; `iat` is the time of the clock. The tests sign with `PlainSigner`, the conformance tests with the test subject. | The secret manager in the facade | The tests of the facade need no keys. |
 | How are the event schemas written? | `schemas.json`, the data schemas of the model's events; a test compares them. | The `Event` derive | The values belong to `oid4vci`, `identity-kit` and `agent_shared`. |
-| How are the read-model scenarios of `public-offers` run before the offers are here? | `list-public-offer-with-issuances` needs the offer's events and is held back (`SCENARIOS_NOT_YET_HERE` of `conformance.rs`); `amountIssued` is 0 until part 2. | | |
+| How are the read-model scenarios of `public-offers` run before the offers are here? | Part 1 held `list-public-offer-with-issuances` back; since part 2 it runs, `amountIssued` counted in the `offers` read model. | | |
+| Subjects of credentials and offers | A credential under its UUID, which the routes and the reissuance generate (`/issuance/credential/<id>`; an ID that is no segment names none, `404`); an offer under the hashed segment of its ID (`/issuance/offer/<segment>`, golden values in `a_segment_is_fixed_per_aggregate_and_id`), since the API client chooses it. | Hashed segments for credentials too | Rule 4 of the brief. |
+| Which external calls happen inside a decision? | The signing of a credential (through the secret manager, `agent_secret_manager::subject::Subject` given as `Settings::issuer`), the delivery of an offer to a wallet, and the verification of key proofs by the `OpenID4VCI` library: each after the state checks that precede it, as in the holder context. Signing must be inside, since an issuer without DID is refused before a credential without data (`sign-unknown-credential`, `sign-credential-without-issuer-did`); the delivery and the proof check come after `offer-created` and, for proofs, after the configuration is checked to be offered, so that nothing is sent or resolved for an offer that does not exist. | Call in the facade before the decider, the decider checking a revision | The order of refusals of the model; a signed credential decided on a state that conflicts is thrown away, which costs a signature. |
+| What does the facade read from the configuration? | Everything a decider used to read itself: the issuer's name of the first display entry (creation), the status list URL, the preferred DID method and signing algorithm (signing), the public URL, the base of `credential_offer_uri` and whether offers go by value (offers), the public URL of the email link. The commands carry them. | Deciders read `agent_shared::config` | As for the server config in part 1: a decision must not read the configuration, and the scenarios fill them as the facade does. |
+| D1: "an offer only if none exists" | `CreateCredentialOffer::only_if_new`: the decider writes nothing for an offer that exists, on the state it reads ("state as read"); a conflict of two creations at once is answered as an offer that existed (`an_offer_created_twice_at_once_is_created_once_and_answered_to_both`). `POST /v0/offers` answers the credential offer string it wrote, or else that of the state. The model's command stays "not checked to be new" (`create-offer-again`), as the brief asks. | `Store::load` first, then create | Without a precondition two requests at once both create the offer, the second replacing its pre-authorized code. |
+| D1: the other reads | `PATCH /v0/credentials/<id>`, the reissuance and the creation of credentials read the credential and the server config with `Store::load`; the credential endpoint reads the server config, the public offer, the offer and each credential from their subjects. The notification endpoint finds the credential of a notification ID in the `credentials` read model, the token endpoint of the authorization context the offer of a pre-authorized code in the `offers` read model (`Issuance::offer_of_pre_authorized_code`). | | D1. |
+| D2: how does the credential endpoint wait for credentials? | It reads the ID of the last event of the offer's subject, then the offer's state with `Store::load`; without credentials it observes the subject in `EventSourcingDB` (`observe_events`) after that event, and loads the state again on each event, until the offer has credentials or `external_server_response_timeout_ms` has passed (`NoCredentials`, a `500` as before). The ID is read before the state, so no event between the two is missed. | Wait on a notification of the `offers` projection, then load | No read model and no fixed interval. The kit has no observation of one subject from a revision and no revision for `Store::load` (`fold` is private): a second client of the same database observes, and the ID is read with `Store::read`, newest first. |
+| D5: which events of the offer are kept? | All three: `form-url-encoded-credential-offer-created` (the credential offer string the delivery sends, which `POST /v0/offers`, the batch and the read model answer), `tx-code-generated` (the integration event `offer.tx_code_generated`), `credential-offer-sent` (the scenario `send-offer-to-wallet` and the only record of a delivery and its target). `status` of the events and `is_redeemed` are kept as in part 1. The signed credential stays in `signed` of the credential and in `credential-response-created` of the offer: the credential endpoint answers from the response it wrote, but `GET /v0/offers/<id>` and the `offers` read model show the response. | Drop `credential-offer-sent` | A client would lose the record of a delivery. |
+| D6: member order of credentials and offers | Checked per event: `data.raw` of `unsigned-credential-created` is a JSON object of the API client's claims and comes back with its members in lexicographic order at every depth; the credential is signed from that state, so the members of the signed payload, and the order of the disclosures and digests of an SD-JWT credential, are in lexicographic order where they were in the order of the request before (`agent_issuance` keeps the order with `preserve_order`), and `GET /v0/credentials/<id>` shows the claims so: order changed and observable (S-B-20), not their values. The credential configuration, the offer by value, the credential response and the notifications are read into typed structs (not observable; the maps of a configuration, `proof_types_supported`, were in the order of a `HashMap`); `credential_configuration_ids`, `credential_ids`, the claim descriptions and the display arrays are arrays (kept). | An order field | The open decision of the team (`model/MIGRATION.md`). |
+| Which use cases wait for read models? | Every use case of the routes that writes credentials or offers waits once, with one deadline of 5 seconds, for the `credentials` and `offers` read models to show what it wrote, and not while a projection has stopped: the creations, the batch, `POST /v0/offers`, the delivery, `PATCH`, the reissuance, the credential endpoint and the notification endpoint (a list may be read next). `offer_of_pre_authorized_code`, which the authorization context calls, waits for nothing. | No wait for the protocol routes | The routes of `cqrs-es` answered after their views were updated. |
+| PATCH: which subject first? | The status list, then the credential (S-B-13): a failure between them leaves the status a verifier sees changed and the credential to be updated by a retry, which writes the list again with the same status. Before anything is written, the use case refuses a status beyond two bits, a credential never created and one without entry, on the state it loaded. | The credential first, as before | A revocation shown as done while verifiers still see the credential valid is the worse state. |
+| Messages of refusals | The messages of `CredentialError` and `OfferError` that carried a detail (a schema error with claims, a delivery error with the URL of the offer and its codes, a proof error) no longer do; the detail is a sensitive value on the one line `Command rejected` (`eventsourcingdb::execute_with_detail`), and `message_with_detail` gives the message `agent_issuance` answered, for the routes of part 3. | Keep the messages | Rule 7. |
+| What do the read models of part 2 hold, and what bounds them? | `credentials`: one item per credential ever created, its state with claims, configuration, signed credential and every notification, up to 64 KiB per event; bounded by the credentials the API client and the reissuances create. `offers`: one item per offer, its state with the offer, codes, delivery options and last response; bounded by the offers created. `server-configs`: one item, the server config, bounded by the configurations. None is taken out. | Taking out credentials of a revoked status | The list routes answer every credential and offer. |
+| Metadata routes | Answered from `server-configs`, a projection in memory, supervised and in `/readyz` (`issuance-server-configs`); `get-server-config` and every decision read the state with `Store::load`. | Load the state on every call, as part 1 did | The routes are public and frequent (the brief, "Added after run 1"). A metadata route can lag behind a change of the server config by the time the projection takes (S-B-23). |
+| Registered schemas of placeholder fields | The model types `status_list` of the status list events as `[object, string]` and `used_indices` of `index-added` as `[array, string]`, so that scenarios can hold placeholders; the registered schemas (`schemas.json`) have the one type the code writes (`PLACEHOLDER_FIELDS` of `conformance.rs`), and the check of the scenario data resolves the placeholders first (`the_registered_schemas_refuse_the_placeholders_of_the_scenarios`). No other event of the context had a looser registered type, but `signed_credential` of `signed-credential-created`, untyped, now `string` in the model and registered. A database written by an earlier commit of this branch refuses the start (a registered schema cannot change); no release wrote one. | Placeholders the scenario data check knows | The conformance mechanism validates the raw scenario data against the model; resolving them for the registered check needed only the test. |
 
 ### Per command
 
@@ -382,6 +399,16 @@ D1 to D11 are those of the brief of the team for step 2; the others were taken w
 | `take-public-offer-offline`, `-online`, `delete-public-offer` | pure | nothing | |
 | `create-reissuance` | pure, with the clock | the ID, of the ID source | |
 | the server config | pure | the public URL and the preferred signing algorithm of the configuration, which the command carries | The decision must not read the configuration. |
+| `create-unsigned-credential` | pure, with the clock and the randomness (notification ID) | the template, its configuration (server config state), the issuer's name, the expiry (template and clock), the ID | |
+| `create-signed-credential` | pure, with the randomness | the template, the format of the credential | |
+| `sign-credential` | calls the secret manager (issuer DID, signing) | the entry (index allocation, or the entry the credential has), the status list URL, DID method, algorithm | Order of refusals: issuer DID before data. |
+| `add-notification` | pure | the credential (`credentials` read model, by notification ID) | |
+| `update-credential-status` | pure | the entry, from the credential's state | |
+| `create-credential-offer` | pure, with the randomness (pre-authorized and transaction codes) | the configuration (issuer, `credential_offer_uri`, by value), the grants of the first template | |
+| `add-credentials` | pure | whether offers go by value | |
+| `send-credential-offer` | calls the wallet, after `offer-created` | the public URL for the email link | Order of refusals. |
+| `verify-credential-request` | calls the `OpenID4VCI` library and the secret manager to resolve the keys of the proofs, after the offer and configuration checks | the metadata (server config state), whether the offer is a public offer (its state) | Order of refusals. |
+| `create-credential-response` | pure | the signed credentials, from the events written (or the state of a credential handed out as it is), and their notification IDs | |
 
 ### What a failing step leaves behind
 
@@ -389,7 +416,31 @@ D1 to D11 are those of the brief of the team for step 2; the others were taken w
 | --- | --- | --- |
 | `allocate_index` | choose a list (read model) or create one; load it; draw; add | A created list whose index was not added stays, empty; the next allocation takes it. A refusal of the last attempt writes nothing more. |
 | `prepare_server_config` | load; initialize or move and display; binding methods; signing algorithms | What was written before the failing command stays; the next start sends the rest. |
-| the others | ask; decide; write; wait | Nothing on a refusal. |
+| the others of part 1 | ask; decide; write; wait | Nothing on a refusal. |
+| `create_credential` (`POST /v0/credentials`) | template and configuration; create the credential; sign at creation (allocate, sign); create the offer if none exists; add the credential; wait | A credential without offer, or without the signing at creation, or an offer without it; a retry creates another credential under a new ID (as before; the old one stays, unoffered or in the offer). Tested: refusals before anything is written (`templates_are_checked_before_anything_is_written`). |
+| `create_credentials_batch` | validate all rows; ask for every command; per row: create, sign at creation, create the offer, add, send by email | Per row, what it created up to the failing step, which the outcome names (`issued`); the other rows go on (`a_batch_creates_a_credential_and_an_offer_per_valid_row`). |
+| `create_offer` (`POST /v0/offers`) | templates; create unless it exists | Nothing, or the offer. A conflict is answered as an existing offer. |
+| `send_offer` | decide (deliver inside); write | The wallet received the offer if the write fails after a delivery; a retry sends it again. A refused delivery writes nothing (`an_offer_sent_to_a_wallet_is_recorded_only_if_the_wallet_takes_it`). |
+| `update_credential_status` | read the credential; update the list; update the credential | The list changed, the credential not; a retry writes both (S-B-13). Refusals before the list are tested (`a_status_of_a_credential_without_entry_or_beyond_two_bits_is_refused_before_writing`); a failure of the second write was not produced by a test (no fake store). |
+| `reissue_credential` | checks; policy; reissuance; credential; sign at creation; offer; add | A reissuance without credential or offer, as before (a comment in the code says so); a retry records another reissuance. |
+| `create_public_offer` | offer (state); template (port); eligibility; create | Nothing before the create (`a_public_offer_needs_its_offer_and_an_eligible_template`). |
+| `notify` | token; request; credential by notification ID (read model); add | Nothing; a retry adds it. |
+
+The credential endpoint (`issue_credentials`), and what a retry of the wallet meets after each step fails:
+
+| Step | Left behind when it fails | A retry of the wallet |
+| --- | --- | --- |
+| 1. Check the access token, its `issuer_state` | Nothing. | The same. |
+| 2. Redeem the nonce of the proofs | Nothing; a store failure is no longer answered `invalid_nonce` (S-B-14). | With the same proof: refused as redeemed, if the redemption was written. |
+| 3. Read the server config and the public offer | The nonce redeemed. | `invalid_nonce` with the same proof; with a new nonce (the wallet fetches one on `invalid_nonce`, as OpenID4VCI says), all steps again. |
+| 4. Verify the credential request | The nonce redeemed; a refused proof writes nothing more (`a_refused_request_has_used_its_nonce_and_writes_nothing_else`). | As step 3. |
+| 5. Wait for credentials (D2) | The nonce, the verified request (`the_credential_endpoint_gives_up_on_an_offer_without_credentials`). | With a new nonce: verified again for the same holder (an offer belongs to the holder of its first request; a public offer to any), then as before. |
+| 6. Allocate an entry and sign each credential | The above, entries allocated, credentials signed up to the failing one. | With a new nonce: credentials signed already are signed again on the entry they have, keeping its status; the others get an entry. A public offer's credentials get a new entry each time, so a retry after a failure here uses up entries (as before). |
+| 7. Create the credential response | The above, every credential signed. | With a new nonce: all signed again on their entries, and the response written (`the_credential_endpoint_signs_and_answers_and_a_retry_with_a_new_nonce_keeps_the_entry`). |
+| 8. Wait for the read models | Nothing more; the response is answered. | |
+
+No step leaves the wallet stuck: the access token stays valid until it expires, and each retry with a new nonce converges
+on one credential per entry. The nonce is redeemed before the proof is verified, as before (section 3, "Nonces").
 
 ### Event sizes
 
@@ -405,6 +456,17 @@ one character beyond it):
 | `server-config` `credential-configuration-updated` | one configuration | 466 claim descriptions of the form of `size_tests.rs` (a path of two elements and a display, about 130 bytes each), or a logo of 64,343 characters of base64 without claims |
 | `status-list` `index-added` | the list of random statuses and the indices in use | 32,185 bytes at 70% (5734 indices), 43,365 bytes with every entry in use, which only a list of `agent_issuance` can have; below the limit, not 37 KB as estimated in section 5 |
 | `nonce` | the nonce | 64 characters; a nonce never generated is refused before its size counts |
+| `credential` `unsigned-credential-created` | a claim of a `jwt_vc_json` credential with the configuration of the scenarios | 64,098 characters |
+| `credential` `signed` | the signed credential | 64,635 characters |
+| `credential` `notification-received` | `event_description` | 64,675 characters |
+| `offer` `credential-offer-created` | the offer ID, which it holds twice (ID and `credential_offer_uri`) | 32,106 characters; refused beyond (`an_offer_too_large_to_be_kept_is_refused`) |
+| `offer` `credential-response-created` | the credential | 64,677 characters |
+
+The thresholds of credentials and offers are measured by `measured_thresholds_of_credentials_and_offers`; unlike part
+1, only the offer is written at a size beyond it by a database test. A credential signed by the instance is about a
+third larger than its claims, so claims of more than about 48 KiB are created but cannot be signed (`TooLarge` at the
+credential endpoint, a `500`); a credential the API client signed, of more than 64,635 characters, is refused at
+creation.
 
 ### Workarounds and wishes
 
@@ -414,7 +476,9 @@ one character beyond it):
 | `State::from_latest` takes one event type; the status list is read from its latest `index-added`, and `created` is read from the first event, which works since `created` precedes every `index-added`. | `status_list.rs` | | `from_latest` with several types. |
 | The scenarios of `agent_issuance` for the server config run on a table of the payloads of before (`server_config_as_is.json`). | `agent_issuance/src/conformance` | D4 changes every payload. | The cut-over removes it. |
 | `Services::decision_point` is a call in every decider that does something only in the tests of this crate. | `services.rs` | Deterministic concurrency tests (rule 6). | A hook of the kit between reading the state and deciding. |
-| The status-list placeholder of indices in use (`<5734 indices in use>`) makes `used_indices` of `index-added` a string in the registered schema too, as `status_list` already is. | `status-list/events.esdm.yaml` | A scenario with 5734 indices written out is not readable. | Placeholders that the scenario data check knows. |
+| The placeholders of status lists keep `status_list` and `used_indices` loose in the model; the registered schemas are strict, and the check of the scenario data resolves the placeholders first (`PLACEHOLDER_FIELDS`). | `conformance.rs`, `schemas.json` | A scenario with 5734 indices written out is not readable. | Placeholders that the scenario data check knows. |
+| A second client of the database observes the offer's subject; the ID of its last event is read with `Store::read` newest first. | `facade.rs`, `flows.rs` (`offer_with_credentials`) | The store neither observes one subject nor returns the revision of a loaded state. | `Store::load` with its revision, and an observation of a subject from a revision. |
+| The failures of an observation and of a read are `StoreFailure::Unexpected` or `Unavailable`, as the kit's `Transient` cannot be built outside it. | `flows.rs` | | A public constructor of `Transient`. |
 
 ### What is verified
 
@@ -425,18 +489,24 @@ one character beyond it):
 | Unit tests of `bc-issuance` | Golden segments; every string a subject; the measured size thresholds. |
 | Database tests (EventSourcingDB 1.3.0 binary), `eventsourcingdb_tests.rs` | Per aggregate the happy path with subject, type and source of the events written, and no nonce or offer ID in a subject; every refusal that depends on the state, writing nothing; two redemptions of one nonce redeem it once (held at the decision point); a public offer created twice at once is created once; two index allocations on one list, both written after a retry; two allocations on a list with room for one take two lists, and the list stays at 70%; a full list leads to a new list; the index and the nonce from the randomness of the services; status updates of indices in use only, the token of the list; the start initializing once and writing nothing on a second start; configurations written only when they change; size refusals at the measured thresholds; a second start on the same database seeing the state and rebuilding the lists; no nonce or offer ID in a log line of the crate, of `eventsourcingdb` or of `architecturekit`, a refusal logged once; no wait while the projections have stopped. Behind `docker-tests`: the context on a database in a container. |
 
+| `bc-issuance` conformance, part 2 | The 62 scenarios of `credential` (three features, with the test subject, without DID, with unavailable keys) and `offer` (by value and by reference, wallets on mock servers, holders of the test subject's keys) against the deciders; the signed credentials verified with the issuer's key, claim for claim and header for header, with the time of a clock standing at a whole second; the 17 read-model scenarios of `credentials` and `offers` and `list-public-offer-with-issuances`. |
+| `agent_issuance` conformance, part 2 | The same scenarios, with the known difference S-B-12. |
+| Differential tests of failing external calls | The scenarios `send-offer-to-wallet-refusing-it` (`404`), `send-offer-to-unreachable-wallet`, `sign-credential-without-issuer-did` and the feature `credential-with-unavailable-issuer-key` run against both crates with the same fakes and expect the same refusal; the facade's delivery is tested against the same wallets (`an_offer_sent_to_a_wallet_is_recorded_only_if_the_wallet_takes_it`). |
+| Database tests of the flows (`flows_tests.rs`) | Each use case of `src/flows.rs` once through, with the steps of the tables above: an offer created once per ID and answered unchanged, also for two creations at once (held at the decision point); refusals before anything is written; the credential endpoint signing and answering, refusing a redeemed nonce, a refused proof having used its nonce only, the retry with a new nonce on the same entry, the wait for credentials added after the request (D2) and the end of the wait; a public offer signed on a new entry per request, `amountIssued`; the status on the list first; notifications; deliveries; the batch and its verify run; the reissuance in its order; no offer ID, code, nonce, token, claim, signed credential or email in a log line, one line per refusal; an offer too large. |
+
 Not verified: several instances on one database beyond the conflicts above; a database restart while the projections
-run; an unknown outcome of a write; the container path (no Docker where this was written); the token signed by
+run; an unknown outcome of a write; a failure of the store between two steps of a flow (no fake store: the tables
+above are by reading for those); the container path (no Docker where this was written); the token signed by
 `InstanceSigner` through the facade (the conformance test signs through it, the database tests with `PlainSigner`).
 
-### Not done in this part
+### Not done in step 2
 
-- The aggregates `credential` and `offer`, the credential endpoint (D2), the reissuance service and the creation of
-  credentials (they read the server config through `Issuance::server_config`), the offer and template checks of
-  `POST /v0/create-public-offer`, `amountIssued` of the list of public offers.
-- The routes, the reaction to template events (D7, part 3), the authorization context's port `Offers` (D9), the
-  bridge of integration events (D8), the start in the application, the retired aggregate types (D11) and the migration
-  guide for credentials in the field (D10).
+- Part 3: the routes and the start of the application on the facade, the reaction to template events (D7), the
+  authorization context's port `Offers` over `Issuance::public_offer` and `Issuance::offer_of_pre_authorized_code`
+  (D9), the bridge of integration events (D8), the retired aggregate types (D11), the migration guide for credentials
+  in the field (D10), the error responses of the routes (the errors of the facade carry what they need:
+  `IssueError`, `CredentialEndpointError`, `NotificationEndpointError`, `message_with_detail`), the OpenAPI schemas of
+  the types that move (`utoipa` is no dependency of `bc-issuance` yet), and the removal of `agent_issuance`.
 
 ### Kept as it was
 
@@ -444,13 +514,24 @@ The findings of section 3 that are design questions are kept: the status 3 (`upd
 the Status List Token carries and that it is signed on every request, the random values drawn again on every change,
 the formats derived from templates, what the metadata advertise and the type metadata, the configuration added before
 the initialization with the defaults of the library, the `vct` not moved with the issuer URL, the reissuances any
-number per credential, the public offer created again after deletion.
+number per credential, the public offer created again after deletion. Of part 2: one credential handed out per
+response (`create-credential-response-of-two-credentials`), `create-credential-offer` again (`create-offer-again`),
+the holder a public offer records (`verify-credential-request-of-another-holder-for-public-offer`), the formats and
+claims of signed credentials, a credential created again (`create-unsigned-credential-again`; the routes generate a new
+UUID), duplicate notifications (`add-notification-again`), the nonce redeemed before the proof is verified, a
+credential the API client signed that a public offer cannot sign again, the email a subscriber sends, the offer sent
+to `credential_offer` of the wallet's URL.
 
 ### TODOs
 
 Copied with code that moves at the cut-over, unchanged: the TODO on versioning the `vct` (`server_config.rs`), the
 TODO to move the authorization server metadata to the authorization context (`facade.rs`), the two TODOs of the type
-metadata (`queries.rs`). They stand in `agent_issuance` and `agent_api_http` too until the cut-over removes those.
+metadata (`queries.rs`); of part 2, every TODO of the signing and building of credentials (`credential.rs`), of the
+error of unsupported formats (`error.rs`), of sending offers and of strong typing of signed credentials (`offer.rs`),
+and of the access token claims and checks (`access_token.rs`). They stand in `agent_issuance` and `agent_api_http`
+too until the cut-over removes those. The TODO of the credential endpoint to replace its polling by a channel
+(`agent_api_http`, `credential.rs`) is made outdated by D2; the three TODOs "provide full type" of the offer view's
+OpenAPI schema move with the routes in part 3.
 
 ### The questions of the former section 8, answered
 
@@ -458,15 +539,15 @@ Section 8 of step 1 listed the reads of read models that become consistency ques
 
 | Question | Answer |
 | --- | --- |
-| The credential endpoint polls the `offers` read model, reads the holder from it, decides how to sign from the `credentials` read model, reads the response back. | Part 2 (D2: wait for the offer's events, decide from the states). |
+| The credential endpoint polls the `offers` read model, reads the holder from it, decides how to sign from the `credentials` read model, reads the response back. | It waits on the offer's subject (D2), takes the holder from the event it wrote, decides from the states of the credentials, answers from the response it wrote. |
 | The nonce is checked on the `nonces` read model before `redeem-nonce`. | The decider checks it (D1, S-B-1). |
 | The index allocation chooses a list from the view of all lists and an index from the list's view, and retries. | A list from the read model, the index from the list's state, the limit in the decider (D3, S-B-8). |
-| `POST /v0/offers` and `POST /v0/credentials` create an offer only if the `offers` read model has none; `create-public-offer` requires the offer there. | The public offer is decided on its subject; the offer's part follows with the aggregate `offer` (D1). |
-| `PATCH /v0/credentials/<id>` sends the entry it reads from the `credentials` read model. | Part 2, with the credential's state; `Issuance::update_index` takes the entry. |
+| `POST /v0/offers` and `POST /v0/credentials` create an offer only if the `offers` read model has none; `create-public-offer` requires the offer there. | On the offer's subject: `only_if_new` on the state read, a conflict answered as an existing offer; `create-public-offer` loads the offer's state (D1). |
+| `PATCH /v0/credentials/<id>` sends the entry it reads from the `credentials` read model. | The entry of the credential's state; the list first, then the credential (S-B-13). |
 | The start decides from the `server-configs` read model; the template reaction skips commands that change nothing. | From the state (`prepare_server_config`); the deciders write nothing for no change (D1, D7, S-B-10, S-B-11). |
-| The reissuance service and the creation of credentials read the credential, the server config and the template from read models. | `Issuance::server_config` loads the state; the rest in part 2. |
-| The notification endpoint finds the credential of a notification ID in the view of all credentials. | A read model, by something that is not the subject (D1), part 2. |
-| The authorization context reads the views of all offers and of public offers. | The public offer from its state (`Issuance::public_offer`); the offer of a pre-authorized code from a read model (D9), part 3. |
+| The reissuance service and the creation of credentials read the credential, the server config and the template from read models. | The states of the credential and the server config; the template through the port `Templates`. |
+| The notification endpoint finds the credential of a notification ID in the view of all credentials. | The `credentials` read model, by something that is not the subject (D1); the decider refuses a credential never created (S-B-12). |
+| The authorization context reads the views of all offers and of public offers. | The public offer from its state (`Issuance::public_offer`); the offer of a pre-authorized code from the `offers` read model (`Issuance::offer_of_pre_authorized_code`); the port over them in part 3 (D9). |
 
 ## 9. Cut-over
 

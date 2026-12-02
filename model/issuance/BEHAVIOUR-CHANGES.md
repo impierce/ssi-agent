@@ -4,13 +4,14 @@ Where the issuance context on `bounded-contexts/bc-issuance` behaves differently
 `agent_issuance` and `cqrs-es`, as a wallet, a client, an operator or another context would observe it. The decisions
 behind them are in `FINDINGS.md`, section 8.
 
-- **State:** step 2 of `model/MIGRATION.md` is in progress: `bc-issuance` holds the aggregates `nonce`,
-  `status-list`, `public-offer`, `reissuance` and `server-config`; `credential` and `offer` follow. The application
-  still runs `agent_issuance`, which passes the model with the known differences of the entries below
-  (`known_differences` in `agent_issuance/src/conformance/known_differences.rs`).
-- **Scope:** the commands, events, read models and queries of those five aggregates, and the facade
-  (`bc-issuance/src/facade.rs`) with its use cases for them. The routes, the credential endpoint and the start still
-  run on `agent_issuance`.
+- **State:** step 2 of `model/MIGRATION.md` is done: `bc-issuance` holds all seven aggregates, their read models and
+  every use case of the routes as a method of its facade. Both pass the model at `a9adeb9b`: `bc-issuance` as it is,
+  `agent_issuance` with the known differences of the entries below (`known_differences` in
+  `agent_issuance/src/conformance/known_differences.rs`). The application still runs `agent_issuance`; the cut-over
+  follows.
+- **Scope:** the commands, events, read models and queries of the seven aggregates, and the facade
+  (`bc-issuance/src/facade.rs`, `src/flows.rs`) with its use cases. The routes, the start and the other contexts still
+  run on `agent_issuance`, so a client observes the entries without scenarios only after the cut-over.
 - **Type of an entry:** "bug fix" where `bc-issuance` fixes a bug of `agent_issuance`; "foundation (ArchitectureKit)"
   or "foundation (EventSourcingDB)" where the change follows from the new stack; "choice" where it was decided while
   building `bc-issuance`.
@@ -157,11 +158,30 @@ behind them are in `FINDINGS.md`, section 8.
   question.
 - **Scenarios:** `add-notification-to-unknown-credential`
 
+## Entries without scenarios
+
+What the use cases of the facade do differently from the routes and services of `agent_issuance`, which no scenario of
+the model shows. Each is tested by the database tests named (`bc-issuance/src/flows_tests.rs`), or by reading where
+said.
+
+| ID | Before (`agent_issuance`) | After (`bc-issuance`) | Where | Type |
+| --- | --- | --- | --- | --- |
+| S-B-13 | `PATCH /v0/credentials/<id>` reads the entry from the `credentials` read model, changes the credential's status, then the status list's; a failure of the second leaves the credential's status changed and the list as it was (finding "`PATCH /v0/credentials/<id>` changes the credential's status, then the status list's"). | The entry is read from the state of the credential; a status beyond two bits, a credential never created and one without entry are refused before anything is written; the list is written first, then the credential, so a failure between them leaves the status a verifier sees changed and the credential to be updated by a retry (`a_status_is_set_on_the_list_first_and_then_on_the_credential`, `a_status_of_a_credential_without_entry_or_beyond_two_bits_is_refused_before_writing`). | `flows.rs` (`update_credential_status`) | choice |
+| S-B-14 | The credential endpoint polls the `offers` read model every 100 ms, up to `external_server_response_timeout_ms`, until the offer has credentials, and reads the holder, the credentials and the response from read models; any failure of redeeming the nonce, a failure of the event store included, is answered `invalid_nonce`. | It waits on the offer's subject in EventSourcingDB, from the event before the state it loaded, up to the same timeout (D2); it decides from the states of the offer, the public offer, the server config and each credential, and answers from the events it wrote. Only a refused nonce is `invalid_nonce`; a failure of the store is a failure of the store (`the_credential_endpoint_waits_for_the_credentials_of_the_offer`, `the_credential_endpoint_gives_up_on_an_offer_without_credentials`, `the_credential_endpoint_signs_and_answers_and_a_retry_with_a_new_nonce_keeps_the_entry`). What a retry meets after each step is in `FINDINGS.md`, section 8. | `flows.rs` (`issue_credentials`) | foundation (EventSourcingDB) |
+| S-B-15 | `POST /v0/offers` and `POST /v0/credentials` create an offer only if the `offers` read model has none; two requests at once can both create it, the second replacing its pre-authorized code; `POST /v0/create-public-offer` requires the offer in the read model. | Decided on the offer's subject: `create-credential-offer` with `only_if_new` writes nothing for an offer that exists, on the state it reads; of two at once, one creates it and the other is answered the same credential offer string (`an_offer_created_twice_at_once_is_created_once_and_answered_to_both`, `an_offer_is_answered_unchanged_if_it_exists`); the public offer loads the offer's state (`a_public_offer_needs_its_offer_and_an_eligible_template`). | `flows.rs`, `offer.rs` | bug fix |
+| S-B-16 | `add-credentials` merges the templates of the offer and of the command through a set; with more than one, the order of `credential_configuration_ids` is not defined. | The templates not offered yet are offered after those of the offer, in their order. No scenario has two templates. | `offer.rs` | bug fix |
+| S-B-17 | The messages of `InvalidCredentialPayloadError`, `BuildCredentialError`, `SigningError`, `SendCredentialOfferError` and `InvalidProofError` carry their detail, which the command handler logs at `debug` with `Command rejected`; `Sending credential offer` logs the offer ID. | The messages leave the detail out; the detail is a sensitive value on the one line `Command rejected` (`eventsourcingdb::execute_with_detail`), and `message_with_detail` gives the message of before for the routes. No log line carries an offer ID (`the_flows_log_no_secret_and_no_personal_data`). | `error.rs`, `offer.rs` | choice |
+| S-B-18 | Credentials, notifications, offers and credential responses of any size are kept. | An event of more than 64 KiB is refused with `CredentialError::TooLarge` or `OfferError::TooLarge` before anything is written: claims of a `jwt_vc_json` credential up to about 64,098 characters, a signed credential up to 64,635, a notification description up to 64,675, an offer ID up to 32,106, a credential in a response up to 64,677 (`FINDINGS.md`, section 8, "Event sizes"; `an_offer_too_large_to_be_kept_is_refused`). Claims of more than about 48 KiB are created but their signed credential is too large, so the credential endpoint fails for them. | `credential.rs`, `offer.rs` | foundation (EventSourcingDB) |
+| S-B-19 | Under the feature `test_utils`, which every build of the tests has, the notification ID is `notification_id`, the times of creation and signing are 2010-01-01, every W3C credential has the `id` `urn:uuid:123e4567-e89b-12d3-a456-426614174000` and the pre-authorized code is one random value per process. | The notification ID and the pre-authorized code are 32 random bytes of the services, the times those of their clock, the `id` that of the credential's UUID, in every build; tests inject fixed services. | `credential.rs`, `offer.rs` | choice |
+| S-B-20 | The claims of a credential keep the order of the request, in `GET /v0/credentials/<id>` and in the signed credential. | EventSourcingDB keeps the members of objects in lexicographic order at every depth, so the claims come back so, and the credential is signed from them: the members of the payload, and the order of the digests and disclosures of an SD-JWT credential, are in lexicographic order (D6 of `FINDINGS.md`, section 8). The values are unchanged; the scenarios compare claims, not their order. By reading. | `credential.rs` | foundation (EventSourcingDB) |
+| S-B-21 | The notification endpoint answers `500` while the view of all credentials does not exist, before any credential was created; of credentials with the same notification ID, it finds one in no defined order. | Without credentials it answers `invalid_notification_id`; of several with the same notification ID (which 32 random bytes make all but impossible), the first by its first event. | `flows.rs` (`notify`), `queries.rs` | bug fix |
+| S-B-22 | Credentials and offers are events of the aggregate types `credential` and `offer`, by their ID. | On the subjects `/issuance/credential/<UUID>` and `/issuance/offer/<segment>`, the segment a hash of the offer ID; with the types `com.impierce.unicore.issuance.credential.<event>` and `com.impierce.unicore.issuance.offer.<event>`; the store registers their schemas. The routes generate UUIDs for credentials, so an ID of a credential that is no segment names none (`404`). | `lib.rs` (`subjects`), `schemas.json` | foundation (EventSourcingDB) |
+| S-B-23 | The metadata routes read the view of the server config, which `cqrs-es` updated within the command. | They read the `server-configs` read model in memory, which follows the events of the server config by the time its projection takes; right after a change of the configurations, a route can answer the metadata of before. The decisions read the state. | `facade.rs`, `projections.rs` | foundation (ArchitectureKit) |
+| S-B-24 | A command answered after its views were updated, which `cqrs-es` did within the command. | A use case of the routes waits once, with one deadline of 5 seconds, for the `credentials` and `offers` read models to show what it wrote, and not while a projection has stopped; it answers from the events it wrote, also when a read model does not catch up in time (`a_credential_is_created_and_offered_once_per_offer`). | `flows.rs` | foundation (ArchitectureKit) |
+
 ## Entries to come
 
 - With the cut-over (part 3 of step 2, step 3): the events of `agent_issuance` are not carried over (D10 of
   `FINDINGS.md`, section 8): offers, credentials, status lists, nonces, public offers and reissuances of before are
   unknown afterwards, and the status list URLs of credentials already issued name lists the instance no longer has;
   an entry of its own will say what the status list route answers for them and what a verifier sees.
-- With the aggregates `credential` and `offer` (part 2): the wait of the credential endpoint for the credentials of an
-  offer (D2) and what follows from D1 for offers and credentials.
