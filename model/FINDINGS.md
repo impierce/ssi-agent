@@ -346,9 +346,11 @@ Through the HTTP API, with the same binary:
 | `publishes_signed_presentations_of_the_holder_on_eventsourcingdb` (`agent_application`, also on `cqrs-es`) | The identity context reads a signed presentation of the holder through the port, without the checker of the holder routes, and `None` for an unknown ID. |
 | `agent_application/tests/eventsourcingdb.rs` | The application's real router, with the holder on EventSourcingDB by configuration and the other contexts on the in-memory event store: receive an offer on the public endpoint, accept it, read the credential, create a presentation and read it back, signed too; a second start on the same database rebuilds the offer and the presentation. A database that cannot be reached stops the start, with its cause in the error. |
 
+The tests above ran from the EventSourcingDB binary (`EVENTSOURCINGDB_BINARY`) where the spike was written, and
+from the container `thenativeweb/eventsourcingdb:1.3.0` in the Docker-backed CI job.
+
 Not verified:
 
-- the container path of the test helper: the image could not be pulled where the spike ran;
 - signature verification, recursive preconditions, `from_latest`, the state cache and upcasters, none of which
   `bc-holder` uses;
 - a database restart while projections run, and large numbers of events;
