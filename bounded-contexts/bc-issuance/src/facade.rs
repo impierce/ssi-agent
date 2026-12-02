@@ -17,14 +17,14 @@
 use crate::access::Access;
 use crate::credential::{
     add_notification, create_signed_credential, create_unsigned_credential, sign_credential, update_credential_status,
-    AddNotification, CreateSignedCredential, CreateUnsignedCredential, CredentialDecider, CredentialEvent,
+    AddNotification, CreateSignedCredential, CreateUnsignedCredential, Credential, CredentialDecider, CredentialEvent,
     SignCredential, UpdateCredentialStatus,
 };
 use crate::error::{NonceError, PublicOfferError, ReissuanceError, ServerConfigError, StatusListError};
 use crate::nonce::{generate_nonce, redeem_nonce, GenerateNonce, NonceDecider, NonceEvent, RedeemNonce};
 use crate::offer::{
     add_credentials, create_credential_offer, create_credential_response, send_credential_offer,
-    verify_credential_request, AddCredentials, CreateCredentialOffer, CreateCredentialResponse, OfferDecider,
+    verify_credential_request, AddCredentials, CreateCredentialOffer, CreateCredentialResponse, Offer, OfferDecider,
     OfferEvent, SendCredentialOffer, VerifyCredentialRequest,
 };
 use crate::projections;
@@ -46,7 +46,7 @@ use crate::status_list::{
     add_index, create_status_list, update_index, AddIndex, CreateStatusList, StatusListDecider, StatusListEvent,
     StatusListState, UpdateIndex,
 };
-use crate::subjects::{self, Aggregate, ReissuanceId, StatusListId};
+use crate::subjects::{self, Aggregate, CredentialId, ReissuanceId, StatusListId};
 use agent_secret_manager::subject::Subject as Issuer;
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use architecturekit::{
@@ -258,6 +258,11 @@ pub(crate) struct Inner {
     pub(crate) reissuances: Arc<projections::Reissuances>,
     pub(crate) reissuances_run: ProjectionRun,
     pub(crate) status_lists: Arc<projections::StatusLists>,
+    pub(crate) credentials: Arc<projections::Credentials>,
+    pub(crate) credentials_run: ProjectionRun,
+    pub(crate) offers: Arc<projections::Offers>,
+    pub(crate) offers_run: ProjectionRun,
+    pub(crate) server_configs: Arc<projections::ServerConfigs>,
     pub(crate) status_list_signer: Arc<dyn StatusListSigner>,
     pub(crate) issuer: Arc<Issuer>,
 }
@@ -365,7 +370,35 @@ impl Issuance {
             token.clone(),
             ProjectionOptions::named("issuance-status-lists"),
         );
-        let runs: Vec<ProjectionRun> = vec![public_offers_run.clone(), reissuances_run.clone(), status_lists_run];
+        let credentials = Arc::new(projections::Credentials::default());
+        let credentials_run = store.start_projection(
+            Subjects::tree(Aggregate::Credential.root()),
+            Arc::clone(&credentials),
+            token.clone(),
+            ProjectionOptions::named("issuance-credentials"),
+        );
+        let offers = Arc::new(projections::Offers::default());
+        let offers_run = store.start_projection(
+            Subjects::tree(Aggregate::Offer.root()),
+            Arc::clone(&offers),
+            token.clone(),
+            ProjectionOptions::named("issuance-offers"),
+        );
+        let server_configs = Arc::new(projections::ServerConfigs::default());
+        let server_configs_run = store.start_projection(
+            Subjects::tree(Aggregate::ServerConfig.root()),
+            Arc::clone(&server_configs),
+            token.clone(),
+            ProjectionOptions::named("issuance-server-configs"),
+        );
+        let runs: Vec<ProjectionRun> = vec![
+            public_offers_run.clone(),
+            reissuances_run.clone(),
+            status_lists_run,
+            credentials_run.clone(),
+            offers_run.clone(),
+            server_configs_run,
+        ];
         let Settings {
             services,
             status_list_signer,
@@ -381,6 +414,11 @@ impl Issuance {
                 reissuances,
                 reissuances_run,
                 status_lists,
+                credentials,
+                credentials_run,
+                offers,
+                offers_run,
+                server_configs,
                 status_list_signer,
                 issuer,
             }),
@@ -554,7 +592,7 @@ impl Issuance {
     /// If the caller may not.
     pub async fn list_public_offers(&self, access: &Access) -> Result<Vec<PublicOfferSummary>, AuthorizationError> {
         access.authorize_query(None, "issuance.public_offers.list").await?;
-        Ok(queries::list_public_offers(&self.inner.public_offers.view).await)
+        Ok(queries::list_public_offers(&self.inner.public_offers.view, &self.inner.offers.view).await)
     }
 
     /// `POST /v0/reissue-credential`, once the credential and the template are checked: records the reissuance under a
@@ -927,8 +965,17 @@ impl Issuance {
         self.inner.load(&subjects::server_config()).await
     }
 
+    /// The server config as the `server-configs` read model shows it, for the public metadata routes, which are
+    /// frequent; the default before its first event.
+    async fn server_config_of_read_model(&self) -> ServerConfig {
+        use architecturekit::KeyedView as _;
+
+        let Ok(server_config) = self.inner.server_configs.view.get(subjects::SERVER_CONFIG_ID).await;
+        server_config.unwrap_or_default()
+    }
+
     /// `GET /.well-known/openid-credential-issuer`: the credential issuer metadata with every `display` entry of the
-    /// configuration; `None` before the server config has an event.
+    /// configuration, from the `server-configs` read model; `None` before the server config has an event.
     ///
     /// # Errors
     ///
@@ -943,12 +990,13 @@ impl Issuance {
             .map(|display| serde_json::json!(display))
             .collect();
         Ok(queries::credential_issuer_metadata(
-            &self.server_config().await?,
+            &self.server_config_of_read_model().await,
             display,
         ))
     }
 
-    /// `GET /.well-known/oauth-authorization-server`; `None` before the server config has an event.
+    /// `GET /.well-known/oauth-authorization-server`, from the `server-configs` read model; `None` before the server
+    /// config has an event.
     ///
     /// # Errors
     ///
@@ -959,10 +1007,13 @@ impl Issuance {
         Option<oid4vci::credential_issuer::authorization_server_metadata::AuthorizationServerMetadata>,
         StoreFailure,
     > {
-        Ok(queries::authorization_server_metadata(&self.server_config().await?))
+        Ok(queries::authorization_server_metadata(
+            &self.server_config_of_read_model().await,
+        ))
     }
 
-    /// `GET /vct/<credential_configuration_id>/<version>`: the SD-JWT VC type metadata of a configuration.
+    /// `GET /vct/<credential_configuration_id>/<version>`: the SD-JWT VC type metadata of a configuration, from the
+    /// `server-configs` read model.
     ///
     /// # Errors
     ///
@@ -973,10 +1024,85 @@ impl Issuance {
         version: &str,
     ) -> Result<Option<identity_kit::sd_jwt_vc::TypeMetadata>, StoreFailure> {
         Ok(queries::type_metadata(
-            &self.server_config().await?,
+            &self.server_config_of_read_model().await,
             encoded_credential_configuration_id,
             version,
             agent_shared::config::config().public_url.as_str(),
         ))
+    }
+
+    /// `GET /v0/credentials/<credential_id>`: the credential, from the state of its subject; `None` for one never
+    /// created, and for an ID that is no ID of a credential.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not, or the store fails.
+    pub async fn credential(
+        &self,
+        access: &Access,
+        credential_id: &str,
+    ) -> Result<Option<Credential>, Failure<Infallible>> {
+        access
+            .authorize_query(Some(credential_id), "issuance.credentials.get")
+            .await?;
+        let Ok(id) = CredentialId::new(credential_id) else {
+            return Ok(None);
+        };
+        let state: Credential = self.inner.load(&subjects::credential(&id)).await?;
+        Ok(queries::credential(&state))
+    }
+
+    /// `GET /v0/credentials`: every credential, newest first, from the `credentials` read model.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not.
+    pub async fn list_credentials(&self, access: &Access) -> Result<Vec<Credential>, AuthorizationError> {
+        access.authorize_query(None, "issuance.credentials.list").await?;
+        Ok(queries::list_credentials(&self.inner.credentials.view).await)
+    }
+
+    /// `GET /v0/offers/<offer_id>`: the offer, from the state of its subject; `None` for one never created.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not, or the store fails.
+    pub async fn offer(&self, access: &Access, offer_id: &str) -> Result<Option<Offer>, Failure<Infallible>> {
+        access.authorize_query(Some(offer_id), "issuance.offers.get").await?;
+        let state: Offer = self.inner.load(&subjects::offer(offer_id)).await?;
+        Ok(queries::offer(&state))
+    }
+
+    /// `GET /v0/offers`: every offer, newest first, from the `offers` read model.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not.
+    pub async fn list_offers(&self, access: &Access) -> Result<Vec<Offer>, AuthorizationError> {
+        access.authorize_query(None, "issuance.offers.list").await?;
+        Ok(queries::list_offers(&self.inner.offers.view).await)
+    }
+
+    /// `GET /openid4vci/credential-offer/<offer_id>`: the offer by value, from the states of the offer and of its public
+    /// offer; `None` for an offer never created and for a public offer that is offline or deleted. Public.
+    ///
+    /// # Errors
+    ///
+    /// If the store fails.
+    pub async fn credential_offer(
+        &self,
+        offer_id: &str,
+    ) -> Result<Option<oid4vci::credential_offer::CredentialOfferParameters>, StoreFailure> {
+        let public_offer: PublicOffer = self.inner.load(&subjects::public_offer(offer_id)).await?;
+        let offer: Offer = self.inner.load(&subjects::offer(offer_id)).await?;
+        Ok(queries::credential_offer(&offer, &public_offer))
+    }
+
+    /// The token endpoint of the authorization context: the ID and transaction code of the offer whose pre-authorized
+    /// code is `pre_authorized_code`, from the `offers` read model.
+    pub async fn offer_of_pre_authorized_code(&self, pre_authorized_code: &str) -> Option<(String, Option<String>)> {
+        queries::offer_of_pre_authorized_code(&self.inner.offers.view, pre_authorized_code)
+            .await
+            .map(|offer| (offer.offer_id, offer.tx_code))
     }
 }

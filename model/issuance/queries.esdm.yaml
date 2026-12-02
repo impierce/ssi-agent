@@ -297,9 +297,10 @@ scope:
   domain: unicore
   boundedContext: issuance
 description: >-
-  Reads one credential: `GET /v0/credentials/<credential_id>`. The credential endpoint reads the same view to decide
-  how to sign each credential of an offer and to hand out the signed one; `POST /v0/credentials` to answer with the
-  credential it created; the reissuance service and `PATCH /v0/credentials/<credential_id>` before their commands.
+  Reads one credential: `GET /v0/credentials/<credential_id>`, from the state of the credential's subject. The
+  credential endpoint, the reissuance service and `PATCH /v0/credentials/<credential_id>` read that state for their
+  decisions too; `POST /v0/credentials` answers from the events it wrote. `agent_issuance` read the view of the
+  credential for all of them.
 readModel: credentials
 parameters:
   type: object
@@ -324,8 +325,8 @@ scope:
   domain: unicore
   boundedContext: issuance
 description: >-
-  Reads every credential: `GET /v0/credentials`. The notification endpoint reads the same view of all credentials to
-  find the credential of a notification ID.
+  Reads every credential: `GET /v0/credentials`. The notification endpoint reads the same read model to find the
+  credential of a notification ID.
 readModel: credentials
 parameters:
   type: object
@@ -349,10 +350,10 @@ scope:
   domain: unicore
   boundedContext: issuance
 description: >-
-  Reads one offer: `GET /v0/offers/<offer_id>`. `POST /v0/offers` and the routes that create credentials read the same
-  view to tell whether an offer exists and to answer with its credential offer string; the credential endpoint polls
-  it until the offer has credentials (every 100 ms, up to `external_server_response_timeout_ms`, then `500`), reads
-  its holder, and reads the credential response back; the list of public offers counts its responses.
+  Reads one offer: `GET /v0/offers/<offer_id>`, from the state of the offer's subject. `POST /v0/offers` and the
+  routes that create credentials decide on that state whether an offer exists; the credential endpoint waits for the
+  offer's events until it has credentials (up to `external_server_response_timeout_ms`, then `500`) and answers from
+  the events it writes. `agent_issuance` read the view for all of them, and polled it every 100 ms.
 readModel: offers
 parameters:
   type: object
@@ -377,8 +378,9 @@ scope:
   domain: unicore
   boundedContext: issuance
 description: >-
-  Reads every offer: `GET /v0/offers`. The token endpoint of the authorization context reads the view of all offers
-  to find the offer of a pre-authorized code and compare the transaction code.
+  Reads every offer: `GET /v0/offers`. The token endpoint of the authorization context reads the same read model to
+  find the offer of a pre-authorized code and compare the transaction code; the list of public offers counts the
+  responses of an offer there.
 readModel: offers
 parameters:
   type: object
@@ -402,8 +404,8 @@ scope:
   domain: unicore
   boundedContext: issuance
 description: >-
-  Serves a credential offer by reference: `GET /openid4vci/credential-offer/<offer_id>`. Public. It reads the
-  `public-offers` read model first.
+  Serves a credential offer by reference: `GET /openid4vci/credential-offer/<offer_id>`. Public. It reads the states
+  of the public offer and of the offer (`agent_issuance` read the views of both).
 readModel: offers
 parameters:
   type: object

@@ -4,11 +4,14 @@
 //! from the first event on every start. What each holds and what bounds it is in `model/issuance/FINDINGS.md`,
 //! section 8.
 
+use crate::credential::{Credential, CredentialEvent};
+use crate::offer::{Offer, OfferEvent};
 use crate::public_offer::PublicOfferEvent;
 use crate::queries::{PublicOfferItem, ReissuanceItem, StatusListItem};
 use crate::reissuance::ReissuanceEvent;
+use crate::server_config::{ServerConfig, ServerConfigEvent};
 use crate::status_list::StatusListEvent;
-use architecturekit::{Envelope, InMemoryView, Projection, Revision, ViewError};
+use architecturekit::{Envelope, InMemoryView, Projection, Revision, State as _, ViewError};
 
 /// `public-offers`, for `list-public-offers`: every public offer by its offer ID, deleted ones included, which the
 /// list leaves out.
@@ -135,6 +138,101 @@ impl Projection for StatusLists {
                 })?;
             }
         }
+        Ok(())
+    }
+
+    fn seen(&self, event_id: Revision) {
+        self.view.seen(event_id);
+    }
+}
+
+/// `credentials`, for `list-credentials` and the notification endpoint, which finds a credential by its notification
+/// ID: every credential by its ID, as its state.
+#[derive(Debug)]
+pub struct Credentials {
+    pub(crate) view: InMemoryView<String, Credential>,
+}
+
+impl Default for Credentials {
+    fn default() -> Self {
+        Self {
+            view: InMemoryView::new(|item: &Credential| item.credential_id.clone()),
+        }
+    }
+}
+
+impl Projection for Credentials {
+    type Event = CredentialEvent;
+    type Error = ViewError;
+
+    async fn apply(&self, event: Envelope<CredentialEvent>) -> Result<(), ViewError> {
+        let credential_id = event.data.credential_id().to_string();
+        self.view.upsert(&credential_id, &event, |item| {
+            *item = std::mem::take(item).evolve(&event.data);
+        })?;
+        Ok(())
+    }
+
+    fn seen(&self, event_id: Revision) {
+        self.view.seen(event_id);
+    }
+}
+
+/// `offers`, for `list-offers`, the token endpoint of the authorization context, which finds an offer by its
+/// pre-authorized code, and the number of issuances of the list of public offers: every offer by its ID, as its state.
+#[derive(Debug)]
+pub struct Offers {
+    pub(crate) view: InMemoryView<String, Offer>,
+}
+
+impl Default for Offers {
+    fn default() -> Self {
+        Self {
+            view: InMemoryView::new(|item: &Offer| item.offer_id.clone()),
+        }
+    }
+}
+
+impl Projection for Offers {
+    type Event = OfferEvent;
+    type Error = ViewError;
+
+    async fn apply(&self, event: Envelope<OfferEvent>) -> Result<(), ViewError> {
+        let offer_id = event.data.offer_id().to_string();
+        self.view.upsert(&offer_id, &event, |item| {
+            *item = std::mem::take(item).evolve(&event.data);
+        })?;
+        Ok(())
+    }
+
+    fn seen(&self, event_id: Revision) {
+        self.view.seen(event_id);
+    }
+}
+
+/// `server-configs`, for the public metadata routes, which are frequent: the one server config, as its state. Every
+/// decision reads the state from the store instead.
+#[derive(Debug)]
+pub struct ServerConfigs {
+    pub(crate) view: InMemoryView<String, ServerConfig>,
+}
+
+impl Default for ServerConfigs {
+    fn default() -> Self {
+        Self {
+            view: InMemoryView::new(|_: &ServerConfig| crate::subjects::SERVER_CONFIG_ID.to_string()),
+        }
+    }
+}
+
+impl Projection for ServerConfigs {
+    type Event = ServerConfigEvent;
+    type Error = ViewError;
+
+    async fn apply(&self, event: Envelope<ServerConfigEvent>) -> Result<(), ViewError> {
+        self.view.upsert(crate::subjects::SERVER_CONFIG_ID, &event, |item| {
+            *item = std::mem::take(item).evolve(&event.data);
+        })?;
         Ok(())
     }
 

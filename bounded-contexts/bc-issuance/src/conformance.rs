@@ -9,15 +9,17 @@
 
 use crate::conformance_credential::CREDENTIAL;
 use crate::conformance_offer::OFFER;
+use crate::credential::Credential;
 use crate::credential::CredentialEvent;
 use crate::error::{
     CredentialError, NonceError, OfferError, PublicOfferError, ReissuanceError, ServerConfigError, StatusListError,
 };
 use crate::event_types;
 use crate::nonce::{generate_nonce, redeem_nonce, GenerateNonce, Nonce, NonceEvent, RedeemNonce};
+use crate::offer::Offer;
 use crate::offer::OfferEvent;
 use crate::projections::StatusLists;
-use crate::projections::{PublicOffers, Reissuances};
+use crate::projections::{Credentials, Offers, PublicOffers, Reissuances};
 use crate::public_offer::{
     change_public_offer, create_public_offer, Change, ChangePublicOffer, CreatePublicOffer, PublicOffer,
     PublicOfferEvent,
@@ -66,22 +68,24 @@ const AGGREGATES: [&str; 7] = [
     CREDENTIAL,
     OFFER,
 ];
-const READ_MODELS: [&str; 5] = [
+const READ_MODELS: [&str; 7] = [
     "nonces",
     "public-offers",
     "reissuances",
     "status-lists",
     "server-configs",
+    "credentials",
+    "offers",
 ];
 
 /// The list of the scenarios of a status list, whose commands name none.
 const STATUS_LIST_OF_SCENARIOS: &str = "status-list-1";
 
 /// The scenarios of read models that need the events of an aggregate not in this crate yet, by read model.
-const SCENARIOS_NOT_YET_HERE: [(&str, &str); 1] = [("public-offers", "list-public-offer-with-issuances")];
+const SCENARIOS_NOT_YET_HERE: [(&str, &str); 0] = [];
 
-/// What the model holds that this crate does not answer yet: the read models of credentials and offers.
-const NOT_YET_HERE: [&str; 2] = ["`credentials`", "`offers`"];
+/// What the model holds that this crate does not answer yet.
+const NOT_YET_HERE: [&str; 0] = [];
 
 /// The commands this crate decides, by aggregate, as the model names them.
 const COMMANDS: [(&str, &[&str]); 7] = [
@@ -466,6 +470,38 @@ pub(crate) fn by_id(given: Vec<ScopedMessage>, aggregate: &str, field: &str) -> 
         .collect()
 }
 
+/// The given events of `aggregate`, and the others.
+pub(crate) fn split(given: Vec<ScopedMessage>, aggregate: &str) -> (Vec<ScopedMessage>, Vec<ScopedMessage>) {
+    given
+        .into_iter()
+        .partition(|scoped| scoped.aggregate.as_deref() == Some(aggregate))
+}
+
+/// Feeds `events` of `aggregate`, each of the instance its ID names, to `projection`, one event ID after the other.
+pub(crate) async fn project_all<E, P>(
+    projection: &P,
+    aggregate: &str,
+    events: Vec<(String, Message)>,
+    subject: impl Fn(&str) -> architecturekit::Subject,
+) -> Result<(), String>
+where
+    E: Events,
+    P: architecturekit::Projection<Event = E>,
+    P::Error: Debug,
+{
+    for (index, (id, event)) in events.into_iter().enumerate() {
+        let events = typed_events::<E>(aggregate, vec![event])?;
+        let event_id = u32::try_from(index).map_err(|error| error.to_string())?;
+        project(
+            projection,
+            stored_events_at(&subject(&id), event_id, chrono::Utc::now(), events),
+        )
+        .await
+        .map_err(|error| format!("{error:?}"))?;
+    }
+    Ok(())
+}
+
 /// The state of the instance `id`, folded from those of `events` that belong to it, as the store loads it.
 pub(crate) fn state_of<S: State>(aggregate: &str, events: &[(String, Message)], id: &str) -> Result<S, String> {
     let history = typed_events::<S::Event>(
@@ -491,6 +527,44 @@ impl ReadModelAdapter for ReadModelsAdapter {
                 let state: Nonce = state_of(NONCE, &events, &parameter(&query, "c_nonce")?)?;
                 to_json(queries::nonce(&state))
             }
+            "get-credential" => {
+                let events = by_id(given, CREDENTIAL, "credential_id")?;
+                let state: Credential = state_of(CREDENTIAL, &events, &parameter(&query, "credential_id")?)?;
+                to_json(queries::credential(&state))
+            }
+            "list-credentials" => {
+                let credentials = Credentials::default();
+                project_all::<CredentialEvent, _>(
+                    &credentials,
+                    CREDENTIAL,
+                    by_id(given, CREDENTIAL, "credential_id")?,
+                    |id| crate::subjects::credential(&crate::subjects::CredentialId::new(id).unwrap()),
+                )
+                .await?;
+                to_json(queries::list_credentials(&credentials.view).await)
+            }
+            "get-offer" => {
+                let events = by_id(given, OFFER, "offer_id")?;
+                let state: Offer = state_of(OFFER, &events, &parameter(&query, "offer_id")?)?;
+                to_json(queries::offer(&state))
+            }
+            "list-offers" => {
+                let offers = Offers::default();
+                project_all::<OfferEvent, _>(&offers, OFFER, by_id(given, OFFER, "offer_id")?, crate::subjects::offer)
+                    .await?;
+                to_json(queries::list_offers(&offers.view).await)
+            }
+            "get-credential-offer" => {
+                let offer_id = parameter(&query, "offer_id")?;
+                let (public_offer_events, offer_events) = split(given, PUBLIC_OFFER);
+                let offer: Offer = state_of(OFFER, &by_id(offer_events, OFFER, "offer_id")?, &offer_id)?;
+                let public_offer: PublicOffer = state_of(
+                    PUBLIC_OFFER,
+                    &by_id(public_offer_events, PUBLIC_OFFER, "offer_id")?,
+                    &offer_id,
+                )?;
+                to_json(queries::credential_offer(&offer, &public_offer))
+            }
             "get-public-offer" => {
                 let events = by_id(given, PUBLIC_OFFER, "offer_id")?;
                 let state: PublicOffer = state_of(PUBLIC_OFFER, &events, &parameter(&query, "offer_id")?)?;
@@ -498,6 +572,15 @@ impl ReadModelAdapter for ReadModelsAdapter {
             }
             "list-public-offers" => {
                 let public_offers = PublicOffers::default();
+                let (given, offer_events) = split(given, PUBLIC_OFFER);
+                let offers = Offers::default();
+                project_all::<OfferEvent, _>(
+                    &offers,
+                    OFFER,
+                    by_id(offer_events, OFFER, "offer_id")?,
+                    crate::subjects::offer,
+                )
+                .await?;
                 for (index, (offer_id, event)) in by_id(given, PUBLIC_OFFER, "offer_id")?.into_iter().enumerate() {
                     let events = typed_events::<PublicOfferEvent>(PUBLIC_OFFER, vec![event])?;
                     let subject = crate::subjects::public_offer(&offer_id);
@@ -509,7 +592,7 @@ impl ReadModelAdapter for ReadModelsAdapter {
                     .await
                     .map_err(|error| format!("{error:?}"))?;
                 }
-                to_json(queries::list_public_offers(&public_offers.view).await)
+                to_json(queries::list_public_offers(&public_offers.view, &offers.view).await)
             }
             "get-credential-reissuance" => {
                 let events = by_id(given, REISSUANCE, "reissuance_id")?;
@@ -993,6 +1076,22 @@ async fn server_config_behaves_as_modelled() {
 #[tokio::test]
 async fn server_configs_answer_as_modelled() {
     read_model_answers_as_modelled("server-configs", &Fixtures::new()).await;
+}
+
+#[tokio::test]
+async fn credentials_answer_as_modelled() {
+    use oid4vci::credential_issuer::credential_configurations_supported::CredentialConfigurationsSupportedObject;
+
+    let fixtures = Fixtures::new().value(
+        "<default credential configuration>",
+        serde_json::to_value(CredentialConfigurationsSupportedObject::default()).unwrap(),
+    );
+    read_model_answers_as_modelled("credentials", &fixtures).await;
+}
+
+#[tokio::test]
+async fn offers_answer_as_modelled() {
+    read_model_answers_as_modelled("offers", &Fixtures::new()).await;
 }
 
 #[tokio::test]

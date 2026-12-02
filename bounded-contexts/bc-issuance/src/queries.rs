@@ -2,12 +2,14 @@
 //! ID its subject is named by is answered from the state of that subject, which [`crate::facade::Issuance`] loads; a
 //! query that lists, or looks up by something else, reads a read model of [`crate::projections`].
 
+use crate::credential::Credential;
 use crate::nonce::Nonce;
+use crate::offer::Offer;
 use crate::public_offer::PublicOffer;
 use crate::reissuance::{Reissuance, ReissuanceCreated};
 use crate::server_config::{Configuration, ServerConfig};
 use crate::status_list::StatusListState;
-use architecturekit::View;
+use architecturekit::{KeyedView, View};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::{DateTime, Utc};
 use futures::TryStreamExt as _;
@@ -20,6 +22,7 @@ use oid4vci::credential_issuer::credential_configurations_supported::{
     ClaimDescription, CredentialConfigurationsSupportedDisplay,
 };
 use oid4vci::credential_issuer::credential_issuer_metadata::CredentialIssuerMetadata;
+use oid4vci::credential_offer::{CredentialOffer, CredentialOfferParameters};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -78,19 +81,23 @@ pub enum PublicOfferStatus {
 pub struct PublicOfferSummary {
     pub id: String,
     pub template_id: String,
-    /// The number of credential responses of the offer. The offers are not in this crate yet; until they are, 0.
+    /// The number of credential responses of the offer.
     pub amount_issued: u32,
     pub status: PublicOfferStatus,
 }
 
-/// `list-public-offers`: every public offer that is not deleted, newest first by its creation.
-pub async fn list_public_offers<V: View<PublicOfferItem, Error = Infallible>>(view: &V) -> Vec<PublicOfferSummary> {
+/// `list-public-offers`: every public offer that is not deleted, newest first by its creation, with the number of
+/// credential responses of its offer in `offers`.
+pub async fn list_public_offers<V, O>(view: &V, offers: &O) -> Vec<PublicOfferSummary>
+where
+    V: View<PublicOfferItem, Error = Infallible>,
+    O: KeyedView<str, Offer, Error = Infallible>,
+{
     let Ok(items) = view.all().try_collect::<Vec<_>>().await;
-    items
-        .into_iter()
-        .rev()
-        .filter(|item| !item.deleted)
-        .map(|item| PublicOfferSummary {
+    let mut summaries = Vec::with_capacity(items.len());
+    for item in items.into_iter().rev().filter(|item| !item.deleted) {
+        let Ok(offer) = offers.get(item.id.as_str()).await;
+        summaries.push(PublicOfferSummary {
             status: if item.active {
                 PublicOfferStatus::Active
             } else {
@@ -98,9 +105,75 @@ pub async fn list_public_offers<V: View<PublicOfferItem, Error = Infallible>>(vi
             },
             id: item.id,
             template_id: item.template_id,
-            amount_issued: 0,
-        })
-        .collect()
+            amount_issued: offer.map_or(0, |offer| offer.successful_issuances),
+        });
+    }
+    summaries
+}
+
+/// `get-credential`, from the state of the credential's subject: `None` for a credential with no event.
+#[must_use]
+pub fn credential(state: &Credential) -> Option<Credential> {
+    (!state.credential_id.is_empty()).then(|| state.clone())
+}
+
+/// `list-credentials`: every credential, newest first by its first event.
+pub async fn list_credentials<V: View<Credential, Error = Infallible>>(view: &V) -> Vec<Credential> {
+    let Ok(mut items) = view.all().try_collect::<Vec<_>>().await;
+    items.reverse();
+    items
+}
+
+/// The ID of the credential whose notification ID is `notification_id`, as the notification endpoint finds it; the
+/// first by its first event if several have it.
+pub async fn credential_of_notification<V: View<Credential, Error = Infallible>>(
+    view: &V,
+    notification_id: &str,
+) -> Option<String> {
+    let Ok(items) = view.all().try_collect::<Vec<_>>().await;
+    items
+        .into_iter()
+        .find(|credential| credential.notification_id.as_deref() == Some(notification_id))
+        .map(|credential| credential.credential_id)
+}
+
+/// `get-offer`, from the state of the offer's subject: `None` for an offer with no event.
+#[must_use]
+pub fn offer(state: &Offer) -> Option<Offer> {
+    (!state.offer_id.is_empty()).then(|| state.clone())
+}
+
+/// `list-offers`: every offer, newest first by its first event.
+pub async fn list_offers<V: View<Offer, Error = Infallible>>(view: &V) -> Vec<Offer> {
+    let Ok(mut items) = view.all().try_collect::<Vec<_>>().await;
+    items.reverse();
+    items
+}
+
+/// The offer whose pre-authorized code is `pre_authorized_code`, as the token endpoint of the authorization context
+/// finds it.
+pub async fn offer_of_pre_authorized_code<V: View<Offer, Error = Infallible>>(
+    view: &V,
+    pre_authorized_code: &str,
+) -> Option<Offer> {
+    let Ok(items) = view.all().try_collect::<Vec<_>>().await;
+    items
+        .into_iter()
+        .find(|offer| offer.pre_authorized_code == pre_authorized_code)
+}
+
+/// `get-credential-offer`, from the states of the offer and of its public offer: the offer by value, unless the offer
+/// is a public offer that is offline or deleted; `None` for an offer never created.
+#[must_use]
+pub fn credential_offer(offer: &Offer, public_offer: &PublicOffer) -> Option<CredentialOfferParameters> {
+    // Deleted offers must stay visible here: without a record, the offer would count as a normal offer.
+    if public_offer.offer_id.is_some() && !(public_offer.active && !public_offer.deleted) {
+        return None;
+    }
+    match &offer.credential_offer {
+        Some(CredentialOffer::CredentialOffer(parameters)) => Some((**parameters).clone()),
+        _ => None,
+    }
 }
 
 /// The answer of `get-credential-reissuance`, and an item of the `reissuances` read model: the fields of a

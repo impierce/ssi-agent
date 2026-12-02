@@ -154,9 +154,10 @@ scope:
   domain: unicore
   boundedContext: issuance
 description: >-
-  The server config under `SERVER-CONFIG-001`, with the fields of the aggregate, as the state of its subject gives it:
-  no projection keeps it, and every query is answered from the state the store loads. `agent_issuance` keeps a view,
-  and discards the view of all.
+  The server config under `SERVER-CONFIG-001`, with the fields of its state, in memory for the public metadata routes,
+  which are frequent: `get-credential-issuer-metadata`, `get-authorization-server-metadata` and
+  `get-sd-jwt-vc-type-metadata`. `get-server-config` and every decision read the state the store loads instead.
+  `agent_issuance` keeps a view, and discards the view of all.
 paradigm: document
 schema:
   type: object
@@ -208,9 +209,11 @@ scope:
   domain: unicore
   boundedContext: issuance
 description: >-
-  Every credential, by its ID, with the fields of the aggregate: template, notification ID, data, credential
+  Every credential, by its ID, with the fields of its state: template, notification ID, data, credential
   configuration, signed credential, status (`Pending` or `Issued`), the holder's notifications, the status list entry
-  and the times. The view of all credentials holds the same per ID, in the order of their first event.
+  and the times, in the order of their first event, for `list-credentials` and the notification endpoint, which finds
+  a credential by its notification ID. `get-credential` is answered from the state of the credential's subject
+  instead. `agent_issuance` keeps a view per credential and a view of all.
 paradigm: document
 schema:
   type: object
@@ -265,7 +268,10 @@ description: >-
   Every credential offer, by its ID, with its grant types, the offer by value and its `credential_offer_uri`, the
   holder, the credentials, the credential offer string, the pre-authorized and transaction codes, the delivery
   options, the last credential response, the status (`Created`, `Pending`, `Issued`) and the number of credential
-  responses. The view of all offers holds the same per ID, in the order of their first event.
+  responses, in the order of their first event, for `list-offers`, the token endpoint of the authorization context
+  (by pre-authorized code) and `amountIssued` of the list of public offers. `get-offer` and `get-credential-offer`
+  are answered from the state of the offer's subject instead. `agent_issuance` keeps a view per offer and a view of
+  all.
 paradigm: document
 schema:
   type: object
