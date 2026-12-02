@@ -6,8 +6,9 @@ pub use super::public_content::PublicTemplateContent;
 use agent_shared::config::Authorization;
 use serde::Deserialize;
 use shared_kernel::authorization::CommandOperation;
+use strum::VariantNames;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, VariantNames)]
 #[serde(untagged)]
 pub enum TemplateCommand {
     CreateNewTemplate {

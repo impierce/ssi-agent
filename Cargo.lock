@@ -364,15 +364,19 @@ dependencies = [
 name = "agent_library"
 version = "0.1.0"
 dependencies = [
+ "agent_api_http",
  "agent_library",
  "agent_shared",
+ "agent_store",
  "async-trait",
+ "axum",
  "chrono",
  "cqrs-es",
  "indexmap 2.14.2",
  "iso8601",
  "jsonschema 0.46.10",
  "lazy_static",
+ "model-conformance",
  "rstest",
  "serde",
  "serde_json",
@@ -385,6 +389,7 @@ dependencies = [
  "strum_macros 0.26.4",
  "thiserror 1.0.69",
  "tokio",
+ "tower 0.4.13",
  "tracing",
  "utoipa",
  "uuid",
