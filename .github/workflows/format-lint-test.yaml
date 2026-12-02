@@ -83,4 +83,4 @@ jobs:
           save-if: ${{ github.event_name == 'push' }}
 
       - name: Test (Docker-backed)
-        run: cargo test -p agent_application -p bc-event-publishing -p agent_api_http -p bc-holder --features agent_application/docker-tests,bc-event-publishing/docker-tests,agent_api_http/docker-tests,bc-holder/docker-tests
+        run: cargo test -p agent_application -p bc-event-publishing -p agent_api_http -p bc-holder -p bc-library --features agent_application/docker-tests,bc-event-publishing/docker-tests,agent_api_http/docker-tests,bc-holder/docker-tests,bc-library/docker-tests

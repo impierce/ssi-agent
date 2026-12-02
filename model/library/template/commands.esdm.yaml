@@ -1,0 +1,746 @@
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: create-new-template
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: template
+description: Creates a template, or a duplicate of one, as a draft or published.
+data:
+  type: object
+  properties:
+    template_id: {type: string}
+    source_template_id: {type: [string, 'null'], description: The template this one duplicates.}
+    title: {type: string}
+    display:
+      oneOf:
+      - {type: 'null'}
+      - type: object
+        properties:
+          name: {type: string, description: 'Empty means: the title.'}
+          logo:
+            type: object
+            properties:
+              uri: {type: string, description: 'Stored as given; any string, a `data:` URI included.'}
+              alt_text: {type: string}
+            required: [uri]
+        required: [name]
+    data_model: {enum: [w3c_vc_data_model_v1-1, w3c_vc_data_model_v2-0, open_badges_3-0, european_learning_model_v3-3]}
+    holder_type: {enum: [individual, organization]}
+    tags:
+      type: [array, 'null']
+      items: {type: string}
+    status: {enum: [draft, published, archived, deleted]}
+    visibility: {enum: [private, public]}
+    credential_expiration:
+      oneOf:
+      - {type: 'null'}
+      - oneOf:
+        - type: object
+          properties:
+            type: {const: never}
+          required: [type]
+        - type: object
+          properties:
+            type: {const: duration}
+            value: {type: string, description: An ISO 8601 duration.}
+          required: [type, value]
+        - type: object
+          properties:
+            type: {const: date-time}
+            value: {type: string, description: An RFC 3339 date and time.}
+          required: [type, value]
+    description: {type: [string, 'null']}
+    type:
+      type: array
+      items: {type: string}
+    schema: {description: 'A JSON Schema of the claims, stored as given but for the normalization of Open Badges 3.0.'}
+    schema_properties_attributes:
+      oneOf:
+      - {type: 'null'}
+      - type: object
+        description: By JSON Pointer of a property of the schema.
+        additionalProperties:
+          type: object
+          properties:
+            selectivelyDisclosable: {type: boolean}
+            nonRemovable: {type: boolean}
+            type: {enum: [country, skill], description: 'A rendering hint, stored as given.'}
+          required: [selectivelyDisclosable]
+    holder_authorization:
+      type: object
+      properties:
+        pre_authorized: {type: boolean}
+        tx_code_constraints: {type: object}
+      required: [pre_authorized]
+    origin:
+      oneOf:
+      - {type: 'null'}
+      - type: object
+        properties:
+          publisherUri: {type: string}
+          sourceTemplateId: {type: string}
+          digest: {type: string}
+          checkForUpdates: {type: boolean, description: Absent means `true`.}
+        required: [publisherUri, sourceTemplateId, digest]
+  required: [template_id, title, display, data_model, holder_type, status, visibility, type, schema, holder_authorization]
+publishes: [created]
+actors: [api-client]
+constraints:
+- name: normalized
+  rule: >-
+    The title and description are trimmed, a blank description is absent; tags are trimmed, without blanks and duplicates,
+    and absent if none remain; credential types are normalized (`credential-types-valid`); attribute keys are trimmed, and
+    no attributes are absent. No credential expiration is `P90D`. The schema of an Open Badges 3.0 template, `{type: object}`
+    if none is given, gets `type`, `properties` and the `required` lists of the properties the standard requires; its attributes
+    get an entry for every leaf property, non-removable for the required ones.
+- name: created-by-api
+  rule: >-
+    `POST /v0/create-new-template` sends the request's fields, with `nonRemovable` of every attribute set to `false`, and
+    no `source_template_id`. `POST /v0/duplicate-template` reads the source template from its events (`422` if it was
+    never created or is deleted) and sends a copy: its title followed by ` Copy`, status `draft`, visibility `private`,
+    its ID as `source_template_id`, and no origin.
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::template::command::TemplateCommand::CreateNewTemplate
+    unicore.operation: library.templates.create
+    unicore.openapi-operation-id: create_template, duplicate_template
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: update-title
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: template
+description: Replaces the title of a template.
+data:
+  type: object
+  properties:
+    template_id: {type: string}
+    title: {type: string}
+  required: [template_id, title]
+publishes: [title-updated]
+actors: [api-client]
+constraints:
+- name: sent-by-update-template
+  rule: >-
+    `POST /v0/update-template` decides the field `title` as this command does, within `update-template`.
+- name: unchanged-publishes-nothing
+  rule: Nothing is published if the value does not change. The title is compared trimmed.
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::template::command::TemplateCommand::UpdateTitle
+    unicore.operation: library.templates.title.update
+    unicore.openapi-operation-id: update_template
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: update-display
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: template
+description: Replaces the display of a template.
+data:
+  type: object
+  properties:
+    template_id: {type: string}
+    display:
+      type: object
+      properties:
+        name: {type: string, description: 'Empty means: the title.'}
+        logo:
+          type: object
+          properties:
+            uri: {type: string, description: 'Stored as given; any string, a `data:` URI included.'}
+            alt_text: {type: string}
+          required: [uri]
+      required: [name]
+  required: [template_id, display]
+publishes: [display-updated]
+actors: [api-client]
+constraints:
+- name: sent-by-update-template
+  rule: >-
+    `POST /v0/update-template` decides the field `display` as this command does, within `update-template`.
+- name: unchanged-publishes-nothing
+  rule: Nothing is published if the value does not change.
+- name: empty-name-kept
+  rule: An empty display name is kept as given; readers show the title in its place.
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::template::command::TemplateCommand::UpdateDisplay
+    unicore.operation: library.templates.display.update
+    unicore.openapi-operation-id: update_template
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: update-tags
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: template
+description: Replaces the tags of a template.
+data:
+  type: object
+  properties:
+    template_id: {type: string}
+    tags:
+      type: array
+      items: {type: string}
+  required: [template_id, tags]
+publishes: [tags-updated]
+actors: [api-client]
+constraints:
+- name: sent-by-update-template
+  rule: >-
+    `POST /v0/update-template` decides the field `tags` as this command does, within `update-template`.
+- name: normalized
+  rule: Tags are trimmed, without blanks and duplicates; none left clears them.
+- name: unchanged-publishes-nothing
+  rule: Nothing is published if the value does not change. Tags are compared normalized.
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::template::command::TemplateCommand::UpdateTags
+    unicore.operation: library.templates.tags.update
+    unicore.openapi-operation-id: update_template
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: update-status
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: template
+description: Changes the status of a template.
+data:
+  type: object
+  properties:
+    template_id: {type: string}
+    status: {enum: [draft, published, archived, deleted]}
+  required: [template_id, status]
+publishes: [status-updated]
+actors: [api-client]
+constraints:
+- name: sent-by-update-template
+  rule: >-
+    `POST /v0/update-template` decides the field `status` as this command does, within `update-template`.
+- name: unchanged-publishes-nothing
+  rule: Nothing is published if the value does not change.
+- name: deletion-by-status
+  rule: The status `deleted` publishes `status-updated`, not `deleted`; the template keeps its content.
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::template::command::TemplateCommand::UpdateStatus
+    unicore.operation: library.templates.status.update
+    unicore.openapi-operation-id: update_template
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: update-visibility
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: template
+description: Makes a template public or private.
+data:
+  type: object
+  properties:
+    template_id: {type: string}
+    visibility: {enum: [private, public]}
+  required: [template_id, visibility]
+publishes: [visibility-updated]
+actors: [api-client]
+constraints:
+- name: sent-by-update-template
+  rule: >-
+    `POST /v0/update-template` decides the field `visibility` as this command does, within `update-template`.
+- name: unchanged-publishes-nothing
+  rule: Nothing is published if the value does not change.
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::template::command::TemplateCommand::UpdateVisibility
+    unicore.operation: library.templates.visibility.update
+    unicore.openapi-operation-id: update_template
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: update-description
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: template
+description: Replaces the description of a template.
+data:
+  type: object
+  properties:
+    template_id: {type: string}
+    description: {type: string}
+  required: [template_id, description]
+publishes: [description-updated]
+actors: [api-client]
+constraints:
+- name: sent-by-update-template
+  rule: >-
+    `POST /v0/update-template` decides the field `description` as this command does, within `update-template`.
+- name: normalized
+  rule: The description is trimmed; a blank one clears it, and the event carries an empty string.
+- name: unchanged-publishes-nothing
+  rule: Nothing is published if the value does not change. The description is compared trimmed.
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::template::command::TemplateCommand::UpdateDescription
+    unicore.operation: library.templates.description.update
+    unicore.openapi-operation-id: update_template
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: update-type
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: template
+description: Replaces the credential types of a template.
+data:
+  type: object
+  properties:
+    template_id: {type: string}
+    type:
+      type: array
+      items: {type: string}
+  required: [template_id, type]
+publishes: [type-updated]
+actors: [api-client]
+constraints:
+- name: sent-by-update-template
+  rule: >-
+    `POST /v0/update-template` decides the field `type` as this command does, within `update-template`.
+- name: normalized
+  rule: The types are normalized as on creation (`credential-types-valid`).
+- name: unchanged-publishes-nothing
+  rule: Nothing is published if the value does not change. The types are compared normalized.
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::template::command::TemplateCommand::UpdateType
+    unicore.operation: library.templates.types.update
+    unicore.openapi-operation-id: update_template
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: update-schema
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: template
+description: Replaces the schema of a template.
+data:
+  type: object
+  properties:
+    template_id: {type: string}
+    schema: {description: 'A JSON Schema of the claims, stored as given but for the normalization of Open Badges 3.0.'}
+  required: [template_id, schema]
+publishes: [schema-updated, schema-properties-attributes-updated]
+actors: [api-client]
+constraints:
+- name: sent-by-update-template
+  rule: >-
+    `POST /v0/update-template` decides the field `schema` as this command does, within `update-template`.
+- name: open-badges-required-listed
+  rule: >-
+    The schema of an Open Badges 3.0 template gets the `required` lists of the properties the standard requires.
+- name: attributes-pruned
+  rule: >-
+    Attributes whose key no longer addresses a property of the new schema are removed: `schema-properties-attributes-updated`
+    follows with the rest.
+- name: unchanged-publishes-nothing
+  rule: Nothing is published if the value does not change.
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::template::command::TemplateCommand::UpdateSchema
+    unicore.operation: library.templates.schema.update
+    unicore.openapi-operation-id: update_template
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: update-schema-properties-attributes
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: template
+description: Replaces the schema properties attributes of a template.
+data:
+  type: object
+  properties:
+    template_id: {type: string}
+    schema_properties_attributes:
+      type: object
+      description: By JSON Pointer of a property of the schema.
+      additionalProperties:
+        type: object
+        properties:
+          selectivelyDisclosable: {type: boolean}
+          nonRemovable: {type: boolean}
+          type: {enum: [country, skill], description: 'A rendering hint, stored as given.'}
+        required: [selectivelyDisclosable]
+  required: [template_id, schema_properties_attributes]
+publishes: [schema-properties-attributes-updated]
+actors: [api-client]
+constraints:
+- name: sent-by-update-template
+  rule: >-
+    `POST /v0/update-template` decides the field `schemaPropertiesAttributes` as this command does, within `update-template`.
+- name: non-removable-by-system
+  rule: >-
+    `nonRemovable` of each attribute is the kept one, or for a new key what the data model gives it; the API also sets it
+    to `false` before it sends the command.
+- name: unchanged-publishes-nothing
+  rule: Nothing is published if the value does not change. No attributes and an empty map are the same.
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::template::command::TemplateCommand::UpdateSchemaPropertiesAttributes
+    unicore.operation: library.templates.schema_properties.update
+    unicore.openapi-operation-id: update_template
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: update-credential-expiration
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: template
+description: Replaces the credential expiration of a template.
+data:
+  type: object
+  properties:
+    template_id: {type: string}
+    credential_expiration:
+      oneOf:
+      - type: object
+        properties:
+          type: {const: never}
+        required: [type]
+      - type: object
+        properties:
+          type: {const: duration}
+          value: {type: string, description: An ISO 8601 duration.}
+        required: [type, value]
+      - type: object
+        properties:
+          type: {const: date-time}
+          value: {type: string, description: An RFC 3339 date and time.}
+        required: [type, value]
+  required: [template_id, credential_expiration]
+publishes: [credential-expiration-updated]
+actors: [api-client]
+constraints:
+- name: sent-by-update-template
+  rule: >-
+    `POST /v0/update-template` decides the field `credentialExpiration` as this command does, within `update-template`.
+- name: unchanged-publishes-nothing
+  rule: Nothing is published if the value does not change.
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::template::command::TemplateCommand::UpdateCredentialExpiration
+    unicore.operation: library.templates.credential_expiration.update
+    unicore.openapi-operation-id: update_template
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: update-holder-authorization
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: template
+description: Replaces how holders are authorized to obtain credentials of a template.
+data:
+  type: object
+  properties:
+    template_id: {type: string}
+    holder_authorization:
+      type: object
+      properties:
+        pre_authorized: {type: boolean}
+        tx_code_constraints: {type: object}
+      required: [pre_authorized]
+  required: [template_id, holder_authorization]
+publishes: [holder-authorization-updated]
+actors: [api-client]
+constraints:
+- name: sent-by-update-template
+  rule: >-
+    `POST /v0/update-template` decides the field `holderAuthorization` as this command does, within `update-template`.
+- name: unchanged-publishes-nothing
+  rule: Nothing is published if the value does not change.
+- name: not-checked
+  rule: The value is not checked.
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::template::command::TemplateCommand::UpdateHolderAuthorization
+    unicore.operation: library.templates.holder_authorization.update
+    unicore.openapi-operation-id: update_template
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: replace-content
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: template
+description: >-
+  Replaces the public content and the origin of a template in one step, for a template imported again from its source.
+data:
+  type: object
+  properties:
+    template_id: {type: string}
+    content:
+      type: object
+      description: The public content of the template, in the shape of a public template without `id` and `modifiedAt`.
+      properties:
+        title: {type: string}
+        description: {type: [string, 'null']}
+        display:
+          type: object
+          properties:
+            name: {type: string, description: 'Empty means: the title.'}
+            logo:
+              type: object
+              properties:
+                uri: {type: string, description: 'Stored as given; any string, a `data:` URI included.'}
+                alt_text: {type: string}
+              required: [uri]
+          required: [name]
+        dataModel: {enum: [w3c_vc_data_model_v1-1, w3c_vc_data_model_v2-0, open_badges_3-0, european_learning_model_v3-3]}
+        holderType: {enum: [individual, organization]}
+        type:
+          type: array
+          items: {type: string}
+        tags:
+          type: [array, 'null']
+          items: {type: string}
+        credentialExpiration:
+          oneOf:
+          - type: object
+            properties:
+              type: {const: never}
+            required: [type]
+          - type: object
+            properties:
+              type: {const: duration}
+              value: {type: string, description: An ISO 8601 duration.}
+            required: [type, value]
+          - type: object
+            properties:
+              type: {const: date-time}
+              value: {type: string, description: An RFC 3339 date and time.}
+            required: [type, value]
+        schema: {description: 'A JSON Schema of the claims, stored as given but for the normalization of Open Badges 3.0.'}
+        schemaPropertiesAttributes:
+          oneOf:
+          - {type: 'null'}
+          - type: object
+            description: By JSON Pointer of a property of the schema.
+            additionalProperties:
+              type: object
+              properties:
+                selectivelyDisclosable: {type: boolean}
+                nonRemovable: {type: boolean}
+                type: {enum: [country, skill], description: 'A rendering hint, stored as given.'}
+              required: [selectivelyDisclosable]
+      required: [title, display, dataModel, holderType, type, credentialExpiration]
+    origin:
+      oneOf:
+      - {type: 'null'}
+      - type: object
+        properties:
+          publisherUri: {type: string}
+          sourceTemplateId: {type: string}
+          digest: {type: string}
+          checkForUpdates: {type: boolean, description: Absent means `true`.}
+        required: [publisherUri, sourceTemplateId, digest]
+  required: [template_id, content, origin]
+publishes: [title-updated, display-updated, tags-updated, credential-expiration-updated, description-updated, type-updated,
+  schema-updated, schema-properties-attributes-updated, origin-updated]
+constraints:
+- name: field-by-field
+  rule: >-
+    Each field is decided as its own update command would be, in this order: title, display, tags, credential expiration,
+    description, type, schema, schema properties attributes; each against the template the earlier ones left. A refusal
+    of any refuses the whole command. A field whose public content does not change publishes nothing. Empty tags and an
+    empty description clear them; no schema keeps the kept one; no attributes clear them, but for a W3C VCDM 1.1 template.
+- name: origin-last
+  rule: '`origin-updated` is always published, last, also if the origin does not change.'
+- name: no-route
+  rule: No route of the HTTP API of this repository sends it; it is part of the crate's API.
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::template::command::TemplateCommand::ReplaceContent
+    unicore.operation: library.templates.content.replace
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: update-origin
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: template
+description: Replaces the origin of a template, or removes it with `null`.
+data:
+  type: object
+  properties:
+    template_id: {type: string}
+    origin:
+      oneOf:
+      - {type: 'null'}
+      - type: object
+        properties:
+          publisherUri: {type: string}
+          sourceTemplateId: {type: string}
+          digest: {type: string}
+          checkForUpdates: {type: boolean, description: Absent means `true`.}
+        required: [publisherUri, sourceTemplateId, digest]
+  required: [template_id, origin]
+publishes: [origin-updated]
+actors: [api-client]
+constraints:
+- name: sent-by-update-template
+  rule: >-
+    `POST /v0/update-template` decides the field `origin` as this command does, within `update-template`.
+- name: unchanged-publishes-nothing
+  rule: Nothing is published if the value does not change.
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::template::command::TemplateCommand::UpdateOrigin
+    unicore.operation: library.templates.origin.update
+    unicore.openapi-operation-id: update_template
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: delete-template
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: template
+description: Deletes a template. Its events are kept; the read model no longer shows it.
+data:
+  type: object
+  properties:
+    template_id: {type: string}
+  required: [template_id]
+publishes: [deleted]
+actors: [api-client]
+constraints:
+- name: id-required
+  rule: >-
+    The API handler of `POST /v0/delete-template` answers `400` without an ID. Whether the template exists is decided
+    by the aggregate (`template-exists`).
+- name: content-dropped
+  rule: The template's state is reset; it keeps only its ID and the status `deleted`.
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::template::command::TemplateCommand::DeleteTemplate
+    unicore.operation: library.templates.delete
+    unicore.openapi-operation-id: delete_template_by_id
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: update-template
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: template
+description: >-
+  Updates the given fields of a template in one step: the events of every field are written together, or none of
+  them.
+data:
+  type: object
+  properties:
+    template_id: {type: string}
+    title: {type: string}
+    display:
+      type: object
+      properties:
+        name: {type: string, description: 'Empty means: the title.'}
+        logo:
+          type: object
+          properties:
+            uri: {type: string, description: 'Stored as given; any string, a `data:` URI included.'}
+            alt_text: {type: string}
+          required: [uri]
+      required: [name]
+    tags:
+      type: array
+      items: {type: string}
+    status: {enum: [draft, published, archived, deleted]}
+    visibility: {enum: [private, public]}
+    credential_expiration:
+      oneOf:
+      - type: object
+        properties:
+          type: {const: never}
+        required: [type]
+      - type: object
+        properties:
+          type: {const: duration}
+          value: {type: string, description: An ISO 8601 duration.}
+        required: [type, value]
+      - type: object
+        properties:
+          type: {const: date-time}
+          value: {type: string, description: An RFC 3339 date and time.}
+        required: [type, value]
+    description: {type: string}
+    type:
+      type: array
+      items: {type: string}
+    schema: {description: 'A JSON Schema of the claims, stored as given but for the normalization of Open Badges 3.0.'}
+    schema_properties_attributes:
+      type: object
+      description: By JSON Pointer of a property of the schema.
+      additionalProperties:
+        type: object
+        properties:
+          selectivelyDisclosable: {type: boolean}
+          nonRemovable: {type: boolean}
+          type: {enum: [country, skill], description: 'A rendering hint, stored as given.'}
+        required: [selectivelyDisclosable]
+    holder_authorization:
+      type: object
+      properties:
+        pre_authorized: {type: boolean}
+        tx_code_constraints: {type: object}
+      required: [pre_authorized]
+    origin:
+      description: '`null` removes the origin; an absent one keeps it.'
+      oneOf:
+      - {type: 'null'}
+      - type: object
+        properties:
+          publisherUri: {type: string}
+          sourceTemplateId: {type: string}
+          digest: {type: string}
+          checkForUpdates: {type: boolean, description: Absent means `true`.}
+        required: [publisherUri, sourceTemplateId, digest]
+  required: [template_id]
+publishes: [title-updated, display-updated, tags-updated, status-updated, visibility-updated, credential-expiration-updated,
+  description-updated, type-updated, schema-updated, schema-properties-attributes-updated, holder-authorization-updated,
+  origin-updated]
+actors: [api-client]
+constraints:
+- name: origin-checked-first
+  rule: A new origin is checked before any field is decided (`origin-valid`).
+- name: field-by-field
+  rule: >-
+    Each given field is decided as its own update command decides it, in this order: title, display, tags, status,
+    visibility, credential expiration, description, type, schema, schema properties attributes, holder authorization,
+    origin; each against the template the earlier ones left. A refusal of any field refuses the whole command, and
+    nothing is written. A field that is not given is not decided. Without fields, nothing is published.
+- name: sent-by-api
+  rule: >-
+    `POST /v0/update-template` sends it with the request's fields, with `nonRemovable` of every attribute set to
+    `false`; no ID answers `400`. The caller is authorized for the operation of each update command of a given field,
+    in the order above, before the command is decided.
+metadata:
+  annotations:
+    unicore.rust-type: bc_library::template::UpdateTemplate
+    unicore.openapi-operation-id: update_template

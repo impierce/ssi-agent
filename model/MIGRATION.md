@@ -1,0 +1,108 @@
+# Migration of the bounded contexts
+
+Plan and state of moving every bounded context from `cqrs-es` to ArchitectureKit and EventSourcingDB. It is the place
+to look first when work is picked up again. Decisions and findings are in the files named below, not here.
+
+## Goal
+
+No dependency on `cqrs-es`, the MongoDB and Postgres event stores and the crates around them. Every context is
+described by the ESDM model in `model/` and checked against it.
+
+## Steps per context
+
+Each context goes through the same steps, on a branch of its own that is stacked on the one before.
+
+| Step | Result | Check |
+| --- | --- | --- |
+| 1. Model as is | `model/<context>/`: aggregates, commands, events, invariants, read models, queries, actors, policies, scenarios | `esdm lint`; name inventory and every scenario against the existing crate |
+| 2. New implementation | `bounded-contexts/bc-<context>` on ArchitectureKit and EventSourcingDB | the same scenarios; database tests against a real EventSourcingDB |
+| 3. Cut over | the HTTP handlers and the other contexts call the new implementation; the `cqrs-es` code of the context is removed | existing API tests against the new implementation; generated OpenAPI files unchanged unless recorded |
+| 4. Review | findings of independent reviewers worked off | all suites; CI |
+
+Between steps 2 and 3 both implementations exist and are compared: the same scenarios, differential tests for
+failing external calls, and a tested list of known differences. The commit at which both pass is named in the
+context's `BEHAVIOUR-CHANGES.md`. After the cut-over, the `beta` branch remains the reference for the behaviour
+before.
+
+`holder` was built with both implementations behind one port, chosen by configuration. Its cut-over is still to
+do. `library` was built without a port: `bc-library` offers a facade with one method per use case, and step 3
+switches the handlers and the issuance context to it and removes `agent_library`, without a configuration switch.
+
+## Rules
+
+- The model describes the new implementation. Where the existing one differs, it carries a tested list of known
+  differences.
+- Bugs of the existing behaviour may be fixed in the new implementation. Every behaviour that differs is recorded
+  in the context's `BEHAVIOUR-CHANGES.md`, with a test that ties the bug fixes to scenarios. Design questions are
+  recorded, not decided.
+- Decisions, workarounds and findings go into the context's `FINDINGS.md`.
+- Until a context is cut over, its existing path must not change for any client.
+- Patterns that exist only to provide what EventSourcingDB offers are removed, not ported: the event bus and its
+  history reader, the streaming event store, the view repositories, the verification of persisted events. Their
+  function comes from observing and reading EventSourcingDB.
+- No client connects to EventSourcingDB. Everything a client needs goes through UniCore's API, even where that is a
+  thin layer over the database, for example server-sent events over observed events.
+- A payload that does not fit an event of 64 KiB is refused, and the place is recorded in the context's
+  `FINDINGS.md`. Nothing is stored outside the events.
+- EventSourcingDB runs on its free tier, without a licence.
+
+## Decisions of the team
+
+| Date | Decision |
+| --- | --- |
+| 2026-12-02 | The migration covers this repository. Repositories that build on it are not kept working during the migration. |
+| 2026-12-02 | Payloads over the event size limit are refused and recorded; the limit is discussed with the vendor. |
+| 2026-12-02 | No licence for EventSourcingDB; the free tier is used. |
+| 2026-12-02 | Workarounds that EventSourcingDB makes unnecessary are removed. Clients reach the database only through UniCore's API. |
+
+## Records
+
+| Context | Findings and decisions | Behaviour changes |
+| --- | --- | --- |
+| Across contexts, and `holder` | `model/FINDINGS.md` | `model/BEHAVIOUR-CHANGES.md` |
+| Every further context | `model/<context>/FINDINGS.md` | `model/<context>/BEHAVIOUR-CHANGES.md` |
+
+## Order and state
+
+| # | Context | Crate today | Aggregates | Commands | State |
+| --- | --- | --- | --- | --- | --- |
+| 1 | holder | `agent_holder` | 3 | 6 | steps 1, 2 and 4 done; both implementations behind a port; cut-over open |
+| 2 | library | `agent_library` | 2 | 23 | steps 1 and 2 done; `bc-library` next to `agent_library`, not called by the application; cut-over open |
+| 3 | key management | `agent_kms` | 2 | 5 | not started |
+| 4 | identity | `agent_identity` | 4 | 25 | not started |
+| 5 | authorization | `agent_authorization` | 4 | 8 | not started |
+| 6 | verification | `agent_verification` | 1 | 3 | not started |
+| 7 | issuance | `agent_issuance` | 7 | 27 | not started |
+| 8 | event publishing | `bc-event-publishing` | 1 | 2 | not started |
+| 9 | removal of what is left: `agent_store`, the `cqrs-es` parts of `shared-kernel`, the event bus, the `event_store` configuration, the dependencies | | | | not started |
+
+Why this order: `library` has no external calls, so it shows the new stack with decisions that depend on state
+alone. Key management and identity follow because the later contexts sign through them. Issuance is last among the
+contexts with HTTP routes because it reacts to the others and needs the event bus fed from EventSourcingDB, which
+event publishing shares.
+
+## Open across contexts
+
+- The pieces every context on EventSourcingDB needs are in the crate `eventsourcingdb`
+  (`infrastructure/stores/eventsourcingdb`): connecting from the configuration, subject IDs, the size check, executing
+  a command with the log lines of `cqrs-es`, telling store failures apart, reading one's own writes, and the test
+  database. The authorization helpers of the holder port (`Access`) answer with `HolderError` and stay in
+  `agent_holder`; each context has its own until the ports are cut over.
+- Server-sent events and integration events are served from the event bus today, which reads the existing event
+  stores. They are to be served by observing EventSourcingDB, behind the same API, before a context that publishes
+  there is cut over.
+- Once the first context is cut over, the application does not start without EventSourcingDB, and the API tests of
+  that context need a database.
+- Cut-over of `library` (step 3): the handlers of `agent_api_http/src/v0/library`, `v0/templates` and
+  `public/templates.rs` call `bc_library::facade::Library`; issuance reads templates through `Library::template`
+  (`template_issuance.rs`, `reissuance/service.rs`) and reacts to template events through
+  `Library::observe_template_events` instead of `CredentialConfigurationProjection` as a query of `cqrs-es`, with
+  `resync_credential_configurations` at start; the template integration events of the event bus come from the same
+  stream. Status codes are to be chosen for the refusals only `bc-library` makes (`TemplateAlreadyCreated`,
+  `CatalogAlreadyCreated`, `TemplateTooLarge`, `CatalogTooLarge`) and for its store failures; the value types and the
+  Open Badges checks move from `agent_library` into `bc-library`; `agent_application::event_verification` and the
+  tests of other contexts that create templates through `agent_library` change with it.
+- Each context on EventSourcingDB has an authorization helper of its own (`Access` of the holder port, `Access` of
+  `bc-library`), as long as their errors differ.
+- The design questions of section 3 of `model/library/FINDINGS.md` (two ways to delete a template, the lifecycle
+  against the glossary, public drafts, duplicate IDs in a catalog, events published for no change) are open.

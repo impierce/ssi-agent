@@ -25,8 +25,8 @@ use agent_store::in_memory::InMemory;
 use cqrs_es::{Aggregate, EventEnvelope, Query as _, View};
 use model_conformance::scenario::tag;
 use model_conformance::{
-    assert_documented, assert_inventory, run_features, run_read_model_features, Inventory, KnownDifference, Message,
-    Model, ReadModelAdapter, ScopedMessage,
+    assert_coverage, assert_documented, assert_inventory, run_features, run_read_model_features, Inventory,
+    KnownDifference, Message, Model, ReadModelAdapter, ScopedMessage, Tested,
 };
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{json, Value};
@@ -276,32 +276,17 @@ impl ReadModelAdapter for ViewsAdapter {
     }
 }
 
+/// Every aggregate and read model of the model is tested here, every invariant, command, event and query of the
+/// model is exercised by a scenario, and every known difference is about one of them.
 #[test]
 fn every_holder_aggregate_and_feature_is_tested() {
-    let model = model();
-
-    let mut aggregates: Vec<&str> = model
-        .aggregates_of(HOLDER)
-        .map(|aggregate| aggregate.name.as_str())
-        .collect();
-    aggregates.sort_unstable();
-    let mut tested = AGGREGATES.to_vec();
-    tested.sort_unstable();
-    assert_eq!(
-        aggregates, tested,
-        "the aggregates of `holder` in the model are not those tested here"
-    );
-
-    let mut read_models: Vec<&str> = model
-        .read_models_of(HOLDER)
-        .map(|read_model| read_model.name.as_str())
-        .collect();
-    read_models.sort_unstable();
-    let mut tested = READ_MODELS.to_vec();
-    tested.sort_unstable();
-    assert_eq!(
-        read_models, tested,
-        "the read models of `holder` in the model are not those tested here"
+    assert_coverage(
+        &model(),
+        &Tested {
+            bounded_context: HOLDER,
+            aggregates: &AGGREGATES,
+            read_models: &READ_MODELS,
+        },
     );
 
     for difference in known_differences() {
@@ -310,16 +295,6 @@ fn every_holder_aggregate_and_feature_is_tested() {
             "the known difference `{}` is about `{}`, which is no `holder` aggregate or read model",
             difference.scenario,
             difference.unit
-        );
-    }
-
-    for feature in model.features_in(HOLDER) {
-        let aggregate = feature.scope.aggregate.as_deref().unwrap_or_default();
-        assert!(
-            AGGREGATES.contains(&aggregate),
-            "feature `{}` ({}) is about `{aggregate}`, whose scenarios no test runs",
-            feature.name,
-            feature.source
         );
     }
 }
@@ -337,6 +312,7 @@ fn received_offer_names_match() {
             command_variants: OfferCommand::VARIANTS,
             event_enum: type_name::<OfferEvent>(),
             event_variants: OfferEvent::VARIANTS,
+            commands_not_in_code: &[],
         },
     );
 }
@@ -354,6 +330,7 @@ fn holder_credential_names_match() {
             command_variants: CredentialCommand::VARIANTS,
             event_enum: type_name::<CredentialEvent>(),
             event_variants: CredentialEvent::VARIANTS,
+            commands_not_in_code: &[],
         },
     );
 }
@@ -371,6 +348,7 @@ fn presentation_names_match() {
             command_variants: PresentationCommand::VARIANTS,
             event_enum: type_name::<PresentationEvent>(),
             event_variants: PresentationEvent::VARIANTS,
+            commands_not_in_code: &[],
         },
     );
 }
@@ -387,7 +365,7 @@ async fn received_offer_behaves_as_modelled() {
         &crate::offer::aggregate::test_utils::holder_credential_id(),
     )
     .await;
-    let adapter = CqrsAdapter::<Offer>::new(&model, RECEIVED_OFFER, services, offer_command);
+    let adapter = CqrsAdapter::<Offer>::new(&model, HOLDER, RECEIVED_OFFER, services, offer_command);
 
     run_features(
         &model,
@@ -407,7 +385,7 @@ async fn holder_credential_behaves_as_modelled() {
     let model = model();
     let services = HolderServices::default().await;
     let fixtures = holder_credential_fixtures(&services.holder).await;
-    let adapter = CqrsAdapter::<Credential>::new(&model, "holder-credential", services, credential_command);
+    let adapter = CqrsAdapter::<Credential>::new(&model, HOLDER, "holder-credential", services, credential_command);
 
     run_features(
         &model,
@@ -428,7 +406,7 @@ async fn presentation_behaves_as_modelled() {
     let services = HolderServices::default().await;
     // With `test_utils`, `agent_holder` signs every presentation as valid from 0.
     let fixtures = presentation_fixtures(&services.holder, 0).await;
-    let adapter = CqrsAdapter::<Presentation>::new(&model, "presentation", services, presentation_command);
+    let adapter = CqrsAdapter::<Presentation>::new(&model, HOLDER, "presentation", services, presentation_command);
 
     run_features(
         &model,

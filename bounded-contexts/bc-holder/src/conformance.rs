@@ -24,9 +24,10 @@ use agent_secret_manager::service::Service as _;
 use architecturekit::testing::{given, project, stored_events_at};
 use architecturekit::{Command, Decider, Events, ExecuteError, Projection, State, Subject, SubjectScheme};
 use model_conformance::scenario::error_variant;
+use model_conformance::scenario_data::{scenario_data, validate, DataOf};
 use model_conformance::{
-    run_features, run_read_model_features, Fixtures, Message, Model, Outcome, ReadModelAdapter, ScenarioAdapter,
-    ScopedMessage,
+    assert_coverage, check_scenario_data, run_features, run_read_model_features, Fixtures, Message, Model, Outcome,
+    ReadModelAdapter, ScenarioAdapter, ScopedMessage, Tested,
 };
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
@@ -34,7 +35,7 @@ use std::collections::BTreeSet;
 use std::fmt::Debug;
 use std::sync::Arc;
 
-const HOLDER: &str = "holder";
+pub(crate) const HOLDER: &str = "holder";
 /// The annotation of an event of the model with its `CloudEvents` type in `EventSourcingDB`.
 const CLOUDEVENTS_TYPE: &str = "cloudevents.type";
 pub(crate) const RECEIVED_OFFER: &str = "received-offer";
@@ -314,19 +315,18 @@ impl ReadModelAdapter for ProjectionsAdapter {
     }
 }
 
+/// Every aggregate and read model of the model is tested here, and every invariant, command, event and query of the
+/// model is exercised by a scenario.
 #[test]
 fn every_holder_aggregate_and_read_model_is_tested() {
-    let model = model();
-    let aggregates: BTreeSet<&str> = model
-        .aggregates_of(HOLDER)
-        .map(|aggregate| aggregate.name.as_str())
-        .collect();
-    assert_eq!(aggregates, BTreeSet::from(AGGREGATES));
-    let read_models: BTreeSet<&str> = model
-        .read_models_of(HOLDER)
-        .map(|read_model| read_model.name.as_str())
-        .collect();
-    assert_eq!(read_models, BTreeSet::from(READ_MODELS));
+    assert_coverage(
+        &model(),
+        &Tested {
+            bounded_context: HOLDER,
+            aggregates: &AGGREGATES,
+            read_models: &READ_MODELS,
+        },
+    );
 }
 
 /// The event types of each `Events` enum are those of the events of its aggregate in the model, no more and no
@@ -356,23 +356,6 @@ fn event_types_are_those_of_the_model() {
     check(PRESENTATION, PresentationEvent::EVENT_TYPES);
 }
 
-/// Every invariant of the model is expected by a scenario, so none goes untested.
-#[test]
-fn every_invariant_is_covered_by_a_scenario() {
-    assert_eq!(model().uncovered_invariants(HOLDER), Vec::<String>::new());
-}
-
-/// `Err` with every way `data` does not match `schema`, named by `what`.
-fn validate(schema: &Value, data: &Value, what: &str) -> Result<(), String> {
-    let validator = jsonschema::validator_for(schema).map_err(|error| format!("{what}: no schema: {error}"))?;
-    let errors: Vec<String> = validator.iter_errors(data).map(|error| error.to_string()).collect();
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(format!("{what}: {}", errors.join("; ")))
-    }
-}
-
 /// The data of every event and command in the scenarios of the model matches the schema the model gives it, and the
 /// data of every event also the schema this crate registers for its type. A scenario cannot state what the code
 /// would refuse to store.
@@ -383,67 +366,21 @@ fn scenario_data_match_the_schemas() {
         .into_iter()
         .map(|schema| (schema.event_type().to_string(), schema.schema().clone()))
         .collect();
-    let mut mismatches = vec![];
-    let mut check_event = |aggregate: &str, event: &str, data: &Value, scenario: &str| {
-        let what = format!("scenario `{scenario}`, event `{event}`");
-        let Some(modelled) = model
-            .events_of(HOLDER, aggregate)
-            .find(|modelled| modelled.name == event)
+    let mut mismatches = check_scenario_data(&model, HOLDER);
+    for datum in scenario_data(&model, HOLDER) {
+        // An event of another bounded context has no schema registered by this crate.
+        let DataOf::Event {
+            bounded_context: HOLDER,
+            aggregate,
+            event,
+        } = datum.of
         else {
-            mismatches.push(format!("{what}: not in the model"));
-            return;
+            continue;
         };
-        if let Some(schema) = &modelled.data {
-            mismatches.extend(validate(schema, data, &format!("{what}, model")).err());
-        }
+        let what = datum.describe();
         match registered.get(&event_types::of(aggregate, event)) {
-            Some(schema) => mismatches.extend(validate(schema, data, &format!("{what}, registered")).err()),
+            Some(schema) => mismatches.extend(validate(schema, datum.data, &format!("{what}, registered")).err()),
             None => mismatches.push(format!("{what}: no registered schema")),
-        }
-    };
-    for feature in model.features_in(HOLDER) {
-        let aggregate = feature.scope.aggregate.as_deref().unwrap_or_default();
-        for scenario in &feature.scenarios {
-            let then = match &scenario.then {
-                model_conformance::model::Then::Events(events) => events.as_slice(),
-                model_conformance::model::Then::Rejection { .. } => &[],
-            };
-            for event in scenario.given.iter().chain(then) {
-                check_event(aggregate, &event.event, &event.data, &scenario.name);
-            }
-        }
-    }
-    for feature in model
-        .read_model_features
-        .iter()
-        .filter(|feature| feature.scope.bounded_context.as_deref() == Some(HOLDER))
-    {
-        for scenario in &feature.scenarios {
-            for event in &scenario.given {
-                check_event(
-                    event.aggregate.as_deref().unwrap_or_default(),
-                    &event.event,
-                    &event.data,
-                    &scenario.name,
-                );
-            }
-        }
-    }
-    for feature in model.features_in(HOLDER) {
-        let aggregate = feature.scope.aggregate.as_deref().unwrap_or_default();
-        for scenario in &feature.scenarios {
-            let what = format!("scenario `{}`, command `{}`", scenario.name, scenario.when.command);
-            match model
-                .commands_of(HOLDER, aggregate)
-                .find(|command| command.name == scenario.when.command)
-            {
-                Some(command) => {
-                    if let Some(schema) = &command.data {
-                        mismatches.extend(validate(schema, &scenario.when.data, &what).err());
-                    }
-                }
-                None => mismatches.push(format!("{what}: not in the model")),
-            }
         }
     }
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));

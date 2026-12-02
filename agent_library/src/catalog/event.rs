@@ -1,9 +1,9 @@
 use crate::catalog::aggregate::{CatalogDisplay, CatalogVisibility};
 use cqrs_es::DomainEvent;
 use serde::{Deserialize, Serialize};
-use strum::Display;
+use strum::{Display, VariantNames};
 
-#[derive(Debug, Clone, Serialize, Display, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Display, Deserialize, PartialEq, VariantNames)]
 pub enum CatalogEvent {
     CatalogCreated {
         id: String,

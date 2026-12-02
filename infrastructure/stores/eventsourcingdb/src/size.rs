@@ -4,7 +4,7 @@
 //! [`EventSize`] before they decide, so that a value that cannot be kept is refused with an error of its own instead
 //! of failing the write.
 
-use architecturekit::{Event, Subject};
+use architecturekit::{Event, Events, Subject};
 use serde::Serialize;
 
 /// The most an event may take as `EventSourcingDB` stores it, including its hash.
@@ -40,6 +40,21 @@ impl EventSize {
     #[must_use]
     pub fn bytes<E: Event + Serialize>(&self, subject: &Subject, event: &E) -> usize {
         stored_json_bytes(event) + self.source_bytes + subject.as_str().len() + E::EVENT_TYPE.len() + ADDED_BYTES
+    }
+
+    /// Whether every one of `events`, variants of an enum of events, fits into the database on `subject`.
+    #[must_use]
+    pub fn all_fit<E: Events>(&self, subject: &Subject, events: &[E]) -> bool {
+        events.iter().all(|event| {
+            // Encoding the data cannot fail: the store encodes it the same way when it writes it.
+            let data = event.to_data().unwrap_or_default();
+            stored_json_bytes(&data)
+                + self.source_bytes
+                + subject.as_str().len()
+                + event.event_type().len()
+                + ADDED_BYTES
+                <= MAX_EVENT_BYTES
+        })
     }
 }
 

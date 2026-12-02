@@ -1,8 +1,9 @@
 use crate::catalog::aggregate::{CatalogDisplay, CatalogVisibility};
 use serde::Deserialize;
 use shared_kernel::authorization::CommandOperation;
+use strum::VariantNames;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, VariantNames)]
 #[serde(untagged)]
 pub enum CatalogCommand {
     CreateCatalog {

@@ -35,11 +35,17 @@ uuid.workspace = true
 rstest = { workspace = true, optional = true }
 
 [dev-dependencies]
+agent_api_http = { path = "../agent_api_http" }
 agent_library = { path = ".", features = ["test_utils"] }
+agent_shared = { path = "../agent_shared", features = ["test_utils"] }
+agent_store = { path = "../agent_store" }
+model-conformance = { path = "../model-conformance" }
 shared-kernel = { workspace = true, features = ["test-utils"] }
 
+axum.workspace = true
 serial_test = "3.0"
 tokio.workspace = true
+tower.workspace = true
 
 [features]
 test_utils = ["dep:rstest"]

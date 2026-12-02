@@ -10,6 +10,8 @@ publish.workspace = true
 
 [dependencies]
 agent_macros = { path = "../agent_macros" }
+# `test_utils` dependencies
+model-conformance = { path = "../model-conformance", optional = true }
 shared-kernel.workspace = true
 
 anyhow.workspace = true
@@ -51,4 +53,4 @@ wiremock.workspace = true
 
 [features]
 local_development = []
-test_utils = []
+test_utils = ["dep:model-conformance"]

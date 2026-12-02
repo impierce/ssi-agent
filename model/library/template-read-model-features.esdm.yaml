@@ -1,0 +1,366 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: templates
+scope:
+  domain: unicore
+  boundedContext: library
+  readModel: templates
+description: >-
+  What the queries of templates answer, as the HTTP API answers them. A query for an ID without a template answers
+  `null`, which the HTTP API answers with `404`. The n-th event of `given` was stored at midnight UTC of 1 January
+  2024 plus n - 1 days, which is the time of the change it records.
+scenarios:
+  - name: list-templates-newest-change-first
+    description: A template is listed by its last change.
+    given:
+      - boundedContext: library
+        aggregate: template
+        event: created
+        data: &created-1
+          template_id: template-1
+          source_template_id: null
+          title: Diploma
+          display: null
+          data_model: w3c_vc_data_model_v2-0
+          holder_type: individual
+          tags: null
+          status: draft
+          visibility: private
+          credential_expiration: { type: never }
+          description: null
+          type: [VerifiableCredential]
+          schema: null
+          schema_properties_attributes: null
+          holder_authorization: { pre_authorized: true }
+      - boundedContext: library
+        aggregate: template
+        event: created
+        data: &created-2
+          <<: *created-1
+          template_id: template-2
+          title: Badge
+      - boundedContext: library
+        aggregate: template
+        event: title-updated
+        data: { template_id: template-1, title: Master diploma }
+    when:
+      query: get-all-templates
+      parameters: {}
+    then:
+      result:
+        - &template-1
+          id: template-1
+          title: Master diploma
+          display: { name: Master diploma }
+          dataModel: w3c_vc_data_model_v2-0
+          holderType: individual
+          modifiedAt: "2024-01-03T00:00:00+00:00"
+          tags: null
+          status: draft
+          visibility: private
+          credentialExpiration: { type: never }
+          description: null
+          type: [VerifiableCredential]
+          schema: null
+          schemaPropertiesAttributes: null
+          holderAuthorization: { pre_authorized: true }
+          origin: null
+        - &template-2
+          <<: *template-1
+          id: template-2
+          title: Badge
+          display: { name: Badge }
+          modifiedAt: "2024-01-02T00:00:00+00:00"
+
+  - name: list-without-templates
+    given: []
+    when:
+      query: get-all-templates
+      parameters: {}
+    then:
+      result: []
+
+  - name: list-leaves-out-deleted-templates
+    description: Deleted with `deleted` or with the status `deleted`.
+    given:
+      - boundedContext: library
+        aggregate: template
+        event: created
+        data: *created-1
+      - boundedContext: library
+        aggregate: template
+        event: created
+        data: *created-2
+      - boundedContext: library
+        aggregate: template
+        event: created
+        data:
+          <<: *created-1
+          template_id: template-3
+      - boundedContext: library
+        aggregate: template
+        event: deleted
+        data: { template_id: template-1 }
+      - boundedContext: library
+        aggregate: template
+        event: status-updated
+        data: { template_id: template-3, status: deleted }
+    when:
+      query: get-all-templates
+      parameters: {}
+    then:
+      result:
+        - *template-2
+
+  - name: read-template
+    description: >-
+      Without a stored display, the display name is the title. The source template is not shown, and an absent
+      origin is `null`.
+    given:
+      - boundedContext: library
+        aggregate: template
+        event: created
+        data:
+          template_id: template-1
+          source_template_id: template-0
+          title: Diploma
+          display: null
+          data_model: open_badges_3-0
+          holder_type: organization
+          tags: [degree]
+          status: published
+          visibility: public
+          credential_expiration: { type: duration, value: P1Y }
+          description: Awarded on graduation
+          type: [VerifiableCredential, OpenBadgeCredential]
+          schema: &schema { type: object, properties: { achievement: { type: object } } }
+          schema_properties_attributes: &attributes { /achievement: { selectivelyDisclosable: true, nonRemovable: false, type: skill } }
+          holder_authorization: { pre_authorized: false, tx_code_constraints: { input_mode: numeric, length: 6 } }
+    when:
+      query: get-template-by-id
+      parameters:
+        id: template-1
+    then:
+      result:
+        id: template-1
+        title: Diploma
+        display: { name: Diploma }
+        dataModel: open_badges_3-0
+        holderType: organization
+        modifiedAt: "2024-01-01T00:00:00+00:00"
+        tags: [degree]
+        status: published
+        visibility: public
+        credentialExpiration: { type: duration, value: P1Y }
+        description: Awarded on graduation
+        type: [VerifiableCredential, OpenBadgeCredential]
+        schema: *schema
+        schemaPropertiesAttributes: *attributes
+        holderAuthorization: { pre_authorized: false, tx_code_constraints: { input_mode: numeric, length: 6 } }
+        origin: null
+
+  - name: read-template-after-every-change
+    description: >-
+      Empty tags, an empty description and empty attributes are `null`. An empty display name is the title.
+    given:
+      - boundedContext: library
+        aggregate: template
+        event: created
+        data:
+          <<: *created-1
+          tags: [degree]
+          description: Awarded on graduation
+          schema: { type: object, properties: { name: { type: string } } }
+          schema_properties_attributes: { /name: { selectivelyDisclosable: true, nonRemovable: false } }
+      - { boundedContext: library, aggregate: template, event: title-updated, data: { template_id: template-1, title: Master diploma } }
+      - boundedContext: library
+        aggregate: template
+        event: display-updated
+        data:
+          template_id: template-1
+          display: { name: "", logo: { uri: "https://university.example/seal.png" } }
+      - { boundedContext: library, aggregate: template, event: tags-updated, data: { template_id: template-1, tags: [] } }
+      - { boundedContext: library, aggregate: template, event: status-updated, data: { template_id: template-1, status: published } }
+      - { boundedContext: library, aggregate: template, event: visibility-updated, data: { template_id: template-1, visibility: public } }
+      - { boundedContext: library, aggregate: template, event: description-updated, data: { template_id: template-1, description: "" } }
+      - { boundedContext: library, aggregate: template, event: type-updated, data: { template_id: template-1, type: [VerifiableCredential, Diploma] } }
+      - { boundedContext: library, aggregate: template, event: schema-updated, data: { template_id: template-1, schema: { type: object, properties: { age: { type: integer } } } } }
+      - { boundedContext: library, aggregate: template, event: schema-properties-attributes-updated, data: { template_id: template-1, schema_properties_attributes: {} } }
+      - { boundedContext: library, aggregate: template, event: credential-expiration-updated, data: { template_id: template-1, credential_expiration: { type: date-time, value: "2030-12-31T23:59:59Z" } } }
+      - { boundedContext: library, aggregate: template, event: holder-authorization-updated, data: { template_id: template-1, holder_authorization: { pre_authorized: false } } }
+      - boundedContext: library
+        aggregate: template
+        event: origin-updated
+        data:
+          template_id: template-1
+          origin: &origin
+            publisherUri: did:web:university.example
+            sourceTemplateId: diploma
+            digest: sha256-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+            checkForUpdates: false
+    when:
+      query: get-template-by-id
+      parameters:
+        id: template-1
+    then:
+      result:
+        id: template-1
+        title: Master diploma
+        display: { name: Master diploma, logo: { uri: "https://university.example/seal.png" } }
+        dataModel: w3c_vc_data_model_v2-0
+        holderType: individual
+        modifiedAt: "2024-01-13T00:00:00+00:00"
+        tags: null
+        status: published
+        visibility: public
+        credentialExpiration: { type: date-time, value: "2030-12-31T23:59:59Z" }
+        description: null
+        type: [VerifiableCredential, Diploma]
+        schema: { type: object, properties: { age: { type: integer } } }
+        schemaPropertiesAttributes: null
+        holderAuthorization: { pre_authorized: false }
+        origin: *origin
+
+  - name: read-template-created-again
+    description: A second creation replaces every field; no origin removes the one before.
+    given:
+      - boundedContext: library
+        aggregate: template
+        event: created
+        data:
+          <<: *created-1
+          origin: *origin
+      - boundedContext: library
+        aggregate: template
+        event: created
+        data:
+          <<: *created-1
+          title: Master diploma
+    when:
+      query: get-template-by-id
+      parameters:
+        id: template-1
+    then:
+      result:
+        <<: *template-1
+        modifiedAt: "2024-01-02T00:00:00+00:00"
+
+  - name: read-deleted-template
+    given:
+      - boundedContext: library
+        aggregate: template
+        event: created
+        data: *created-1
+      - boundedContext: library
+        aggregate: template
+        event: deleted
+        data: { template_id: template-1 }
+    when:
+      query: get-template-by-id
+      parameters:
+        id: template-1
+    then:
+      result: null
+
+  - name: read-template-deleted-by-status
+    given:
+      - boundedContext: library
+        aggregate: template
+        event: created
+        data: *created-1
+      - boundedContext: library
+        aggregate: template
+        event: status-updated
+        data: { template_id: template-1, status: deleted }
+    when:
+      query: get-template-by-id
+      parameters:
+        id: template-1
+    then:
+      result: null
+
+  - name: read-unknown-template
+    given:
+      - boundedContext: library
+        aggregate: template
+        event: created
+        data: *created-1
+    when:
+      query: get-template-by-id
+      parameters:
+        id: template-2
+    then:
+      result: null
+
+  - name: list-public-templates
+    description: >-
+      Only templates that are published and public: not a public draft, not a published private template, not a
+      public template that was archived.
+    given:
+      - boundedContext: library
+        aggregate: template
+        event: created
+        data:
+          <<: *created-1
+          status: published
+          visibility: public
+          tags: [degree]
+          description: Awarded on graduation
+          source_template_id: template-0
+          origin: *origin
+          holder_authorization: { pre_authorized: false }
+      - boundedContext: library
+        aggregate: template
+        event: created
+        data:
+          <<: *created-1
+          template_id: template-2
+          visibility: public
+      - boundedContext: library
+        aggregate: template
+        event: created
+        data:
+          <<: *created-1
+          template_id: template-3
+          status: published
+      - boundedContext: library
+        aggregate: template
+        event: created
+        data:
+          <<: *created-1
+          template_id: template-4
+          status: published
+          visibility: public
+      - boundedContext: library
+        aggregate: template
+        event: status-updated
+        data: { template_id: template-4, status: archived }
+    when:
+      query: get-public-templates
+      parameters: {}
+    then:
+      result:
+        - id: template-1
+          title: Diploma
+          description: Awarded on graduation
+          display: { name: Diploma }
+          dataModel: w3c_vc_data_model_v2-0
+          holderType: individual
+          type: [VerifiableCredential]
+          tags: [degree]
+          credentialExpiration: { type: never }
+          schema: null
+          schemaPropertiesAttributes: null
+          modifiedAt: "2024-01-01T00:00:00+00:00"
+
+  - name: list-without-public-templates
+    given:
+      - boundedContext: library
+        aggregate: template
+        event: created
+        data: *created-1
+    when:
+      query: get-public-templates
+      parameters: {}
+    then:
+      result: []

@@ -136,6 +136,7 @@ dependencies = [
  "bc-event-publishing",
  "bc-holder",
  "chrono",
+ "eventsourcingdb 0.1.0",
  "identity-kit",
  "jsonwebtoken",
  "kms-aws",
@@ -364,15 +365,19 @@ dependencies = [
 name = "agent_library"
 version = "0.1.0"
 dependencies = [
+ "agent_api_http",
  "agent_library",
  "agent_shared",
+ "agent_store",
  "async-trait",
+ "axum",
  "chrono",
  "cqrs-es",
  "indexmap 2.14.2",
  "iso8601",
  "jsonschema 0.46.10",
  "lazy_static",
+ "model-conformance",
  "rstest",
  "serde",
  "serde_json",
@@ -385,6 +390,7 @@ dependencies = [
  "strum_macros 0.26.4",
  "thiserror 1.0.69",
  "tokio",
+ "tower 0.4.13",
  "tracing",
  "utoipa",
  "uuid",
@@ -444,6 +450,7 @@ dependencies = [
  "identity-kit",
  "indexmap 2.14.2",
  "jsonwebtoken",
+ "model-conformance",
  "oid4vc-core",
  "oid4vci",
  "oid4vp",
@@ -592,7 +599,7 @@ dependencies = [
  "architecturekit-macros",
  "chrono",
  "ed25519-dalek 3.0.0",
- "eventsourcingdb",
+ "eventsourcingdb 4.2.1",
  "futures-util",
  "log",
  "serde",
@@ -1377,6 +1384,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "chrono",
+ "eventsourcingdb 0.1.0",
  "futures",
  "identity-kit",
  "jsonschema 0.46.10",
@@ -1388,12 +1396,38 @@ dependencies = [
  "serde_json",
  "serial_test",
  "shared-kernel",
- "testcontainers-modules",
  "thiserror 1.0.69",
  "tokio",
  "tracing",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "bc-library"
+version = "0.1.0"
+dependencies = [
+ "agent_api_http",
+ "agent_library",
+ "agent_shared",
+ "agent_store",
+ "architecturekit",
+ "axum",
+ "chrono",
+ "cqrs-es",
+ "eventsourcingdb 0.1.0",
+ "futures",
+ "iso8601",
+ "jsonschema 0.46.10",
+ "model-conformance",
+ "serde",
+ "serde_json",
+ "serde_with",
+ "shared-kernel",
+ "thiserror 1.0.69",
+ "tokio",
+ "tower 0.4.13",
+ "tracing",
 ]
 
 [[package]]
@@ -2624,6 +2658,23 @@ checksum = "5a23add41df1562121a9393cb065eab5146a1242410f23a644851e90cfd669d2"
 dependencies = [
  "parking",
  "pin-project-lite",
+]
+
+[[package]]
+name = "eventsourcingdb"
+version = "0.1.0"
+dependencies = [
+ "agent_shared",
+ "architecturekit",
+ "serde",
+ "serde_json",
+ "shared-kernel",
+ "testcontainers-modules",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
 ]
 
 [[package]]
@@ -4361,6 +4412,7 @@ dependencies = [
 name = "model-conformance"
 version = "0.1.0"
 dependencies = [
+ "jsonschema 0.46.10",
  "serde",
  "serde_json",
  "serde_norway",

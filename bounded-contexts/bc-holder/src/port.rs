@@ -13,7 +13,7 @@
 //!   an unknown ID.
 
 use crate::error::{CredentialError, OfferError, PresentationError};
-use crate::facade::{error_chain, AcceptError, AcceptFailure, AcceptStep, Accepted, Holder};
+use crate::facade::{AcceptError, AcceptFailure, AcceptStep, Accepted, Holder};
 use crate::holder_credential::{AddCredential, CredentialAdded};
 use crate::presentation::{CreatePresentation, PresentationCreated};
 use crate::projections::{HolderCredentialItem, PresentationItem};
@@ -36,7 +36,9 @@ use agent_holder::presentation::views::{
     all_presentations::AllPresentationsView, PresentationView as PresentationQuery,
 };
 use architecturekit::eventsourcingdb::Event as StoredEvent;
-use architecturekit::{decode, Envelope, ExecuteError, Permanent, Revisioned, Transient};
+use architecturekit::{ExecuteError, Revisioned};
+use eventsourcingdb::read_your_writes::written_event;
+use eventsourcingdb::{classify, StoreFailure};
 use identity_kit::vc::Jwt;
 use oid4vci::credential_offer::CredentialOffer;
 use std::convert::Infallible;
@@ -47,17 +49,13 @@ pub(crate) fn store_error<D>(error: ExecuteError<D>, decider: impl FnOnce(D) -> 
 where
     D: std::error::Error + 'static,
 {
-    match error {
-        ExecuteError::Decider(error) => decider(error),
-        ExecuteError::Transient(Transient::Conflict(_)) => HolderError::Store(StoreError::Conflict),
-        ExecuteError::Transient(error) => HolderError::Store(StoreError::Unavailable(Box::new(error))),
-        ExecuteError::Permanent(error @ Permanent::Unverified(_)) => {
-            HolderError::Store(StoreError::Unverified(Box::new(error)))
-        }
-        ExecuteError::Permanent(error) => HolderError::Store(StoreError::Unexpected(Box::new(error))),
-        ExecuteError::OutcomeUnknown(failure) => HolderError::Store(StoreError::OutcomeUnknown(
-            error_chain(&ExecuteError::<D>::OutcomeUnknown(failure)).into(),
-        )),
+    match classify(error) {
+        Ok(error) => decider(error),
+        Err(StoreFailure::Conflict) => HolderError::Store(StoreError::Conflict),
+        Err(StoreFailure::Unavailable(error)) => HolderError::Store(StoreError::Unavailable(Box::new(error))),
+        Err(StoreFailure::Unverified(error)) => HolderError::Store(StoreError::Unverified(Box::new(error))),
+        Err(StoreFailure::Unexpected(error)) => HolderError::Store(StoreError::Unexpected(Box::new(error))),
+        Err(StoreFailure::OutcomeUnknown(chain)) => HolderError::Store(StoreError::OutcomeUnknown(chain.into())),
     }
 }
 
@@ -125,15 +123,6 @@ async fn read_your_writes<V: Revisioned<Error = Infallible>>(view: &V, written: 
     if let Err(error) = Holder::wait_for(view, written).await {
         warn!(read_model, error = %error, "Holder read model behind a command");
     }
-}
-
-/// The event of type `E` among `written`, which a command wrote.
-fn written_event<E: architecturekit::Event>(written: &[StoredEvent]) -> Result<Option<Envelope<E>>, Permanent> {
-    written
-        .iter()
-        .find(|event| event.ty() == E::EVENT_TYPE)
-        .map(decode::<E>)
-        .transpose()
 }
 
 impl Holder {
