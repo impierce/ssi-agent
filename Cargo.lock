@@ -54,7 +54,6 @@ name = "agent_api_http"
 version = "0.1.0"
 dependencies = [
  "agent_api_http",
- "agent_authorization",
  "agent_issuance",
  "agent_secret_manager",
  "agent_shared",
@@ -68,6 +67,7 @@ dependencies = [
  "axum-auth",
  "axum-macros",
  "base64 0.22.1",
+ "bc-authorization",
  "bc-event-publishing",
  "bc-holder",
  "bc-identity",
@@ -84,6 +84,7 @@ dependencies = [
  "hyper",
  "identity-kit",
  "indexmap 2.14.2",
+ "issuance-authorization",
  "jsonwebtoken",
  "lazy_static",
  "mime",
@@ -122,7 +123,6 @@ name = "agent_application"
 version = "0.1.0"
 dependencies = [
  "agent_api_http",
- "agent_authorization",
  "agent_issuance",
  "agent_secret_manager",
  "agent_shared",
@@ -132,6 +132,7 @@ dependencies = [
  "architecturekit",
  "async-trait",
  "axum",
+ "bc-authorization",
  "bc-event-publishing",
  "bc-holder",
  "bc-identity",
@@ -141,6 +142,7 @@ dependencies = [
  "eventsourcingdb 0.1.0",
  "futures",
  "identity-kit",
+ "issuance-authorization",
  "jsonwebtoken",
  "kms-aws",
  "kms-stackit",
@@ -167,46 +169,6 @@ dependencies = [
  "tracing-test",
  "utoipa",
  "verification-authorization",
-]
-
-[[package]]
-name = "agent_authorization"
-version = "0.1.0"
-dependencies = [
- "agent_api_http",
- "agent_authorization",
- "agent_issuance",
- "agent_secret_manager",
- "agent_shared",
- "agent_store",
- "anyhow",
- "async-trait",
- "axum",
- "chrono",
- "cqrs-es",
- "indexmap 2.14.2",
- "jsonwebtoken",
- "lazy_static",
- "mockall",
- "model-conformance",
- "oid4vc-core",
- "oid4vci",
- "once_cell",
- "rstest",
- "serde",
- "serde_json",
- "serial_test",
- "shared-kernel",
- "strum 0.26.3",
- "strum_macros 0.26.4",
- "thiserror 1.0.69",
- "tokio",
- "tower 0.4.13",
- "tracing",
- "tracing-test",
- "url",
- "urlencoding",
- "uuid",
 ]
 
 [[package]]
@@ -436,12 +398,6 @@ checksum = "ae221649c9976a6f6c56ae1facf410f3ddb33cc661c4b7b61020a912d4237fbc"
 dependencies = [
  "libc",
 ]
-
-[[package]]
-name = "anstyle"
-version = "1.0.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "940b3a0ca603d1eade50a4846a2afffd5ef57a9feac2c0e2ec2e14f9ead76000"
 
 [[package]]
 name = "anyhow"
@@ -1216,6 +1172,36 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba62675e8242a4c4e806d12f11d136e626e6c8361d6b829310732241652a178a"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "bc-authorization"
+version = "0.1.0"
+dependencies = [
+ "agent_shared",
+ "anyhow",
+ "architecturekit",
+ "async-trait",
+ "bc-authorization",
+ "chrono",
+ "eventsourcingdb 0.1.0",
+ "futures",
+ "jsonwebtoken",
+ "model-conformance",
+ "oid4vc-core",
+ "oid4vci",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "shared-kernel",
+ "strum 0.26.3",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "urlencoding",
+ "uuid",
 ]
 
 [[package]]
@@ -2374,12 +2360,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1aaf95b3e5c8f23aa320147307562d361db0ae0d51242340f558153b4eb2439b"
 
 [[package]]
-name = "downcast"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1435fa1053d8b2fbbe9be7e97eca7f33d37b28409959813daefc1446a14247f1"
-
-[[package]]
 name = "dunce"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2814,15 +2794,6 @@ checksum = "e076045bb43dac435333ed5f04caf35c7463631d0dae2deb2638d94dd0a5b872"
 dependencies = [
  "lazy_static",
  "num",
-]
-
-[[package]]
-name = "fragile"
-version = "2.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8878864ba14bb86e818a412bfd6f18f9eabd4ec0f008a28e8f7eb61db532fcf9"
-dependencies = [
- "futures-core",
 ]
 
 [[package]]
@@ -3733,6 +3704,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "issuance-authorization"
+version = "0.1.0"
+dependencies = [
+ "agent_issuance",
+ "agent_secret_manager",
+ "agent_shared",
+ "agent_store",
+ "anyhow",
+ "async-trait",
+ "bc-authorization",
+ "oid4vci",
+ "shared-kernel",
+ "tokio",
+]
+
+[[package]]
 name = "iterator-sorted"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4323,32 +4310,6 @@ dependencies = [
  "libc",
  "wasi",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "mockall"
-version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f58d964098a5f9c6b63d0798e5372fd04708193510a7af313c22e9f29b7b620b"
-dependencies = [
- "cfg-if",
- "downcast",
- "fragile",
- "mockall_derive",
- "predicates",
- "predicates-tree",
-]
-
-[[package]]
-name = "mockall_derive"
-version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ca41ce716dda6a9be188b385aa78ee5260fc25cd3802cb2a8afdc6afbe6b6dbf"
-dependencies = [
- "cfg-if",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
 ]
 
 [[package]]
@@ -5290,32 +5251,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "85eae3c4ed2f50dcfe72643da4befc30deadb458a9b590d720cde2f2b1e97da9"
 dependencies = [
  "zerocopy",
-]
-
-[[package]]
-name = "predicates"
-version = "3.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ada8f2932f28a27ee7b70dd6c1c39ea0675c55a36879ab92f3a715eaa1e63cfe"
-dependencies = [
- "anstyle",
- "predicates-core",
-]
-
-[[package]]
-name = "predicates-core"
-version = "1.0.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cad38746f3166b4031b1a0d39ad9f954dd291e7854fcc0eed52ee41a0b50d144"
-
-[[package]]
-name = "predicates-tree"
-version = "1.0.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d0de1b847b39c8131db0467e9df1ff60e6d0562ab8e9a16e568ad0fdb372e2f2"
-dependencies = [
- "predicates-core",
- "termtree",
 ]
 
 [[package]]
@@ -7138,12 +7073,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "termtree"
-version = "0.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8f50febec83f5ee1df3015341d8bd429f2d1cc62bcba7ea2076759d315084683"
-
-[[package]]
 name = "testcontainers"
 version = "0.27.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7994,11 +7923,11 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 name = "verification-authorization"
 version = "0.1.0"
 dependencies = [
- "agent_authorization",
  "agent_shared",
  "agent_verification",
  "anyhow",
  "async-trait",
+ "bc-authorization",
  "oid4vp",
  "serde_json",
  "shared-kernel",

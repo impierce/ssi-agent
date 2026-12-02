@@ -44,21 +44,22 @@ actors:
 constraints:
   - name: registered-at-start
     rule: >-
-      Only `initialize` sends the command, at start, for `unime`, and only if the `clients` read model does not have
-      it: public, without secret, named `UniMe`, with the redirect URI `unime://callback`, the grant types
-      `authorization_code` and `urn:ietf:params:oauth:grant-type:pre-authorized_code`, the response type `code`, the
-      token endpoint authentication method `none`, PKCE required with `S256`, and pushed authorization requests
-      required.
+      Only the start of the application sends the command, for `unime`, and only if the events of the client hold no
+      registration (`Authorization::register_client_unless_registered`); a registration refused as registered already,
+      or failing with a conflict, as by another instance at the same time, counts as done. The registration is public,
+      without secret, named `UniMe`, with the redirect URI `unime://callback`, the grant types `authorization_code`
+      and `urn:ietf:params:oauth:grant-type:pre-authorized_code`, the response type `code`, the token endpoint
+      authentication method `none`, PKCE required with `S256`, and pushed authorization requests required.
   - name: nothing-checked
     rule: >-
-      The aggregate checks nothing (a TODO marks the missing validation): a client registered again under its ID is
-      replaced.
+      The aggregate checks nothing of the registration (a TODO marks the missing validation), only that the client is
+      not registered yet (`registered-once`).
   - name: registration-not-enforced
     rule: >-
-      Of the registration, the services of the routes use the redirect URIs, the response types, `require_pkce` and
+      Of the registration, the use cases of the routes use the redirect URIs, the response types, `require_pkce` and
       the code challenge methods, for `unime` alone, and the client ID. The secret, the grant types, the token endpoint
       authentication method and `require_pushed_authorization_request` are recorded and read by nothing.
 metadata:
   annotations:
-    unicore.rust-type: agent_authorization::domain::client::command::ClientCommand::RegisterClient
+    unicore.rust-type: bc_authorization::client::RegisterClient
     unicore.operation: authorization.clients.register

@@ -39,6 +39,5 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_authorization::domain::client::event::ClientEvent::ClientRegistered
-    unicore.event-type: ClientRegistered
-    unicore.event-version: "1"
+    cloudevents.type: com.impierce.unicore.authorization.client.registered
+    unicore.rust-type: bc_authorization::client::ClientRegistered

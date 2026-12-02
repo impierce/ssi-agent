@@ -6,16 +6,24 @@ scope:
   boundedContext: authorization
 description: >-
   The record of an access token the token endpoint issued: whom and what it is for and until when. The token itself, a
-  signed JWT, is not recorded.
+  signed JWT, is not recorded. Its subject is `/authorization/access-token/<segment>`, the segment derived from the
+  token's ID. An event of more than 64 KiB is refused before anything is written (`AccessTokenError::TooLarge`), which
+  no scenario shows.
 identifiedBy:
   source: generated
   generator: uuid
 state:
   type: object
   description: >-
-    Nothing a decision reads: issuing checks nothing. The aggregate keeps every field of its event; the token endpoint
-    reads them back from the `access-tokens` read model to build the token's claims.
+    Whether the token is issued: issuing checks nothing else. The token endpoint signs the token before it records
+    it, with the values of the event.
+  properties:
+    issued: { type: boolean, default: false }
+  required: [issued]
+invariants:
+  - name: issued-once
+    rule: A token is issued once; a second record under its ID is refused (`AccessTokenError::AlreadyIssued`).
 metadata:
   annotations:
-    unicore.rust-type: agent_authorization::domain::access_token::aggregate::AccessToken
+    unicore.rust-type: bc_authorization::token::Token
     unicore.aggregate-type: access_token

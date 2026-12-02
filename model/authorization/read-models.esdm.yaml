@@ -33,9 +33,7 @@ projections:
     rule: Set every field from the event, replacing an earlier registration.
 metadata:
   annotations:
-    unicore.rust-views: >-
-      agent_authorization::domain::client::views::ClientView,
-      agent_authorization::domain::client::views::all_clients::AllClientsView
+    unicore.rust-views: bc_authorization::projections::Clients
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: read-model
@@ -44,8 +42,11 @@ scope:
   domain: unicore
   boundedContext: authorization
 description: >-
-  Every OAuth2 authorization request, by its ID, with every field of the request, `id` for its ID and its consent
-  status. Requests are never taken out. The view of all requests is written as well; nothing reads it.
+  Every OAuth2 authorization request whose expiry has not passed by the time of the latest event applied, by its ID,
+  with every field of the request, `id` for its ID and its consent status. Each instance keeps it in memory and
+  rebuilds it from the first event at every start; a request is taken out by the first event applied after its expiry,
+  its own included, decided by the time of the event, so that a rebuild keeps the same requests. The `get-consent-page`
+  query needs it.
 paradigm: document
 schema:
   type: object
@@ -69,24 +70,31 @@ projections:
   - boundedContext: authorization
     aggregate: oauth2-authorization-request
     event: created
-    rule: Set every field of the request from the event; keep the consent status, `Pending` for a new request.
+    rule: >-
+      Take out every request whose expiry is before the time of the event. Set every field of the request from the
+      event, keeping the consent status, `Pending` for a new request, unless its own expiry is before the time of the
+      event.
   - boundedContext: authorization
     aggregate: oauth2-authorization-request
     event: expired
-    rule: Set the consent status from the event.
+    rule: >-
+      Take out every request whose expiry is before the time of the event, then set the consent status of the request
+      from the event, if it is kept.
   - boundedContext: authorization
     aggregate: oauth2-authorization-request
     event: consent-granted
-    rule: Set the consent status from the event.
+    rule: >-
+      Take out every request whose expiry is before the time of the event, then set the consent status of the request
+      from the event, if it is kept.
   - boundedContext: authorization
     aggregate: oauth2-authorization-request
     event: consent-rejected
-    rule: Set the consent status from the event.
+    rule: >-
+      Take out every request whose expiry is before the time of the event, then set the consent status of the request
+      from the event, if it is kept.
 metadata:
   annotations:
-    unicore.rust-views: >-
-      agent_authorization::domain::oauth2_authorization_request::views::OAuth2AuthorizationRequestView,
-      agent_authorization::domain::oauth2_authorization_request::views::all_oauth2_authorization_requests::AllOAuth2AuthorizationRequestsView
+    unicore.rust-views: bc_authorization::projections::Requests
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: read-model
@@ -95,8 +103,10 @@ scope:
   domain: unicore
   boundedContext: authorization
 description: >-
-  Every authorization code, by the code, with the fields of its creation, `id` for the code and whether it is
-  redeemed. Codes are never taken out. The view of all codes is written as well; nothing reads it.
+  An authorization code, by the code, with the fields of its creation, `id` for the code and whether it is redeemed.
+  No running instance keeps it: no use case reads it, and the use cases read a code from its events. It is the
+  read model of the query `get-authorization-code-by-id`, which has no route and is answered for tests from the
+  events of the code's subject.
 paradigm: document
 schema:
   type: object
@@ -122,9 +132,7 @@ projections:
     rule: Set `is_redeemed` from the event.
 metadata:
   annotations:
-    unicore.rust-views: >-
-      agent_authorization::domain::authorization_code::views::AuthorizationCodeView,
-      agent_authorization::domain::authorization_code::views::all_authorization_codes::AllAuthorizationCodesView
+    unicore.rust-views: bc_authorization::projections::Codes
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: read-model
@@ -133,8 +141,9 @@ scope:
   domain: unicore
   boundedContext: authorization
 description: >-
-  Every issued access token, by its ID, with the fields of its event and `id` for the ID. Tokens are never taken out,
-  also after they expire. The view of all tokens is written as well; nothing reads it.
+  An issued access token, by its ID, with the fields of its event and `id` for the ID. No running instance keeps it:
+  no use case reads it, and the issuance context checks tokens by their signature. It is the read model of the query
+  `get-access-token-by-id`, which has no route and is answered for tests from the events of the token's subject.
 paradigm: document
 schema:
   type: object
@@ -156,6 +165,4 @@ projections:
     rule: Set every field from the event, replacing an earlier one.
 metadata:
   annotations:
-    unicore.rust-views: >-
-      agent_authorization::domain::access_token::views::AccessTokenView,
-      agent_authorization::domain::access_token::views::all_tokens::AllAccessTokensView
+    unicore.rust-views: bc_authorization::projections::Tokens

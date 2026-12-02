@@ -10,7 +10,6 @@ pub mod utils;
 use crate::v0::identity::IdentityState;
 use crate::v0::kms::KmsState;
 use crate::v0::library::state::LibraryState;
-use agent_authorization::state::AuthorizationState;
 use agent_issuance::state::IssuanceState;
 use agent_shared::config::{config, log_sensitive_values};
 use agent_verification::state::VerificationState;
@@ -47,7 +46,7 @@ pub const DOCUMENTATION_URL: &str = "https://beta.docs.impierce.com/unicore/";
 pub struct ApiState {
     pub identity_state: Option<Arc<IdentityState>>,
     pub library_state: Option<Arc<LibraryState>>,
-    pub authorization_state: Option<Arc<AuthorizationState>>,
+    pub authorization_state: Option<Arc<v0::authorization::AuthorizationState>>,
     pub issuance_state: Option<Arc<IssuanceState>>,
     pub holder_state: Option<Arc<HolderState>>,
     pub verification_state: Option<Arc<VerificationState>>,
@@ -106,15 +105,7 @@ where
             )
             .merge(identity_state.map(v0::identity::router).unwrap_or_default())
             .merge(library_state.clone().map(v0::library::router).unwrap_or_default())
-            .merge(
-                authorization_state
-                    // The `IssuanceState` is cloned here to ensure that the authorization router can access it. This is
-                    // necessary since for the Pre-Authorized Code flow, the Token Endpoint requires a shared state with
-                    // the Issuance Bounded Context.
-                    .zip(issuance_state.clone())
-                    .map(v0::authorization::router)
-                    .unwrap_or_default(),
-            )
+            .merge(authorization_state.map(v0::authorization::router).unwrap_or_default())
             .merge(
                 issuance_state
                     .zip(library_state.clone())

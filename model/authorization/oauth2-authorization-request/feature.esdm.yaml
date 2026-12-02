@@ -198,8 +198,8 @@ scenarios:
 
   - name: create-request-again
     description: >-
-      A request whose consent was granted is created again under its ID: the fields are replaced, the consent status
-      is kept, so consent cannot be decided again (`grant-consent-of-request-created-again`).
+      A request whose consent was granted is created again under its ID. The use cases generate a new ID for every
+      request.
     given:
       - event: created
         data: &unime-request
@@ -229,23 +229,13 @@ scenarios:
           client_id: example-client
         expires_at: 4102444800
     then:
-      events:
-        - event: created
-          data:
-            oauth2_authorization_request_id: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
-            response_type: code
-            state: ""
-            client_id: example-client
-            redirect_uri: null
-            scope: null
-            issuer_state: null
-            authorization_details: null
-            code_challenge: null
-            code_challenge_method: null
-            expires_at: 4102444800
-            openid4vp_request: null
+      rejection:
+        invariant: request-created-once
 
   - name: grant-consent-of-request-created-again
+    description: >-
+      A history the deciders no longer write: a request created again after consent was granted keeps the consent
+      status.
     given:
       - event: created
         data: *unime-request
@@ -362,19 +352,38 @@ scenarios:
 
   - name: grant-consent-of-unknown-request
     description: >-
-      A request never created expires at 0 and has no ID: granting consent publishes `expired` with an empty ID. The
-      consent service reads the request first and sends no command for an unknown one.
+      A request never created is not decided on. The use case of the consent page reads the request first and sends
+      no command for an unknown one.
     given: []
     when:
       command: grant-consent
       actor: end-user
       data: {}
     then:
-      events:
-        - event: expired
-          data:
-            oauth2_authorization_request_id: ""
-            consent_status: Expired
+      rejection:
+        invariant: request-exists
+
+  - name: reject-consent-of-unknown-request
+    given: []
+    when:
+      command: reject-consent
+      actor: end-user
+      data: {}
+    then:
+      rejection:
+        invariant: request-exists
+
+  - name: submit-response-to-unknown-request
+    description: A request never created is refused before the response is verified.
+    given: []
+    when:
+      command: submit-openid4vp-response
+      actor: wallet
+      data:
+        openid4vp_response: { vp_token: example-verified-presentation, state: offer-1 }
+    then:
+      rejection:
+        invariant: request-exists
 
   - name: grant-consent-twice
     given:

@@ -1,0 +1,365 @@
+{
+  "com.impierce.unicore.authorization.access-token.issued": {
+    "type": "object",
+    "properties": {
+      "access_token_id": {
+        "type": "string"
+      },
+      "user_id": {
+        "type": "string"
+      },
+      "client_id": {
+        "type": "string"
+      },
+      "scopes": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "issued_at": {
+        "type": [
+          "integer",
+          "string"
+        ],
+        "description": "Unix time in seconds; a placeholder in scenarios."
+      },
+      "access_token_expires_at": {
+        "type": [
+          "integer",
+          "string"
+        ],
+        "description": "Unix time in seconds; a placeholder in scenarios."
+      },
+      "refresh_token_expires_at": {
+        "type": [
+          "integer",
+          "string",
+          "null"
+        ],
+        "description": "Unix time in seconds; a placeholder in scenarios."
+      },
+      "issuer_state": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "access_token_id",
+      "user_id",
+      "client_id",
+      "scopes",
+      "issued_at",
+      "access_token_expires_at",
+      "refresh_token_expires_at",
+      "issuer_state"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.authorization.authorization-code.created": {
+    "type": "object",
+    "properties": {
+      "authorization_code_id": {
+        "type": "string",
+        "description": "The code."
+      },
+      "client_id": {
+        "type": "string"
+      },
+      "redirect_uri": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "code_challenge": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "code_challenge_method": {
+        "enum": [
+          "S256",
+          "plain",
+          null
+        ]
+      },
+      "issuer_state": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "expires_at": {
+        "type": [
+          "integer",
+          "string"
+        ],
+        "description": "Unix time in seconds; a placeholder in scenarios."
+      }
+    },
+    "required": [
+      "authorization_code_id",
+      "client_id",
+      "redirect_uri",
+      "code_challenge",
+      "code_challenge_method",
+      "issuer_state",
+      "expires_at"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.authorization.authorization-code.redeemed": {
+    "type": "object",
+    "properties": {
+      "authorization_code_id": {
+        "type": "string"
+      },
+      "redeemed": {
+        "const": true
+      }
+    },
+    "required": [
+      "authorization_code_id",
+      "redeemed"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.authorization.client.registered": {
+    "type": "object",
+    "properties": {
+      "client_id": {
+        "type": "string"
+      },
+      "client_secret": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "client_name": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "logo_uri": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "policy_uri": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "tos_uri": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "redirect_uris": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "grant_types": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "response_types": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "token_endpoint_auth_method": {
+        "type": "string"
+      },
+      "require_pkce": {
+        "type": "boolean"
+      },
+      "code_challenge_methods_supported": {
+        "type": "array",
+        "items": {
+          "enum": [
+            "S256",
+            "plain"
+          ]
+        }
+      },
+      "require_pushed_authorization_request": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "client_id",
+      "client_secret",
+      "client_name",
+      "logo_uri",
+      "policy_uri",
+      "tos_uri",
+      "redirect_uris",
+      "grant_types",
+      "response_types",
+      "token_endpoint_auth_method",
+      "require_pkce",
+      "code_challenge_methods_supported",
+      "require_pushed_authorization_request"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.authorization.oauth2-authorization-request.consent-granted": {
+    "type": "object",
+    "properties": {
+      "oauth2_authorization_request_id": {
+        "type": "string"
+      },
+      "consent_status": {
+        "const": "Granted"
+      }
+    },
+    "required": [
+      "oauth2_authorization_request_id",
+      "consent_status"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.authorization.oauth2-authorization-request.consent-rejected": {
+    "type": "object",
+    "properties": {
+      "oauth2_authorization_request_id": {
+        "type": "string"
+      },
+      "consent_status": {
+        "const": "Rejected"
+      }
+    },
+    "required": [
+      "oauth2_authorization_request_id",
+      "consent_status"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.authorization.oauth2-authorization-request.created": {
+    "type": "object",
+    "properties": {
+      "oauth2_authorization_request_id": {
+        "type": "string"
+      },
+      "response_type": {
+        "type": "string"
+      },
+      "state": {
+        "type": "string",
+        "description": "The `state` of the request; the empty string without one."
+      },
+      "client_id": {
+        "type": "string"
+      },
+      "redirect_uri": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "scope": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "issuer_state": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "authorization_details": {
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "openid_credential"
+            },
+            "credential_configuration_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "credential_configuration_id"
+          ]
+        }
+      },
+      "code_challenge": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "code_challenge_method": {
+        "enum": [
+          "S256",
+          "plain",
+          null
+        ]
+      },
+      "expires_at": {
+        "type": "integer",
+        "description": "Unix time in seconds."
+      },
+      "openid4vp_request": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "description": "The OpenID4VP request of an interactive request."
+      }
+    },
+    "required": [
+      "oauth2_authorization_request_id",
+      "response_type",
+      "state",
+      "client_id",
+      "redirect_uri",
+      "scope",
+      "issuer_state",
+      "authorization_details",
+      "code_challenge",
+      "code_challenge_method",
+      "expires_at",
+      "openid4vp_request"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.authorization.oauth2-authorization-request.expired": {
+    "type": "object",
+    "properties": {
+      "oauth2_authorization_request_id": {
+        "type": "string"
+      },
+      "consent_status": {
+        "const": "Expired"
+      }
+    },
+    "required": [
+      "oauth2_authorization_request_id",
+      "consent_status"
+    ],
+    "additionalProperties": false
+  }
+}

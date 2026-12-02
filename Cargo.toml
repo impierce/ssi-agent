@@ -3,7 +3,6 @@ resolver = "2"
 members = [
     "agent_api_http",
     "agent_application",
-    "agent_authorization",
     "agent_issuance",
     "agent_macros",
     "agent_secret_manager",
@@ -15,6 +14,7 @@ members = [
 
     "model-conformance",
 
+    "bounded-contexts/bc-authorization",
     "bounded-contexts/bc-event-publishing",
     "bounded-contexts/bc-holder",
     "bounded-contexts/bc-identity",
@@ -25,6 +25,7 @@ members = [
     "infrastructure/stores/mongodb",
     "infrastructure/adapters/kms-aws",
     "infrastructure/adapters/kms-stackit",
+    "infrastructure/adapters/issuance-authorization",
     "infrastructure/adapters/verification-authorization",
 ]
 

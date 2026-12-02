@@ -5,7 +5,7 @@ scope:
   domain: unicore
   boundedContext: authorization
   readModel: clients
-description: What the services of the routes read of a client.
+description: What the use cases of the routes read of a client.
 scenarios:
   - name: read-client
     given:

@@ -46,9 +46,8 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_authorization::domain::oauth2_authorization_request::event::OAuth2AuthorizationRequestEvent::OAuth2AuthorizationRequestCreated
-    unicore.event-type: OAuth2AuthorizationRequestCreated
-    unicore.event-version: "1"
+    cloudevents.type: com.impierce.unicore.authorization.oauth2-authorization-request.created
+    unicore.rust-type: bc_authorization::request::RequestCreated
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -68,9 +67,8 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_authorization::domain::oauth2_authorization_request::event::OAuth2AuthorizationRequestEvent::OAuth2AuthorizationRequestExpired
-    unicore.event-type: OAuth2AuthorizationRequestExpired
-    unicore.event-version: "1"
+    cloudevents.type: com.impierce.unicore.authorization.oauth2-authorization-request.expired
+    unicore.rust-type: bc_authorization::request::RequestExpired
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -91,9 +89,8 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_authorization::domain::oauth2_authorization_request::event::OAuth2AuthorizationRequestEvent::ConsentGranted
-    unicore.event-type: ConsentGranted
-    unicore.event-version: "1"
+    cloudevents.type: com.impierce.unicore.authorization.oauth2-authorization-request.consent-granted
+    unicore.rust-type: bc_authorization::request::ConsentGranted
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -112,6 +109,5 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_authorization::domain::oauth2_authorization_request::event::OAuth2AuthorizationRequestEvent::ConsentRejected
-    unicore.event-type: ConsentRejected
-    unicore.event-version: "1"
+    cloudevents.type: com.impierce.unicore.authorization.oauth2-authorization-request.consent-rejected
+    unicore.rust-type: bc_authorization::request::ConsentRejected
