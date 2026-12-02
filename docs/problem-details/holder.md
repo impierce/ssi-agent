@@ -87,8 +87,9 @@ The requested flow requires a batch credential request. UniCore does not yet sup
 ## Credential Too Large
 
 The credential, or the credential the issuer sent, is too large to be kept: an event of EventSourcingDB may take at most
-64 KiB, and the holder keeps a credential together with its decoded content. Only answered while the holder context
-runs on EventSourcingDB. A credential the issuer sent is lost: it was issued, but nothing of it is kept.
+64 KiB, and the holder keeps a credential together with its decoded content. `413` for a credential supplied to the
+holder endpoint, `502` for one an issuer sent in a credential response. Only answered while the holder context runs on
+EventSourcingDB. A credential the issuer sent is lost: it was issued, but nothing of it is kept.
 
 ## Unsupported Credential Format
 
@@ -125,5 +126,5 @@ The presentation names both credential JWTs and `vc+sd-jwt` credentials. A prese
 ## Presentation Too Large
 
 The signed presentation would be too large to be kept: an event of EventSourcingDB may take at most 64 KiB, and a
-presentation carries its credentials. Only answered while the holder context runs on EventSourcingDB. Present fewer
-credentials at once.
+presentation carries its credentials. Answered with `422`. Only answered while the holder context runs on
+EventSourcingDB. Present fewer credentials at once.

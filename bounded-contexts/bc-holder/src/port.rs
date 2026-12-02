@@ -84,7 +84,7 @@ pub(crate) fn offer_error(error: OfferError) -> HolderError {
         InvalidCredentialError(reason) => TheirOfferError::InvalidCredentialError(reason),
         CredentialOfferAlreadyReceivedError => return HolderError::OfferAlreadyReceived,
         CredentialOfferNotAcceptableError => return HolderError::OfferNotAcceptable,
-        CredentialTooLargeError => return HolderError::CredentialTooLarge,
+        CredentialTooLargeError => return HolderError::ReceivedCredentialTooLarge,
     })
 }
 
@@ -95,6 +95,14 @@ fn credential_error(error: CredentialError) -> HolderError {
         CredentialError::InvalidCredentialStatus => TheirCredentialError::InvalidCredentialStatus,
         CredentialError::CredentialTooLarge => return HolderError::CredentialTooLarge,
     })
+}
+
+/// A credential added while an offer is accepted is the one the issuer sent.
+fn received_credential_error(error: CredentialError) -> HolderError {
+    match error {
+        CredentialError::CredentialTooLarge => HolderError::ReceivedCredentialTooLarge,
+        error => credential_error(error),
+    }
 }
 
 fn presentation_error(error: PresentationError) -> HolderError {
@@ -229,7 +237,7 @@ impl HolderPort for Holder {
                 self.accepted_read_your_writes(&written).await;
                 return Err(match error {
                     AcceptError::Offer(error) => store_error(error, offer_error),
-                    AcceptError::Credential(error) => store_error(error, credential_error),
+                    AcceptError::Credential(error) => store_error(error, received_credential_error),
                     AcceptError::Stopped(error) => error,
                 });
             }
@@ -423,6 +431,22 @@ mod tests {
         assert!(matches!(
             offer_error(OfferError::CredentialOfferAlreadyReceivedError),
             HolderError::OfferAlreadyReceived
+        ));
+        assert!(matches!(
+            offer_error(OfferError::CredentialTooLargeError),
+            HolderError::ReceivedCredentialTooLarge
+        ));
+        assert!(matches!(
+            credential_error(CredentialError::CredentialTooLarge),
+            HolderError::CredentialTooLarge
+        ));
+        assert!(matches!(
+            received_credential_error(CredentialError::CredentialTooLarge),
+            HolderError::ReceivedCredentialTooLarge
+        ));
+        assert!(matches!(
+            received_credential_error(CredentialError::InvalidCredentialStatus),
+            HolderError::Credential(TheirCredentialError::InvalidCredentialStatus)
         ));
         assert!(matches!(
             credential_error(CredentialError::InvalidCredentialStatus),

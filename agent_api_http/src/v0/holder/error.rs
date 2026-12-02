@@ -210,13 +210,19 @@ impl IntoApiErrorExt for HolderError {
                 .message("A credential offer has already been received under this ID.")
                 .source(self)
                 .finish(),
-            HolderError::CredentialTooLarge => ApiError::builder(StatusCode::NOT_IMPLEMENTED)
+            HolderError::CredentialTooLarge => ApiError::builder(StatusCode::PAYLOAD_TOO_LARGE)
                 .title("Credential Too Large")
                 .type_url(type_url("holder#credential-too-large"))
                 .message("The credential is too large to be kept.")
                 .source(self)
                 .finish(),
-            HolderError::PresentationTooLarge => ApiError::builder(StatusCode::NOT_IMPLEMENTED)
+            HolderError::ReceivedCredentialTooLarge => ApiError::builder(StatusCode::BAD_GATEWAY)
+                .title("Credential Too Large")
+                .type_url(type_url("holder#credential-too-large"))
+                .message("The credential the issuer sent is too large to be kept.")
+                .source(self)
+                .finish(),
+            HolderError::PresentationTooLarge => ApiError::builder(StatusCode::UNPROCESSABLE_ENTITY)
                 .title("Presentation Too Large")
                 .type_url(type_url("holder#presentation-too-large"))
                 .message("The presentation is too large to be kept.")
@@ -523,12 +529,17 @@ mod tests {
             ),
             (
                 CredentialTooLarge,
-                StatusCode::NOT_IMPLEMENTED,
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Some("holder#credential-too-large"),
+            ),
+            (
+                ReceivedCredentialTooLarge,
+                StatusCode::BAD_GATEWAY,
                 Some("holder#credential-too-large"),
             ),
             (
                 PresentationTooLarge,
-                StatusCode::NOT_IMPLEMENTED,
+                StatusCode::UNPROCESSABLE_ENTITY,
                 Some("holder#presentation-too-large"),
             ),
             (NotFound, StatusCode::NOT_FOUND, None),

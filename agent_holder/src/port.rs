@@ -173,6 +173,10 @@ pub enum HolderError {
     /// Only `bc-holder` refuses it (B-27): its event would exceed the size limit of `EventSourcingDB`.
     #[error("The credential is too large to be kept")]
     CredentialTooLarge,
+    /// Only `bc-holder` refuses it (B-27): the event of the credential the issuer sent would exceed the size limit of
+    /// `EventSourcingDB`.
+    #[error("The received credential is too large to be kept")]
+    ReceivedCredentialTooLarge,
     /// Only `bc-holder` refuses it (B-27): its event would exceed the size limit of `EventSourcingDB`.
     #[error("The presentation is too large to be kept")]
     PresentationTooLarge,

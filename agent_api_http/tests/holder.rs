@@ -592,7 +592,7 @@ async fn adding_a_credential_too_large_for_an_event(backend: Backend) {
         }
         #[cfg(feature = "docker-tests")]
         Backend::EventSourcingDb => {
-            assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
+            assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
             assert!(
                 body["type"]
                     .as_str()
