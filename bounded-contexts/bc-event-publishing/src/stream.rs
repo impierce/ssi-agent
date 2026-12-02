@@ -64,7 +64,7 @@ pub struct CatchUp {
 /// What the stream and its projection share.
 struct Shared {
     contexts: Vec<ContextIntegrationEvents>,
-    sender: broadcast::Sender<Arc<CloudEvent>>,
+    fan_out: FanOut,
 }
 
 impl Shared {
@@ -83,13 +83,13 @@ impl Shared {
 }
 
 /// The projection of the stream: fans the integration event of each stored event out, and keeps its position in memory.
-struct FanOut {
+struct Follower {
     shared: Arc<Shared>,
     position: Mutex<Option<Revision>>,
     progress: Progress,
 }
 
-impl architecturekit::Projection for FanOut {
+impl architecturekit::Projection for Follower {
     type Event = StoredEvent;
     type Error = Infallible;
 
@@ -97,8 +97,7 @@ impl architecturekit::Projection for FanOut {
         if let Some(mut integration_event) = self.shared.integration_event(event.data.ty(), event.data.data()) {
             integration_event.id = event.id.to_string();
             integration_event.time = Some(event.time);
-            // No subscriber is no failure: the stream keeps no history.
-            let _ = self.shared.sender.send(Arc::new(integration_event));
+            self.shared.fan_out.send(integration_event);
         }
         Ok(())
     }
@@ -108,7 +107,7 @@ impl architecturekit::Projection for FanOut {
     }
 }
 
-impl ResumableProjection for FanOut {
+impl ResumableProjection for Follower {
     async fn checkpoint(&self) -> Result<Option<Revision>, Infallible> {
         Ok(*self.position.lock().unwrap_or_else(PoisonError::into_inner))
     }
@@ -155,8 +154,9 @@ impl IntegrationEventStream {
         Self::start_with_capacity(client, source, contexts, token, FAN_OUT_CAPACITY).await
     }
 
-    /// [`IntegrationEventStream::start`], with a fan-out of `capacity` events.
-    pub(crate) async fn start_with_capacity(
+    /// [`IntegrationEventStream::start`], with a fan-out of `capacity` events, for tests.
+    #[doc(hidden)]
+    pub async fn start_with_capacity(
         client: architecturekit::eventsourcingdb::Client,
         source: impl Into<String>,
         contexts: Vec<ContextIntegrationEvents>,
@@ -167,12 +167,12 @@ impl IntegrationEventStream {
         let last = last_event(&store).await.map_err(StartError::Read)?;
         let shared = Arc::new(Shared {
             contexts,
-            sender: broadcast::channel(capacity).0,
+            fan_out: FanOut::new(capacity),
         });
         let progress = Progress::default();
         let run = store.start_resumable_projection(
             everything(),
-            Arc::new(FanOut {
+            Arc::new(Follower {
                 shared: Arc::clone(&shared),
                 position: Mutex::new(last),
                 progress: progress.clone(),
@@ -339,7 +339,37 @@ impl IntegrationEventStream {
 impl EventBus for IntegrationEventStream {
     /// The integration events matching `filter` that the stream applies from now on.
     fn subscribe(&self, filter: EventFilter) -> BusEventStream {
-        let receiver = self.shared.sender.subscribe();
+        self.shared.fan_out.subscribe(filter)
+    }
+}
+
+/// The in-process fan-out of integration events: a broadcast channel. The stream sends into it; the workers of the
+/// publishers and the server-sent events subscribe to it. A test sends into one of its own.
+#[derive(Clone, Debug)]
+pub struct FanOut {
+    sender: broadcast::Sender<Arc<CloudEvent>>,
+}
+
+impl FanOut {
+    /// A fan-out on which a subscriber may fall `capacity` events behind before it loses the oldest.
+    #[must_use]
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            sender: broadcast::channel(capacity).0,
+        }
+    }
+
+    /// Hands `event` to every subscriber there is now.
+    pub fn send(&self, event: CloudEvent) {
+        // No subscriber is no failure: the fan-out keeps no history.
+        let _ = self.sender.send(Arc::new(event));
+    }
+}
+
+impl EventBus for FanOut {
+    /// The events matching `filter` sent from now on.
+    fn subscribe(&self, filter: EventFilter) -> BusEventStream {
+        let receiver = self.sender.subscribe();
         Box::pin(
             tokio_stream::wrappers::BroadcastStream::new(receiver).filter_map(move |received| {
                 let item = match received {

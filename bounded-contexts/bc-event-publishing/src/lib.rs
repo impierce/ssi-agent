@@ -13,6 +13,7 @@ pub mod publisher;
 pub mod read_model;
 mod schemas;
 pub mod stream;
+pub mod workers;
 
 #[cfg(test)]
 mod conformance;

@@ -379,3 +379,166 @@ async fn two_updates_at_the_same_time_both_take_effect() {
     assert_eq!(first.name, "Renamed");
     assert_eq!(first.description.as_deref(), Some("Described"));
 }
+
+mod workers {
+    //! The workers follow the publisher events stored in the database, whichever instance wrote them.
+
+    use super::*;
+    use crate::stream::FanOut;
+    use crate::workers::PublisherWorkers;
+    use architecturekit::{CancellationToken, Revisioned as _};
+    use shared_kernel::event_bus::CloudEvent;
+    use std::time::Duration;
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn local_settings() -> Settings {
+        Settings {
+            allow_local_network_targets: true,
+            ..settings()
+        }
+    }
+
+    fn to(server: &MockServer, hook: &str, enabled: bool) -> NewPublisher {
+        NewPublisher {
+            enabled,
+            config: EventPublisherConfig::Http(HttpPublisherConfig {
+                target_url: format!("{}/{hook}", server.uri()),
+                headers: None,
+            }),
+            ..new_publisher()
+        }
+    }
+
+    /// Waits until `workers` have followed every event stored in `database`.
+    async fn followed(database: &Database, workers: &PublisherWorkers) {
+        let stored: Vec<_> = database
+            .client()
+            .read_events(
+                "/",
+                Some(ReadEventsOptions {
+                    recursive: true,
+                    ..ReadEventsOptions::default()
+                }),
+            )
+            .await
+            .unwrap()
+            .try_collect()
+            .await
+            .unwrap();
+        let last = stored.last().unwrap().id().parse().unwrap();
+        tokio::time::timeout(Duration::from_secs(10), workers.progress().wait_for(last))
+            .await
+            .expect("the workers follow within 10 seconds")
+            .unwrap();
+    }
+
+    async fn requests_to(server: &MockServer, hook: &str) -> usize {
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|request| request.url.path() == format!("/{hook}"))
+            .count()
+    }
+
+    /// At the start, the workers of the enabled publishers run, and deliver what the fan-out hands them; a disabled
+    /// publisher has none.
+    #[tokio::test]
+    async fn the_enabled_publishers_have_workers_from_the_start() {
+        let database = Database::start().await;
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        let context = EventPublishing::start(database.client(), SOURCE, local_settings())
+            .await
+            .unwrap();
+        let access = Access::internal();
+        let enabled = context
+            .create_event_publisher(&access, to(&server, "on", true))
+            .await
+            .unwrap();
+        let disabled = context
+            .create_event_publisher(&access, to(&server, "off", false))
+            .await
+            .unwrap();
+
+        let fan_out = FanOut::new(16);
+        let workers = PublisherWorkers::start(
+            context.store(),
+            Arc::new(fan_out.clone()),
+            true,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert!(workers.is_active(&enabled.id));
+        assert!(!workers.is_active(&disabled.id));
+        assert_eq!(workers.active_count(), 1);
+
+        fan_out.send(CloudEvent::new(ISSUED, "/services/issuance").with_id("1"));
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while requests_to(&server, "on").await == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the enabled publisher delivers");
+        assert_eq!(requests_to(&server, "off").await, 0);
+    }
+
+    /// Changes made through another instance on the same database start, keep, replace and stop the workers of this
+    /// one, without a restart.
+    #[tokio::test]
+    async fn changes_through_another_instance_take_effect() {
+        let database = Database::start().await;
+        let server = MockServer::start().await;
+        let this = EventPublishing::start(database.client(), SOURCE, local_settings())
+            .await
+            .unwrap();
+        let workers = PublisherWorkers::start(this.store(), Arc::new(FanOut::new(16)), true, CancellationToken::new())
+            .await
+            .unwrap();
+        let other = EventPublishing::start(database.client(), SOURCE, local_settings())
+            .await
+            .unwrap();
+        let access = Access::internal();
+
+        let created = other
+            .create_event_publisher(&access, to(&server, "a", true))
+            .await
+            .unwrap();
+        followed(&database, &workers).await;
+        assert!(workers.is_active(&created.id));
+
+        other.deactivate_event_publisher(&access, &created.id).await.unwrap();
+        followed(&database, &workers).await;
+        assert!(!workers.is_active(&created.id));
+
+        other.activate_event_publisher(&access, &created.id).await.unwrap();
+        followed(&database, &workers).await;
+        assert!(workers.is_active(&created.id));
+
+        other
+            .update_event_publisher(
+                &access,
+                &created.id,
+                PublisherChanges {
+                    name: Some("Renamed".to_string()),
+                    ..PublisherChanges::default()
+                },
+            )
+            .await
+            .unwrap();
+        followed(&database, &workers).await;
+        assert!(workers.is_active(&created.id));
+
+        other.delete_event_publisher(&access, &created.id).await.unwrap();
+        followed(&database, &workers).await;
+        assert!(!workers.is_active(&created.id));
+        assert_eq!(workers.active_count(), 0);
+    }
+}

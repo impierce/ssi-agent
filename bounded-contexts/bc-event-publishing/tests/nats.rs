@@ -1,13 +1,14 @@
 //! Integration test against a NATS server running in Docker (`docker-tests` feature): configured events are
 //! published as `CloudEvents` to the configured subject.
 
+use bc_event_publishing::stream::FanOut;
 use bc_event_publishing::{
     domain::event_publisher::config::{EventPublisherFilter, NatsPublisherConfig},
     infrastructure::nats::NatsEventPublisherWorker,
 };
 use futures::StreamExt as _;
 use serde_json::Value;
-use shared_kernel::event_bus::{CloudEvent, EventBusHandle};
+use shared_kernel::event_bus::CloudEvent;
 use std::time::Duration;
 use testcontainers_modules::{
     nats::Nats,
@@ -25,7 +26,7 @@ async fn configured_offer_events_are_published_as_cloud_events() {
         container.get_host_port_ipv4(4222).await.unwrap()
     );
 
-    let event_bus = EventBusHandle::new(100);
+    let event_bus = FanOut::new(100);
 
     // Spawn the resilient publisher worker against the running NATS container
     let publisher_handle = NatsEventPublisherWorker::spawn_resilient(
@@ -53,7 +54,7 @@ async fn configured_offer_events_are_published_as_cloud_events() {
         "https://impierce.com/offer",
     )
     .with_subject("offer-1");
-    event_bus.publish(unconfigured_event);
+    event_bus.send(unconfigured_event);
 
     // The configured event is published
     let configured_event = CloudEvent::new(
@@ -70,7 +71,7 @@ async fn configured_offer_events_are_published_as_cloud_events() {
     }));
     let expected_event_id = configured_event.id.clone();
     let expected_payload = serde_json::to_vec(&configured_event).unwrap();
-    event_bus.publish(configured_event);
+    event_bus.send(configured_event);
 
     let message = tokio::time::timeout(Duration::from_secs(10), subscriber.next())
         .await

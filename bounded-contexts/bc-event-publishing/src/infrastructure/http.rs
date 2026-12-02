@@ -3,7 +3,7 @@ use crate::domain::event_publisher::config::{
     MAX_HTTP_HEADERS,
 };
 use reqwest::header::{HeaderValue, CONTENT_TYPE};
-use shared_kernel::event_bus::{BusEventStream, EventBus, EventBusError, EventBusHandle};
+use shared_kernel::event_bus::{BusEventStream, EventBus, EventBusError};
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio_stream::StreamExt;
 use url::Url;
@@ -68,7 +68,7 @@ impl reqwest::dns::Resolve for VettingDnsResolver {
     }
 }
 
-/// Background worker that subscribes to the [`EventBusHandle`] for a single configured
+/// Background worker that subscribes to the integration events (an [`EventBus`]) for a single configured
 /// HTTP event publisher and delivers matching [`CloudEvent`](shared_kernel::event_bus::CloudEvent)s.
 pub struct HttpEventPublisherWorker {
     id: String,
@@ -94,7 +94,7 @@ impl HttpEventPublisherWorker {
         id: String,
         filter: &EventPublisherFilter,
         config: HttpPublisherConfig,
-        event_bus: &EventBusHandle,
+        event_bus: &dyn EventBus,
     ) -> Result<Self, HttpEventPublisherWorkerError> {
         Self::with_timeout(id, filter, config, event_bus, DEFAULT_WEBHOOK_TIMEOUT)
     }
@@ -109,7 +109,7 @@ impl HttpEventPublisherWorker {
         id: String,
         filter: &EventPublisherFilter,
         config: HttpPublisherConfig,
-        event_bus: &EventBusHandle,
+        event_bus: &dyn EventBus,
         timeout: Duration,
     ) -> Result<Self, HttpEventPublisherWorkerError> {
         Self::with_options(
@@ -134,7 +134,7 @@ impl HttpEventPublisherWorker {
         id: String,
         filter: &EventPublisherFilter,
         config: HttpPublisherConfig,
-        event_bus: &EventBusHandle,
+        event_bus: &dyn EventBus,
     ) -> Result<Self, HttpEventPublisherWorkerError> {
         Self::with_options(id, filter, config, event_bus, DEFAULT_WEBHOOK_TIMEOUT, true)
     }
@@ -143,7 +143,7 @@ impl HttpEventPublisherWorker {
         id: String,
         filter: &EventPublisherFilter,
         config: HttpPublisherConfig,
-        event_bus: &EventBusHandle,
+        event_bus: &dyn EventBus,
         timeout: Duration,
         allow_local_network: bool,
     ) -> Result<Self, HttpEventPublisherWorkerError> {
@@ -286,6 +286,7 @@ impl HttpEventPublisherWorker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stream::FanOut;
     use shared_kernel::event_bus::CloudEvent;
     use std::collections::BTreeMap;
     use tracing_test::traced_test;
@@ -332,7 +333,7 @@ mod tests {
             headers: Some(headers),
         };
 
-        let event_bus = EventBusHandle::new(100);
+        let event_bus = FanOut::new(100);
         let worker = HttpEventPublisherWorker::new_allowing_local_network(
             "pub-1".to_string(),
             &EventPublisherFilter {
@@ -346,7 +347,7 @@ mod tests {
 
         // 1. Non-matching event -> not forwarded
         let non_matching = CloudEvent::new("com.other.domain.event", "https://example.test/other");
-        event_bus.publish(non_matching);
+        event_bus.send(non_matching);
 
         // 2. Matching event -> forwarded
         let matching = CloudEvent::new("com.impierce.unicore.credential.issued", "https://example.test/issuer")
@@ -354,7 +355,7 @@ mod tests {
             .with_caller(Some("caller-abc".to_string()), Some("api_key".to_string()))
             .with_data(serde_json::json!({ "credential_id": "cred-99" }));
         let matching_id = matching.id.clone();
-        event_bus.publish(matching);
+        event_bus.send(matching);
 
         wait_for_request_count(&mock_server, 1, Duration::from_secs(2)).await;
         mock_server.verify().await;
@@ -379,7 +380,7 @@ mod tests {
             .respond_with(ResponseTemplate::new(204))
             .mount(&mock_server)
             .await;
-        let event_bus = EventBusHandle::new(16);
+        let event_bus = FanOut::new(16);
         let handle = HttpEventPublisherWorker::new_allowing_local_network(
             "pub-pin".to_string(),
             &EventPublisherFilter {
@@ -408,7 +409,7 @@ mod tests {
             .with_data(
                 serde_json::json!({ "template_id": "t-1", "title": "Diploma", "data_model": "open_badges_3-0" }),
             );
-        event_bus.publish(event);
+        event_bus.send(event);
         wait_for_request_count(&mock_server, 1, Duration::from_secs(2)).await;
 
         let received = mock_server.received_requests().await.unwrap();
@@ -449,7 +450,7 @@ mod tests {
             headers: None,
         };
 
-        let event_bus = EventBusHandle::new(100);
+        let event_bus = FanOut::new(100);
         let worker = HttpEventPublisherWorker::with_options(
             "pub-err".to_string(),
             &EventPublisherFilter {
@@ -463,7 +464,7 @@ mod tests {
         .unwrap();
         let handle = worker.spawn();
 
-        event_bus.publish(CloudEvent::new("test.error.event", "https://example.test/test"));
+        event_bus.send(CloudEvent::new("test.error.event", "https://example.test/test"));
         wait_for_request_count(&mock_server, 1, Duration::from_secs(2)).await;
         tokio::time::sleep(Duration::from_millis(80)).await;
 
@@ -495,7 +496,7 @@ mod tests {
             headers: None,
         };
 
-        let event_bus = EventBusHandle::new(100);
+        let event_bus = FanOut::new(100);
         let worker = HttpEventPublisherWorker::new_allowing_local_network(
             "pub-redirect".to_string(),
             &EventPublisherFilter {
@@ -507,7 +508,7 @@ mod tests {
         .unwrap();
         let handle = worker.spawn();
 
-        event_bus.publish(CloudEvent::new("test.redirect.event", "https://example.test/test"));
+        event_bus.send(CloudEvent::new("test.redirect.event", "https://example.test/test"));
         wait_for_request_count(&mock_server, 1, Duration::from_secs(2)).await;
         tokio::time::sleep(Duration::from_millis(50)).await;
 
@@ -535,7 +536,7 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        let event_bus = EventBusHandle::new(100);
+        let event_bus = FanOut::new(100);
         let filter = EventPublisherFilter {
             types: vec!["test.log.event".to_string()],
         };
@@ -607,7 +608,7 @@ mod tests {
         .unwrap()
         .spawn();
 
-        event_bus.publish(CloudEvent::new("test.log.event", "https://example.test/test"));
+        event_bus.send(CloudEvent::new("test.log.event", "https://example.test/test"));
         wait_for_request_count(&mock_server, 2, Duration::from_secs(2)).await;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
         while !(logs_contain("pub-ok")
@@ -657,7 +658,7 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        let event_bus = EventBusHandle::new(64);
+        let event_bus = FanOut::new(64);
         let filter = EventPublisherFilter {
             types: vec!["test.ssrf.event".to_string()],
         };
@@ -704,7 +705,7 @@ mod tests {
         .unwrap()
         .spawn();
 
-        event_bus.publish(CloudEvent::new("test.ssrf.event", "https://example.test/test"));
+        event_bus.send(CloudEvent::new("test.ssrf.event", "https://example.test/test"));
         tokio::time::sleep(Duration::from_millis(200)).await;
 
         mock_server.verify().await;
@@ -715,7 +716,7 @@ mod tests {
 
     #[tokio::test]
     async fn http_worker_rejects_excessive_headers_without_panicking() {
-        let event_bus = EventBusHandle::new(16);
+        let event_bus = FanOut::new(16);
         let headers: BTreeMap<String, String> = (0..=MAX_HTTP_HEADERS)
             .map(|i| (format!("x-header-{i}"), format!("secret-header-{i}")))
             .collect();
@@ -776,7 +777,7 @@ mod tests {
         .unwrap()
         .spawn();
 
-        event_bus.publish(CloudEvent::new("test.headers.event", "https://example.test/test"));
+        event_bus.send(CloudEvent::new("test.headers.event", "https://example.test/test"));
         wait_for_request_count(&mock_server, 1, Duration::from_secs(2)).await;
         mock_server.verify().await;
         worker.abort();
@@ -867,7 +868,7 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        let event_bus = EventBusHandle::new(16);
+        let event_bus = FanOut::new(16);
         let worker = HttpEventPublisherWorker::new_allowing_local_network(
             "pub-localhost-ok".to_string(),
             &EventPublisherFilter {
@@ -882,7 +883,7 @@ mod tests {
         .unwrap()
         .spawn();
 
-        event_bus.publish(CloudEvent::new("test.localhost.event", "https://example.test/test"));
+        event_bus.send(CloudEvent::new("test.localhost.event", "https://example.test/test"));
         wait_for_request_count(&mock_server, 1, Duration::from_secs(2)).await;
 
         mock_server.verify().await;
@@ -903,7 +904,7 @@ mod tests {
                 .mount(&mock_server)
                 .await;
 
-            let event_bus = EventBusHandle::new(16);
+            let event_bus = FanOut::new(16);
             let worker = HttpEventPublisherWorker::new(
                 "pub-allow-localhost".to_string(),
                 &EventPublisherFilter {
@@ -918,7 +919,7 @@ mod tests {
             .unwrap()
             .spawn();
 
-            event_bus.publish(CloudEvent::new(
+            event_bus.send(CloudEvent::new(
                 "test.allow_localhost.event",
                 "https://example.test/test",
             ));
