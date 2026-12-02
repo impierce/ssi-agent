@@ -10,6 +10,8 @@
 //! - **IDs:** an ID that is not a subject segment cannot name anything stored, so a command on it is refused as one
 //!   on an unknown ID.
 //! - **Conflicts:** no command is decided again after a conflict; the store has no conflict retries.
+//! - **Authorization:** every question of a use case is asked before its command is written, the read of the answer
+//!   included, so that a command written is never answered with a refusal.
 
 use crate::access::Access;
 use crate::catalog::{
@@ -162,6 +164,12 @@ async fn read_your_writes<V: Revisioned<Error = Infallible>>(view: &V, written: 
 /// The ID of `value`, or `not_found` if it is no subject segment and so cannot name anything stored.
 fn id_or<E>(value: &str, not_found: impl FnOnce() -> E) -> Result<Id, E> {
     Id::new(value).map_err(|_| not_found())
+}
+
+/// Authorizes reading the catalog a command answers with, as the handler read it after the command, before the
+/// command is written: a committed command is never answered with a refusal.
+async fn authorize_answer(access: &Access, catalog_id: &Id) -> Result<(), LibraryError> {
+    access.authorize_query::<CatalogView>(Some(catalog_id.as_str())).await
 }
 
 struct Deciders {
@@ -465,20 +473,22 @@ impl Library {
         .await
     }
 
+    /// Authorizes the command and the read of its answer before anything is written, so that a committed creation
+    /// is never answered with a refusal.
     async fn create(&self, access: &Access, command: CreateNewTemplate) -> Result<Template, LibraryError> {
         let template_id = command.template_id.clone();
         access
             .authorize_command(template_id.as_str(), CreateNewTemplate::OPERATION)
+            .await?;
+        access
+            .internal()
+            .authorize_query::<Template>(Some(template_id.as_str()))
             .await?;
         let written = self
             .execute(&self.deciders.create_new_template, command)
             .await
             .map_err(|error| LibraryError::store(error, LibraryError::Template))?;
         read_your_writes(&self.templates.view, &written, "templates").await;
-        access
-            .internal()
-            .authorize_query::<Template>(Some(template_id.as_str()))
-            .await?;
         // The answer is the template as its events say, which does not lag behind as the read model may.
         self.load_template(&template_id)
             .await?
@@ -604,6 +614,7 @@ impl Library {
         access
             .authorize_command(catalog_id.as_str(), CreateCatalog::OPERATION)
             .await?;
+        authorize_answer(&access.internal(), &catalog_id).await?;
         let written = self
             .execute(
                 &self.deciders.create_catalog,
@@ -616,13 +627,12 @@ impl Library {
             .await
             .map_err(|error| LibraryError::store(error, LibraryError::Catalog))?;
         read_your_writes(&self.catalogs.view, &written, "catalogs").await;
-        self.answer_catalog(&access.internal(), &catalog_id).await
+        self.answer_catalog(&catalog_id).await
     }
 
-    /// Authorizes reading the catalog with `access`, and answers with it as its events say, or
-    /// [`CatalogError::CatalogNotFound`] if it was deleted meanwhile.
-    async fn answer_catalog(&self, access: &Access, catalog_id: &Id) -> Result<CatalogView, LibraryError> {
-        access.authorize_query::<CatalogView>(Some(catalog_id.as_str())).await?;
+    /// The catalog as its events say, or [`CatalogError::CatalogNotFound`] if it was deleted meanwhile. Reading it is
+    /// authorized before the command is written (see [`authorize_answer`]).
+    async fn answer_catalog(&self, catalog_id: &Id) -> Result<CatalogView, LibraryError> {
         self.load_catalog(catalog_id)
             .await?
             .ok_or_else(|| LibraryError::Catalog(CatalogError::CatalogNotFound(catalog_id.to_string())))
@@ -669,6 +679,7 @@ impl Library {
         let catalog_id = self
             .authorize_catalog_command(access, catalog_id, AddTemplateIds::OPERATION)
             .await?;
+        authorize_answer(&access.internal(), &catalog_id).await?;
         let mut existing_templates = ExistingTemplates::new();
         for template_id in &template_ids {
             let Ok(id) = Id::new(template_id.as_str()) else {
@@ -690,7 +701,7 @@ impl Library {
             },
         )
         .await?;
-        self.answer_catalog(&access.internal(), &catalog_id).await
+        self.answer_catalog(&catalog_id).await
     }
 
     /// `POST /v0/remove-templates-from-catalog`: `remove-template-ids`. Answers with the catalog.
@@ -707,6 +718,7 @@ impl Library {
         let catalog_id = self
             .authorize_catalog_command(access, catalog_id, RemoveTemplateIds::OPERATION)
             .await?;
+        authorize_answer(&access.internal(), &catalog_id).await?;
         self.execute_on_catalog(
             &self.deciders.remove_template_ids,
             RemoveTemplateIds {
@@ -715,7 +727,7 @@ impl Library {
             },
         )
         .await?;
-        self.answer_catalog(&access.internal(), &catalog_id).await
+        self.answer_catalog(&catalog_id).await
     }
 
     /// `POST /v0/change-catalog-appearance`: `change-catalog-appearance`. Answers with the catalog, read as the
@@ -733,6 +745,7 @@ impl Library {
         let catalog_id = self
             .authorize_catalog_command(access, catalog_id, ChangeCatalogAppearance::OPERATION)
             .await?;
+        authorize_answer(access, &catalog_id).await?;
         self.execute_on_catalog(
             &self.deciders.change_catalog_appearance,
             ChangeCatalogAppearance {
@@ -741,7 +754,7 @@ impl Library {
             },
         )
         .await?;
-        self.answer_catalog(access, &catalog_id).await
+        self.answer_catalog(&catalog_id).await
     }
 
     /// `POST /v0/make-catalog-public`: `make-catalog-public`. Answers with the catalog, read as the caller.
@@ -753,6 +766,7 @@ impl Library {
         let catalog_id = self
             .authorize_catalog_command(access, catalog_id, MakeCatalogPublic::OPERATION)
             .await?;
+        authorize_answer(access, &catalog_id).await?;
         self.execute_on_catalog(
             &self.deciders.make_catalog_public,
             MakeCatalogPublic {
@@ -760,7 +774,7 @@ impl Library {
             },
         )
         .await?;
-        self.answer_catalog(access, &catalog_id).await
+        self.answer_catalog(&catalog_id).await
     }
 
     /// `POST /v0/make-catalog-private`: `make-catalog-private`. Answers with the catalog, read as the caller.
@@ -772,6 +786,7 @@ impl Library {
         let catalog_id = self
             .authorize_catalog_command(access, catalog_id, MakeCatalogPrivate::OPERATION)
             .await?;
+        authorize_answer(access, &catalog_id).await?;
         self.execute_on_catalog(
             &self.deciders.make_catalog_private,
             MakeCatalogPrivate {
@@ -779,7 +794,7 @@ impl Library {
             },
         )
         .await?;
-        self.answer_catalog(access, &catalog_id).await
+        self.answer_catalog(&catalog_id).await
     }
 
     /// `POST /v0/delete-catalog`: `delete-catalog`.
