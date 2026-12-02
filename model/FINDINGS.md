@@ -52,7 +52,8 @@ The `state` of an aggregate is what its decisions need in `bc-holder`: `received
 
 Not in the model yet:
 
-- the use of holder presentations by the identity context (linked verifiable presentations);
+- the use of holder presentations by the identity context (linked verifiable presentations), which the identity
+  model states from its side (`model/identity/FINDINGS.md`);
 - the HTTP layer beyond the `operation_id` of each command and query;
 - result shapes of the queries, which are only outlined; the read-model features state them by example.
 
