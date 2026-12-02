@@ -247,6 +247,243 @@
     ],
     "type": "object"
   },
+  "com.impierce.unicore.issuance.offer.credential-offer-created": {
+    "additionalProperties": false,
+    "properties": {
+      "credential_offer": {
+        "description": "The credential offer by value, under `credential_offer`.",
+        "type": "object"
+      },
+      "credential_offer_uri": {
+        "description": "The `credential_offer_uri` of the offer, as an object.",
+        "type": "object"
+      },
+      "delivery_options": {
+        "properties": {
+          "recipient_email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": [
+          "object",
+          "null"
+        ]
+      },
+      "grant_types": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "offer_id": {
+        "type": "string"
+      },
+      "pre_authorized_code": {
+        "description": "64 hexadecimal characters of 32 random bytes; a placeholder in scenarios.",
+        "type": "string"
+      },
+      "status": {
+        "const": "Created"
+      },
+      "tx_code": {
+        "description": "A random transaction code; a placeholder in scenarios.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "offer_id",
+      "grant_types",
+      "credential_offer",
+      "credential_offer_uri",
+      "pre_authorized_code",
+      "status",
+      "tx_code",
+      "delivery_options"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.offer.credential-offer-email-sent": {
+    "additionalProperties": false,
+    "properties": {
+      "form_url_encoded_credential_offer": {
+        "type": "string"
+      },
+      "offer_id": {
+        "type": "string"
+      },
+      "offer_link": {
+        "type": "string"
+      },
+      "recipient_email": {
+        "type": "string"
+      },
+      "status": {
+        "const": "Pending"
+      }
+    },
+    "required": [
+      "offer_id",
+      "recipient_email",
+      "form_url_encoded_credential_offer",
+      "offer_link",
+      "status"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.offer.credential-offer-sent": {
+    "additionalProperties": false,
+    "properties": {
+      "offer_id": {
+        "type": "string"
+      },
+      "status": {
+        "const": "Pending"
+      },
+      "target_url": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "offer_id",
+      "target_url",
+      "status"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.offer.credential-request-verified": {
+    "additionalProperties": false,
+    "properties": {
+      "offer_id": {
+        "type": "string"
+      },
+      "subject_id": {
+        "description": "The holder's DID; a placeholder in scenarios.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "offer_id",
+      "subject_id"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.offer.credential-response-created": {
+    "additionalProperties": false,
+    "properties": {
+      "credential_response": {
+        "properties": {
+          "credentials": {
+            "items": {
+              "properties": {
+                "credential": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "notification_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "credentials"
+        ],
+        "type": "object"
+      },
+      "offer_id": {
+        "type": "string"
+      },
+      "status": {
+        "const": "Issued"
+      }
+    },
+    "required": [
+      "offer_id",
+      "credential_response",
+      "status"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.offer.credentials-added": {
+    "additionalProperties": false,
+    "properties": {
+      "credential_ids": {
+        "description": "The credentials of the command only.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "credential_offer": {
+        "description": "The credential offer by value, under `credential_offer`.",
+        "type": "object"
+      },
+      "offer_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "offer_id",
+      "credential_ids",
+      "credential_offer"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.offer.form-url-encoded-credential-offer-created": {
+    "additionalProperties": false,
+    "properties": {
+      "form_url_encoded_credential_offer": {
+        "type": "string"
+      },
+      "offer_id": {
+        "type": "string"
+      },
+      "status": {
+        "const": "Pending"
+      }
+    },
+    "required": [
+      "offer_id",
+      "form_url_encoded_credential_offer",
+      "status"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.offer.tx-code-generated": {
+    "additionalProperties": false,
+    "properties": {
+      "delivery_options": {
+        "type": [
+          "object",
+          "null"
+        ]
+      },
+      "offer_id": {
+        "type": "string"
+      },
+      "tx_code": {
+        "description": "A placeholder in scenarios.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "offer_id",
+      "tx_code",
+      "delivery_options"
+    ],
+    "type": "object"
+  },
   "com.impierce.unicore.issuance.public-offer.created": {
     "additionalProperties": false,
     "properties": {

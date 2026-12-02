@@ -22,6 +22,11 @@ use crate::credential::{
 };
 use crate::error::{NonceError, PublicOfferError, ReissuanceError, ServerConfigError, StatusListError};
 use crate::nonce::{generate_nonce, redeem_nonce, GenerateNonce, NonceDecider, NonceEvent, RedeemNonce};
+use crate::offer::{
+    add_credentials, create_credential_offer, create_credential_response, send_credential_offer,
+    verify_credential_request, AddCredentials, CreateCredentialOffer, CreateCredentialResponse, OfferDecider,
+    OfferEvent, SendCredentialOffer, VerifyCredentialRequest,
+};
 use crate::projections;
 use crate::public_offer::{
     self, change_public_offer, create_public_offer, Change, ChangePublicOffer, CreatePublicOffer, PublicOffer,
@@ -74,6 +79,7 @@ pub fn schemas() -> Vec<EventSchema> {
         StatusListEvent::schemas(),
         ServerConfigEvent::schemas(),
         CredentialEvent::schemas(),
+        OfferEvent::schemas(),
     ]
     .concat()
 }
@@ -208,6 +214,11 @@ pub(crate) struct Deciders {
     pub(crate) sign_credential: CredentialDecider<SignCredential>,
     pub(crate) add_notification: CredentialDecider<AddNotification>,
     pub(crate) update_credential_status: CredentialDecider<UpdateCredentialStatus>,
+    pub(crate) create_credential_offer: OfferDecider<CreateCredentialOffer>,
+    pub(crate) add_credentials: OfferDecider<AddCredentials>,
+    pub(crate) send_credential_offer: OfferDecider<SendCredentialOffer>,
+    pub(crate) verify_credential_request: OfferDecider<VerifyCredentialRequest>,
+    pub(crate) create_credential_response: OfferDecider<CreateCredentialResponse>,
 }
 
 impl Deciders {
@@ -227,6 +238,12 @@ impl Deciders {
             sign_credential: sign_credential(size.clone(), services.clone(), Arc::clone(issuer)),
             add_notification: add_notification(size.clone(), services.clone()),
             update_credential_status: update_credential_status(size.clone(), services.clone()),
+            create_credential_offer: create_credential_offer(size.clone(), services.clone()),
+            add_credentials: add_credentials(size.clone(), services.clone()),
+            // The outbound policy of `agent_issuance`: a client of the defaults of `reqwest`, following redirects.
+            send_credential_offer: send_credential_offer(size.clone(), services.clone(), reqwest::Client::new()),
+            verify_credential_request: verify_credential_request(size.clone(), services.clone(), Arc::clone(issuer)),
+            create_credential_response: create_credential_response(size.clone(), services.clone()),
         }
     }
 }

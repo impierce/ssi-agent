@@ -25,6 +25,7 @@ pub mod credential;
 pub mod error;
 pub mod facade;
 pub mod nonce;
+pub mod offer;
 pub mod projections;
 pub mod public_offer;
 pub mod queries;
@@ -45,6 +46,8 @@ pub use eventsourcingdb::test_database;
 mod conformance;
 #[cfg(test)]
 mod conformance_credential;
+#[cfg(test)]
+mod conformance_offer;
 #[cfg(test)]
 mod eventsourcingdb_tests;
 #[cfg(test)]
