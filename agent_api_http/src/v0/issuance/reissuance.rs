@@ -309,7 +309,8 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
+            .unwrap()
+            .into_answer();
         state
     }
 

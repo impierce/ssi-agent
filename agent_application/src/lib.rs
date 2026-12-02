@@ -338,7 +338,8 @@ pub async fn state_with_holder_services(
         LibraryTasks::start(Arc::clone(&library), issuance_state.clone(), event_bus.clone()).await;
     let mut readiness = readiness
         .with_projections(holder_state.holder.supervision().clone())
-        .with_projections(library.supervision().clone());
+        .with_projections(library.supervision().clone())
+        .with_projections(library_tasks.supervision().clone());
     if let Some(key_management) = &key_management {
         readiness = readiness.with_projections(key_management.supervision().clone());
     }

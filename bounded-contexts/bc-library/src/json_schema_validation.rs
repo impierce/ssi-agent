@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 use thiserror::Error;
-use tracing::{info, warn};
+use tracing::{debug, warn};
 
 static SCHEMA_REGISTRY: LazyLock<HashMap<&'static str, Value>> = LazyLock::new(|| {
     let mut json_schemas = HashMap::new();
@@ -198,7 +198,7 @@ impl CredentialType {
                 })
                 .collect();
             if errors.is_empty() {
-                info!("Credential type: {self:?} successfully validated against corresponding JSON Schema");
+                debug!(version = %version, "Credential validated against its JSON Schema");
                 Ok(())
             } else {
                 Err(JsonSchemaError::CredentialValidationError(version.to_string(), errors))

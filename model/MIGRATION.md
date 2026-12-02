@@ -71,7 +71,7 @@ around pure deciders, and `agent_kms` is removed (`model/key-management/FINDINGS
 | # | Context | Crate today | Aggregates | Commands | State |
 | --- | --- | --- | --- | --- | --- |
 | 1 | holder | `bc-holder` (was `agent_holder`) | 3 | 6 | cut over: `bc-holder` only, `agent_holder` removed; step 4: review of the cut-over worked off |
-| 2 | library | `bc-library` (was `agent_library`) | 2 | 23 | cut over: `bc-library` only, `agent_library` removed; step 4 for the cut-over open |
+| 2 | library | `bc-library` (was `agent_library`) | 2 | 23 | cut over: `bc-library` only, `agent_library` removed; step 4: review of the cut-over worked off |
 | 3 | key management | `bc-key-management` (was `agent_kms`) | 2 | 5 | cut over: `bc-key-management` only, `agent_kms` removed; step 4 open |
 | 4 | identity | `agent_identity` | 4 | 25 | step 1 done |
 | 5 | authorization | `agent_authorization` | 4 | 8 | step 1 done |
@@ -100,14 +100,14 @@ event publishing shares.
   database. The authorization helper of the holder context (`bc_holder::access::Access`) answers with `HolderError`;
   each context has its own as long as their errors differ.
 - Server-sent events and integration events are served from the event bus, which reads the existing event stores. The
-  template integration events reach it through a bridge in the application (`bridge_template_events` in
-  `agent_application/src/library.rs`), which observes EventSourcingDB and goes away with the event bus. With MongoDB,
+  template integration events reach it through a bridge in the application (`TemplateBridge` in
+  `agent_application/src/library.rs`, a projection of ArchitectureKit), which observes EventSourcingDB and goes away with the event bus. With MongoDB,
   the catch-up of server-sent events holds no template events since the library's cut-over
   (`model/library/BEHAVIOUR-CHANGES.md`, L-B-22). To revisit when event publishing (step 8) is migrated: serve the bus,
   its catch-up and the event publishers from EventSourcingDB, and remove the bridge and `EventProjector::documented`.
-- The issuance context reacts to template events in a task of the application (`TemplateReaction`, started by
-  `LibraryTasks`), which folds every template event at each start, and template routes wait for it
-  (`LibraryState::wait_for_template_reactions`). Every instance reacts to every event and issues the same commands of
+- The issuance context reacts to template events in a projection of ArchitectureKit (`TemplateReaction`, started by
+  `LibraryTasks`), which folds every template event at each start and converges the credential configurations to the
+  templates, and template routes wait for it (`LibraryState::wait_for_template_reactions`). Every instance reacts to every event and issues the same commands of
   the server configuration. To revisit when issuance (step 7) is migrated: a reaction with a position kept in
   EventSourcingDB, once per event, and the port `agent_issuance::application::templates::Templates` against the
   facade.
@@ -132,11 +132,6 @@ event publishing shares.
   (step 4) is migrated: whether its own events are carried over, and how its references to other contexts are kept.
 - Checks that span two stores stay races: deleting a key asks the identity context, on the event store, whether a
   verification method uses it, and no precondition spans both (`model/key-management/FINDINGS.md`, section 8).
-- In the model YAML, a flow mapping whose unquoted `description` holds a comma (`{ type: string, description: A, b. }`)
-  is read as two keys, the second with the value `null`, and `esdm lint` does not report it. The key management context
-  quoted its two; the identity, verification and other files still have such descriptions, which become part of the
-  registered event schemas once a context derives them from the model. Each context to come checks its events for
-  them before its cut-over.
 - `/readyz` shows the projections of the holder, library and (with the `kms` feature flag) key management contexts
   through `eventsourcingdb::Supervision` (`model/BEHAVIOUR-CHANGES.md`, B-34; `model/library/BEHAVIOUR-CHANGES.md`;
   `model/key-management/BEHAVIOUR-CHANGES.md`, K-B-17); every context on EventSourcingDB adds

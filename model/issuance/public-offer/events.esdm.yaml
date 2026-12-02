@@ -9,9 +9,9 @@ description: A credential offer was made a public offer, online.
 data:
   type: object
   properties:
-    offer_id: { type: string, description: The ID of the offer, without the prefix of the aggregate's ID. }
+    offer_id: { type: string, description: "The ID of the offer, without the prefix of the aggregate's ID." }
     template_id: { type: string }
-    created_at: { type: string, description: RFC 3339, the time of the command; a placeholder in scenarios. }
+    created_at: { type: string, description: "RFC 3339, the time of the command; a placeholder in scenarios." }
   required: [offer_id, template_id, created_at]
   additionalProperties: false
 metadata:

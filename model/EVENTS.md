@@ -61,9 +61,10 @@ Listed only in the first pass of `model/FINDINGS.md` section 5, which went over 
   the context has no list and the first pass does not list it.
 - **Over 64 KiB:** whether the payload can exceed the limit of an event in EventSourcingDB, from the section "Event
   sizes" of the findings. `not listed`: the context's section does not list the event. `not stated`: the context's
-  findings have no such section for this event (`holder` names only the credential and presentation events, B-27 in
-  `model/BEHAVIOUR-CHANGES.md`). `bc-holder`, `bc-library` and `bc-key-management` refuse an event over the limit
-  (B-27, L-B-11 in `model/library/BEHAVIOUR-CHANGES.md`, and K-B-6 in `model/key-management/BEHAVIOUR-CHANGES.md`).
+  findings have no such section for this event. The rows of `holder` follow B-27 of `model/BEHAVIOUR-CHANGES.md`,
+  which names every event of `bc-holder` whose data has no bound. `bc-holder`, `bc-library` and `bc-key-management`
+  refuse an event over the limit (B-27, L-B-11 in `model/library/BEHAVIOUR-CHANGES.md`, and K-B-6 in
+  `model/key-management/BEHAVIOUR-CHANGES.md`).
 
 ## Events
 
@@ -71,11 +72,11 @@ Listed only in the first pass of `model/FINDINGS.md` section 5, which went over 
 | --- | --- | --- | --- | --- | --- |
 | holder | `holder-credential` | `credential-added` | decisions: none; read models: `holder-credentials` | no (first pass) | yes: the credential (refused over the limit, B-27) |
 | holder | `presentation` | `created` | decisions: none; read models: `presentations` | no (first pass) | yes: the credentials of the presentation (refused over the limit, B-27) |
-| holder | `received-offer` | `credential-offer-received` | decisions: offer, configurations; read models: `received-offers` | no (first pass) | not stated |
-| holder | `received-offer` | `credential-offer-accepted` | decisions: status; read models: `received-offers`; reactions: `request-credential-after-acceptance` | no (first pass) | not stated |
-| holder | `received-offer` | `token-response-received` | decisions: token response; read models: `received-offers` | first pass only | not stated |
+| holder | `received-offer` | `credential-offer-received` | decisions: offer, configurations; read models: `received-offers` | no (first pass) | yes: the offer with the issuer's credential configurations (refused over the limit, B-27) |
+| holder | `received-offer` | `credential-offer-accepted` | decisions: status; read models: `received-offers`; reactions: `request-credential-after-acceptance` | no (first pass) | no: an ID and a status, which always fit (B-27) |
+| holder | `received-offer` | `token-response-received` | decisions: token response; read models: `received-offers` | first pass only | yes: the token response (refused over the limit, B-27) |
 | holder | `received-offer` | `credential-response-received` | decisions: status; read models: `received-offers`; reactions: `keep-received-credentials` | first pass only | yes: the credential the issuer sent (refused over the limit, B-27) |
-| holder | `received-offer` | `credential-offer-rejected` | decisions: status; read models: `received-offers` | no (first pass) | not stated |
+| holder | `received-offer` | `credential-offer-rejected` | decisions: status; read models: `received-offers` | no (first pass) | no: an ID and a status, which always fit (B-27) |
 | library | `catalog` | `created` | decisions: created flag, template IDs; read models: `catalogs` | no (first pass) | yes: `display.icon` (refused over the limit, L-B-11) |
 | library | `catalog` | `appearance-changed` | decisions: none; read models: `catalogs` | no (first pass) | yes: `display.icon` (refused over the limit, L-B-11) |
 | library | `catalog` | `made-public` | decisions: none; read models: `catalogs` | no (first pass) | not listed |

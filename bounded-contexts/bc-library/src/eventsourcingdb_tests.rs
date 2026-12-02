@@ -16,7 +16,7 @@ use crate::Id;
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use architecturekit::{Decider, EventOn, Precondition, Store};
 use eventsourcingdb::StoreFailure;
-use futures::{StreamExt as _, TryStreamExt as _};
+use futures::TryStreamExt as _;
 use serde_json::json;
 use shared_kernel::async_trait;
 use shared_kernel::authorization::{
@@ -75,7 +75,8 @@ async fn serves_the_use_cases_of_the_handlers() {
     let template = library
         .create_template(&access, new_template(" Diploma "))
         .await
-        .unwrap();
+        .unwrap()
+        .into_answer();
     assert_eq!(template.title, "Diploma");
     assert!(template.modified_at.is_some());
     let template_id = template.template_id.clone();
@@ -112,7 +113,11 @@ async fn serves_the_use_cases_of_the_handlers() {
     );
     assert_eq!(library.public_templates().await.len(), 1);
 
-    let copy = library.duplicate_template(&access, &template_id).await.unwrap();
+    let copy = library
+        .duplicate_template(&access, &template_id)
+        .await
+        .unwrap()
+        .into_answer();
     assert_eq!(copy.title, "Master diploma Copy");
     assert_eq!(copy.source_template_id.as_deref(), Some(template_id.as_str()));
     assert_eq!((copy.status, copy.visibility), (Status::Draft, Visibility::Private));
@@ -189,7 +194,11 @@ async fn update_template_writes_all_fields_or_none() {
     let database = Database::start().await;
     let library = start(&database).await;
     let access = public();
-    let template = library.create_template(&access, new_template("Diploma")).await.unwrap();
+    let template = library
+        .create_template(&access, new_template("Diploma"))
+        .await
+        .unwrap()
+        .into_answer();
     let template_id = template.template_id;
     let subject = format!("/library/template/{template_id}");
     library
@@ -322,7 +331,11 @@ async fn adding_a_template_that_changed_since_it_was_read_fails_with_a_conflict(
     let database = Database::start().await;
     let library = start(&database).await;
     let access = public();
-    let template = library.create_template(&access, new_template("Diploma")).await.unwrap();
+    let template = library
+        .create_template(&access, new_template("Diploma"))
+        .await
+        .unwrap()
+        .into_answer();
     let catalog = library
         .create_catalog(&access, display("Diplomas"), CatalogVisibility::Private)
         .await
@@ -362,8 +375,16 @@ async fn rebuilds_the_read_models_on_a_new_start() {
     let access = public();
     let (templates, catalogs) = {
         let library = start(&database).await;
-        let template = library.create_template(&access, new_template("Diploma")).await.unwrap();
-        library.create_template(&access, new_template("Badge")).await.unwrap();
+        let template = library
+            .create_template(&access, new_template("Diploma"))
+            .await
+            .unwrap()
+            .into_answer();
+        library
+            .create_template(&access, new_template("Badge"))
+            .await
+            .unwrap()
+            .into_answer();
         let catalog = library
             .create_catalog(&access, display("Diplomas"), CatalogVisibility::Public)
             .await
@@ -444,18 +465,45 @@ async fn refuses_events_too_large_before_anything_is_written() {
             },
         )
         .await
-        .unwrap();
+        .unwrap()
+        .into_answer();
 }
 
+/// Records the template events it applies, as a consumer of another context would get them.
+#[derive(Default)]
+struct Recorded(std::sync::Mutex<Vec<architecturekit::Envelope<TemplateEvent>>>);
+
+impl architecturekit::Projection for Recorded {
+    type Event = TemplateEvent;
+    type Error = std::convert::Infallible;
+
+    async fn apply(&self, event: architecturekit::Envelope<TemplateEvent>) -> Result<(), std::convert::Infallible> {
+        self.0.lock().unwrap().push(event);
+        Ok(())
+    }
+}
+
+/// A projection started on the template events gets every one of them from the first on, with its envelope, also
+/// those written before it started, and stops with its token.
 #[tokio::test]
-async fn observes_the_template_events() {
+async fn starts_projections_on_the_template_events() {
     let database = Database::start().await;
     let library = start(&database).await;
     let access = public();
-    let first = library.create_template(&access, new_template("Diploma")).await.unwrap();
+    let first = library
+        .create_template(&access, new_template("Diploma"))
+        .await
+        .unwrap()
+        .into_answer();
 
-    let mut events = library.observe_template_events(None);
-    let second = library.create_template(&access, new_template("Badge")).await.unwrap();
+    let recorded = Arc::new(Recorded::default());
+    let token = library.child_token();
+    let run = library.start_template_projection(Arc::clone(&recorded), "test-recorded", token.clone());
+    let second = library
+        .create_template(&access, new_template("Badge"))
+        .await
+        .unwrap()
+        .into_answer();
     library
         .update_template(
             &access,
@@ -468,9 +516,14 @@ async fn observes_the_template_events() {
         .await
         .unwrap();
 
-    let observed: Vec<_> = tokio::time::timeout(Duration::from_secs(10), (&mut events).take(3).collect::<Vec<_>>())
-        .await
-        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while recorded.0.lock().unwrap().len() < 3 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let observed = recorded.0.lock().unwrap().clone();
     let seen: Vec<(String, &str)> = observed
         .iter()
         .map(|event| (event.subject.as_str().to_string(), event.event_type.as_str()))
@@ -493,15 +546,11 @@ async fn observes_the_template_events() {
         ]
     );
     assert!(matches!(&observed[2].data, TemplateEvent::TitleUpdated(updated) if updated.title == "Master diploma"));
+    assert_eq!(run.name(), Some("test-recorded"));
 
-    let mut later = library.observe_template_events(Some(observed[1].id));
-    let next = tokio::time::timeout(Duration::from_secs(10), later.next())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(next.id, observed[2].id);
-    drop(events);
-    drop(later);
+    library.stop().await;
+    tokio::time::timeout(Duration::from_secs(10), run.done()).await.unwrap();
+    assert!(run.error().is_none());
 }
 
 #[tokio::test]
@@ -510,7 +559,11 @@ async fn commands_answer_without_waiting_for_a_read_model_that_lags() {
     let library = start(&database).await;
     let access = public();
     library.stop().await;
-    let template = library.create_template(&access, new_template("Diploma")).await.unwrap();
+    let template = library
+        .create_template(&access, new_template("Diploma"))
+        .await
+        .unwrap()
+        .into_answer();
     assert_eq!(template.title, "Diploma");
     assert!(library
         .template(&access, &template.template_id)
@@ -636,6 +689,7 @@ async fn asks_the_authorization_checker_as_the_handlers_did() {
         .create_template(&public(), new_template("Diploma"))
         .await
         .unwrap()
+        .into_answer()
         .template_id;
     let our_catalog = library
         .create_catalog(&public(), display("Diplomas"), CatalogVisibility::Private)
@@ -662,7 +716,11 @@ async fn asks_the_authorization_checker_as_the_handlers_did() {
 
     asks!(
         "create template",
-        library.create_template(&access, new_template("Badge")).await.unwrap(),
+        library
+            .create_template(&access, new_template("Badge"))
+            .await
+            .unwrap()
+            .into_answer(),
         [
             "actor command library.templates.create <new>",
             "internal query library.templates.get <new>",
@@ -670,7 +728,11 @@ async fn asks_the_authorization_checker_as_the_handlers_did() {
     );
     asks!(
         "duplicate template",
-        library.duplicate_template(&access, &our_template).await.unwrap(),
+        library
+            .duplicate_template(&access, &our_template)
+            .await
+            .unwrap()
+            .into_answer(),
         [
             "actor query library.templates.get <template>",
             "actor command library.templates.create <new>",
@@ -827,7 +889,31 @@ async fn runs_on_a_database_in_a_container() {
     let template = library
         .create_template(&public(), new_template("Diploma"))
         .await
-        .unwrap();
+        .unwrap()
+        .into_answer();
     let read = library.template(&public(), &template.template_id).await.unwrap();
     assert_eq!(read.map(|template| template.title), Some("Diploma".to_string()));
+}
+
+/// `add-templates-to-catalog` with more IDs than its event can hold is refused before a single template is read, so
+/// that a large request costs no read per ID. Every ID names no template: had the templates been read and the command
+/// decided, the refusal would be `TemplateNotFound`, which the decider checks before the size.
+#[tokio::test]
+async fn adding_more_template_ids_than_an_event_holds_is_refused_before_reading_them() {
+    let database = Database::start().await;
+    let library = start(&database).await;
+    let access = public();
+    let catalog = library
+        .create_catalog(&access, display("Diplomas"), CatalogVisibility::Public)
+        .await
+        .unwrap();
+    let template_ids: Vec<String> = (0..20_000).map(|index| format!("unknown-template-{index}")).collect();
+
+    let refused = library
+        .add_templates_to_catalog(&access, &catalog.catalog_id, template_ids)
+        .await;
+    assert!(
+        matches!(refused, Err(LibraryError::Catalog(CatalogError::CatalogTooLarge))),
+        "{refused:?}"
+    );
 }

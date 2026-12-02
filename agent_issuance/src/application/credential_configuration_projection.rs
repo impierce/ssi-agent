@@ -169,7 +169,7 @@ impl CredentialConfigurationProjection {
         )
         .await
         {
-            warn!("Failed to update credential configuration for template `{template_id}`: {e}");
+            warn!(template_id, error = %e, "Failed to update credential configuration of a template");
         }
     }
 
@@ -217,7 +217,7 @@ impl CredentialConfigurationProjection {
         )
         .await
         {
-            warn!("Failed to remove credential configuration for template `{template_id}`: {e}");
+            warn!(template_id, error = %e, "Failed to remove credential configuration of a template");
         }
     }
 }

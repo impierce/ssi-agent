@@ -269,7 +269,7 @@ readModel: connections
 parameters:
   type: object
   properties:
-    url: { type: string, description: Only connections whose URL is this one, once parsed as a URL. }
+    url: { type: string, description: "Only connections whose URL is this one, once parsed as a URL." }
     did: { type: string, description: Only connections that have this DID. }
 result:
   type: array

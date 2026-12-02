@@ -59,6 +59,8 @@ The full list with the alternatives not taken is in [`FINDINGS.md`](FINDINGS.md)
 - The model describes the code, not the intended behaviour. A finding is not fixed by changing the model.
 - The files must not share YAML anchors across documents or merge an anchor that itself merges one: the loader of
   `model-conformance` reads each document on its own and one level of `<<`.
+- A description in a flow mapping (`{ type: string, description: ... }`) that contains a comma is quoted; unquoted,
+  the text after the comma is a key of the schema. `schema_keys` of `model-conformance` fails on such keys.
 
 ## Differences between contexts
 
@@ -71,7 +73,7 @@ The contexts were modelled one after the other and differ in these ways.
 | Implementation checked | `holder`, `library` and `key-management`: `bc-holder`, `bc-library` and `bc-key-management`, the new implementations, alone; until their cut-overs also `agent_holder`, `agent_library` and `agent_kms`, with tested lists of known differences. Where they differ from the code they replaced is in their `BEHAVIOUR-CHANGES.md`. All others: the `cqrs-es` implementation, no known differences. |
 | Event types of EventSourcingDB | Only `holder`, `library` and `key-management` have them (`cloudevents.type`), and no `unicore.event-type` or `unicore.event-version`. The others decide them with the new implementation. |
 | Reading the read models | Through the HTTP API of `agent_api_http` where a route answers (`identity`, `verification`, `event-publishing`, `issuance`; in `authorization` the consent page only), as the services read the views where none does; `holder`, `library` and `key-management` through the projections of `bc-holder`, `bc-library` and `bc-key-management`, answered in the shape of the HTTP API, and `library` and `key-management` also through the HTTP API. The query results are not checked against schemas in any context. |
-| Policies | "As is, not a subscriber" in `holder`, `identity`, `authorization`, `verification` and `issuance`. `derive-credential-configurations-from-templates` is the only one that follows another context's events (a task of the application that observes the template events in EventSourcingDB). |
+| Policies | "As is, not a subscriber" in `holder`, `identity`, `authorization`, `verification` and `issuance`. `derive-credential-configurations-from-templates` is the only one that follows another context's events (`TemplateReaction`, a projection of ArchitectureKit on the template events in EventSourcingDB, which the application runs). |
 | Integration events | `library`, `identity`, `verification` and `issuance` have `publish-<context>-integration-events`; `event-publishing` has `forward-<context>-integration-events` for each of them. `holder`, `key-management`, `authorization` and the events of `event-publishing` itself have none. |
 | Cross-context relations | One context mapping, `issuance-conforms-to-library-templates`. The linter warns about a mapping that no policy, event handler or read model crosses, so the other relations (calls, ports, reads of views) are named in constraints, in actors and in the section "Relations to other contexts" of each `FINDINGS.md`. |
 | Features split by configuration | `key-management` (profile), `identity` (public URL, issuer keys), `verification` (signing key), `issuance` (offers by reference, signing) and `event-publishing` (local network targets) have several features per unit, each run with its own services; a test checks that the features run are all there are. |
@@ -130,6 +132,9 @@ The crates have tests that, with names that vary a little by crate:
   `bc-holder`, `bc-library` and `bc-key-management` also against the schemas the store registers);
 - fail on an aggregate, read model, feature, invariant, command, event or query that no test runs
   (`every_<context>_aggregate_and_read_model_is_tested`).
+
+`model-conformance` itself checks the whole model for keys that are no JSON Schema keywords in the schemas of commands,
+events, queries and read models (`the_schemas_of_this_repository_have_no_stray_keys`).
 
 A failing test names the element and the difference, for example:
 

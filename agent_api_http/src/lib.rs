@@ -534,20 +534,17 @@ mod tests {
         pub async fn with_issuance(issuance_state: &Arc<agent_issuance::state::IssuanceState>) -> Self {
             use architecturekit::Revisioned as _;
 
+            use agent_issuance::application::template_reaction::{TemplateReaction, PROJECTION_NAME};
+
             let mut test_library = Self::start().await;
             let library = Arc::clone(&test_library.state.library);
             let Ok(start) = library.templates_view().revision().await;
-            let (reaction, processed) =
-                agent_issuance::application::template_reaction::TemplateReaction::new(issuance_state.clone(), start);
-            tokio::spawn(
-                agent_issuance::application::template_reaction::react_to_template_events(
-                    reaction,
-                    move |after| library.observe_template_events(after),
-                    test_library.token.clone(),
-                ),
-            );
+            let reaction = Arc::new(TemplateReaction::new(issuance_state.clone(), start));
+            reaction.begin().await;
+            let progress = reaction.progress();
+            let _run = library.start_template_projection(reaction, PROJECTION_NAME, test_library.token.clone());
             let mut state = (*test_library.state).clone();
-            state.template_reactions.push(processed);
+            state.template_reactions.push(progress);
             test_library.state = Arc::new(state);
             test_library
         }

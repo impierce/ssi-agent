@@ -64,6 +64,7 @@ agent_shared = { path = "../agent_shared", features = ["test_utils"] }
 bc-holder = { path = "../bounded-contexts/bc-holder", features = ["test_utils"] }
 bc-key-management = { path = "../bounded-contexts/bc-key-management", features = ["test_utils"] }
 
+architecturekit = { version = "1.0.2", features = ["testing"] }
 jsonwebtoken.workspace = true
 reqwest.workspace = true
 serde_norway.workspace = true
