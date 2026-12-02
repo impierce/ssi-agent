@@ -50,5 +50,5 @@ invariants:
       (`ConnectionError::CredentialIssuerMetadataFetchFailed`).
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::connection::aggregate::Connection
+    unicore.rust-type: bc_identity::connection::Connection
     unicore.aggregate-type: connection

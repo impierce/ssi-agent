@@ -98,5 +98,5 @@ invariants:
       (`DocumentError::SelectedSigningKeyError`).
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::document::aggregate::Document
+    unicore.rust-type: bc_identity::document::DocumentState
     unicore.aggregate-type: document

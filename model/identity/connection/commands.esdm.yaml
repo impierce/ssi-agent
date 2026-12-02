@@ -52,7 +52,7 @@ constraints:
       The facade answers with the connection as the event it wrote says, in the shape of the `connections` read model.
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::connection::command::ConnectionCommand::AddConnection
+    unicore.rust-type: bc_identity::connection::AddConnection
     unicore.operation: identity.connections.add
     unicore.openapi-operation-id: add_connection
 ---
@@ -108,7 +108,7 @@ constraints:
       clears earlier pending changes. The validations are replaced either way.
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::connection::command::ConnectionCommand::SyncConnection
+    unicore.rust-type: bc_identity::connection::SyncConnection
     unicore.operation: identity.connections.sync
     unicore.openapi-operation-id: sync_connection_by_id
 ---
@@ -147,7 +147,7 @@ constraints:
       validations of linked presentations take the time of `IdentityServices::now`.
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::connection::command::ConnectionCommand::AcceptConnectionChanges
+    unicore.rust-type: bc_identity::connection::AcceptConnectionChanges
     unicore.operation: identity.connections.changes.accept
     unicore.openapi-operation-id: accept_connection_changes
 ---
@@ -180,6 +180,6 @@ constraints:
       A removed connection can be added again under its ID.
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::connection::command::ConnectionCommand::RemoveConnection
+    unicore.rust-type: bc_identity::connection::RemoveConnection
     unicore.operation: identity.connections.remove
     unicore.openapi-operation-id: remove_connection

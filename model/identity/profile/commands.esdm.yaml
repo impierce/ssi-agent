@@ -33,7 +33,7 @@ constraints:
       configuration, or with every field `null` without one. A profile created already refuses it.
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::profile::command::ProfileCommand::CreateProfile
+    unicore.rust-type: bc_identity::profile::CreateProfile
     unicore.operation: identity.profile.create
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -76,7 +76,7 @@ constraints:
     rule: The event is published even if the display name does not change; the API sends the command only if asked.
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::profile::command::ProfileCommand::UpdateDisplayName
+    unicore.rust-type: bc_identity::profile::UpdateDisplayName
     unicore.operation: identity.profile.display_name.update
     unicore.openapi-operation-id: update_profile
 ---
@@ -118,7 +118,7 @@ constraints:
       the fields of a provisioned profile with the source `Default`.
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::profile::command::ProfileCommand::UpdateDescription
+    unicore.rust-type: bc_identity::profile::UpdateDescription
     unicore.operation: identity.profile.description.update
     unicore.openapi-operation-id: update_profile
 ---
@@ -165,7 +165,7 @@ constraints:
       the fields of a provisioned profile with the source `Default`.
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::profile::command::ProfileCommand::UpdateLogo
+    unicore.rust-type: bc_identity::profile::UpdateLogo
     unicore.operation: identity.profile.logo.update
     unicore.openapi-operation-id: update_profile
 ---
@@ -207,7 +207,7 @@ constraints:
       the fields of a provisioned profile with the source `Default`.
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::profile::command::ProfileCommand::UpdateCountry
+    unicore.rust-type: bc_identity::profile::UpdateCountry
     unicore.operation: identity.profile.country.update
     unicore.openapi-operation-id: update_profile
 ---
@@ -236,5 +236,5 @@ constraints:
       that is provisioned or that replaces a provisioned one.
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::profile::command::ProfileCommand::UpdateSource
+    unicore.rust-type: bc_identity::profile::UpdateSource
     unicore.operation: identity.profile.source.update

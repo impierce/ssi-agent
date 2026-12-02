@@ -27,4 +27,4 @@ constraints:
       committed by a process that stops before the query runs are not published by it.
 metadata:
   annotations:
-    unicore.rust-fn: shared_kernel::event_bus::EventBusHandle::dispatch, agent_identity::integration_events::ConnectionIntegrationEvent
+    unicore.rust-fn: shared_kernel::event_bus::EventBusHandle::dispatch, bc_identity::integration_events::ConnectionIntegrationEvent

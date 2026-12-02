@@ -4,8 +4,8 @@ name: synchronize-document-services
 scope:
   domain: unicore
 description: >-
-  As is: not a subscriber to the events. After every command of an identity service, within the same call of
-  `lifecycle::execute`, and at start and every hour after maintenance, `synchronize_services` reads every service and
+  As is: not a subscriber to the events. After every command of an identity service, within the same use case of the
+  facade, and at start and every hour after maintenance, the facade reads every service and
   every document from the read models and, for each pair of a service and a document whose DID method supports
   updates, sends `add-service` with the entry the document should have, or `remove-service` if it should have none,
   wherever the document has another.
@@ -37,8 +37,8 @@ constraints:
       the commands are sent without authorization, as the operation was authorized before.
   - name: no-retry
     rule: >-
-      A failed command fails the request after the service's event was written; the documents catch up at the next
-      service command, at start or at the hourly maintenance.
+      A failed command leaves the service's event written, and the request answers so; the documents catch up at the
+      next service command, at start or at the hourly maintenance.
 metadata:
   annotations:
-    unicore.rust-fn: agent_identity::service::lifecycle::synchronize_services
+    unicore.rust-fn: bc_identity::facade::Identity::maintain_services

@@ -71,9 +71,7 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::connection::event::ConnectionEvent::ConnectionAdded
-    unicore.event-type: ConnectionAdded
-    unicore.event-version: "1"
+    unicore.rust-type: bc_identity::connection::ConnectionAdded
     cloudevents.type: com.impierce.unicore.identity.connection.added
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -137,9 +135,7 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::connection::event::ConnectionEvent::ConnectionSynced
-    unicore.event-type: ConnectionSynced
-    unicore.event-version: "1"
+    unicore.rust-type: bc_identity::connection::ConnectionSynced
     cloudevents.type: com.impierce.unicore.identity.connection.synced
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -179,9 +175,7 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::connection::event::ConnectionEvent::ConnectionChangesAccepted
-    unicore.event-type: ConnectionChangesAccepted
-    unicore.event-version: "1"
+    unicore.rust-type: bc_identity::connection::ConnectionChangesAccepted
     cloudevents.type: com.impierce.unicore.identity.connection.changes-accepted
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -201,7 +195,5 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::connection::event::ConnectionEvent::ConnectionRemoved
-    unicore.event-type: ConnectionRemoved
-    unicore.event-version: "1"
+    unicore.rust-type: bc_identity::connection::ConnectionRemoved
     cloudevents.type: com.impierce.unicore.identity.connection.removed

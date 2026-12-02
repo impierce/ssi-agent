@@ -45,7 +45,7 @@ constraints:
       cannot be built (`DocumentError::ProduceDocumentError`).
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::document::command::DocumentCommand::CreateDocument
+    unicore.rust-type: bc_identity::document::CreateDocument
     unicore.operation: identity.documents.create
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -84,7 +84,7 @@ constraints:
       updated only if the configured keys differ from its own.
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::document::command::DocumentCommand::UpdatePublicKeys
+    unicore.rust-type: bc_identity::document::UpdatePublicKeys
     unicore.operation: identity.documents.public_keys.update
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -119,7 +119,7 @@ constraints:
       the event is applied.
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::document::command::DocumentCommand::OverwritePreviousDidWeb
+    unicore.rust-type: bc_identity::document::OverwritePreviousDidWeb
     unicore.operation: identity.documents.previous_did_web.overwrite
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -151,7 +151,7 @@ constraints:
       only for a status that differs.
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::document::command::DocumentCommand::UpdateDocumentStatus
+    unicore.rust-type: bc_identity::document::UpdateDocumentStatus
     unicore.operation: identity.documents.status.update
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -191,7 +191,7 @@ constraints:
       it has no scenario. A service may share its fragment with a verification method.
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::document::command::DocumentCommand::AddService
+    unicore.rust-type: bc_identity::document::AddService
     unicore.operation: identity.documents.services.add
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -222,7 +222,7 @@ constraints:
       Nothing is published if the document has no service of the ID.
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::document::command::DocumentCommand::RemoveService
+    unicore.rust-type: bc_identity::document::RemoveService
     unicore.operation: identity.documents.services.remove
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -273,7 +273,7 @@ constraints:
       The aggregate does not check the status of the document; a disabled `did:web` document takes a key.
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::document::command::DocumentCommand::AddPublicKey
+    unicore.rust-type: bc_identity::document::AddPublicKey
     unicore.operation: identity.documents.public_keys.add
     unicore.openapi-operation-id: add_key_to_document
 ---
@@ -303,7 +303,7 @@ constraints:
       exists only with the Key Management System.
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::document::command::DocumentCommand::RemovePublicKey
+    unicore.rust-type: bc_identity::document::RemovePublicKey
     unicore.operation: identity.documents.public_keys.remove
     unicore.openapi-operation-id: remove_key_from_document
 ---
@@ -341,7 +341,7 @@ constraints:
       selected too.
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::document::command::DocumentCommand::SelectSigningKey
+    unicore.rust-type: bc_identity::document::SelectSigningKey
     unicore.operation: identity.documents.signing_keys.select
     unicore.openapi-operation-id: select_signing_key
 ---
@@ -373,6 +373,6 @@ constraints:
       Nothing is published if no verification method is selected for the algorithm.
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::document::command::DocumentCommand::DeselectSigningKey
+    unicore.rust-type: bc_identity::document::DeselectSigningKey
     unicore.operation: identity.documents.signing_keys.deselect
     unicore.openapi-operation-id: deselect_signing_key

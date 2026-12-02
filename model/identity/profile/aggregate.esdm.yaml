@@ -37,5 +37,5 @@ invariants:
       An update, `update-source` included, needs a created profile; on none it is refused (`ProfileError::NotFound`).
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::profile::aggregate::Profile
+    unicore.rust-type: bc_identity::profile::Profile
     unicore.aggregate-type: profile

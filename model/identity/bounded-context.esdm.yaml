@@ -65,4 +65,4 @@ ubiquitousLanguage:
       The display and DIDs a sync found that differ from those of the connection, kept until they are accepted.
 metadata:
   annotations:
-    unicore.crate: agent_identity
+    unicore.crate: bc-identity

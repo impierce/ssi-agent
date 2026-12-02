@@ -28,9 +28,7 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::document::event::DocumentEvent::DocumentCreated
-    unicore.event-type: DocumentCreated
-    unicore.event-version: "1"
+    unicore.rust-type: bc_identity::document::DocumentCreated
     cloudevents.type: com.impierce.unicore.identity.document.created
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -61,9 +59,7 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::document::event::DocumentEvent::DocumentDidWebOverwritten
-    unicore.event-type: DocumentDidWebOverwritten
-    unicore.event-version: "1"
+    unicore.rust-type: bc_identity::document::DidWebOverwritten
     cloudevents.type: com.impierce.unicore.identity.document.did-web-overwritten
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -93,9 +89,7 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::document::event::DocumentEvent::PublicKeyUpdated
-    unicore.event-type: PublicKeyUpdated
-    unicore.event-version: "1"
+    unicore.rust-type: bc_identity::document::PublicKeyUpdated
     cloudevents.type: com.impierce.unicore.identity.document.public-key-updated
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -115,9 +109,7 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::document::event::DocumentEvent::DocumentStatusUpdated
-    unicore.event-type: DocumentStatusUpdated
-    unicore.event-version: "1"
+    unicore.rust-type: bc_identity::document::StatusUpdated
     cloudevents.type: com.impierce.unicore.identity.document.status-updated
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -147,9 +139,7 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::document::event::DocumentEvent::ServiceAdded
-    unicore.event-type: ServiceAdded
-    unicore.event-version: "1"
+    unicore.rust-type: bc_identity::document::ServiceAdded
     cloudevents.type: com.impierce.unicore.identity.document.service-added
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -179,9 +169,7 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::document::event::DocumentEvent::ServiceRemoved
-    unicore.event-type: ServiceRemoved
-    unicore.event-version: "1"
+    unicore.rust-type: bc_identity::document::ServiceRemoved
     cloudevents.type: com.impierce.unicore.identity.document.service-removed
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -213,9 +201,7 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::document::event::DocumentEvent::PublicKeyAdded
-    unicore.event-type: PublicKeyAdded
-    unicore.event-version: "1"
+    unicore.rust-type: bc_identity::document::PublicKeyAdded
     cloudevents.type: com.impierce.unicore.identity.document.public-key-added
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -246,9 +232,7 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::document::event::DocumentEvent::PublicKeyRemoved
-    unicore.event-type: PublicKeyRemoved
-    unicore.event-version: "1"
+    unicore.rust-type: bc_identity::document::PublicKeyRemoved
     cloudevents.type: com.impierce.unicore.identity.document.public-key-removed
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -269,9 +253,7 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::document::event::DocumentEvent::SigningKeySelected
-    unicore.event-type: SigningKeySelected
-    unicore.event-version: "1"
+    unicore.rust-type: bc_identity::document::SigningKeySelected
     cloudevents.type: com.impierce.unicore.identity.document.signing-key-selected
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -291,7 +273,5 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::document::event::DocumentEvent::SigningKeyDeselected
-    unicore.event-type: SigningKeyDeselected
-    unicore.event-version: "1"
+    unicore.rust-type: bc_identity::document::SigningKeyDeselected
     cloudevents.type: com.impierce.unicore.identity.document.signing-key-deselected

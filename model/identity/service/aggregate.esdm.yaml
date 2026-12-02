@@ -75,5 +75,5 @@ invariants:
       (`ServiceError::PresentationInvalid`).
 metadata:
   annotations:
-    unicore.rust-type: agent_identity::service::aggregate::Service
+    unicore.rust-type: bc_identity::service::ServiceState
     unicore.aggregate-type: service
