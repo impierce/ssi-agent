@@ -693,5 +693,24 @@ pub mod tests {
             let (status, body) = post_par(&app, &follow_up(&started, response)).await;
             assert_completed_with_a_code(status, body);
         }
+
+        /// A follow-up retried after the authorization context failed to write its decision presents the response the
+        /// verification context verified already; the adapter takes it again, so that the retry can complete.
+        #[tokio::test]
+        async fn the_adapter_takes_a_verified_response_again() {
+            let database = Database::start().await;
+            let verification = crate::v0::verification::authorization_requests::tests::verification(&database).await;
+            let adapter =
+                VerificationAuthorizationAdapter::with_dcql_query(verification, dcql_query(&["example-credential"]));
+            let wallet = Wallet::new().await;
+            let request = adapter
+                .create_openid4vp_presentation_request(uuid::Uuid::new_v4().to_string())
+                .await
+                .unwrap();
+            let response = presentation(&wallet, &json!({ "openid4vp_request": request })).await;
+
+            adapter.verify_openid4vp_response(response.clone()).await.unwrap();
+            adapter.verify_openid4vp_response(response).await.unwrap();
+        }
     }
 }

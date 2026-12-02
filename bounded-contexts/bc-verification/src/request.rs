@@ -88,11 +88,13 @@ pub enum AuthorizationRequestEvent {
     OID4VPResponseVerified(OID4VPAuthorizationResponseVerified),
 }
 
-/// A request as its events say: the request since its last creation, and whether a response to it was verified.
+/// A request as its events say: the request since its last creation, whether a response to it was verified, and the
+/// decoded VP token of a verified `OpenID4VP` response.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AuthorizationRequest {
     pub authorization_request: Option<GenericAuthorizationRequest>,
     pub validated: bool,
+    pub vp_token: Option<DecodedVpToken>,
 }
 
 impl State for AuthorizationRequest {
@@ -104,10 +106,14 @@ impl State for AuthorizationRequest {
                 self = Self {
                     authorization_request: Some(*created.authorization_request.clone()),
                     validated: false,
+                    vp_token: None,
                 };
             }
             AuthorizationRequestEvent::SIOPv2ResponseVerified(verified) => self.validated = verified.validated,
-            AuthorizationRequestEvent::OID4VPResponseVerified(verified) => self.validated = verified.validated,
+            AuthorizationRequestEvent::OID4VPResponseVerified(verified) => {
+                self.validated = verified.validated;
+                self.vp_token = Some(verified.vp_token.clone());
+            }
             AuthorizationRequestEvent::FormUrlEncodedCreated(_) | AuthorizationRequestEvent::ObjectSigned(_) => {}
         }
         self
@@ -249,6 +255,11 @@ pub fn sign_authorization_request_object(
     )
 }
 
+/// The refusal of a response to a request verified already.
+fn verified_already() -> AuthorizationRequestError {
+    InvalidOID4VPAuthorizationResponse("Nonce has already been validated.".to_string())
+}
+
 /// Takes a response for a created request of its kind while none was verified, if the relying party verifies it. The
 /// relying party is asked inside the decision, after the request was found, is unverified and of the response's kind.
 #[must_use]
@@ -258,51 +269,98 @@ pub fn verify_authorization_response(
 ) -> RequestDecider<VerifyAuthorizationResponse> {
     Decider::new(
         move |command: VerifyAuthorizationResponse, request: AuthorizationRequest| {
+            decide_verification(size.clone(), Arc::clone(&relying_party), command, request)
+        },
+    )
+}
+
+/// As [`verify_authorization_response`], but for a request whose `OpenID4VP` response was verified already, takes an
+/// `OpenID4VP` response again, writing nothing, if the relying party verifies it to the decoded VP token recorded: the
+/// identical response, or another presentation of the same credentials for the same request. Any other response is
+/// refused as before. The relying party is asked again, and fetches status lists again. For the authorization context,
+/// whose follow-up may be retried after its own write failed.
+#[must_use]
+pub fn verify_openid4vp_response_again(
+    size: EventSize,
+    relying_party: Arc<dyn RelyingParty>,
+) -> RequestDecider<VerifyAuthorizationResponse> {
+    Decider::new(
+        move |command: VerifyAuthorizationResponse, request: AuthorizationRequest| {
             let size = size.clone();
             let relying_party = Arc::clone(&relying_party);
             async move {
-                let authorization_request = request.authorization_request.ok_or(MissingAuthorizationRequest)?;
-                if request.validated {
-                    return Err(InvalidOID4VPAuthorizationResponse(
-                        "Nonce has already been validated.".to_string(),
-                    ));
-                }
-                let event = match command.authorization_response {
-                    GenericAuthorizationResponse::SIOPv2(response) => {
-                        if !matches!(authorization_request, GenericAuthorizationRequest::SIOPv2(_)) {
-                            return Err(InvalidSIOPv2AuthorizationResponse(
-                                "The authorization request is not a SIOPv2 authorization request.".to_string(),
-                            ));
-                        }
-                        relying_party
-                            .verify_siopv2_response(&response)
-                            .await
-                            .map_err(InvalidSIOPv2AuthorizationResponse)?;
-                        AuthorizationRequestEvent::SIOPv2ResponseVerified(SIOPv2AuthorizationResponseVerified {
-                            id_token: response.extension.id_token,
-                            state: response.state,
-                            validated: true,
-                        })
-                    }
-                    GenericAuthorizationResponse::OID4VP(response) => {
-                        let GenericAuthorizationRequest::OID4VP(oid4vp_request) = &authorization_request else {
-                            return Err(InvalidOID4VPAuthorizationResponse(
-                                "The authorization request is not an OID4VP authorization request.".to_string(),
-                            ));
-                        };
-                        let vp_token = relying_party
-                            .verify_oid4vp_response(oid4vp_request, &response)
-                            .await
-                            .map_err(InvalidOID4VPAuthorizationResponse)?;
-                        AuthorizationRequestEvent::OID4VPResponseVerified(OID4VPAuthorizationResponseVerified {
-                            vp_token,
-                            state: response.state,
-                            validated: true,
-                        })
-                    }
+                let (
+                    true,
+                    Some(recorded),
+                    Some(GenericAuthorizationRequest::OID4VP(oid4vp_request)),
+                    GenericAuthorizationResponse::OID4VP(response),
+                ) = (
+                    request.validated,
+                    &request.vp_token,
+                    &request.authorization_request,
+                    &command.authorization_response,
+                )
+                else {
+                    return decide_verification(size, relying_party, command, request).await;
                 };
-                fitting(&size, &command.state, vec![event])
+                let vp_token = relying_party
+                    .verify_oid4vp_response(oid4vp_request, response)
+                    .await
+                    .map_err(|_| verified_already())?;
+                if serde_json::to_value(&vp_token).ok() == serde_json::to_value(recorded).ok() {
+                    Ok(Vec::new())
+                } else {
+                    Err(verified_already())
+                }
             }
         },
     )
+}
+
+/// The decision of [`verify_authorization_response`]: existence, verified once, kind, then the relying party.
+async fn decide_verification(
+    size: EventSize,
+    relying_party: Arc<dyn RelyingParty>,
+    command: VerifyAuthorizationResponse,
+    request: AuthorizationRequest,
+) -> Result<Vec<AuthorizationRequestEvent>, AuthorizationRequestError> {
+    let authorization_request = request.authorization_request.ok_or(MissingAuthorizationRequest)?;
+    if request.validated {
+        return Err(verified_already());
+    }
+    let event = match command.authorization_response {
+        GenericAuthorizationResponse::SIOPv2(response) => {
+            if !matches!(authorization_request, GenericAuthorizationRequest::SIOPv2(_)) {
+                return Err(InvalidSIOPv2AuthorizationResponse(
+                    "The authorization request is not a SIOPv2 authorization request.".to_string(),
+                ));
+            }
+            relying_party
+                .verify_siopv2_response(&response)
+                .await
+                .map_err(InvalidSIOPv2AuthorizationResponse)?;
+            AuthorizationRequestEvent::SIOPv2ResponseVerified(SIOPv2AuthorizationResponseVerified {
+                id_token: response.extension.id_token,
+                state: response.state,
+                validated: true,
+            })
+        }
+        GenericAuthorizationResponse::OID4VP(response) => {
+            let GenericAuthorizationRequest::OID4VP(oid4vp_request) = &authorization_request else {
+                return Err(InvalidOID4VPAuthorizationResponse(
+                    "The authorization request is not an OID4VP authorization request.".to_string(),
+                ));
+            };
+            let vp_token = relying_party
+                .verify_oid4vp_response(oid4vp_request, &response)
+                .await
+                .map_err(InvalidOID4VPAuthorizationResponse)?;
+            AuthorizationRequestEvent::OID4VPResponseVerified(OID4VPAuthorizationResponseVerified {
+                vp_token,
+                state: response.state,
+                validated: true,
+            })
+        }
+    };
+    fitting(&size, &command.state, vec![event])
 }

@@ -2,6 +2,7 @@
 //! the store, told apart for the error types of the bounded contexts.
 
 use crate::{aggregate_id, error_chain};
+use agent_shared::sensitive_logging::sensitive;
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use architecturekit::{Command, Decider, ExecuteError, Permanent, State, Store, Transient};
 use shared_kernel::authorization::CommandOperation;
@@ -18,6 +19,27 @@ pub async fn execute<C, S, D>(
     store: &Store,
     decider: &Decider<C, S, D>,
     command: C,
+) -> Result<Vec<StoredEvent>, ExecuteError<D>>
+where
+    C: Command + CommandOperation + Clone,
+    S: State,
+    D: std::error::Error + 'static,
+{
+    execute_with_detail(store, decider, command, |_| None).await
+}
+
+/// [`execute`], with the detail of a refusal, which `detail` gives, on its line `Command rejected` as a sensitive value
+/// (`dev.log_sensitive_values`): for refusals whose detail may carry values of what was sent, which the message of
+/// the refusal leaves out.
+///
+/// # Errors
+///
+/// If the command fails, as [`Store::execute`] does.
+pub async fn execute_with_detail<C, S, D>(
+    store: &Store,
+    decider: &Decider<C, S, D>,
+    command: C,
+    detail: for<'a> fn(&'a D) -> Option<&'a str>,
 ) -> Result<Vec<StoredEvent>, ExecuteError<D>>
 where
     C: Command + CommandOperation + Clone,
@@ -44,7 +66,12 @@ where
             }
         }
         // Refused by a rule; reported to the caller as a client error.
-        Err(ExecuteError::Decider(error)) => debug!(aggregate_id = id, error = %error, "Command rejected"),
+        Err(ExecuteError::Decider(error)) => debug!(
+            aggregate_id = id,
+            error = %error,
+            detail = detail(error).and_then(sensitive),
+            "Command rejected"
+        ),
         Err(error) => error!(aggregate_id = id, error = error_chain(error), "Command failed"),
     }
     result

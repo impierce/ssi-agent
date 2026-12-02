@@ -6,12 +6,14 @@
 //!   (the request the relying party builds), then executes its commands. Signing a request object and verifying a
 //!   response happen inside their decisions.
 //! - **Answers:** a command answers from what it wrote, never from the read model.
-//! - **Read your writes:** a command then waits until the read model shows the events it wrote, up to
-//!   [`READ_YOUR_WRITES`], so that a query after it sees it. A read model that does not catch up in time is logged,
-//!   and the command answers as carried out, which it was.
+//! - **Read your writes:** a use case of the routes then waits until the read model shows the events it wrote, up to
+//!   [`READ_YOUR_WRITES`] for all its commands together, so that a query after it sees them. A read model that does
+//!   not catch up in time is logged, and the use case answers as carried out, which it was. It does not wait while
+//!   the projection of the read model has stopped. The use cases of the authorization context do not wait: nothing
+//!   there reads the read model.
 //! - **Conflicts:** no command is decided again after a conflict; the store has no conflict retries.
-//! - **Log:** the commands are logged by the segment of their subject, never by `state`; a refused response by its
-//!   variant, its detail only as a sensitive value.
+//! - **Log:** the commands are logged by the segment of their subject, never by `state`; a refused response once, on
+//!   the line `Command rejected`, by its message, its detail only as a sensitive value.
 
 use crate::access::{Access, GET_OPERATION, LIST_OPERATION};
 use crate::error::AuthorizationRequestError;
@@ -21,25 +23,23 @@ use crate::projections::{AuthorizationRequestItem, AuthorizationRequests};
 use crate::queries;
 use crate::request::{
     create_authorization_request, sign_authorization_request_object, verify_authorization_response,
-    AuthorizationRequestCreated, AuthorizationRequestEvent, AuthorizationRequestObjectSigned,
-    CreateAuthorizationRequest, FormUrlEncodedAuthorizationRequestCreated, RequestDecider,
-    SignAuthorizationRequestObject, VerifyAuthorizationResponse,
+    verify_openid4vp_response_again, AuthorizationRequestCreated, AuthorizationRequestEvent,
+    AuthorizationRequestObjectSigned, CreateAuthorizationRequest, FormUrlEncodedAuthorizationRequestCreated,
+    RequestDecider, SignAuthorizationRequestObject, VerifyAuthorizationResponse,
 };
 use crate::subjects;
-use agent_shared::sensitive_logging::sensitive;
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use architecturekit::{
-    wait_caught_up, CancellationToken, CaughtUpError, Command, EventSchema, Events, ExecuteError, Projection,
+    wait_caught_up, CancellationToken, CaughtUpError, Command, EventSchema, Events, ExecuteError, Phase, Projection,
     ProjectionOptions, ProjectionRun, Reconnect, RegisterSchemasError, Revisioned, State, Store, Subjects,
 };
 use eventsourcingdb::read_your_writes::written_event;
 use eventsourcingdb::{classify, error_chain, EventSize, StoreFailure, Supervision};
 use oid4vp::dcql::dcql_query::DcqlQuery;
 use shared_kernel::authorization::{AuthorizationError, CommandOperation};
-use std::convert::Infallible;
 use std::fmt;
 use std::sync::Arc;
-use tracing::{debug, warn};
+use tracing::warn;
 
 /// The client of the database the verification context runs on.
 pub use architecturekit::eventsourcingdb::Client as DatabaseClient;
@@ -108,14 +108,6 @@ fn log_reconnect(reconnect: &Reconnect) {
     );
 }
 
-/// Waits until `view` shows `written`, so that a query after the command sees it. A view that does not show it in
-/// time is no failure: the command was carried out, and its answer does not come from the view.
-async fn read_your_writes<V: Revisioned<Error = Infallible>>(view: &V, written: &[StoredEvent]) {
-    if let Err(error) = eventsourcingdb::read_your_writes::wait_for(view, written).await {
-        warn!(read_model = "authorization-requests", error = %error, "Verification read model behind a command");
-    }
-}
-
 /// The event of type `E` among `written`, or the failure of the store that its absence or form is.
 fn the_written<E: architecturekit::Event>(written: &[StoredEvent]) -> Result<E, StoreFailure> {
     written_event::<E>(written)
@@ -127,15 +119,7 @@ fn the_written<E: architecturekit::Event>(written: &[StoredEvent]) -> Result<E, 
 impl From<ExecuteError<AuthorizationRequestError>> for VerificationError {
     fn from(error: ExecuteError<AuthorizationRequestError>) -> Self {
         match classify(error) {
-            Ok(refusal) => {
-                // The refusal is logged by its message; what was wrong with a response only as a sensitive value.
-                debug!(
-                    refusal = %refusal,
-                    detail = sensitive(refusal.detail().unwrap_or_default()),
-                    "Authorization request refused a command"
-                );
-                Self::Refused(refusal)
-            }
+            Ok(refusal) => Self::Refused(refusal),
             Err(failure) => Self::Store(failure),
         }
     }
@@ -145,6 +129,8 @@ struct Deciders {
     create: RequestDecider<CreateAuthorizationRequest>,
     sign: RequestDecider<SignAuthorizationRequestObject>,
     verify: RequestDecider<VerifyAuthorizationResponse>,
+    /// That of the authorization context, which takes an identical `OpenID4VP` response again.
+    verify_again: RequestDecider<VerifyAuthorizationResponse>,
 }
 
 /// What the use cases share.
@@ -152,7 +138,14 @@ struct Inner {
     store: Store,
     deciders: Deciders,
     requests: Arc<AuthorizationRequests>,
+    /// The run of the projection of `requests`.
+    projection: ProjectionRun,
     relying_party: Arc<dyn RelyingParty>,
+}
+
+/// The deadline of the waits of a use case that starts now: [`READ_YOUR_WRITES`] from now.
+fn deadline() -> tokio::time::Instant {
+    tokio::time::Instant::now() + READ_YOUR_WRITES
 }
 
 impl Inner {
@@ -165,17 +158,49 @@ impl Inner {
         C: Command + CommandOperation + Clone,
         S: State,
     {
-        let written = eventsourcingdb::execute(&self.store, decider, command).await?;
-        read_your_writes(&self.requests.view, &written).await;
-        Ok(written)
+        // A refusal is logged once, by its message, with what was wrong with a response only as a sensitive value.
+        Ok(
+            eventsourcingdb::execute_with_detail(&self.store, decider, command, AuthorizationRequestError::detail)
+                .await?,
+        )
     }
 
-    /// Creates the request `state` with a new nonce, built by the relying party, and answers with what was written.
+    /// Waits until the read model shows `written`, so that a query after the use case sees it, until `deadline` at the
+    /// latest, and not at all, or no longer, once the projection has stopped, which its supervision logs. A read model
+    /// that does not show it in time is no failure: the commands were carried out, and their answer does not come from
+    /// the read model.
+    async fn read_your_writes(&self, written: &[StoredEvent], deadline: tokio::time::Instant) {
+        if self.projection.status().phase == Phase::Stopped {
+            return;
+        }
+        let revision = architecturekit::revision_of(written);
+        tokio::select! {
+            waited = eventsourcingdb::read_your_writes::wait_until(&self.requests.view, revision, deadline) => {
+                if let Err(error) = waited {
+                    warn!(
+                        read_model = "authorization-requests",
+                        error = %error,
+                        "Verification read model behind a command"
+                    );
+                }
+            }
+            () = self.projection.done() => {}
+        }
+    }
+
+    /// Creates the request `state` with a new nonce, built by the relying party, and answers with the events written and
+    /// what they hold.
     async fn create(
         &self,
         state: &str,
         dcql_query: Option<DcqlQuery>,
-    ) -> Result<(AuthorizationRequestCreated, FormUrlEncodedAuthorizationRequestCreated), VerificationError> {
+    ) -> Result<
+        (
+            Vec<StoredEvent>,
+            (AuthorizationRequestCreated, FormUrlEncodedAuthorizationRequestCreated),
+        ),
+        VerificationError,
+    > {
         let nonce = agent_shared::generate_random_string();
         let request = self
             .relying_party
@@ -191,10 +216,11 @@ impl Inner {
                 },
             )
             .await?;
-        Ok((
+        let created = (
             the_written(&written).map_err(VerificationError::Store)?,
             the_written(&written).map_err(VerificationError::Store)?,
-        ))
+        );
+        Ok((written, created))
     }
 }
 
@@ -238,12 +264,13 @@ impl Verification {
 
         let token = CancellationToken::new();
         let requests = Arc::new(AuthorizationRequests::default());
-        let runs: Vec<ProjectionRun> = vec![store.start_projection(
+        let projection = store.start_projection(
             Subjects::tree(subjects::root()),
             Arc::clone(&requests),
             token.clone(),
             ProjectionOptions::named(PROJECTION_NAME),
-        )];
+        );
+        let runs: Vec<ProjectionRun> = vec![projection.clone()];
         let Settings { relying_party } = settings;
         let verification = Self {
             inner: Arc::new(Inner {
@@ -251,9 +278,11 @@ impl Verification {
                 deciders: Deciders {
                     create: create_authorization_request(size.clone()),
                     sign: sign_authorization_request_object(size.clone(), Arc::clone(&relying_party)),
-                    verify: verify_authorization_response(size, Arc::clone(&relying_party)),
+                    verify: verify_authorization_response(size.clone(), Arc::clone(&relying_party)),
+                    verify_again: verify_openid4vp_response_again(size, Arc::clone(&relying_party)),
                 },
                 requests,
+                projection,
                 relying_party,
             }),
             token,
@@ -339,14 +368,23 @@ impl Verification {
             .authorize_query(Some(&state), GET_OPERATION)
             .await
             .map_err(VerificationError::Authorization)?;
-        let (_, by_reference) = self.inner.create(&state, dcql_query).await?;
-        let written = self
+        let deadline = deadline();
+        let (created, (_, by_reference)) = self.inner.create(&state, dcql_query).await?;
+        let signed = self
             .inner
             .execute(
                 &self.inner.deciders.sign,
                 SignAuthorizationRequestObject { state: state.clone() },
             )
-            .await?;
+            .await;
+        let written = match signed {
+            Ok(written) => written,
+            Err(error) => {
+                self.inner.read_your_writes(&created, deadline).await;
+                return Err(error);
+            }
+        };
+        self.inner.read_your_writes(&written, deadline).await;
         the_written::<AuthorizationRequestObjectSigned>(&written).map_err(VerificationError::Store)?;
         Ok(CreatedRequest {
             state,
@@ -355,8 +393,9 @@ impl Verification {
     }
 
     /// For an interactive authorization of the authorization context: creates the `OpenID4VP` request `state` with
-    /// `dcql_query` and a new nonce, or starts it over, without signing it, and answers with the request as written.
-    /// The checker is asked whether the caller may create it and read it back first.
+    /// `dcql_query` and a new nonce, or starts it over, without signing it, and answers with the request as written,
+    /// without waiting for the read model. The checker is asked whether the caller may create it and read it back
+    /// first.
     ///
     /// # Errors
     ///
@@ -375,7 +414,7 @@ impl Verification {
             .authorize_query(Some(state), GET_OPERATION)
             .await
             .map_err(VerificationError::Authorization)?;
-        let (created, _) = self.inner.create(state, Some(dcql_query)).await?;
+        let (_, (created, _)) = self.inner.create(state, Some(dcql_query)).await?;
         created
             .authorization_request
             .as_oid4vp_authorization_request()
@@ -407,7 +446,9 @@ impl Verification {
             .authorize_command(&state, VerifyAuthorizationResponse::OPERATION)
             .await
             .map_err(VerificationError::Authorization)?;
-        self.inner
+        let deadline = deadline();
+        let written = self
+            .inner
             .execute(
                 &self.inner.deciders.verify,
                 VerifyAuthorizationResponse {
@@ -416,12 +457,16 @@ impl Verification {
                 },
             )
             .await?;
+        self.inner.read_your_writes(&written, deadline).await;
         Ok(())
     }
 
     /// The follow-up of an interactive authorization of the authorization context: verifies the wallet's `OpenID4VP`
-    /// response to the request its `state` names, as [`Verification::verify_authorization_response`] does. A `SIOPv2`
-    /// response is no answer to an interactive authorization and is not taken here. The checker is asked first.
+    /// response to the request its `state` names, as [`Verification::verify_authorization_response`] does, but takes a
+    /// response to a request verified already again, without writing, if the relying party verifies it to the
+    /// decoded VP token recorded, so that a follow-up retried after the authorization context failed to write completes.
+    /// It does not wait for the read model. A `SIOPv2` response is no answer to an interactive authorization and is
+    /// not taken here. The checker is asked first.
     ///
     /// # Errors
     ///
@@ -431,8 +476,21 @@ impl Verification {
         access: &Access,
         response: OID4VPAuthorizationResponse,
     ) -> Result<(), VerificationError> {
-        self.verify_authorization_response(access, GenericAuthorizationResponse::OID4VP(response))
+        let state = response.state.clone().ok_or(VerificationError::MissingState)?;
+        access
+            .authorize_command(&state, VerifyAuthorizationResponse::OPERATION)
             .await
+            .map_err(VerificationError::Authorization)?;
+        self.inner
+            .execute(
+                &self.inner.deciders.verify_again,
+                VerifyAuthorizationResponse {
+                    state,
+                    authorization_response: GenericAuthorizationResponse::OID4VP(response),
+                },
+            )
+            .await?;
+        Ok(())
     }
 
     /// `GET /v0/authorization_requests/<authorization_request_id>`: the request, `None` for one never created.

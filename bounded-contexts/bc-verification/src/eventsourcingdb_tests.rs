@@ -849,16 +849,91 @@ async fn the_request_events_are_a_source_of_integration_events() {
     assert_eq!(requested["client_id"], format!("decentralized_identifier:{did}"));
 }
 
-/// No `state`, nonce, token or request object reaches a log line of this crate, also at `debug`, also for a refused
-/// response. The lines of executing a command name the request by the segment of its subject.
+/// Log lines, of every crate and at every level, written into memory.
+#[derive(Clone, Default)]
+struct Captured(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Captured {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Captured {
+    type Writer = Self;
+
+    fn make_writer(&'a self) -> Self {
+        self.clone()
+    }
+}
+
+impl Captured {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+    }
+}
+
+/// The filter of the captured lines: this crate, the crates it runs on, and the protocol crates that verify responses.
+const CAPTURED_TARGETS: &str = "bc_verification=trace,eventsourcingdb=trace,architecturekit=trace,oid4vp=debug,\
+siopv2=debug,oid4vc_core=debug,oid4vc_manager=debug";
+
+fn subscriber(captured: &Captured) -> impl tracing::Subscriber + Send + Sync {
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::new(CAPTURED_TARGETS))
+        .with_ansi(false)
+        .with_writer(captured.clone())
+        .finish()
+}
+
+/// The lines of every test of this binary from the first call on: the global subscriber, since a thread's own default
+/// does not see the lines of a callsite another thread reached first.
+fn captured() -> &'static Captured {
+    static CAPTURED: std::sync::OnceLock<Captured> = std::sync::OnceLock::new();
+    CAPTURED.get_or_init(|| {
+        let captured = Captured::default();
+        tracing::subscriber::set_global_default(subscriber(&captured)).unwrap();
+        captured
+    })
+}
+
+/// The lines `future` writes while it is polled, and its output. The global subscriber is set first, so that every
+/// callsite is enabled.
+async fn lines_of<T>(future: impl std::future::Future<Output = T>) -> (String, T) {
+    use tracing::instrument::WithSubscriber as _;
+    captured();
+    let local = Captured::default();
+    let output = future.with_subscriber(subscriber(&local)).await;
+    (local.text(), output)
+}
+
+/// The segment of the subject of the request `state`, by which the lines of its commands name it.
+fn segment_of(state: &str) -> String {
+    subjects::of(state).as_str().rsplit('/').next().unwrap().to_string()
+}
+
+/// No `state`, nonce, token, request object, holder DID or claim value reaches a log line of the context, also at
+/// `debug`, also for a refused response: of this crate, of the crates it runs on, or of the protocol crates that verify
+/// responses. The lines the test wallet writes while it signs are not captured. The lines of executing a command name
+/// the request by the segment of its subject, and a refusal is logged once. The span `validate_vp_token` of `oid4vp`
+/// records the nonce of the request, and its line of a refusal the nonce presented, on every line within it, at
+/// `info` and `error` too (`model/verification/FINDINGS.md`, section 8, "Workarounds and wishes"); its lines are
+/// checked for everything else.
 #[tokio::test]
-#[tracing_test::traced_test]
 async fn states_nonces_and_tokens_are_not_logged() {
     let database = Database::start().await;
     let context = start(&database).await;
     let wallet = Wallet::new().await;
     let state = "example-secret-state";
-    context.create(state, true).await;
+    let claim = "example-distinctive-claim-value";
+    let (created, ()) = lines_of(async {
+        context.create(state, true).await;
+    })
+    .await;
     let GenericAuthorizationRequest::OID4VP(request) = context.request(state).await else {
         panic!("no OpenID4VP request");
     };
@@ -868,26 +943,170 @@ async fn states_nonces_and_tokens_are_not_logged() {
         "state": state,
     }))
     .unwrap();
-    assert!(context
-        .verification
-        .verify_authorization_response(&Access::public(), wrong)
-        .await
-        .is_err());
     let response = context
-        .oid4vp_response(&wallet, state, &[("example-credential", "value")])
+        .oid4vp_response(&wallet, state, &[("example-credential", claim)])
         .await;
-    context
+    let vp_token =
+        serde_json::to_string(&response.as_oid4vp_authorization_response().unwrap().extension.vp_token).unwrap();
+    let (verified, ()) = lines_of(async {
+        assert!(context
+            .verification
+            .verify_authorization_response(&Access::public(), wrong)
+            .await
+            .is_err());
+        context
+            .verification
+            .verify_authorization_response(&Access::public(), response)
+            .await
+            .unwrap();
+    })
+    .await;
+    let object = context.verification.request_object(state).await.unwrap();
+    let logs = format!("{created}{verified}");
+
+    let segment = segment_of(state);
+    for message in ["Executing command", "Event committed", "Command rejected"] {
+        assert!(
+            logs.lines()
+                .any(|line| line.contains(message) && line.contains(&segment)),
+            "no line `{message}` of {segment}: {logs}"
+        );
+    }
+    assert_eq!(
+        logs.lines().filter(|line| line.contains("Command rejected")).count(),
+        1,
+        "a refusal is logged once"
+    );
+    assert!(logs.contains("oid4vp::"), "the lines of `oid4vp` are captured");
+    let holder_did = wallet.holder_did().await;
+    let everywhere = [state, object.as_str(), vp_token.as_str(), claim, holder_did.as_str()];
+    for line in logs.lines() {
+        let in_validate_vp_token = line.contains("validate_vp_token{");
+        for secret in everywhere.iter().chain(
+            (!in_validate_vp_token)
+                .then_some([nonce.as_str(), "example-wrong-nonce"])
+                .iter()
+                .flatten(),
+        ) {
+            assert!(!line.contains(secret), "`{secret}` is logged: {line}");
+        }
+    }
+}
+
+/// While the projection of the read model has stopped, no use case waits for it: none logs that the read model is
+/// behind, which a wait until the deadline would.
+#[tokio::test]
+async fn no_use_case_waits_for_a_stopped_read_model() {
+    let database = Database::start().await;
+    let context = start(&database).await;
+    let wallet = Wallet::new().await;
+    context.verification.stop().await;
+    assert!(!context.verification.supervision().is_ready());
+
+    let (logs, ()) = lines_of(async {
+        context.create("state-1", false).await;
+        let request = context
+            .verification
+            .create_openid4vp_request(&Access::internal(), "state-2", dcql_query(&["example-credential"]))
+            .await
+            .unwrap();
+        let response = oid4vp_response_to(&wallet, &request, "value").await;
+        context
+            .verification
+            .verify_openid4vp_response(&Access::internal(), response)
+            .await
+            .unwrap();
+        let response = context.siopv2_response(&wallet, "state-1").await;
+        context
+            .verification
+            .verify_authorization_response(&Access::public(), response)
+            .await
+            .unwrap();
+    })
+    .await;
+
+    assert!(!logs.contains("Verification read model behind a command"), "{logs}");
+    assert_eq!(
+        stored_types(&database).await,
+        [
+            "created",
+            "form-url-encoded-created",
+            "object-signed",
+            "created",
+            "form-url-encoded-created",
+            "oid4vp-authorization-response-verified",
+            "siopv2-authorization-response-verified"
+        ]
+    );
+}
+
+/// The holder's `OpenID4VP` response to `request`, with one presentation of the credential `example-credential` with
+/// the claim `value`.
+async fn oid4vp_response_to(
+    wallet: &Wallet,
+    request: &crate::generic_oid4vc::OID4VPAuthorizationRequest,
+    value: &str,
+) -> crate::generic_oid4vc::OID4VPAuthorizationResponse {
+    let vp_token = wallet
+        .vp_token_of(
+            &request.body.extension.nonce,
+            &request.body.client_id,
+            &[("example-credential", value)],
+        )
+        .await;
+    serde_json::from_value(json!({ "vp_token": vp_token, "state": request.body.state })).unwrap()
+}
+
+/// The use case of the authorization context takes the response its request was verified with again, writing
+/// nothing, so that a follow-up retried after the authorization context failed to write completes; a response with
+/// other credentials is refused as before, and the use case of `POST /redirect` refuses the identical one as before.
+#[tokio::test]
+async fn the_authorization_context_may_present_the_verified_response_again() {
+    let database = Database::start().await;
+    let context = start(&database).await;
+    let wallet = Wallet::new().await;
+    let request = context
         .verification
-        .verify_authorization_response(&Access::public(), response)
+        .create_openid4vp_request(&Access::internal(), "state-1", dcql_query(&["example-credential"]))
         .await
         .unwrap();
-    let object = context.verification.request_object(state).await.unwrap();
+    let response = oid4vp_response_to(&wallet, &request, "value").await;
+    context
+        .verification
+        .verify_openid4vp_response(&Access::internal(), response.clone())
+        .await
+        .unwrap();
+    let verified = stored_types(&database).await;
 
-    assert!(logs_contain("Authorization request refused a command"));
-    assert!(!logs_contain(state));
-    assert!(!logs_contain(&nonce));
-    assert!(!logs_contain("example-wrong-nonce"));
-    assert!(!logs_contain(&object));
+    context
+        .verification
+        .verify_openid4vp_response(&Access::internal(), response.clone())
+        .await
+        .unwrap();
+    assert_eq!(stored_types(&database).await, verified, "nothing is written again");
+
+    let other = oid4vp_response_to(&wallet, &request, "other-value").await;
+    let refused = context
+        .verification
+        .verify_openid4vp_response(&Access::internal(), other)
+        .await;
+    assert!(matches!(
+        refused,
+        Err(VerificationError::Refused(
+            AuthorizationRequestError::InvalidOID4VPAuthorizationResponse(_)
+        ))
+    ));
+    let at_redirect = context
+        .verification
+        .verify_authorization_response(&Access::public(), GenericAuthorizationResponse::OID4VP(response))
+        .await;
+    assert!(matches!(
+        at_redirect,
+        Err(VerificationError::Refused(
+            AuthorizationRequestError::InvalidOID4VPAuthorizationResponse(_)
+        ))
+    ));
+    assert_eq!(stored_types(&database).await, verified);
 }
 
 #[cfg(feature = "docker-tests")]

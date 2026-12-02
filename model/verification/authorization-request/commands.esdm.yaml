@@ -39,14 +39,15 @@ constraints:
       `sign-authorization-request-object-after-creation`) and answers `201` with the request by reference as
       `application/x-www-form-urlencoded` and `Location` `/v0/authorization_requests/<state>`, the state
       percent-encoded. A malformed body is a `400`, a body of the wrong shape a `422`, a request or request object too
-      large to be kept a `413`.
+      large to be kept a `413`. The route waits for the read model to show both commands, up to 5 seconds together,
+      and not while its projection has stopped.
   - name: created-by-the-authorization-server
     rule: >-
-      For an interactive authorization, the authorization context creates the request with the issuer state of its
-      request, or the empty string without one, as `state`, a fixed DCQL query for two `dc+sd-jwt` credentials and no
-      alternative response mode, as `Caller::Internal`; the verification context generates the nonce. It does not sign
-      the request object; it takes the request as written, sets `response_mode` to `iae_post` in its copy and passes
-      that copy on.
+      For an interactive authorization, the authorization context creates the request with a UUID it generates for
+      that authorization as `state`, a fixed DCQL query for two `dc+sd-jwt` credentials and no alternative response
+      mode, as `Caller::Internal`; the verification context generates the nonce. It does not sign the request object;
+      it takes the request as written, without waiting for the read model, sets `response_mode` to `iae_post` in its
+      copy and passes that copy on. A request too large to be kept and a conflict reach it as such.
   - name: values-of-the-configuration
     rule: >-
       The client ID is the DID of the instance for the preferred DID method and signing algorithm, prefixed with
@@ -142,12 +143,17 @@ constraints:
       deserialize is a `400`, a response without `state` a `400`. The command is sent to the request named by `state` as
       `Caller::Anonymous`; a request never created is a `404`, any other refusal, a response too large to be kept
       included, a `400` without detail, a failure of the store a problem of the type `persistence`. A verified response
-      is answered `200` without body.
+      is answered `200` without body, once the read model shows it, up to 5 seconds, and not while its projection has
+      stopped.
   - name: submitted-at-the-authorization-server
     rule: >-
       For the follow-up of an interactive authorization, the authorization context passes the JSON `openid4vp_response`
-      the wallet sent to `/auth/par`; a response without `state` is refused there. The command is sent to the request
-      named by `state` as `Caller::Internal`.
+      the wallet sent to `/auth/par`, once it found its `state` to be that of the request of the `auth_session`; a
+      response without `state`, and a SIOPv2 response, are refused there. The command is sent to the request named by
+      `state` as `Caller::Internal`, with a decider of its own: a response to a request verified already is taken again,
+      writing nothing, if the relying party verifies it to the decoded VP token recorded, so that a follow-up retried
+      after the authorization context failed to write completes; any other is refused as on `/redirect`. It does not
+      wait for the read model.
   - name: state-recorded
     rule: >-
       The verified event records the response's `state`; the aggregate is the one named by it, so the two are equal on

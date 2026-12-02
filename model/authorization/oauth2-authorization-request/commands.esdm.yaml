@@ -85,8 +85,8 @@ constraints:
       under it; the issuer state is not used. Each interactive request has an OpenID4VP request of its own. The
       application's adapter (`VerificationAuthorizationAdapter`) sends `create-authorization-request` of the
       verification context's `authorization-request` under that state as its ID, with a fixed DCQL query for two SD-JWT
-      credentials and the response mode `iae_post`, and returns it. A request the verification context refuses as too
-      large refuses the command
+      credentials and the response mode `iae_post`, and returns it, without waiting for the verification context's
+      read model. A request the verification context refuses as too large refuses the command
       (`OAuth2AuthorizationRequestError::TooLarge`, `400` `invalid_request`); a conflict there is answered `503`
       without a command; any other failure refuses the command (`openid4vp-request-created`), and the API answers
       `500`.
@@ -212,7 +212,9 @@ constraints:
       expiry; it reads the time from the clock of the facade's settings once the verification has answered. A
       response is taken only for the OpenID4VP request of its `auth_session`. The application's adapter reads the
       response as an authorization response, refuses a SIOPv2 response, and sends `verify-authorization-response` to
-      the verification context's `authorization-request` named by the response's `state`.
+      the verification context's `authorization-request` named by the response's `state`, without waiting for the
+      verification context's read model. The verification context takes the response a request was verified with
+      again, without writing, so that a follow-up retried after this context failed to write completes.
   - name: code-after-consent
     rule: >-
       After the command, the facade refuses a request whose expiry has passed by the clock, or for which the command
