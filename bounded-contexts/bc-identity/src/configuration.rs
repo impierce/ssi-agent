@@ -142,8 +142,9 @@ mod tests {
     use super::*;
     use crate::profile::Source;
 
-    /// The only test of this crate that changes the global configuration; it puts the display back.
+    /// Changes the display of the global configuration, as the tests of the start do; it puts the display back.
     #[test]
+    #[serial_test::serial]
     fn copies_the_profile_into_the_first_display() {
         let before = config().display.clone();
         ConfigurationDisplay.profile_changed(&Profile {

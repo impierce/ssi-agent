@@ -570,3 +570,64 @@ async fn reports_a_selected_key_that_is_not_available() {
         (configured_es256_method(), Some(method), true)
     );
 }
+
+/// The linked domains are due for renewal, but an added key of the document cannot sign: the renewal fails, the
+/// published credentials stay, and the maintenance does not fail. Ported from the test of `service/lifecycle.rs` of
+/// the context before.
+#[serial_test::serial]
+#[tokio::test]
+async fn linked_domains_due_for_renewal_with_a_key_that_cannot_sign_do_not_fail_maintenance() {
+    use agent_secret_manager::subject::Subject;
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    let now = Arc::new(AtomicI64::new(0));
+    let services = Arc::new(IdentityServices {
+        linkage_clock: {
+            let now = Arc::clone(&now);
+            Arc::new(move || chrono::DateTime::from_timestamp(now.load(Ordering::SeqCst), 0).unwrap())
+        },
+        ..IdentityServices::new(
+            Arc::new(Subject::new().await),
+            "https://my-domain.example.org/".parse().unwrap(),
+        )
+    });
+    let database = Database::start().await;
+    let settings = Settings {
+        signing_cache: Arc::new(SubjectSigningCache(Arc::clone(&services.subject))),
+        ..Settings::isolated(Arc::clone(&services))
+    };
+    let identity = Identity::start(database.client(), "https://unicore.test", settings)
+        .await
+        .unwrap();
+    identity.ensure_documents(&did_web_only(), &NoKeys).await.unwrap();
+    let access = Access::internal();
+    identity
+        .add_linked_domains(&access, vec!["https://my-domain.example.org".parse().unwrap()])
+        .await
+        .unwrap();
+    let keys = TestKeys::default();
+    let store: Arc<dyn KeyStore> = Arc::new(InMemoryKeyStore::new());
+    let key = store
+        .generate(KeySpec::new(KeyType::P256, JwsAlgorithm::ES256))
+        .await
+        .unwrap();
+    let signer = KeySigner::new(store, key.clone(), JwsAlgorithm::ES256).await.unwrap();
+    keys.keys.lock().unwrap().insert(key.to_string(), signer);
+    identity
+        .add_key_to_document(&access, &keys, key.as_str())
+        .await
+        .unwrap();
+    // The key is gone after a restart: nothing signs for its verification method.
+    services.subject.retain_method_keys(|_| false).await;
+    identity.load_signing_keys(&NoKeys).await;
+    let published = identity.did_configuration().await;
+    now.store(chrono::TimeDelta::days(350).num_seconds(), Ordering::SeqCst);
+
+    let result = identity.maintain_services().await;
+
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(
+        serde_json::to_value(identity.did_configuration().await).unwrap(),
+        serde_json::to_value(published).unwrap()
+    );
+}

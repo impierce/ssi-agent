@@ -100,3 +100,5 @@ pub mod subjects {
 mod conformance;
 #[cfg(test)]
 mod eventsourcingdb_tests;
+#[cfg(test)]
+mod profile_start_tests;
