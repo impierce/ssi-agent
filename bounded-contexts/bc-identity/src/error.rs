@@ -27,3 +27,29 @@ impl Categorized for ProfileError {
         Some(Category::Domain)
     }
 }
+
+/// Why a connection refused a command.
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum ConnectionError {
+    #[error("Connection not found")]
+    ConnectionNotFound,
+    #[error("Failed to fetch credential issuer metadata for '{0}'")]
+    CredentialIssuerMetadataFetchFailed(String),
+    #[error("Domain Missing for connection '{0}'")]
+    MissingDomain(String),
+    /// The connection has been added already, and maybe removed since.
+    #[error("The connection has been added already")]
+    AlreadyExists,
+    /// The pending changes name no DIDs, which no sync writes.
+    #[error("The pending changes of the connection name no DIDs")]
+    PendingChangesWithoutDids,
+    /// The event of the connection would exceed the size limit of an event.
+    #[error("The connection is too large to be kept")]
+    TooLarge,
+}
+
+impl Categorized for ConnectionError {
+    fn category(&self) -> Option<Category> {
+        Some(Category::Domain)
+    }
+}

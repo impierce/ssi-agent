@@ -9,6 +9,8 @@ pub mod integration_events;
 pub mod queries;
 pub mod services;
 pub mod state;
+#[cfg(feature = "test_utils")]
+pub mod test_fakes;
 
 #[cfg(test)]
 mod conformance;

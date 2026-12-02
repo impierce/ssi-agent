@@ -15,6 +15,20 @@ pub mod queries {
     impl QueryOperation for ProfileQuery {
         const OPERATION_NAME: &'static str = "identity.profile.get";
     }
+
+    /// `get-connection-by-id`, also the read of the answer of `add-connection`.
+    pub struct ConnectionQuery;
+
+    impl QueryOperation for ConnectionQuery {
+        const OPERATION_NAME: &'static str = "identity.connections.get";
+    }
+
+    /// `get-all-connections`.
+    pub struct ConnectionsQuery;
+
+    impl QueryOperation for ConnectionsQuery {
+        const OPERATION_NAME: &'static str = "identity.connections.list";
+    }
 }
 
 #[derive(Clone)]
@@ -62,6 +76,21 @@ impl Access {
         )
         .await
         .map_err(IdentityError::Authorization)
+    }
+
+    /// Checks whether the instance itself may ask the query `Q` of `resource_id`, as the continuation of a use case
+    /// of the caller, such as reading the answer of a command, as `agent_identity`'s handlers asked it.
+    ///
+    /// # Errors
+    ///
+    /// If it may not.
+    pub async fn authorize_internal_query<Q: QueryOperation>(
+        &self,
+        resource_id: Option<&str>,
+    ) -> Result<(), IdentityError> {
+        agent_shared::handlers::authorize_query::<Q>(self.authorization_checker.as_ref(), Caller::Internal, resource_id)
+            .await
+            .map_err(IdentityError::Authorization)
     }
 
     /// Checks whether the caller may ask the query `Q`, of the resource `resource_id` or of all, as `cqrs-es`'s query

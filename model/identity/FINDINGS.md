@@ -218,7 +218,7 @@ What identity uses of other contexts:
 
 ## 8. The new implementation: `bc-identity`
 
-**State:** `profile` done (deciders, scenarios, read model, facade, database tests); `connection`, `service` and
+**State:** `profile` and `connection` done (deciders, scenarios, read models, facade, database tests); `service` and
 `document` open.
 
 `bounded-contexts/bc-identity` implements the identity context a second time, on ArchitectureKit 1.0.2 and
@@ -237,3 +237,36 @@ The model describes it. Its behaviour is the as-is behaviour, findings of sectio
 | How is the copy of the profile into the global configuration kept? | The facade tells a `ProfileObserver` the profile, folded from its events, after `update_profile` and `ensure_profile`, the points at which `agent_identity` calls `query_profile`. `configuration::ConfigurationDisplay` copies it as `query_profile` does. The application chooses it at the cut-over. | A projection | The copy must follow the request that changed the profile before it answers, as today; a projection follows later. |
 | How are the event schemas written? | `schemas.json`, the data schemas of all 25 events of the model; a test compares them, and the store registers those of the aggregates implemented. | The `Event` derive | The values in the events belong to other crates (`Logo` of `agent_shared`, IdentityKit's DID documents) and cannot derive `Schema`. |
 | How does a command answer? | From the events it wrote or from the events of its subject, then it waits up to 5 seconds for its read model. | The read model | As in the other contexts. |
+| Where do the calls to an issuer happen? | In the facade, before the decision: it authorizes, reads the connection from its events and refuses what the connection does not allow, fetches (`connection::Fetched`), then executes one decider built with what was fetched. A failed fetch of the metadata is part of what was fetched; the decider refuses with it after its own checks. | Calls inside the decider, as `bc-holder` does | The fetches gather input for one decision and do not depend on its outcome; a decider built with them is pure and repeatable. The order of refusals the scenarios pin down stays: existence and URL are checked before the fetch, then the metadata. |
+| Where does the code that fetches and validates live? | `agent_identity::services::IdentityServices` (metadata, DID configuration, linked presentations) and the value types of the events (`Validation`, `PendingChanges`, `ConnectionDisplayProperties`) stay in `agent_identity`, which `bc-identity` depends on; the pure helpers (`display_of`, `domain_linkage_validations`) are ported. | Move them into `bc-identity` now | Moving them would change `agent_identity`, which the application runs, beyond what the step needs; the cut-over moves them and removes the dependency. |
+| How are the fakes shared? | The fake issuers of the connection scenarios moved from the conformance tests of `agent_identity` into `agent_identity::test_fakes` (feature `test_utils`), which both crates use. | Copy them | One set of fakes keeps the two implementations checked against the same issuers. |
+| How are the integration events of connections made? | `integration_events::cloud_event` turns a stored connection event into the `ConnectionIntegrationEvent` of `agent_identity` with the ID `connection:<id>:<sequence>`; `ConnectionIntegrationEvents` is a projection that counts the events of each connection and hands each integration event to an `IntegrationEventSink`; `Identity::start_connection_integration_events` starts it from the first event. Not wired. | Events with a caller | The events of `bc-identity` record no caller (I-B-10). |
+
+### Per command: pure decision or call inside
+
+| Command | Decision | External calls, where | Why |
+| --- | --- | --- | --- |
+| `create-profile`, `update-display-name`, `update-description`, `update-logo`, `update-country`, `update-source` | pure | none | The profile decides on its source and existence alone. |
+| `add-connection` | pure, on what was fetched | facade, before: metadata, DID configuration, DID documents, linked presentations | The fetches gather input; the connection is read from its events and refused if it has one before anything is fetched. |
+| `sync-connection` | pure, on what was fetched | facade, before, at the URL read from the events | As `add-connection`; existence and URL are refused before the fetch, as `agent_identity` refuses them before its calls. |
+| `accept-connection-changes` | pure | none; the time comes from the clock of the facade | |
+| `remove-connection` | pure | none | |
+
+### Event sizes, measured
+
+| Event | What fits into 64 KiB | How measured |
+| --- | --- | --- |
+| `profile` `logo-updated` | a `data:` URI of about 65,000 bytes | database test `refuses_events_too_large_before_anything_is_written` |
+| `connection` `added` | 56 linked presentations of one small credential each (the presentation of the linked issuer of the fakes: an `OrganizationCredential` of a few claims, as JWT and decoded, about 1.1 KiB per validation) | database test `refuses_a_connection_too_large_for_an_event`; `synced` carries the same validations |
+
+A credential with an embedded image, as Open Badges carry them, takes its size twice (JWT and decoded), so one badge of
+32 KiB or more alone exceeds the limit. Payload changes that would raise the thresholds most, not made: not storing the
+decoded credential next to its JWT (halves the size of every credential), storing the validations of linked
+presentations without the credentials (the credentials can be fetched again), or only the outcome of each validation.
+
+### Member order
+
+| Place | Depends on member order? | What was done |
+| --- | --- | --- |
+| profile events | no | nothing |
+| `connection` `added`, `synced`: the decoded credentials of linked presentations | No decision reads them; the HTTP API shows them. A client sees their members in lexicographic order, not in the order of the credential. The JWT of each credential, a string, keeps its bytes and signature. | Recorded; nothing to do |

@@ -20,8 +20,10 @@
 
 pub mod access;
 pub mod configuration;
+pub mod connection;
 pub mod error;
 pub mod facade;
+pub mod integration_events;
 pub mod profile;
 pub mod projections;
 pub mod queries;

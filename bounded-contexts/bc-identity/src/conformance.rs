@@ -4,14 +4,20 @@
 //!
 //! The model describes this crate, so no scenario is listed as a known difference here.
 
+use crate::connection::{
+    accept_connection_changes, add_connection, remove_connection, sync_connection, AddConnection, Connection,
+    ConnectionEvent, Fetched, SyncConnection,
+};
 use crate::event_types;
 use crate::profile::{
     create_profile, update_country, update_description, update_display_name, update_logo, update_source, ProfileEvent,
 };
-use crate::projections::Profiles;
+use crate::projections::{Connections, Profiles};
 use crate::queries;
-use crate::responses::ProfileDto;
-use crate::subjects::PROFILE;
+use crate::responses::{ConnectionDto, ProfileDto};
+use crate::subjects::{CONNECTIONS, PROFILE};
+use agent_identity::services::IdentityServices;
+use agent_identity::test_fakes::fake_issuers;
 use architecturekit::testing::{given, project, stored_events_at};
 use architecturekit::{Command, Decider, Events, ExecuteError, State};
 use eventsourcingdb::EventSize;
@@ -25,6 +31,7 @@ use serde::Serialize;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Debug;
+use std::sync::Arc;
 
 pub(crate) const IDENTITY: &str = "identity";
 /// The annotation of an event of the model with its `CloudEvents` type in `EventSourcingDB`.
@@ -32,19 +39,19 @@ const CLOUDEVENTS_TYPE: &str = "cloudevents.type";
 pub(crate) const PROFILE_AGGREGATE: &str = "profile";
 const ALL_AGGREGATES: [&str; 4] = [PROFILE_AGGREGATE, "connection", "document", "service"];
 /// The aggregates this crate implements so far.
-const AGGREGATES: [&str; 1] = [PROFILE_AGGREGATE];
-const READ_MODELS: [&str; 1] = ["profiles"];
+pub(crate) const CONNECTION_AGGREGATE: &str = "connection";
+const AGGREGATES: [&str; 2] = [PROFILE_AGGREGATE, CONNECTION_AGGREGATE];
+const READ_MODELS: [&str; 2] = ["profiles", "connections"];
 /// The aggregates and read models of the model that this crate does not implement yet.
-const PENDING: [&str; 6] = [
-    "connection",
-    "document",
-    "service",
-    "connections",
-    "documents",
-    "services",
-];
+const PENDING: [&str; 4] = ["document", "service", "documents", "services"];
 
 /// The commands this crate decides, by aggregate, as the model names them.
+const CONNECTION_COMMANDS: [&str; 4] = [
+    "add-connection",
+    "sync-connection",
+    "accept-connection-changes",
+    "remove-connection",
+];
 const PROFILE_COMMANDS: [&str; 6] = [
     "create-profile",
     "update-display-name",
@@ -146,6 +153,40 @@ impl ScenarioAdapter for ProfileAdapter {
     }
 }
 
+/// Runs the scenarios of a connection, against the fake issuers of `agent_identity::test_fakes`, with `services`. The
+/// adapter fetches as the facade does, then decides.
+struct ConnectionAdapter {
+    services: Arc<IdentityServices>,
+}
+
+impl ScenarioAdapter for ConnectionAdapter {
+    async fn run(&self, history: Vec<Message>, when: Message) -> Result<Outcome, String> {
+        let Message { name, data: when } = when;
+        let history = typed_events::<ConnectionEvent>(CONNECTION_AGGREGATE, history)?;
+        let now = chrono::Utc::now();
+        match name.as_str() {
+            "add-connection" => {
+                let command: AddConnection = data(when)?;
+                let fetched = Arc::new(Box::pin(Fetched::from(&self.services, &command.url, now)).await);
+                decide(&add_connection(size(), fetched), history, command).await
+            }
+            "sync-connection" => {
+                let command: SyncConnection = data(when)?;
+                let connection = history.iter().fold(Connection::default(), State::evolve);
+                let fetched = match crate::connection::url_to_sync(&connection, &command.connection_id) {
+                    Ok(url) => Box::pin(Fetched::from(&self.services, &url, now)).await,
+                    // The decider refuses it before it looks at what was fetched; the facade fetches nothing.
+                    Err(_) => Fetched::nothing(now),
+                };
+                decide(&sync_connection(size(), Arc::new(fetched)), history, command).await
+            }
+            "accept-connection-changes" => decide(&accept_connection_changes(now), history, data(when)?).await,
+            "remove-connection" => decide(&remove_connection(), history, data(when)?).await,
+            other => Err(format!("no command `{other}` of `connection`")),
+        }
+    }
+}
+
 pub(crate) fn to_json(value: impl Serialize) -> Result<Value, String> {
     serde_json::to_value(value).map_err(|error| error.to_string())
 }
@@ -157,6 +198,7 @@ struct ProjectionsAdapter;
 impl ReadModelAdapter for ProjectionsAdapter {
     async fn query(&self, given: Vec<ScopedMessage>, query: Message) -> Result<Value, String> {
         let profiles = Profiles::default();
+        let connections = Connections::default();
         for (index, ScopedMessage { aggregate, event, .. }) in given.into_iter().enumerate() {
             let event_id = u32::try_from(index).map_err(|error| error.to_string())?;
             match aggregate.as_deref() {
@@ -166,10 +208,41 @@ impl ReadModelAdapter for ProjectionsAdapter {
                         .await
                         .map_err(|error| format!("{error:?}"))?;
                 }
+                Some(CONNECTION_AGGREGATE) => {
+                    let id = field(&event.data, "connection_id", &event.name)?;
+                    let subject = CONNECTIONS.build(&[&id]);
+                    let events = typed_events::<ConnectionEvent>(CONNECTION_AGGREGATE, vec![event])?;
+                    project(
+                        &connections,
+                        stored_events_at(&subject, event_id, time_of_event(), events),
+                    )
+                    .await
+                    .map_err(|error| format!("{error:?}"))?;
+                }
                 other => return Err(format!("event of `{other:?}` is no event of this context")),
             }
         }
         match query.name.as_str() {
+            "get-all-connections" => {
+                let url = match query.data.get("url").and_then(Value::as_str) {
+                    Some(url) => Some(url::Url::parse(url).map_err(|error| error.to_string())?),
+                    None => None,
+                };
+                let did = match query.data.get("did").and_then(Value::as_str) {
+                    Some(did) => Some(
+                        did.parse::<identity_kit::did::Did>()
+                            .map_err(|error| error.to_string())?,
+                    ),
+                    None => None,
+                };
+                let Ok(all) = queries::connections(&connections.view, url.as_ref(), did.as_ref()).await;
+                to_json(all.into_iter().map(ConnectionDto::from).collect::<Vec<_>>())
+            }
+            "get-connection-by-id" => {
+                let id = field(&query.data, "connection_id", &query.name)?;
+                let Ok(connection) = queries::connection(&connections.view, &id).await;
+                to_json(connection.map(ConnectionDto::from))
+            }
             "get-profile" => {
                 let Ok(profile) = queries::profile(&profiles.view).await;
                 to_json(profile.map(ProfileDto::from))
@@ -177,6 +250,14 @@ impl ReadModelAdapter for ProjectionsAdapter {
             other => Err(format!("no query `{other}`")),
         }
     }
+}
+
+/// The value of the string `name` of `data`, of the event or query `of`.
+fn field(data: &Value, name: &str, of: &str) -> Result<String, String> {
+    data[name]
+        .as_str()
+        .map(ToString::to_string)
+        .ok_or_else(|| format!("`{of}` has no `{name}`"))
 }
 
 /// Every aggregate and read model of the model that this crate implements is tested here, and every invariant,
@@ -221,6 +302,7 @@ fn names_are_those_of_the_model() {
         assert_eq!(coded, modelled, "the event types of `{aggregate}`");
     };
     check_events(PROFILE_AGGREGATE, ProfileEvent::EVENT_TYPES);
+    check_events(CONNECTION_AGGREGATE, ConnectionEvent::EVENT_TYPES);
 
     let check_commands = |aggregate: &str, commands: &[&str]| {
         let modelled: BTreeSet<&str> = model
@@ -231,6 +313,7 @@ fn names_are_those_of_the_model() {
         assert_eq!(coded, modelled, "the commands of `{aggregate}`");
     };
     check_commands(PROFILE_AGGREGATE, &PROFILE_COMMANDS);
+    check_commands(CONNECTION_AGGREGATE, &CONNECTION_COMMANDS);
 }
 
 /// The data schemas of the events of the model, by event type, for `aggregates`.
@@ -302,6 +385,39 @@ async fn profile_behaves_as_modelled() {
         &Fixtures::new(),
         &[],
         &ProfileAdapter,
+    )
+    .await
+    .assert_conforms();
+}
+
+/// Against the fake issuers of `agent_identity::test_fakes`, with the test services, which may fetch from the local
+/// network.
+#[tokio::test]
+async fn connection_behaves_as_modelled() {
+    let (_issuers, fixtures) = fake_issuers().await;
+    run_features(
+        &model(),
+        IDENTITY,
+        CONNECTION_AGGREGATE,
+        &fixtures,
+        &[],
+        &ConnectionAdapter {
+            services: IdentityServices::default(),
+        },
+    )
+    .await
+    .assert_conforms();
+}
+
+#[tokio::test]
+async fn connections_answer_as_modelled() {
+    run_read_model_features(
+        &model(),
+        IDENTITY,
+        "connections",
+        &Fixtures::new(),
+        &[],
+        &ProjectionsAdapter,
     )
     .await
     .assert_conforms();

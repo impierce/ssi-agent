@@ -12,20 +12,27 @@
 //!   and the command answers as carried out, which it was.
 //! - **Conflicts:** no command is decided again after a conflict; the store has no conflict retries.
 
-use crate::access::queries::ProfileQuery;
+use crate::access::queries::{ConnectionQuery, ConnectionsQuery, ProfileQuery};
 use crate::access::Access;
 use crate::configuration::{NoProfileObserver, ProfileObserver};
-use crate::error::ProfileError;
+use crate::connection::{
+    self, accept_connection_changes, add_connection, remove_connection, sync_connection, url_to_sync,
+    AcceptConnectionChanges, AddConnection, Connection, ConnectionAdded, ConnectionEvent, Fetched, RemoveConnection,
+    SyncConnection,
+};
+use crate::error::{ConnectionError, ProfileError};
+use crate::integration_events::{ConnectionIntegrationEvents, IntegrationEventSink};
 use crate::profile::{
     create_profile, update_country, update_description, update_display_name, update_logo, update_source, CreateProfile,
     Profile, ProfileDecider, ProfileEvent, Source, UpdateCountry, UpdateDescription, UpdateDisplayName, UpdateLogo,
     UpdateSource,
 };
-use crate::projections::{self, ProfileItem};
+use crate::projections::{self, ConnectionItem, ProfileItem};
 use crate::queries;
-use crate::responses::ProfileDto;
-use crate::subjects::PROFILE;
-use crate::PROFILE_ID;
+use crate::responses::{ConnectionDto, ProfileDto};
+use crate::subjects::{CONNECTIONS, PROFILE};
+use crate::{Id, PROFILE_ID};
+use agent_identity::services::IdentityServices;
 use agent_shared::config::{Display, Logo};
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use architecturekit::{
@@ -33,8 +40,11 @@ use architecturekit::{
     InMemoryView, Permanent, ProjectionOptions, ProjectionRun, ReadError, ReadOptions, Reconnect, RegisterSchemasError,
     Revisioned, State, Store, Subject, Subjects,
 };
+use chrono::{DateTime, Utc};
+use eventsourcingdb::read_your_writes::written_event;
 use eventsourcingdb::{classify, error_chain, EventSize, StoreFailure, Supervision};
 use futures::StreamExt as _;
+use identity_kit::did::Did;
 use shared_kernel::authorization::{AuthorizationError, CommandOperation};
 use std::convert::Infallible;
 use std::fmt;
@@ -49,7 +59,7 @@ pub use eventsourcingdb::read_your_writes::READ_YOUR_WRITES;
 /// The schemas of every event type of the identity context, to register with `EventSourcingDB`.
 #[must_use]
 pub fn schemas() -> Vec<EventSchema> {
-    ProfileEvent::schemas()
+    [ProfileEvent::schemas(), ConnectionEvent::schemas()].concat()
 }
 
 /// Why the identity context did not start. The cause is its [`std::error::Error::source`].
@@ -69,6 +79,9 @@ pub enum IdentityError {
     /// The profile refused a command.
     #[error(transparent)]
     Profile(ProfileError),
+    /// A connection refused a command.
+    #[error(transparent)]
+    Connection(ConnectionError),
     #[error(transparent)]
     Store(StoreFailure),
 }
@@ -95,16 +108,28 @@ fn read_failure(error: ReadError) -> StoreFailure {
     }
 }
 
+/// The time of a use case.
+pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
+
 /// What the context runs with besides its database.
 pub struct Settings {
+    /// What reaches outside: the HTTP client and the resolver of DIDs that fetch from other organisations, the secret
+    /// manager, the public URL.
+    pub services: Arc<IdentityServices>,
+    /// The time of the use cases, recorded in their events.
+    pub clock: Clock,
     /// Told the profile after each use case that may have changed it, such as
     /// [`ConfigurationDisplay`](crate::configuration::ConfigurationDisplay).
     pub profile_observer: Arc<dyn ProfileObserver>,
 }
 
-impl Default for Settings {
-    fn default() -> Self {
+impl Settings {
+    /// With `services`, the system clock, and no profile observer.
+    #[must_use]
+    pub fn new(services: Arc<IdentityServices>) -> Self {
         Self {
+            services,
+            clock: Arc::new(Utc::now),
             profile_observer: Arc::new(NoProfileObserver),
         }
     }
@@ -163,8 +188,12 @@ impl Deciders {
 /// What the use cases share.
 pub(crate) struct Inner {
     store: Store,
+    pub(crate) size: EventSize,
     deciders: Deciders,
     profiles: Arc<projections::Profiles>,
+    connections: Arc<projections::Connections>,
+    services: Arc<IdentityServices>,
+    clock: Clock,
     profile_observer: Arc<dyn ProfileObserver>,
 }
 
@@ -183,7 +212,7 @@ impl Inner {
     }
 
     /// The state of `subject` as its events say.
-    async fn load<S: State>(&self, subject: &Subject) -> Result<S, StoreFailure> {
+    pub(crate) async fn load<S: State>(&self, subject: &Subject) -> Result<S, StoreFailure> {
         let subjects = Subjects::exact(subject.clone());
         let options = ReadOptions::default();
         let events = self.store.read(&subjects, &options).await.map_err(read_failure)?;
@@ -267,6 +296,23 @@ impl Inner {
         Ok(())
     }
 
+    /// Executes a command of a connection and waits for its read model.
+    pub(crate) async fn execute_on_connection<C>(
+        &self,
+        decider: &connection::ConnectionDecider<C>,
+        command: C,
+    ) -> Result<Vec<StoredEvent>, IdentityError>
+    where
+        C: Command + CommandOperation + Clone,
+    {
+        let written = self
+            .execute(decider, command)
+            .await
+            .map_err(|error| IdentityError::store(error, IdentityError::Connection))?;
+        read_your_writes(&self.connections.view, &written, "connections").await;
+        Ok(written)
+    }
+
     /// Tells the observer the profile as its events say. A profile that cannot be read is logged and not told: the
     /// commands before were carried out.
     async fn tell_profile(&self) {
@@ -313,18 +359,35 @@ impl Identity {
 
         let token = CancellationToken::new();
         let profiles = Arc::new(projections::Profiles::default());
-        let runs: Vec<ProjectionRun> = vec![store.start_projection(
-            Subjects::tree(PROFILE.clone()),
-            Arc::clone(&profiles),
-            token.clone(),
-            ProjectionOptions::named("identity-profiles"),
-        )];
-        let Settings { profile_observer } = settings;
+        let connections = Arc::new(projections::Connections::default());
+        let runs: Vec<ProjectionRun> = vec![
+            store.start_projection(
+                Subjects::tree(PROFILE.clone()),
+                Arc::clone(&profiles),
+                token.clone(),
+                ProjectionOptions::named("identity-profiles"),
+            ),
+            store.start_projection(
+                Subjects::tree(CONNECTIONS.root()),
+                Arc::clone(&connections),
+                token.clone(),
+                ProjectionOptions::named("identity-connections"),
+            ),
+        ];
+        let Settings {
+            services,
+            clock,
+            profile_observer,
+        } = settings;
         let identity = Self {
             inner: Arc::new(Inner {
                 store,
                 deciders: Deciders::new(&size),
+                size,
                 profiles,
+                connections,
+                services,
+                clock,
                 profile_observer,
             }),
             token,
@@ -340,6 +403,25 @@ impl Identity {
     #[must_use]
     pub fn profiles_view(&self) -> &InMemoryView<String, ProfileItem> {
         &self.inner.profiles.view
+    }
+
+    /// The view of `connections`, to read with the functions of [`crate::queries`].
+    #[must_use]
+    pub fn connections_view(&self) -> &InMemoryView<String, ConnectionItem> {
+        &self.inner.connections.view
+    }
+
+    /// Starts a projection of the connection events from the first on that hands the integration event of each to
+    /// `sink`, with the types, payloads and IDs of `agent_identity`, until the context is stopped. Nothing starts it
+    /// yet; the application does at the cut-over.
+    #[must_use]
+    pub fn start_connection_integration_events(&self, sink: Arc<dyn IntegrationEventSink>) -> ProjectionRun {
+        self.inner.store.start_projection(
+            Subjects::tree(CONNECTIONS.root()),
+            Arc::new(ConnectionIntegrationEvents::new(sink)),
+            self.token.clone(),
+            ProjectionOptions::named("identity-connection-integration-events"),
+        )
     }
 
     /// The projections of the read models, watched since the start: a run that ends with a failure has been logged at
@@ -495,6 +577,141 @@ impl Identity {
         }
         inner.tell_profile().await;
         Ok(())
+    }
+}
+
+/// The ID of the connection a caller names, or [`ConnectionError::ConnectionNotFound`] if it can name none.
+fn connection_id(id: &str) -> Result<Id, IdentityError> {
+    Id::new(id).map_err(|_| IdentityError::Connection(ConnectionError::ConnectionNotFound))
+}
+
+impl Identity {
+    // Connections.
+
+    /// `POST /v0/connections`: adds the connection `connection_id`, which the caller generated, of the credential
+    /// issuer at `url`, which the caller normalized. The connection is read from its events first: one that has an
+    /// event refuses it before anything is fetched. Then the issuer is fetched and the decision made. Answers with the
+    /// connection as written.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not, the command is refused, or the store fails.
+    pub async fn add_connection(
+        &self,
+        access: &Access,
+        connection_id: Id,
+        url: url::Url,
+    ) -> Result<ConnectionDto, IdentityError> {
+        access
+            .authorize_command(connection_id.as_str(), AddConnection::OPERATION)
+            .await?;
+        access
+            .authorize_internal_query::<ConnectionQuery>(Some(connection_id.as_str()))
+            .await?;
+        let inner = &self.inner;
+        let known = inner
+            .load::<Connection>(&connection::subject(&connection_id))
+            .await
+            .map_err(IdentityError::Store)?;
+        if known.known {
+            return Err(IdentityError::Connection(ConnectionError::AlreadyExists));
+        }
+        let fetched = Arc::new(Box::pin(Fetched::from(&inner.services, &url, (inner.clock)())).await);
+        let written = inner
+            .execute_on_connection(
+                &add_connection(inner.size.clone(), fetched),
+                AddConnection { connection_id, url },
+            )
+            .await?;
+        written_event::<ConnectionAdded>(&written)
+            .map_err(|error| IdentityError::Store(StoreFailure::Unexpected(error)))?
+            .map(|added| ConnectionDto::from(added.data))
+            .ok_or_else(|| IdentityError::Store(StoreFailure::OutcomeUnknown("no connection was written".to_string())))
+    }
+
+    /// `POST /v0/connections/sync-connection`: syncs the connection `id`. The connection is read from its events
+    /// first: one that does not exist or has no URL refuses it before anything is fetched.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not, the command is refused, or the store fails.
+    pub async fn sync_connection(&self, access: &Access, id: &str) -> Result<(), IdentityError> {
+        access.authorize_command(id, SyncConnection::OPERATION).await?;
+        let connection_id = connection_id(id)?;
+        let inner = &self.inner;
+        let connection = inner
+            .load::<Connection>(&connection::subject(&connection_id))
+            .await
+            .map_err(IdentityError::Store)?;
+        let url = url_to_sync(&connection, &connection_id).map_err(IdentityError::Connection)?;
+        let fetched = Arc::new(Box::pin(Fetched::from(&inner.services, &url, (inner.clock)())).await);
+        inner
+            .execute_on_connection(
+                &sync_connection(inner.size.clone(), fetched),
+                SyncConnection { connection_id },
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// `POST /v0/connections/accept-pending-changes`: accepts the pending changes of the connection `id`.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not, the command is refused, or the store fails.
+    pub async fn accept_connection_changes(&self, access: &Access, id: &str) -> Result<(), IdentityError> {
+        access.authorize_command(id, AcceptConnectionChanges::OPERATION).await?;
+        let connection_id = connection_id(id)?;
+        let inner = &self.inner;
+        inner
+            .execute_on_connection(
+                &accept_connection_changes((inner.clock)()),
+                AcceptConnectionChanges { connection_id },
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// `POST /v0/connections/remove-connection`: removes the connection `id`.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not, the command is refused, or the store fails.
+    pub async fn remove_connection(&self, access: &Access, id: &str) -> Result<(), IdentityError> {
+        access.authorize_command(id, RemoveConnection::OPERATION).await?;
+        let connection_id = connection_id(id)?;
+        let inner = &self.inner;
+        inner
+            .execute_on_connection(&remove_connection(), RemoveConnection { connection_id })
+            .await?;
+        Ok(())
+    }
+
+    /// `GET /v0/connections/{id}`: the connection, `None` if there is none or it was removed.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not.
+    pub async fn connection(&self, access: &Access, id: &str) -> Result<Option<ConnectionDto>, IdentityError> {
+        access.authorize_query::<ConnectionQuery>(Some(id)).await?;
+        let Ok(connection) = queries::connection(&self.inner.connections.view, id).await;
+        Ok(connection.map(ConnectionDto::from))
+    }
+
+    /// `GET /v0/connections`: the connections, newest first, those of `url` and with `did` only, if given.
+    ///
+    /// # Errors
+    ///
+    /// If the caller may not.
+    pub async fn connections(
+        &self,
+        access: &Access,
+        url: Option<&url::Url>,
+        did: Option<&Did>,
+    ) -> Result<Vec<ConnectionDto>, IdentityError> {
+        access.authorize_query::<ConnectionsQuery>(None).await?;
+        let Ok(connections) = queries::connections(&self.inner.connections.view, url, did).await;
+        Ok(connections.into_iter().map(ConnectionDto::from).collect())
     }
 }
 

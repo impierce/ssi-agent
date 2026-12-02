@@ -3,10 +3,15 @@
 
 use crate::access::Access;
 use crate::configuration::ProfileObserver;
-use crate::error::ProfileError;
+use crate::connection::{add_connection, AddConnection, ConnectionEvent, Fetched};
+use crate::error::{ConnectionError, ProfileError};
 use crate::facade::{Identity, IdentityError, ProfileChanges, Settings};
+use crate::integration_events::IntegrationEventSink;
 use crate::profile::{Profile, Source};
 use crate::test_database::Database;
+use crate::Id;
+use agent_identity::services::IdentityServices;
+use agent_identity::test_fakes::FakeIssuer;
 use agent_shared::config::{Display, Logo};
 use architecturekit::eventsourcingdb::request_options::ReadEventsOptions;
 use architecturekit::eventsourcingdb::Event as StoredEvent;
@@ -16,7 +21,9 @@ use futures::TryStreamExt as _;
 use shared_kernel::authorization::{
     AuthorizationChecker, AuthorizationError, AuthorizationOperation, AuthorizationRequest, Caller,
 };
+use shared_kernel::event_bus::CloudEvent;
 use std::sync::{Arc, Mutex};
+use wiremock::ResponseTemplate;
 
 const SOURCE: &str = "https://unicore.test";
 
@@ -34,8 +41,13 @@ async fn start_with(database: &Database, settings: Settings) -> Identity {
     Identity::start(database.client(), SOURCE, settings).await.unwrap()
 }
 
+/// The settings of the tests: the test services of `agent_identity`, which may fetch from the local network.
+fn settings() -> Settings {
+    Settings::new(IdentityServices::default())
+}
+
 async fn start(database: &Database) -> Identity {
-    start_with(database, Settings::default()).await
+    start_with(database, settings()).await
 }
 
 /// Every event stored below `/identity`, oldest first.
@@ -93,6 +105,7 @@ async fn serves_the_use_cases_of_the_profile() {
         &database,
         Settings {
             profile_observer: Arc::clone(&observer) as Arc<dyn ProfileObserver>,
+            ..settings()
         },
     )
     .await;
@@ -343,4 +356,273 @@ async fn runs_on_a_database_in_a_container() {
     let identity = start(&database).await;
     identity.ensure_profile(None, false).await.unwrap();
     assert!(identity.profile(&Access::internal()).await.unwrap().is_some());
+}
+
+// Connections.
+
+/// An issuer that serves metadata named `name` and no DID configuration (`404`).
+async fn issuer(name: &str) -> FakeIssuer {
+    let issuer = FakeIssuer::start().await;
+    issuer
+        .serve_metadata(Some(serde_json::json!({ "name": name, "locale": "en" })))
+        .await;
+    issuer
+        .serve("/.well-known/did-configuration.json", ResponseTemplate::new(404))
+        .await;
+    issuer
+}
+
+/// Records every integration event it is handed.
+#[derive(Default)]
+struct RecordingSink(Mutex<Vec<CloudEvent>>);
+
+impl IntegrationEventSink for RecordingSink {
+    fn publish(&self, event: CloudEvent) {
+        self.0.lock().unwrap().push(event);
+    }
+}
+
+async fn until(condition: impl Fn() -> bool) {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !condition() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the condition did not hold within 10 seconds");
+}
+
+#[tokio::test]
+async fn serves_the_use_cases_of_connections() {
+    let database = Database::start().await;
+    let identity = start(&database).await;
+    let access = Access::internal();
+    let issuer = issuer("Example Issuer").await;
+    let url: url::Url = issuer.url().parse().unwrap();
+    let id = Id::generate();
+
+    let added = identity.add_connection(&access, id.clone(), url.clone()).await.unwrap();
+    assert_eq!(added.id, id.as_str());
+    assert_eq!(
+        added.display.as_ref().and_then(|display| display.name.as_deref()),
+        Some("Example Issuer")
+    );
+    assert_eq!(
+        identity.connection(&access, id.as_str()).await.unwrap(),
+        Some(added.clone())
+    );
+    assert_eq!(identity.connections(&access, Some(&url), None).await.unwrap(), [added]);
+
+    identity.sync_connection(&access, id.as_str()).await.unwrap();
+    identity.accept_connection_changes(&access, id.as_str()).await.unwrap();
+    identity.remove_connection(&access, id.as_str()).await.unwrap();
+    assert_eq!(identity.connection(&access, id.as_str()).await.unwrap(), None);
+    assert!(identity.connections(&access, None, None).await.unwrap().is_empty());
+    for refused in [
+        identity.sync_connection(&access, id.as_str()).await,
+        identity.remove_connection(&access, id.as_str()).await,
+        identity.remove_connection(&access, "no/segment").await,
+    ] {
+        assert!(
+            matches!(
+                refused,
+                Err(IdentityError::Connection(ConnectionError::ConnectionNotFound))
+            ),
+            "{refused:?}"
+        );
+    }
+    let again = identity.add_connection(&access, id.clone(), url).await;
+    assert!(
+        matches!(again, Err(IdentityError::Connection(ConnectionError::AlreadyExists))),
+        "{again:?}"
+    );
+
+    let subject = format!("/identity/connection/{id}");
+    let event = |name: &str| {
+        (
+            subject.clone(),
+            format!("com.impierce.unicore.identity.connection.{name}"),
+        )
+    };
+    assert_eq!(
+        written(&database).await,
+        [event("added"), event("synced"), event("removed")],
+        "accepting without pending changes writes nothing"
+    );
+    let requests = issuer.server.received_requests().await.unwrap();
+    assert_eq!(
+        requests.len(),
+        4,
+        "metadata and DID configuration, at the addition and the sync only"
+    );
+
+    // The integration events, from the first event on.
+    let sink = Arc::new(RecordingSink::default());
+    let _run = identity.start_connection_integration_events(Arc::clone(&sink) as Arc<dyn IntegrationEventSink>);
+    until(|| sink.0.lock().unwrap().len() == 2).await;
+    let published: Vec<(String, String)> = sink
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|event| (event.id.clone(), event.event_type.clone()))
+        .collect();
+    assert_eq!(
+        published,
+        [
+            (
+                format!("connection:{id}:1"),
+                "com.impierce.unicore.connection.invitation.created".to_string()
+            ),
+            (
+                format!("connection:{id}:2"),
+                "com.impierce.unicore.connection.established".to_string()
+            ),
+        ]
+    );
+}
+
+/// An issuer whose metadata cannot be had refuses the addition, and nothing is written; a connection is not fetched
+/// before its question is answered.
+#[tokio::test]
+async fn asks_every_question_before_the_issuer_is_fetched() {
+    let database = Database::start().await;
+    let identity = start(&database).await;
+    let issuer = issuer("Example Issuer").await;
+    let url: url::Url = issuer.url().parse().unwrap();
+    for refused_operation in ["identity.connections.add", "identity.connections.get"] {
+        let checker = Arc::new(Refusing(refused_operation, Mutex::default()));
+        let access = Access::new(Arc::clone(&checker) as Arc<dyn AuthorizationChecker>, Caller::Anonymous);
+        let refused = identity.add_connection(&access, Id::generate(), url.clone()).await;
+        assert!(matches!(refused, Err(IdentityError::Authorization(_))), "{refused:?}");
+    }
+    assert!(issuer.server.received_requests().await.unwrap().is_empty());
+
+    let without_metadata = FakeIssuer::start().await;
+    let refused = identity
+        .add_connection(
+            &Access::internal(),
+            Id::generate(),
+            without_metadata.url().parse().unwrap(),
+        )
+        .await;
+    assert!(
+        matches!(
+            refused,
+            Err(IdentityError::Connection(
+                ConnectionError::CredentialIssuerMetadataFetchFailed(_)
+            ))
+        ),
+        "{refused:?}"
+    );
+    assert!(written(&database).await.is_empty());
+}
+
+#[tokio::test]
+async fn two_additions_of_one_connection_add_it_once() {
+    let database = Database::start().await;
+    let identity = Arc::new(start(&database).await);
+    let issuer = issuer("Example Issuer").await;
+    let url: url::Url = issuer.url().parse().unwrap();
+    let id = Id::generate();
+    let tasks: Vec<_> = (0..2)
+        .map(|_| {
+            let identity = Arc::clone(&identity);
+            let (id, url) = (id.clone(), url.clone());
+            tokio::spawn(async move { identity.add_connection(&Access::internal(), id, url).await })
+        })
+        .collect();
+    let mut outcomes = Vec::new();
+    for task in tasks {
+        outcomes.push(task.await.unwrap());
+    }
+    assert_eq!(written(&database).await.len(), 1);
+    assert!(outcomes.iter().any(Result::is_ok));
+    for outcome in outcomes {
+        assert!(
+            matches!(
+                outcome,
+                Ok(_)
+                    | Err(IdentityError::Store(StoreFailure::Conflict)
+                        | IdentityError::Connection(ConnectionError::AlreadyExists))
+            ),
+            "{outcome:?}"
+        );
+    }
+}
+
+/// The linked presentations of the linked issuer of the fakes, `copies` times, as fetched.
+async fn linked_presentations(services: &IdentityServices, copies: usize) -> (Fetched, url::Url, Vec<FakeIssuer>) {
+    let (issuers, _) = agent_identity::test_fakes::fake_issuers().await;
+    let url: url::Url = issuers[0].url().parse().unwrap();
+    let mut fetched = Box::pin(Fetched::from(services, &url, chrono::Utc::now())).await;
+    let valid = fetched
+        .presentations
+        .iter()
+        .find(|presentation| presentation.result.valid)
+        .cloned()
+        .unwrap();
+    fetched.presentations = vec![valid; copies];
+    (fetched, url, issuers)
+}
+
+/// The most copies of the valid linked presentation of the fakes, with its one credential as JWT and decoded, that fit
+/// into one `added`, measured with the decider; one more is refused before anything is written, and the most that
+/// fit are written.
+#[tokio::test]
+async fn refuses_a_connection_too_large_for_an_event() {
+    let database = Database::start().await;
+    let identity = start(&database).await;
+    let services = IdentityServices::default();
+    let decide = |copies: usize| {
+        let services = Arc::clone(&services);
+        async move {
+            let (fetched, url, _issuers) = linked_presentations(&services, copies).await;
+            architecturekit::testing::given(
+                &add_connection(crate::conformance::size(), Arc::new(fetched)),
+                Vec::<ConnectionEvent>::new(),
+            )
+            .when(AddConnection {
+                connection_id: Id::new("connection-1").unwrap(),
+                url,
+            })
+            .await
+            .result()
+            .is_ok()
+        }
+    };
+    let mut fitting = 0;
+    while decide(fitting + 1).await {
+        fitting += 1;
+    }
+    eprintln!("{fitting} linked presentations of one credential fit into an `added`");
+    assert!(fitting > 0);
+
+    let (fetched, url, _issuers) = linked_presentations(&services, fitting).await;
+    let inner = &identity.inner;
+    inner
+        .execute_on_connection(
+            &add_connection(inner.size.clone(), Arc::new(fetched)),
+            AddConnection {
+                connection_id: Id::generate(),
+                url: url.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    let (fetched, _, _issuers) = linked_presentations(&services, fitting + 1).await;
+    let refused = inner
+        .execute_on_connection(
+            &add_connection(inner.size.clone(), Arc::new(fetched)),
+            AddConnection {
+                connection_id: Id::generate(),
+                url,
+            },
+        )
+        .await;
+    assert!(
+        matches!(refused, Err(IdentityError::Connection(ConnectionError::TooLarge))),
+        "{refused:?}"
+    );
+    assert_eq!(written(&database).await.len(), 1);
 }

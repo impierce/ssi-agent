@@ -44,20 +44,41 @@ Where the identity context on `bounded-contexts/bc-identity` behaves differently
   (`read-profile-updated-without-creation`).
 - **Scenarios:** `update-display-name-without-profile`
 
+### I-B-3: A connection is added once
+
+- **Type:** bug fix
+- **Before:** `add-connection` on a connection that exists replaces it and keeps its pending changes, and one on a
+  removed connection adds it again, which the view by ID then still answers as removed (findings "`add-connection` is
+  not checked to be new" and "A connection added again after its removal"). Through the API it cannot happen, since
+  the handler generates the ID.
+- **After:** `add-connection` on a connection that has an event, a removed one included, is refused with
+  `ConnectionError::AlreadyExists`, before the issuer is fetched. The read model still takes such histories, which
+  `bc-identity` does not write (`list-connection-added-again-after-removal`, `read-connection-added-again-after-removal`).
+- **Scenarios:** `add-connection-again`, `add-removed-connection-again`
+
+### I-B-4: Accepting pending changes without DIDs is refused
+
+- **Type:** bug fix
+- **Before:** `accept-connection-changes` unwraps the DIDs of the pending changes and panics on pending changes
+  without them, which no sync writes.
+- **After:** it is refused with `ConnectionError::PendingChangesWithoutDids`.
+- **Scenarios:** `accept-pending-changes-without-dids`
+
 ## Commands and events
 
 | ID | Before (`agent_identity`) | After (`bc-identity`) | Where | Type |
 | --- | --- | --- | --- | --- |
-| I-B-3 | A profile of any size is kept. | An event of more than 64 KiB is refused before anything is written, with `ProfileError::TooLarge`: a logo embedded as a `data:` URI of about 64 KiB, or a description or name of that size (test `refuses_a_logo_too_large_for_an_event`; database test `refuses_events_too_large_before_anything_is_written`). | `profile.rs` | foundation (EventSourcingDB) |
-| I-B-4 | The start compares the configuration with the profile of the read model and sends commands: an existing profile that is not provisioned is created again when no display is configured; `update-source` is sent at every start with a provisioned display or over a provisioned profile, also when nothing differs. | `Identity::ensure_profile` decides from the events of the profile and sends a command only for what differs: no creation of an existing profile, no `update-source` for a source the profile has. Starting twice writes nothing the second time (database test `starting_twice_changes_nothing_the_second_time`). | `facade.rs` | bug fix |
-| I-B-5 | `PATCH /v0/profile` asks the authorization checker for each field just before its command. | Every question is asked before the first command (database test `asks_every_question_before_the_first_write`). | `facade.rs` | choice |
-| I-B-6 | Events are stored by aggregate type and ID with their Rust variant name. | On the subjects `/identity/profile`, `/identity/connection/<id>`, `/identity/document/<id>` and `/identity/service/<id>`, with the types `com.impierce.unicore.identity.<aggregate>.<event>`. The data is that of the model; the store registers its schemas at start, and the database refuses data that does not match. | `lib.rs`, `schemas.json` | foundation (EventSourcingDB) |
-| I-B-7 | A command that loses a race fails with `AggregateConflict`; the in-memory store detects none. | A conflict is `StoreFailure::Conflict`, whatever the configuration; no command is decided again (database test `two_changes_of_one_subject_end_in_one_conflict`). | `facade.rs` | foundation (ArchitectureKit) |
-| I-B-8 | Events carry the caller's ID and type as metadata. | No caller: EventSourcingDB records the time of an event, not who caused it. | `facade.rs` | choice |
-| I-B-9 | The command handler logs `Executing command`, `Command rejected`, `Command failed` and the event store `Event committed`. | The same lines, at the same levels, with the operation names of `agent_identity` (`eventsourcingdb::execute`). The facade also logs `Identity read model behind a command` and `Identity projection reconnects` at `warn`. | `facade.rs` | foundation (ArchitectureKit) |
+| I-B-5 | Profiles and connections of any size are kept. | An event of more than 64 KiB is refused before anything is written, with the `TooLarge` refusal of its aggregate: `ProfileError::TooLarge` for a logo embedded as a `data:` URI of about 64 KiB, `ConnectionError::TooLarge` for an `added` or `synced` whose validations hold the credentials of many or large linked presentations (tests `refuses_a_logo_too_large_for_an_event`; database tests `refuses_events_too_large_before_anything_is_written`, `refuses_a_connection_too_large_for_an_event`). The thresholds are in `FINDINGS.md`, section 8. | `profile.rs`, `connection.rs` | foundation (EventSourcingDB) |
+| I-B-6 | The start compares the configuration with the profile of the read model and sends commands: an existing profile that is not provisioned is created again when no display is configured; `update-source` is sent at every start with a provisioned display or over a provisioned profile, also when nothing differs. | `Identity::ensure_profile` decides from the events of the profile and sends a command only for what differs: no creation of an existing profile, no `update-source` for a source the profile has. Starting twice writes nothing the second time (database test `starting_twice_changes_nothing_the_second_time`). | `facade.rs` | bug fix |
+| I-B-7 | `PATCH /v0/profile` asks the authorization checker for each field just before its command. `POST /v0/connections` asks for `identity.connections.get` (as the instance) after the connection was added, to read its answer. | Every question is asked before the first command and before anything is fetched; the questions are the same (database tests `asks_every_question_before_the_first_write`, `asks_every_question_before_the_issuer_is_fetched`). | `facade.rs` | choice |
+| I-B-8 | Events are stored by aggregate type and ID with their Rust variant name. | On the subjects `/identity/profile`, `/identity/connection/<id>`, `/identity/document/<id>` and `/identity/service/<id>`, with the types `com.impierce.unicore.identity.<aggregate>.<event>`. The data is that of the model; the store registers its schemas at start, and the database refuses data that does not match. | `lib.rs`, `schemas.json` | foundation (EventSourcingDB) |
+| I-B-9 | A command that loses a race fails with `AggregateConflict`; the in-memory store detects none. | A conflict is `StoreFailure::Conflict`, whatever the configuration; no command is decided again (database tests `two_changes_of_one_subject_end_in_one_conflict`, `two_additions_of_one_connection_add_it_once`). | `facade.rs` | foundation (ArchitectureKit) |
+| I-B-10 | Events carry the caller's ID and type as metadata. | No caller: EventSourcingDB records the time of an event, not who caused it. The integration events of connections carry no caller either (`integration_events.rs`). | `facade.rs` | choice |
+| I-B-11 | The command handler logs `Executing command`, `Command rejected`, `Command failed` and the event store `Event committed`. | The same lines, at the same levels, with the operation names of `agent_identity` (`eventsourcingdb::execute`). The facade also logs `Identity read model behind a command` and `Identity projection reconnects` at `warn`. | `facade.rs` | foundation (ArchitectureKit) |
+| I-B-12 | A connection fetches from its issuer inside the command, `add-connection` also for a connection that exists. The times of interaction are those of `IdentityServices::now`, fixed under the feature `test_utils`. `POST /v0/connections` answers with the connection read from the read model, `500` if it is not there. | The facade reads the connection from its events, refuses a command it does not allow before anything is fetched, fetches, then decides on what was fetched. The times are those of the clock of the facade (`Settings::clock`); the validations of linked presentations still take `IdentityServices::now`. `add_connection` answers with the connection as the event it wrote says (database test `serves_the_use_cases_of_connections`). | `facade.rs`, `connection.rs` | choice |
 
 ## Read models and queries
 
 | ID | Before (`agent_identity`) | After (`bc-identity`) | Where | Type |
 | --- | --- | --- | --- | --- |
-| I-B-10 | The views are kept by the event store's view repository; a command answers after its view is updated. | The read models are in memory, rebuilt from all events at every start; `Identity::start` returns once they have caught up. A command answers from the events it wrote and then waits up to 5 seconds for its read model (database test `rebuilds_the_read_models_on_a_new_start`). | `facade.rs`, `projections.rs` | foundation (ArchitectureKit) |
+| I-B-13 | The views are kept by the event store's view repository; a command answers after its view is updated. | The read models are in memory, rebuilt from all events at every start; `Identity::start` returns once they have caught up. A command answers from the events it wrote and then waits up to 5 seconds for its read model (database test `rebuilds_the_read_models_on_a_new_start`). | `facade.rs`, `projections.rs` | foundation (ArchitectureKit) |

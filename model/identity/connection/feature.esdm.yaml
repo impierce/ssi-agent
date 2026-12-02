@@ -202,7 +202,7 @@ scenarios:
     rejection:
       invariant: issuer-metadata-served
 - name: add-connection-again
-  description: The connection is not checked to be new.
+  description: A connection is added once.
   given:
   - event: added
     data:
@@ -221,17 +221,8 @@ scenarios:
       connection_id: connection-1
       url: <URL of the linked issuer>
   then:
-    events:
-    - event: added
-      data:
-        connection_id: connection-1
-        display: *display-of-the-linked-issuer
-        url: <URL of the linked issuer>
-        dids:
-        - <DID of the linked issuer>
-        first_interacted_at: <time of the command>
-        last_interacted_at: <time of the command>
-        validations: *validations-of-the-linked-issuer
+    rejection:
+      invariant: connection-added-once
 - name: add-removed-connection-again
   given:
   - event: added
@@ -253,16 +244,8 @@ scenarios:
       connection_id: connection-1
       url: <URL of the issuer without DID configuration>
   then:
-    events:
-    - event: added
-      data:
-        connection_id: connection-1
-        display: *display-of-the-issuer-without-did-configuration
-        url: <URL of the issuer without DID configuration>
-        dids: []
-        first_interacted_at: <time of the command>
-        last_interacted_at: <time of the command>
-        validations: *validations-without-did-configuration
+    rejection:
+      invariant: connection-added-once
 - name: sync-connection-with-changes
   description: The display and DIDs found differ; they wait as pending changes.
   given:
@@ -598,6 +581,34 @@ scenarios:
       connection_id: connection-1
   then:
     events: []
+- name: accept-pending-changes-without-dids
+  description: Pending changes without DIDs, which no sync writes, are refused.
+  given:
+  - event: added
+    data:
+      connection_id: connection-1
+      display: null
+      url: <URL of the linked issuer>
+      dids: []
+      first_interacted_at: '2026-01-01T09:00:00Z'
+      last_interacted_at: '2026-01-01T09:00:00Z'
+      validations: []
+  - event: synced
+    data:
+      connection_id: connection-1
+      validations: []
+      pending_changes:
+        dids: null
+        display: null
+      last_interacted_at: '2026-01-01T09:00:00Z'
+  when:
+    command: accept-connection-changes
+    actor: api-client
+    data:
+      connection_id: connection-1
+  then:
+    rejection:
+      invariant: pending-changes-name-dids
 - name: accept-changes-of-unknown-connection
   given: []
   when:

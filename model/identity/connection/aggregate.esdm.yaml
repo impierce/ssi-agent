@@ -6,7 +6,9 @@ scope:
   boundedContext: identity
 description: >-
   Another organisation, known by the URL of its credential issuer, from its addition through syncs, whose changes wait
-  for acceptance, to its removal.
+  for acceptance, to its removal. An event of more than 64 KiB, such as an `added` or `synced` with the credentials of
+  many or large linked presentations, is refused before anything is written (`ConnectionError::TooLarge`), which no
+  scenario shows.
 identifiedBy:
   source: generated
   generator: uuid
@@ -14,15 +16,25 @@ state:
   type: object
   description: >-
     What the decisions on a connection need. A connection exists while its ID is set: from `added`, or any later event,
-    to `removed`, which clears it. `pending_changes` holds the display and DIDs of the last sync that differed.
+    to `removed`, which clears it. `known` tells whether the subject has any event. `pending_changes` holds the
+    display and DIDs of the last sync that differed.
   properties:
+    known: { type: boolean, default: false }
     connection_id: { type: string, default: "" }
     url: { type: [string, "null"], default: null }
     dids: { type: array, items: { type: string }, default: [] }
     display: { type: [object, "null"], default: null }
     pending_changes: { type: [object, "null"], default: null }
-  required: [connection_id, url, dids, display, pending_changes]
+  required: [known, connection_id, url, dids, display, pending_changes]
 invariants:
+  - name: connection-added-once
+    rule: >-
+      A connection is added once: `add-connection` on a connection that has an event, a removed one included, is
+      refused (`ConnectionError::AlreadyExists`).
+  - name: pending-changes-name-dids
+    rule: >-
+      Changes are accepted only if the pending changes name DIDs (`ConnectionError::PendingChangesWithoutDids`). Only a
+      history no command writes has pending changes without them.
   - name: connection-exists
     rule: >-
       A connection is synced, its changes accepted or removed only while it exists: added and not removed

@@ -43,7 +43,9 @@ utoipa.workspace = true
 uuid.workspace = true
 
 # `test_utils` dependencies
+model-conformance = { path = "../model-conformance", optional = true }
 rstest = { workspace = true, optional = true }
+wiremock = { workspace = true, optional = true }
 
 [dev-dependencies]
 agent_api_http = { path = "../agent_api_http" }
@@ -70,5 +72,11 @@ tracing-test.workspace = true
 wiremock.workspace = true
 
 [features]
-test_utils = ["dep:rstest"]
+test_utils = [
+    "agent_secret_manager/test_utils",
+    "dep:model-conformance",
+    "dep:rstest",
+    "dep:wiremock",
+    "identity-kit/in-memory",
+]
 allow-localhost = ["agent_secret_manager/allow-localhost"]

@@ -1333,14 +1333,18 @@ dependencies = [
 name = "bc-identity"
 version = "0.1.0"
 dependencies = [
+ "agent_identity",
  "agent_shared",
  "architecturekit",
  "async-trait",
  "bc-identity",
  "chrono",
+ "cqrs-es",
  "eventsourcingdb 0.1.0",
  "futures",
+ "identity-kit",
  "model-conformance",
+ "oid4vci",
  "serde",
  "serde_json",
  "shared-kernel",
@@ -1349,6 +1353,7 @@ dependencies = [
  "tracing",
  "tracing-test",
  "url",
+ "wiremock",
 ]
 
 [[package]]
