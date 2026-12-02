@@ -1,0 +1,689 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: connection
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: connection
+description: Behaviour of a connection against fake credential issuers, one HTTP server each, on `127.0.0.1` at a port of
+  the test; `<URL of ...>` is the URL of one. The linked issuer serves the metadata `Example Issuer`, a DID configuration
+  whose credential links its `did:web` (`<DID of the linked issuer>`, on `localhost` at the same port) to its origin, the
+  DID document of that `did:web`, and a presentation of a credential it issued to itself. The other issuers are named by
+  what they lack. `<time of the command>` is the time of the services; the other `<...>` are values of the fake issuers,
+  error messages among them, which name their URLs.
+scenarios:
+- name: add-connection-of-linked-issuer
+  description: 'The issuer links its `did:web` to its domain, and the DID document advertises two presentations: one that
+    validates, and one whose URL answers `404`.'
+  given: []
+  when:
+    command: add-connection
+    actor: api-client
+    data:
+      connection_id: connection-1
+      url: <URL of the linked issuer>
+  then:
+    events:
+    - event: added
+      data:
+        connection_id: connection-1
+        display: &display-of-the-linked-issuer
+          name: Example Issuer
+          locale: en
+          logo:
+            uri: https://issuer.example/logo.png
+            alt_text: Logo
+        url: <URL of the linked issuer>
+        dids:
+        - <DID of the linked issuer>
+        first_interacted_at: <time of the command>
+        last_interacted_at: <time of the command>
+        validations: &validations-of-the-linked-issuer
+        - DomainLinkage:
+            domain: <URL of the linked issuer>
+            did: <DID of the linked issuer>
+            result:
+              valid: true
+              error: null
+              last_validated_at: <time of the command>
+        - LinkedVp:
+            url: <presentation URL of the linked issuer>
+            did: <DID of the linked issuer>
+            domain_linkage_valid: true
+            result:
+              valid: true
+              error: null
+              last_validated_at: <time of the command>
+            credentials:
+            - credential: <decoded credential of the linked issuer>
+              jwt: <credential of the linked issuer>
+              result:
+                valid: true
+                error: null
+                last_validated_at: <time of the command>
+        - LinkedVp:
+            url: <missing presentation URL of the linked issuer>
+            did: <DID of the linked issuer>
+            domain_linkage_valid: true
+            result:
+              valid: false
+              error: <error of the missing presentation>
+              last_validated_at: <time of the command>
+            credentials: []
+- name: add-connection-of-issuer-with-unverifiable-linkage
+  description: The DID configuration names a `did:key` whose credential claims another origin; the DID is kept, its linkage
+    invalid. A `did:key` document advertises no presentations.
+  given: []
+  when:
+    command: add-connection
+    actor: api-client
+    data:
+      connection_id: connection-1
+      url: <URL of the unlinked issuer>
+  then:
+    events:
+    - event: added
+      data:
+        connection_id: connection-1
+        display:
+          name: Unlinked Issuer
+          locale: en
+          logo: null
+        url: <URL of the unlinked issuer>
+        dids:
+        - did:key:z6MkoTHsgNNrby8JzCNQ1iRLyW5QQ6R8Xuu6AA8igGrMVPUM
+        first_interacted_at: <time of the command>
+        last_interacted_at: <time of the command>
+        validations:
+        - DomainLinkage:
+            domain: <URL of the unlinked issuer>
+            did: did:key:z6MkoTHsgNNrby8JzCNQ1iRLyW5QQ6R8Xuu6AA8igGrMVPUM
+            result:
+              valid: false
+              error: <linkage error of the unlinked issuer>
+              last_validated_at: <time of the command>
+- name: add-connection-without-did-configuration
+  description: The DID configuration answers `404`.
+  given: []
+  when:
+    command: add-connection
+    actor: api-client
+    data:
+      connection_id: connection-1
+      url: <URL of the issuer without DID configuration>
+  then:
+    events:
+    - event: added
+      data:
+        connection_id: connection-1
+        display: &display-of-the-issuer-without-did-configuration
+          name: Issuer Without DID Configuration
+          locale: en
+          logo: null
+        url: <URL of the issuer without DID configuration>
+        dids: []
+        first_interacted_at: <time of the command>
+        last_interacted_at: <time of the command>
+        validations: &validations-without-did-configuration
+        - DomainLinkage:
+            domain: <URL of the issuer without DID configuration>
+            did: null
+            result:
+              valid: false
+              error: <error of the missing DID configuration>
+              last_validated_at: <time of the command>
+- name: add-connection-with-unavailable-did-configuration
+  description: The DID configuration answers `503`; adding does not tell it apart from a missing one.
+  given: []
+  when:
+    command: add-connection
+    actor: api-client
+    data:
+      connection_id: connection-1
+      url: <URL of the issuer with an unavailable DID configuration>
+  then:
+    events:
+    - event: added
+      data:
+        connection_id: connection-1
+        display: &display-of-the-issuer-with-an-unavailable-did-configuration
+          name: Issuer With Unavailable DID Configuration
+          locale: en
+          logo: null
+        url: <URL of the issuer with an unavailable DID configuration>
+        dids: []
+        first_interacted_at: <time of the command>
+        last_interacted_at: <time of the command>
+        validations: &validations-with-unavailable-did-configuration
+        - DomainLinkage:
+            domain: <URL of the issuer with an unavailable DID configuration>
+            did: null
+            result:
+              valid: false
+              error: <error of the unavailable DID configuration>
+              last_validated_at: <time of the command>
+- name: add-connection-without-display
+  description: The metadata has no display, and the entries of the DID configuration name no DID.
+  given: []
+  when:
+    command: add-connection
+    actor: api-client
+    data:
+      connection_id: connection-1
+      url: <URL of the issuer without display>
+  then:
+    events:
+    - event: added
+      data:
+        connection_id: connection-1
+        display: null
+        url: <URL of the issuer without display>
+        dids: []
+        first_interacted_at: <time of the command>
+        last_interacted_at: <time of the command>
+        validations:
+        - DomainLinkage:
+            domain: <URL of the issuer without display>
+            did: null
+            result:
+              valid: false
+              error: No linked DIDs found in the domain's DID configuration
+              last_validated_at: <time of the command>
+- name: add-connection-without-metadata
+  description: The metadata endpoint answers `500`.
+  given: []
+  when:
+    command: add-connection
+    actor: api-client
+    data:
+      connection_id: connection-1
+      url: <URL of the issuer without metadata>
+  then:
+    rejection:
+      invariant: issuer-metadata-served
+- name: add-connection-again
+  description: The connection is not checked to be new.
+  given:
+  - event: added
+    data:
+      connection_id: connection-1
+      display: *display-of-the-issuer-without-did-configuration
+      url: <URL of the issuer without DID configuration>
+      dids:
+      - did:key:z6MkoTHsgNNrby8JzCNQ1iRLyW5QQ6R8Xuu6AA8igGrMVPUM
+      first_interacted_at: '2026-01-01T09:00:00Z'
+      last_interacted_at: '2026-01-01T09:00:00Z'
+      validations: []
+  when:
+    command: add-connection
+    actor: api-client
+    data:
+      connection_id: connection-1
+      url: <URL of the linked issuer>
+  then:
+    events:
+    - event: added
+      data:
+        connection_id: connection-1
+        display: *display-of-the-linked-issuer
+        url: <URL of the linked issuer>
+        dids:
+        - <DID of the linked issuer>
+        first_interacted_at: <time of the command>
+        last_interacted_at: <time of the command>
+        validations: *validations-of-the-linked-issuer
+- name: add-removed-connection-again
+  given:
+  - event: added
+    data:
+      connection_id: connection-1
+      display: *display-of-the-issuer-without-did-configuration
+      url: <URL of the issuer without DID configuration>
+      dids: []
+      first_interacted_at: '2026-01-01T09:00:00Z'
+      last_interacted_at: '2026-01-01T09:00:00Z'
+      validations: []
+  - event: removed
+    data:
+      connection_id: connection-1
+  when:
+    command: add-connection
+    actor: api-client
+    data:
+      connection_id: connection-1
+      url: <URL of the issuer without DID configuration>
+  then:
+    events:
+    - event: added
+      data:
+        connection_id: connection-1
+        display: *display-of-the-issuer-without-did-configuration
+        url: <URL of the issuer without DID configuration>
+        dids: []
+        first_interacted_at: <time of the command>
+        last_interacted_at: <time of the command>
+        validations: *validations-without-did-configuration
+- name: sync-connection-with-changes
+  description: The display and DIDs found differ; they wait as pending changes.
+  given:
+  - event: added
+    data:
+      connection_id: connection-1
+      display:
+        name: Old Name
+        locale: en
+        logo: null
+      url: <URL of the linked issuer>
+      dids: []
+      first_interacted_at: '2026-01-01T09:00:00Z'
+      last_interacted_at: '2026-01-01T09:00:00Z'
+      validations: []
+  when:
+    command: sync-connection
+    actor: api-client
+    data:
+      connection_id: connection-1
+  then:
+    events:
+    - event: synced
+      data:
+        connection_id: connection-1
+        validations: *validations-of-the-linked-issuer
+        pending_changes:
+          dids:
+          - <DID of the linked issuer>
+          display: *display-of-the-linked-issuer
+        last_interacted_at: <time of the command>
+- name: sync-connection-without-changes
+  given:
+  - event: added
+    data:
+      connection_id: connection-1
+      display: *display-of-the-linked-issuer
+      url: <URL of the linked issuer>
+      dids:
+      - <DID of the linked issuer>
+      first_interacted_at: '2026-01-01T09:00:00Z'
+      last_interacted_at: '2026-01-01T09:00:00Z'
+      validations: []
+  when:
+    command: sync-connection
+    actor: api-client
+    data:
+      connection_id: connection-1
+  then:
+    events:
+    - event: synced
+      data:
+        connection_id: connection-1
+        validations: *validations-of-the-linked-issuer
+        pending_changes: null
+        last_interacted_at: <time of the command>
+- name: sync-connection-clears-pending-changes
+  description: A sync that finds what the connection has clears earlier pending changes.
+  given:
+  - event: added
+    data:
+      connection_id: connection-1
+      display: *display-of-the-linked-issuer
+      url: <URL of the linked issuer>
+      dids:
+      - <DID of the linked issuer>
+      first_interacted_at: '2026-01-01T09:00:00Z'
+      last_interacted_at: '2026-01-01T09:00:00Z'
+      validations: []
+  - event: synced
+    data:
+      connection_id: connection-1
+      validations: []
+      pending_changes:
+        dids: []
+        display:
+          name: Old Name
+          locale: en
+          logo: null
+      last_interacted_at: '2026-01-01T09:00:00Z'
+  when:
+    command: sync-connection
+    actor: api-client
+    data:
+      connection_id: connection-1
+  then:
+    events:
+    - event: synced
+      data:
+        connection_id: connection-1
+        validations: *validations-of-the-linked-issuer
+        pending_changes: null
+        last_interacted_at: <time of the command>
+- name: sync-connection-without-did-configuration
+  description: A missing DID configuration proposes to remove the DIDs.
+  given:
+  - event: added
+    data:
+      connection_id: connection-1
+      display: *display-of-the-issuer-without-did-configuration
+      url: <URL of the issuer without DID configuration>
+      dids:
+      - did:key:z6MkoTHsgNNrby8JzCNQ1iRLyW5QQ6R8Xuu6AA8igGrMVPUM
+      first_interacted_at: '2026-01-01T09:00:00Z'
+      last_interacted_at: '2026-01-01T09:00:00Z'
+      validations: []
+  when:
+    command: sync-connection
+    actor: api-client
+    data:
+      connection_id: connection-1
+  then:
+    events:
+    - event: synced
+      data:
+        connection_id: connection-1
+        validations: *validations-without-did-configuration
+        pending_changes:
+          dids: []
+          display: *display-of-the-issuer-without-did-configuration
+        last_interacted_at: <time of the command>
+- name: sync-connection-with-unavailable-did-configuration
+  description: An unavailable DID configuration keeps the DIDs.
+  given:
+  - event: added
+    data:
+      connection_id: connection-1
+      display: *display-of-the-issuer-with-an-unavailable-did-configuration
+      url: <URL of the issuer with an unavailable DID configuration>
+      dids:
+      - did:key:z6MkoTHsgNNrby8JzCNQ1iRLyW5QQ6R8Xuu6AA8igGrMVPUM
+      first_interacted_at: '2026-01-01T09:00:00Z'
+      last_interacted_at: '2026-01-01T09:00:00Z'
+      validations: []
+  when:
+    command: sync-connection
+    actor: api-client
+    data:
+      connection_id: connection-1
+  then:
+    events:
+    - event: synced
+      data:
+        connection_id: connection-1
+        validations: *validations-with-unavailable-did-configuration
+        pending_changes: null
+        last_interacted_at: <time of the command>
+- name: sync-connection-without-metadata
+  given:
+  - event: added
+    data:
+      connection_id: connection-1
+      display:
+        name: Gone Issuer
+        locale: en
+        logo: null
+      url: <URL of the issuer without metadata>
+      dids: []
+      first_interacted_at: '2026-01-01T09:00:00Z'
+      last_interacted_at: '2026-01-01T09:00:00Z'
+      validations: []
+  when:
+    command: sync-connection
+    actor: api-client
+    data:
+      connection_id: connection-1
+  then:
+    rejection:
+      invariant: issuer-metadata-served
+- name: sync-unknown-connection
+  given: []
+  when:
+    command: sync-connection
+    actor: api-client
+    data:
+      connection_id: connection-1
+  then:
+    rejection:
+      invariant: connection-exists
+- name: sync-removed-connection
+  given:
+  - event: added
+    data:
+      connection_id: connection-1
+      display: *display-of-the-linked-issuer
+      url: <URL of the linked issuer>
+      dids:
+      - <DID of the linked issuer>
+      first_interacted_at: '2026-01-01T09:00:00Z'
+      last_interacted_at: '2026-01-01T09:00:00Z'
+      validations: []
+  - event: removed
+    data:
+      connection_id: connection-1
+  when:
+    command: sync-connection
+    actor: api-client
+    data:
+      connection_id: connection-1
+  then:
+    rejection:
+      invariant: connection-exists
+- name: sync-connection-without-url
+  description: A history that begins with `synced`, which no command writes.
+  given:
+  - event: synced
+    data:
+      connection_id: connection-1
+      validations: []
+      pending_changes: null
+      last_interacted_at: '2026-01-01T09:00:00Z'
+  when:
+    command: sync-connection
+    actor: api-client
+    data:
+      connection_id: connection-1
+  then:
+    rejection:
+      invariant: connection-has-url
+- name: accept-connection-changes
+  given:
+  - event: added
+    data:
+      connection_id: connection-1
+      display:
+        name: Old Name
+        locale: en
+        logo: null
+      url: <URL of the linked issuer>
+      dids: []
+      first_interacted_at: '2026-01-01T09:00:00Z'
+      last_interacted_at: '2026-01-01T09:00:00Z'
+      validations: []
+  - event: synced
+    data:
+      connection_id: connection-1
+      validations: []
+      pending_changes:
+        dids:
+        - <DID of the linked issuer>
+        display: *display-of-the-linked-issuer
+      last_interacted_at: '2026-01-01T09:00:00Z'
+  when:
+    command: accept-connection-changes
+    actor: api-client
+    data:
+      connection_id: connection-1
+  then:
+    events:
+    - event: changes-accepted
+      data:
+        connection_id: connection-1
+        display: *display-of-the-linked-issuer
+        dids:
+        - <DID of the linked issuer>
+        last_interacted_at: <time of the command>
+        pending_changes: null
+- name: accept-removal-of-dids-and-display
+  given:
+  - event: added
+    data:
+      connection_id: connection-1
+      display: *display-of-the-linked-issuer
+      url: <URL of the linked issuer>
+      dids:
+      - <DID of the linked issuer>
+      first_interacted_at: '2026-01-01T09:00:00Z'
+      last_interacted_at: '2026-01-01T09:00:00Z'
+      validations: []
+  - event: synced
+    data:
+      connection_id: connection-1
+      validations: []
+      pending_changes:
+        dids: []
+        display: null
+      last_interacted_at: '2026-01-01T09:00:00Z'
+  when:
+    command: accept-connection-changes
+    actor: api-client
+    data:
+      connection_id: connection-1
+  then:
+    events:
+    - event: changes-accepted
+      data:
+        connection_id: connection-1
+        display: null
+        dids: []
+        last_interacted_at: <time of the command>
+        pending_changes: null
+- name: accept-without-pending-changes
+  given:
+  - event: added
+    data:
+      connection_id: connection-1
+      display: *display-of-the-linked-issuer
+      url: <URL of the linked issuer>
+      dids:
+      - <DID of the linked issuer>
+      first_interacted_at: '2026-01-01T09:00:00Z'
+      last_interacted_at: '2026-01-01T09:00:00Z'
+      validations: []
+  when:
+    command: accept-connection-changes
+    actor: api-client
+    data:
+      connection_id: connection-1
+  then:
+    events: []
+- name: accept-after-sync-without-changes
+  given:
+  - event: added
+    data:
+      connection_id: connection-1
+      display: *display-of-the-linked-issuer
+      url: <URL of the linked issuer>
+      dids:
+      - <DID of the linked issuer>
+      first_interacted_at: '2026-01-01T09:00:00Z'
+      last_interacted_at: '2026-01-01T09:00:00Z'
+      validations: []
+  - event: synced
+    data:
+      connection_id: connection-1
+      validations: []
+      pending_changes: null
+      last_interacted_at: '2026-01-01T09:00:00Z'
+  when:
+    command: accept-connection-changes
+    actor: api-client
+    data:
+      connection_id: connection-1
+  then:
+    events: []
+- name: accept-changes-of-unknown-connection
+  given: []
+  when:
+    command: accept-connection-changes
+    actor: api-client
+    data:
+      connection_id: connection-1
+  then:
+    rejection:
+      invariant: connection-exists
+- name: remove-connection
+  given:
+  - event: added
+    data:
+      connection_id: connection-1
+      display: *display-of-the-linked-issuer
+      url: <URL of the linked issuer>
+      dids:
+      - <DID of the linked issuer>
+      first_interacted_at: '2026-01-01T09:00:00Z'
+      last_interacted_at: '2026-01-01T09:00:00Z'
+      validations: []
+  when:
+    command: remove-connection
+    actor: api-client
+    data:
+      connection_id: connection-1
+  then:
+    events:
+    - event: removed
+      data:
+        connection_id: connection-1
+- name: remove-connection-under-another-id
+  description: The event carries the ID of the command; the API sends the command to the aggregate of that ID, so they agree
+    there.
+  given:
+  - event: added
+    data:
+      connection_id: connection-1
+      display: *display-of-the-linked-issuer
+      url: <URL of the linked issuer>
+      dids:
+      - <DID of the linked issuer>
+      first_interacted_at: '2026-01-01T09:00:00Z'
+      last_interacted_at: '2026-01-01T09:00:00Z'
+      validations: []
+  when:
+    command: remove-connection
+    actor: api-client
+    data:
+      connection_id: connection-2
+  then:
+    events:
+    - event: removed
+      data:
+        connection_id: connection-2
+- name: remove-unknown-connection
+  given: []
+  when:
+    command: remove-connection
+    actor: api-client
+    data:
+      connection_id: connection-1
+  then:
+    rejection:
+      invariant: connection-exists
+- name: remove-removed-connection
+  given:
+  - event: added
+    data:
+      connection_id: connection-1
+      display: *display-of-the-linked-issuer
+      url: <URL of the linked issuer>
+      dids:
+      - <DID of the linked issuer>
+      first_interacted_at: '2026-01-01T09:00:00Z'
+      last_interacted_at: '2026-01-01T09:00:00Z'
+      validations: []
+  - event: removed
+    data:
+      connection_id: connection-1
+  when:
+    command: remove-connection
+    actor: api-client
+    data:
+      connection_id: connection-1
+  then:
+    rejection:
+      invariant: connection-exists

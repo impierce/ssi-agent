@@ -3,7 +3,7 @@ use cqrs_es::DomainEvent;
 use oid4vp::token::vp_token_validator::DecodedVpToken;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, strum::Display)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, strum::Display, strum::VariantNames)]
 pub enum AuthorizationRequestEvent {
     AuthorizationRequestCreated {
         authorization_request: Box<GenericAuthorizationRequest>,

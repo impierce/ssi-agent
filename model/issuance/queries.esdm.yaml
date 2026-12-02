@@ -1,0 +1,420 @@
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-nonce
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  Reads one nonce, as `NonceValidationService` does for the credential endpoint before it redeems the nonce. No route
+  reads it.
+readModel: nonces
+parameters:
+  type: object
+  properties:
+    c_nonce: { type: string }
+  required: [c_nonce]
+result:
+  type: [object, "null"]
+  description: The nonce and whether it was redeemed; `null` for a nonce never generated or redeemed; a nonce only redeemed has an empty `c_nonce`.
+actors:
+  - instance
+metadata:
+  annotations:
+    unicore.operation: issuance.nonces.get
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-status-list
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  Reads one status list, as `add_index` does to choose an unused index. No route reads it.
+readModel: status-lists
+parameters:
+  type: object
+  properties:
+    status_list_id: { type: string }
+  required: [status_list_id]
+result:
+  type: [object, "null"]
+  description: The ID, the list and the indices in use; `null` for a list never created.
+actors:
+  - instance
+metadata:
+  annotations:
+    unicore.operation: issuance.status_lists.get
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-status-lists
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  Reads every status list, as `status_list_with_room` does to find one with room. No route reads it.
+readModel: status-lists
+parameters:
+  type: object
+  additionalProperties: false
+result:
+  type: [object, "null"]
+  description: The status lists by ID, in the order of their first event; `null` without any.
+actors:
+  - instance
+metadata:
+  annotations:
+    unicore.operation: issuance.status_lists.list
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-status-list-token
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  Serves a status list as a Status List Token: `GET /ietf-oauth-token-status-list/<status_list_id>`, as
+  `application/statuslist+jwt`, gzip-encoded if the request allows it. Public and not authorized.
+readModel: status-lists
+parameters:
+  type: object
+  properties:
+    status_list_id: { type: string }
+  required: [status_list_id]
+result:
+  type: [string, "null"]
+  description: >-
+    A JWT of type `statuslist+jwt` with `sub`, the status list URL, `iat`, the time of the request, and the list as
+    stored, signed with the preferred signing algorithm by the instance's key for the preferred DID method; without
+    `iss`, `exp` and `ttl`. `null` for a list never created, which the route answers with `404`.
+constraints:
+  - name: signed-on-every-request
+    rule: The token is signed again on every request; a failure of signing is a `500`.
+actors:
+  - verifier
+metadata:
+  annotations:
+    unicore.openapi-operation-id: token_status_list
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-public-offer
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  Reads the public offer of a credential offer, by the ID `public_offer:<offer_id>`. No route returns it: the credential
+  endpoint reads it to tell whether an offer is a public offer, deleted and offline ones included; the credential offer
+  route to tell whether a public offer may be resolved (online and not deleted); the token endpoint of the
+  authorization context to refuse a pre-authorized code or issuer state of a public offer that is offline or deleted.
+readModel: public-offers
+parameters:
+  type: object
+  properties:
+    offer_id: { type: string }
+  required: [offer_id]
+result:
+  type: [object, "null"]
+  description: The public offer; `null` if the offer is no public offer.
+actors:
+  - instance
+  - authorization-server
+metadata:
+  annotations:
+    unicore.operation: issuance.public_offers.get
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-public-offers
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: "Reads every public offer that is not deleted: `GET /v0/get-all-public-offers`."
+readModel: public-offers
+parameters:
+  type: object
+  additionalProperties: false
+result:
+  type: array
+  description: >-
+    Newest first by their first event: `id`, the offer's ID, `templateId`, `status` `Active` (online and not deleted)
+    or `Inactive`, and `amountIssued`, the number of credential responses of the offer in the `offers` read model, 0
+    without the offer.
+  items: { type: object }
+actors:
+  - api-client
+metadata:
+  annotations:
+    unicore.operation: issuance.public_offers.list
+    unicore.openapi-operation-id: all_public_offers
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-credential-reissuance
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: "Reads one reissuance: `GET /v0/get-credential-reissuance/<id>`."
+readModel: reissuances
+parameters:
+  type: object
+  properties:
+    id: { type: string }
+  required: [id]
+result:
+  type: [object, "null"]
+  description: The fields of the reissuance; `null` for one never created, which the route answers with `404`.
+actors:
+  - api-client
+metadata:
+  annotations:
+    unicore.operation: issuance.credential_reissuances.get
+    unicore.openapi-operation-id: get_credential_reissuance
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-credential-reissuances
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: "Reads every reissuance: `GET /v0/list-all-credential-reissuances`."
+readModel: reissuances
+parameters:
+  type: object
+  additionalProperties: false
+result:
+  type: array
+  description: The reissuances, in no defined order; empty without any.
+  items: { type: object }
+actors:
+  - api-client
+metadata:
+  annotations:
+    unicore.operation: issuance.credential_reissuances.list
+    unicore.openapi-operation-id: list_all_credential_reissuances
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-server-config
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  Reads the server config. No route returns it: the start reads it to decide which commands to send, the credential
+  configuration projection to skip commands that change nothing, the credential endpoint for the metadata it verifies
+  proofs against, and the creation of credentials and reissuances for a template's configuration and holder
+  authorization.
+readModel: server-configs
+parameters:
+  type: object
+  additionalProperties: false
+result:
+  type: [object, "null"]
+  description: The fields of the server config; `null` before the start initialized it.
+actors:
+  - instance
+metadata:
+  annotations:
+    unicore.operation: issuance.configurations.get
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-credential-issuer-metadata
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: "Serves the credential issuer metadata: `GET /.well-known/openid-credential-issuer`. Public."
+readModel: server-configs
+parameters:
+  type: object
+  additionalProperties: false
+result:
+  type: [object, "null"]
+  description: >-
+    The credential issuer metadata of the server config, with `display` replaced by every `display` entry of the
+    configuration; `null` before the initialization, which the route answers with `404`.
+actors:
+  - wallet
+metadata:
+  annotations:
+    unicore.openapi-operation-id: well_known_openid_credential_issuer
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-authorization-server-metadata
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: "Serves the authorization server metadata: `GET /.well-known/oauth-authorization-server`. Public."
+readModel: server-configs
+parameters:
+  type: object
+  additionalProperties: false
+result:
+  type: [object, "null"]
+  description: The authorization server metadata; `null` before the initialization, which the route answers with `404`.
+actors:
+  - wallet
+metadata:
+  annotations:
+    unicore.openapi-operation-id: well_known_oauth_authorization_server
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-sd-jwt-vc-type-metadata
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  Serves the SD-JWT VC type metadata of a credential configuration: `GET /vct/<credential_configuration_id>/<version>`,
+  the ID base64url-encoded without padding. Public.
+readModel: server-configs
+parameters:
+  type: object
+  properties:
+    credential_configuration_id: { type: string }
+    version: { type: string }
+  required: [credential_configuration_id, version]
+result:
+  type: [object, "null"]
+  description: >-
+    `vct` under the public URL with the path's ID and version, the configuration's ID as `name`, its displays, and a
+    claim per claim description, selectively disclosable always at the top level of the claims and never below;
+    `null` for an ID that does not decode or names no configuration, which the route answers with `404`.
+actors:
+  - verifier
+  - wallet
+metadata:
+  annotations:
+    unicore.openapi-operation-id: vct_type_metadata
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-credential
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  Reads one credential: `GET /v0/credentials/<credential_id>`. The credential endpoint reads the same view to decide
+  how to sign each credential of an offer and to hand out the signed one; `POST /v0/credentials` to answer with the
+  credential it created; the reissuance service and `PATCH /v0/credentials/<credential_id>` before their commands.
+readModel: credentials
+parameters:
+  type: object
+  properties:
+    credential_id: { type: string }
+  required: [credential_id]
+result:
+  type: [object, "null"]
+  description: The fields of the read model; `null` for a credential never created, which the route answers with `404`.
+actors:
+  - api-client
+  - instance
+metadata:
+  annotations:
+    unicore.operation: issuance.credentials.get
+    unicore.openapi-operation-id: get_credential_by_id
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-credentials
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  Reads every credential: `GET /v0/credentials`. The notification endpoint reads the same view of all credentials to
+  find the credential of a notification ID.
+readModel: credentials
+parameters:
+  type: object
+  additionalProperties: false
+result:
+  type: array
+  description: The credentials, newest first by their first event; empty without any.
+  items: { type: object }
+actors:
+  - api-client
+  - wallet
+metadata:
+  annotations:
+    unicore.operation: issuance.credentials.list
+    unicore.openapi-operation-id: get_all_credentials
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-offer
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  Reads one offer: `GET /v0/offers/<offer_id>`. `POST /v0/offers` and the routes that create credentials read the same
+  view to tell whether an offer exists and to answer with its credential offer string; the credential endpoint polls
+  it until the offer has credentials (every 100 ms, up to `external_server_response_timeout_ms`, then `500`), reads
+  its holder, and reads the credential response back; the list of public offers counts its responses.
+readModel: offers
+parameters:
+  type: object
+  properties:
+    offer_id: { type: string }
+  required: [offer_id]
+result:
+  type: [object, "null"]
+  description: The fields of the read model; `null` for an offer never created, which the route answers with `404`.
+actors:
+  - api-client
+  - instance
+metadata:
+  annotations:
+    unicore.operation: issuance.offers.get
+    unicore.openapi-operation-id: get_offer_by_id
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-offers
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  Reads every offer: `GET /v0/offers`. The token endpoint of the authorization context reads the view of all offers
+  to find the offer of a pre-authorized code and compare the transaction code.
+readModel: offers
+parameters:
+  type: object
+  additionalProperties: false
+result:
+  type: array
+  description: The offers, newest first by their first event; empty without any.
+  items: { type: object }
+actors:
+  - api-client
+  - authorization-server
+metadata:
+  annotations:
+    unicore.operation: issuance.offers.list
+    unicore.openapi-operation-id: get_all_offers
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-credential-offer
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  Serves a credential offer by reference: `GET /openid4vci/credential-offer/<offer_id>`. Public. It reads the
+  `public-offers` read model first.
+readModel: offers
+parameters:
+  type: object
+  properties:
+    offer_id: { type: string }
+  required: [offer_id]
+result:
+  type: [object, "null"]
+  description: >-
+    The credential offer parameters; `null` for an offer never created, or whose public offer is offline or deleted,
+    which the route answers with `404`.
+actors:
+  - wallet
+metadata:
+  annotations:
+    unicore.openapi-operation-id: openid4vci_credential_offer

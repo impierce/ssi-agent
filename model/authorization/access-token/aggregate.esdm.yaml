@@ -1,0 +1,21 @@
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: access-token
+scope:
+  domain: unicore
+  boundedContext: authorization
+description: >-
+  The record of an access token the token endpoint issued: whom and what it is for and until when. The token itself, a
+  signed JWT, is not recorded.
+identifiedBy:
+  source: generated
+  generator: uuid
+state:
+  type: object
+  description: >-
+    Nothing a decision reads: issuing checks nothing. The aggregate keeps every field of its event; the token endpoint
+    reads them back from the `access-tokens` read model to build the token's claims.
+metadata:
+  annotations:
+    unicore.rust-type: agent_authorization::domain::access_token::aggregate::AccessToken
+    unicore.aggregate-type: access_token

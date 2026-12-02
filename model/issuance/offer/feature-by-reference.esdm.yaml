@@ -1,0 +1,100 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: offer-by-reference
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: offer
+description: 'Behaviour of a credential offer with offers by reference (`credential_offer_by_value_enabled` false): the credential
+  offer string carries the `credential_offer_uri`.'
+scenarios:
+- name: create-offer-by-reference
+  given: []
+  when:
+    command: create-credential-offer
+    actor: api-client
+    data:
+      offer_id: offer-1
+      template_ids:
+      - template-1
+      grant_types:
+      - urn:ietf:params:oauth:grant-type:pre-authorized_code
+      tx_code_constraints: null
+      delivery_options: null
+  then:
+    events:
+    - event: credential-offer-created
+      data:
+        offer_id: offer-1
+        grant_types:
+        - urn:ietf:params:oauth:grant-type:pre-authorized_code
+        credential_offer:
+          credential_offer:
+            credential_issuer: https://my-domain.example.org/
+            credential_configuration_ids:
+            - template-1
+            grants:
+              urn:ietf:params:oauth:grant-type:pre-authorized_code:
+                pre-authorized_code: <random pre-authorized code>
+        credential_offer_uri:
+          credential_offer_uri: https://my-domain.example.org/openid4vci/credential-offer/offer-1
+        pre_authorized_code: <random pre-authorized code>
+        status: Created
+        tx_code: null
+        delivery_options: null
+    - event: form-url-encoded-credential-offer-created
+      data:
+        offer_id: offer-1
+        form_url_encoded_credential_offer: openid-credential-offer://?credential_offer_uri=https%3A%2F%2Fmy-domain.example.org%2Fopenid4vci%2Fcredential-offer%2Foffer-1
+        status: Pending
+- name: add-credential-to-offer-by-reference
+  description: With offers by reference, the credential offer string does not change.
+  given:
+  - event: credential-offer-created
+    data:
+      offer_id: offer-1
+      grant_types:
+      - urn:ietf:params:oauth:grant-type:pre-authorized_code
+      credential_offer:
+        credential_offer:
+          credential_issuer: https://my-domain.example.org/
+          credential_configuration_ids:
+          - template-1
+          grants:
+            urn:ietf:params:oauth:grant-type:pre-authorized_code:
+              pre-authorized_code: example-pre-authorized-code
+      credential_offer_uri:
+        credential_offer_uri: https://my-domain.example.org/openid4vci/credential-offer/offer-1
+      pre_authorized_code: example-pre-authorized-code
+      status: Created
+      tx_code: null
+      delivery_options: null
+  - event: form-url-encoded-credential-offer-created
+    data:
+      offer_id: offer-1
+      form_url_encoded_credential_offer: openid-credential-offer://?credential_offer_uri=https%3A%2F%2Fmy-domain.example.org%2Fopenid4vci%2Fcredential-offer%2Foffer-1
+      status: Pending
+  when:
+    command: add-credentials
+    actor: api-client
+    data:
+      offer_id: offer-1
+      credential_ids:
+      - credential-1
+      template_ids:
+      - template-1
+  then:
+    events:
+    - event: credentials-added
+      data:
+        offer_id: offer-1
+        credential_ids:
+        - credential-1
+        credential_offer:
+          credential_offer:
+            credential_issuer: https://my-domain.example.org/
+            credential_configuration_ids:
+            - template-1
+            grants:
+              urn:ietf:params:oauth:grant-type:pre-authorized_code:
+                pre-authorized_code: example-pre-authorized-code

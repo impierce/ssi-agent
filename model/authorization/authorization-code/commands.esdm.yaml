@@ -1,0 +1,98 @@
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: create-authorization-code
+scope:
+  domain: unicore
+  boundedContext: authorization
+  aggregate: authorization-code
+description: >-
+  Creates an authorization code for the client, redirect URI, code challenge and issuer state of an authorization
+  request.
+data:
+  type: object
+  properties:
+    authorization_code_id: { type: string, description: The code. }
+    client_id: { type: string }
+    redirect_uri: { type: [string, "null"] }
+    code_challenge: { type: [string, "null"] }
+    code_challenge_method: { enum: [S256, plain, null] }
+    issuer_state: { type: [string, "null"] }
+    expires_in: { type: integer, description: Seconds from now. }
+  required:
+    - authorization_code_id
+    - client_id
+    - redirect_uri
+    - code_challenge
+    - code_challenge_method
+    - issuer_state
+    - expires_in
+  additionalProperties: false
+publishes:
+  - created
+actors:
+  - wallet
+constraints:
+  - name: sent-by-two-flows
+    rule: >-
+      `GET /auth/authorize` sends the command for a request whose consent is granted, and the follow-up of an
+      interactive authorization request at `POST /auth/par` for a request whose OpenID4VP response granted consent
+      (the policies `create-authorization-code-after-consent` and
+      `create-authorization-code-after-openid4vp-response`). Both generate the code, a UUID, and let it expire after
+      600 seconds; the code takes the client ID, code challenge and method and issuer state of the request, and the
+      redirect URI checked against the client's registration (consent) or that of the request (OpenID4VP).
+  - name: expiry-by-the-clock
+    rule: >-
+      The aggregate adds `expires_in` to the time now; under `cfg(test)` of this crate it takes `expires_in` itself.
+  - name: not-checked-to-be-new
+    rule: >-
+      The aggregate does not check that the code is new; created again, its fields are replaced and whether it is
+      redeemed is kept.
+metadata:
+  annotations:
+    unicore.rust-type: agent_authorization::domain::authorization_code::command::AuthorizationCodeCommand::CreateAuthorizationCode
+    unicore.operation: authorization.authorization_codes.create
+    unicore.openapi-operation-id: auth_authorize
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: redeem-authorization-code
+scope:
+  domain: unicore
+  boundedContext: authorization
+  aggregate: authorization-code
+description: >-
+  Redeems an authorization code at the token endpoint for the client, redirect URI and code verifier of the token
+  request. The code is named by the aggregate ID.
+data:
+  type: object
+  properties:
+    client_id: { type: string }
+    redirect_uri: { type: [string, "null"] }
+    code_verifier: { type: [string, "null"] }
+  required: [client_id, redirect_uri, code_verifier]
+  additionalProperties: false
+publishes:
+  - redeemed
+actors:
+  - wallet
+constraints:
+  - name: token-request-of-authorization-code-grant
+    rule: >-
+      `POST /auth/token` with `grant_type` `authorization_code` reads the client of `client_id` from the `clients`
+      read model (`401` `invalid_client` if it is not registered) and sends the command to the aggregate named by
+      `code`, with the request's `redirect_uri` and `code_verifier`. Nothing else of the client is checked. Any failure
+      of the command is a `400` `invalid_grant`.
+  - name: checks-in-order
+    rule: >-
+      The aggregate checks, in this order: not redeemed, not expired, the client ID, the redirect URI, a code verifier
+      if the code has a challenge, and the verifier against the challenge. A code without challenge takes any verifier
+      or none.
+  - name: token-after-redemption
+    rule: >-
+      After the command, the service reads the code's issuer state from the `authorization-codes` read model and
+      issues an access token (policy `issue-access-token-after-redemption`).
+metadata:
+  annotations:
+    unicore.rust-type: agent_authorization::domain::authorization_code::command::AuthorizationCodeCommand::RedeemAuthorizationCode
+    unicore.operation: authorization.authorization_codes.redeem
+    unicore.openapi-operation-id: auth_token

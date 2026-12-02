@@ -6,7 +6,7 @@ use oid4vci::credential_issuer::{
 use serde::Deserialize;
 use shared_kernel::authorization::CommandOperation;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, strum::VariantNames)]
 #[serde(untagged)]
 pub enum ServerConfigCommand {
     InitializeServerMetadata {

@@ -1,0 +1,1672 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: document
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: document
+description: 'Behaviour of a DID document, with the test services: the public URL `https://my-domain.example.org/`, the
+  secret manager of the tests with its configured issuer keys (ES256 `es256-0`, EdDSA `UVDxWhG2rB39FkaR7I27mHeUNrGtUgcr`),
+  and the signing algorithms `ES256` and `EdDSA` enabled.'
+scenarios:
+- name: create-did-web-document
+  description: The `did:web` is derived from the public URL `https://my-domain.example.org/` of the test services.
+  given: []
+  when:
+    command: create-document
+    actor: instance
+    data:
+      document_id: document-1
+      did_method: did:web
+      with_fixed_algorithm: null
+  then:
+    events:
+    - event: created
+      data: &did-web-created
+        document_id: document-1
+        did_method: did:web
+        status: SignAndValidate
+        document: &did-web-document
+          '@context': &did-web-context
+          - https://www.w3.org/ns/did/v1
+          - https://w3id.org/security/suites/jws-2020/v1
+          id: did:web:my-domain.example.org
+        with_fixed_algorithm: null
+- name: create-did-key-document
+  description: The `did:key` is derived from the configured ES256 issuer key of the test secret manager.
+  given: []
+  when:
+    command: create-document
+    actor: instance
+    data:
+      document_id: document-1
+      did_method: did:key
+      with_fixed_algorithm: ES256
+  then:
+    events:
+    - event: created
+      data: &did-key-created
+        document_id: document-1
+        did_method: did:key
+        status: SignAndValidate
+        document:
+          id: did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        with_fixed_algorithm: ES256
+- name: create-did-jwk-document
+  given: []
+  when:
+    command: create-document
+    actor: instance
+    data:
+      document_id: document-1
+      did_method: did:jwk
+      with_fixed_algorithm: EdDSA
+  then:
+    events:
+    - event: created
+      data: &did-jwk-created
+        document_id: document-1
+        did_method: did:jwk
+        status: SignAndValidate
+        document:
+          id: did:jwk:eyJhbGciOiJFZERTQSIsImNydiI6IkVkMjU1MTkiLCJraWQiOiJiUUtRUnphb3A3Q2dFdnFWcThVbGdMR3NkRi1SLWhuTEZrS0ZacVcyVk4wIiwia3R5IjoiT0tQIiwieCI6Ikdsbks5ZVBzODAyWHhBZ2xST1F6b0d1cm05UXB2MElGUEViZE1DSUxOX1UifQ
+        with_fixed_algorithm: EdDSA
+- name: create-did-web-document-with-fixed-algorithm
+  description: A `did:web` document takes a fixed algorithm too; its keys are then those of that algorithm alone.
+  given: []
+  when:
+    command: create-document
+    actor: instance
+    data:
+      document_id: document-1
+      did_method: did:web
+      with_fixed_algorithm: ES256
+  then:
+    events:
+    - event: created
+      data:
+        document_id: document-1
+        did_method: did:web
+        status: SignAndValidate
+        document: *did-web-document
+        with_fixed_algorithm: ES256
+- name: create-did-key-document-without-fixed-algorithm
+  given: []
+  when:
+    command: create-document
+    actor: instance
+    data:
+      document_id: document-1
+      did_method: did:key
+      with_fixed_algorithm: null
+  then:
+    rejection:
+      invariant: fixed-algorithm-for-did-key-and-did-jwk
+- name: create-did-jwk-document-without-fixed-algorithm
+  given: []
+  when:
+    command: create-document
+    actor: instance
+    data:
+      document_id: document-1
+      did_method: did:jwk
+      with_fixed_algorithm: null
+  then:
+    rejection:
+      invariant: fixed-algorithm-for-did-key-and-did-jwk
+- name: create-did-key-document-with-unsupported-algorithm
+  given: []
+  when:
+    command: create-document
+    actor: instance
+    data:
+      document_id: document-1
+      did_method: did:key
+      with_fixed_algorithm: RS256
+  then:
+    rejection:
+      invariant: issuer-key-of-a-supported-algorithm
+- name: create-document-again
+  description: The document is not checked to be new; created again, its DID document loses its keys, while the added key
+    and its selection stay in the state.
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data: &issuer-keys-updated
+      document_id: document-1
+      document: &did-web-document-with-issuer-keys
+        '@context': *did-web-context
+        id: did:web:my-domain.example.org
+        verificationMethod:
+        - id: did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          type: JsonWebKey2020
+          controller: did:web:my-domain.example.org
+          publicKeyJwk: &issuer-es256-key
+            kty: EC
+            crv: P-256
+            x: Fmk13gO2SGLbuXeL24qJPHCNncnI6lBu6ZQL2EVZv4E
+            y: fz2KvMhufzUpMeL9-K2re9fwA3mzg1bpfbceIQSuihY
+            alg: ES256
+            kid: oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - id: did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          type: JsonWebKey2020
+          controller: did:web:my-domain.example.org
+          publicKeyJwk: &issuer-eddsa-key
+            kty: OKP
+            crv: Ed25519
+            x: GlnK9ePs802XxAglROQzoGurm9Qpv0IFPEbdMCILN_U
+            alg: EdDSA
+            kid: bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        authentication:
+        - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        assertionMethod:
+        - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        keyAgreement:
+        - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        capabilityInvocation:
+        - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        capabilityDelegation:
+        - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+  - event: public-key-added
+    data: &key-added
+      document_id: document-1
+      verification_method_id: did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+      key_id: key-1
+      document:
+        '@context': *did-web-context
+        id: did:web:my-domain.example.org
+        verificationMethod:
+        - id: did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          type: JsonWebKey2020
+          controller: did:web:my-domain.example.org
+          publicKeyJwk: *issuer-es256-key
+        - id: did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          type: JsonWebKey2020
+          controller: did:web:my-domain.example.org
+          publicKeyJwk: *issuer-eddsa-key
+        - id: did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+          type: JsonWebKey2020
+          controller: did:web:my-domain.example.org
+          publicKeyJwk: &kms-key-with-kid
+            kty: EC
+            crv: P-256
+            x: f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU
+            y: x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0
+            alg: ES256
+            kid: oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+        authentication:
+        - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        - did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+        assertionMethod:
+        - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        - did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+        keyAgreement:
+        - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        - did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+        capabilityInvocation:
+        - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        - did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+        capabilityDelegation:
+        - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        - did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+  - event: signing-key-selected
+    data: &key-selected
+      document_id: document-1
+      algorithm: ES256
+      verification_method_id: did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+  when:
+    command: create-document
+    actor: instance
+    data:
+      document_id: document-1
+      did_method: did:web
+      with_fixed_algorithm: null
+  then:
+    events:
+    - event: created
+      data: *did-web-created
+- name: update-public-keys-of-did-web-document
+  description: One event per enabled signing algorithm of the test configuration, `ES256` and `EdDSA`, each with the document
+    as it is then.
+  given:
+  - event: created
+    data: *did-web-created
+  when:
+    command: update-public-keys
+    actor: instance
+    data:
+      public_key_jwks: []
+  then:
+    events:
+    - event: public-key-updated
+      data:
+        document_id: document-1
+        document:
+          '@context': *did-web-context
+          id: did:web:my-domain.example.org
+          verificationMethod:
+          - id: did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+            type: JsonWebKey2020
+            controller: did:web:my-domain.example.org
+            publicKeyJwk: *issuer-es256-key
+          authentication:
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          assertionMethod:
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          keyAgreement:
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          capabilityInvocation:
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          capabilityDelegation:
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+    - event: public-key-updated
+      data: *issuer-keys-updated
+- name: update-public-keys-again
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data: *issuer-keys-updated
+  when:
+    command: update-public-keys
+    actor: instance
+    data:
+      public_key_jwks: []
+  then:
+    events:
+    - event: public-key-updated
+      data:
+        document_id: document-1
+        document:
+          '@context': *did-web-context
+          id: did:web:my-domain.example.org
+          verificationMethod:
+          - id: did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+            type: JsonWebKey2020
+            controller: did:web:my-domain.example.org
+            publicKeyJwk: *issuer-es256-key
+          authentication:
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          assertionMethod:
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          keyAgreement:
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          capabilityInvocation:
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          capabilityDelegation:
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+    - event: public-key-updated
+      data: *issuer-keys-updated
+- name: update-public-keys-keeps-added-keys
+  description: The added key stays, now first.
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data: *issuer-keys-updated
+  - event: public-key-added
+    data: *key-added
+  when:
+    command: update-public-keys
+    actor: instance
+    data:
+      public_key_jwks: []
+  then:
+    events:
+    - event: public-key-updated
+      data:
+        document_id: document-1
+        document:
+          '@context': *did-web-context
+          id: did:web:my-domain.example.org
+          verificationMethod:
+          - id: did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+            type: JsonWebKey2020
+            controller: did:web:my-domain.example.org
+            publicKeyJwk: *kms-key-with-kid
+          - id: did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+            type: JsonWebKey2020
+            controller: did:web:my-domain.example.org
+            publicKeyJwk: *issuer-es256-key
+          authentication:
+          - did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          assertionMethod:
+          - did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          keyAgreement:
+          - did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          capabilityInvocation:
+          - did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          capabilityDelegation:
+          - did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+    - event: public-key-updated
+      data:
+        document_id: document-1
+        document:
+          '@context': *did-web-context
+          id: did:web:my-domain.example.org
+          verificationMethod:
+          - id: did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+            type: JsonWebKey2020
+            controller: did:web:my-domain.example.org
+            publicKeyJwk: *kms-key-with-kid
+          - id: did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+            type: JsonWebKey2020
+            controller: did:web:my-domain.example.org
+            publicKeyJwk: *issuer-es256-key
+          - id: did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+            type: JsonWebKey2020
+            controller: did:web:my-domain.example.org
+            publicKeyJwk: *issuer-eddsa-key
+          authentication:
+          - did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          assertionMethod:
+          - did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          keyAgreement:
+          - did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          capabilityInvocation:
+          - did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          capabilityDelegation:
+          - did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+- name: update-public-keys-of-did-key-document
+  given:
+  - event: created
+    data: *did-key-created
+  when:
+    command: update-public-keys
+    actor: instance
+    data:
+      public_key_jwks: []
+  then:
+    events:
+    - event: public-key-updated
+      data:
+        document_id: document-1
+        document:
+          id: did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+          verificationMethod:
+          - id: did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+            type: JsonWebKey2020
+            controller: did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+            publicKeyJwk: *issuer-es256-key
+          authentication:
+          - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+          assertionMethod:
+          - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+          keyAgreement:
+          - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+          capabilityInvocation:
+          - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+          capabilityDelegation:
+          - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+- name: update-public-keys-of-did-jwk-document
+  given:
+  - event: created
+    data: *did-jwk-created
+  when:
+    command: update-public-keys
+    actor: instance
+    data:
+      public_key_jwks: []
+  then:
+    events:
+    - event: public-key-updated
+      data:
+        document_id: document-1
+        document:
+          id: did:jwk:eyJhbGciOiJFZERTQSIsImNydiI6IkVkMjU1MTkiLCJraWQiOiJiUUtRUnphb3A3Q2dFdnFWcThVbGdMR3NkRi1SLWhuTEZrS0ZacVcyVk4wIiwia3R5IjoiT0tQIiwieCI6Ikdsbks5ZVBzODAyWHhBZ2xST1F6b0d1cm05UXB2MElGUEViZE1DSUxOX1UifQ
+          verificationMethod:
+          - id: did:jwk:eyJhbGciOiJFZERTQSIsImNydiI6IkVkMjU1MTkiLCJraWQiOiJiUUtRUnphb3A3Q2dFdnFWcThVbGdMR3NkRi1SLWhuTEZrS0ZacVcyVk4wIiwia3R5IjoiT0tQIiwieCI6Ikdsbks5ZVBzODAyWHhBZ2xST1F6b0d1cm05UXB2MElGUEViZE1DSUxOX1UifQ#0
+            type: JsonWebKey2020
+            controller: did:jwk:eyJhbGciOiJFZERTQSIsImNydiI6IkVkMjU1MTkiLCJraWQiOiJiUUtRUnphb3A3Q2dFdnFWcThVbGdMR3NkRi1SLWhuTEZrS0ZacVcyVk4wIiwia3R5IjoiT0tQIiwieCI6Ikdsbks5ZVBzODAyWHhBZ2xST1F6b0d1cm05UXB2MElGUEViZE1DSUxOX1UifQ
+            publicKeyJwk: *issuer-eddsa-key
+          authentication:
+          - did:jwk:eyJhbGciOiJFZERTQSIsImNydiI6IkVkMjU1MTkiLCJraWQiOiJiUUtRUnphb3A3Q2dFdnFWcThVbGdMR3NkRi1SLWhuTEZrS0ZacVcyVk4wIiwia3R5IjoiT0tQIiwieCI6Ikdsbks5ZVBzODAyWHhBZ2xST1F6b0d1cm05UXB2MElGUEViZE1DSUxOX1UifQ#0
+          assertionMethod:
+          - did:jwk:eyJhbGciOiJFZERTQSIsImNydiI6IkVkMjU1MTkiLCJraWQiOiJiUUtRUnphb3A3Q2dFdnFWcThVbGdMR3NkRi1SLWhuTEZrS0ZacVcyVk4wIiwia3R5IjoiT0tQIiwieCI6Ikdsbks5ZVBzODAyWHhBZ2xST1F6b0d1cm05UXB2MElGUEViZE1DSUxOX1UifQ#0
+          keyAgreement:
+          - did:jwk:eyJhbGciOiJFZERTQSIsImNydiI6IkVkMjU1MTkiLCJraWQiOiJiUUtRUnphb3A3Q2dFdnFWcThVbGdMR3NkRi1SLWhuTEZrS0ZacVcyVk4wIiwia3R5IjoiT0tQIiwieCI6Ikdsbks5ZVBzODAyWHhBZ2xST1F6b0d1cm05UXB2MElGUEViZE1DSUxOX1UifQ#0
+          capabilityInvocation:
+          - did:jwk:eyJhbGciOiJFZERTQSIsImNydiI6IkVkMjU1MTkiLCJraWQiOiJiUUtRUnphb3A3Q2dFdnFWcThVbGdMR3NkRi1SLWhuTEZrS0ZacVcyVk4wIiwia3R5IjoiT0tQIiwieCI6Ikdsbks5ZVBzODAyWHhBZ2xST1F6b0d1cm05UXB2MElGUEViZE1DSUxOX1UifQ#0
+          capabilityDelegation:
+          - did:jwk:eyJhbGciOiJFZERTQSIsImNydiI6IkVkMjU1MTkiLCJraWQiOiJiUUtRUnphb3A3Q2dFdnFWcThVbGdMR3NkRi1SLWhuTEZrS0ZacVcyVk4wIiwia3R5IjoiT0tQIiwieCI6Ikdsbks5ZVBzODAyWHhBZ2xST1F6b0d1cm05UXB2MElGUEViZE1DSUxOX1UifQ#0
+- name: update-public-keys-of-did-web-document-with-fixed-algorithm
+  given:
+  - event: created
+    data:
+      document_id: document-1
+      did_method: did:web
+      status: SignAndValidate
+      document: *did-web-document
+      with_fixed_algorithm: ES256
+  when:
+    command: update-public-keys
+    actor: instance
+    data:
+      public_key_jwks: []
+  then:
+    events:
+    - event: public-key-updated
+      data:
+        document_id: document-1
+        document:
+          '@context': *did-web-context
+          id: did:web:my-domain.example.org
+          verificationMethod:
+          - id: did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+            type: JsonWebKey2020
+            controller: did:web:my-domain.example.org
+            publicKeyJwk: *issuer-es256-key
+          authentication:
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          assertionMethod:
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          keyAgreement:
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          capabilityInvocation:
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          capabilityDelegation:
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+- name: update-public-keys-of-document-without-did-method
+  description: A history that begins without `created`, which no command writes.
+  given:
+  - event: public-key-updated
+    data:
+      document_id: document-1
+      document: *did-web-document-with-issuer-keys
+  when:
+    command: update-public-keys
+    actor: instance
+    data:
+      public_key_jwks: []
+  then:
+    rejection:
+      invariant: document-has-did-method
+- name: update-public-keys-of-unknown-document
+  given: []
+  when:
+    command: update-public-keys
+    actor: instance
+    data:
+      public_key_jwks: []
+  then:
+    rejection:
+      invariant: document-exists
+- name: overwrite-did-web
+  description: A port other than the default is part of the DID; the path is not.
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data: *issuer-keys-updated
+  when:
+    command: overwrite-previous-did-web
+    actor: instance
+    data: &overwrite
+      previous_did: did:web:my-domain.example.org
+      public_url: https://new.example:8443/app
+  then:
+    events:
+    - event: did-web-overwritten
+      data:
+        document_id: document-1
+        previous_did: did:web:my-domain.example.org
+        document:
+          '@context': *did-web-context
+          id: did:web:new.example%3A8443
+          verificationMethod:
+          - id: did:web:new.example%3A8443#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+            type: JsonWebKey2020
+            controller: did:web:new.example%3A8443
+            publicKeyJwk: *issuer-es256-key
+          - id: did:web:new.example%3A8443#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+            type: JsonWebKey2020
+            controller: did:web:new.example%3A8443
+            publicKeyJwk: *issuer-eddsa-key
+          authentication:
+          - did:web:new.example%3A8443#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          - did:web:new.example%3A8443#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          assertionMethod:
+          - did:web:new.example%3A8443#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          - did:web:new.example%3A8443#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          keyAgreement:
+          - did:web:new.example%3A8443#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          - did:web:new.example%3A8443#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          capabilityInvocation:
+          - did:web:new.example%3A8443#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          - did:web:new.example%3A8443#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          capabilityDelegation:
+          - did:web:new.example%3A8443#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          - did:web:new.example%3A8443#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+- name: overwrite-did-web-with-added-key-and-services
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data: *issuer-keys-updated
+  - event: public-key-added
+    data: *key-added
+  - event: signing-key-selected
+    data: *key-selected
+  - event: service-added
+    data:
+      document_id: document-1
+      document:
+        '@context': *did-web-context
+        id: did:web:my-domain.example.org
+        verificationMethod:
+        - id: did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          type: JsonWebKey2020
+          controller: did:web:my-domain.example.org
+          publicKeyJwk: *issuer-es256-key
+        - id: did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          type: JsonWebKey2020
+          controller: did:web:my-domain.example.org
+          publicKeyJwk: *issuer-eddsa-key
+        - id: did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+          type: JsonWebKey2020
+          controller: did:web:my-domain.example.org
+          publicKeyJwk: *kms-key-with-kid
+        authentication:
+        - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        - did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+        assertionMethod:
+        - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        - did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+        keyAgreement:
+        - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        - did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+        capabilityInvocation:
+        - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        - did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+        capabilityDelegation:
+        - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        - did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+        service:
+        - id: did:web:my-domain.example.org#linked-domains-service
+          type: LinkedDomains
+          serviceEndpoint: https://my-domain.example.org
+  when:
+    command: overwrite-previous-did-web
+    actor: instance
+    data: *overwrite
+  then:
+    events:
+    - event: did-web-overwritten
+      data:
+        document_id: document-1
+        previous_did: did:web:my-domain.example.org
+        document:
+          '@context': *did-web-context
+          id: did:web:new.example%3A8443
+          verificationMethod:
+          - id: did:web:new.example%3A8443#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+            type: JsonWebKey2020
+            controller: did:web:new.example%3A8443
+            publicKeyJwk: *issuer-es256-key
+          - id: did:web:new.example%3A8443#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+            type: JsonWebKey2020
+            controller: did:web:new.example%3A8443
+            publicKeyJwk: *issuer-eddsa-key
+          - id: did:web:new.example%3A8443#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+            type: JsonWebKey2020
+            controller: did:web:new.example%3A8443
+            publicKeyJwk: *kms-key-with-kid
+          authentication:
+          - did:web:new.example%3A8443#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          - did:web:new.example%3A8443#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          - did:web:new.example%3A8443#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+          assertionMethod:
+          - did:web:new.example%3A8443#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          - did:web:new.example%3A8443#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          - did:web:new.example%3A8443#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+          keyAgreement:
+          - did:web:new.example%3A8443#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          - did:web:new.example%3A8443#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          - did:web:new.example%3A8443#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+          capabilityInvocation:
+          - did:web:new.example%3A8443#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          - did:web:new.example%3A8443#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          - did:web:new.example%3A8443#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+          capabilityDelegation:
+          - did:web:new.example%3A8443#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          - did:web:new.example%3A8443#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          - did:web:new.example%3A8443#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+          service:
+          - id: did:web:new.example%3A8443#linked-domains-service
+            type: LinkedDomains
+            serviceEndpoint: https://my-domain.example.org
+- name: overwrite-did-web-with-own-public-url
+  description: Nothing changes, but the event is published.
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data: *issuer-keys-updated
+  when:
+    command: overwrite-previous-did-web
+    actor: instance
+    data:
+      previous_did: did:web:my-domain.example.org
+      public_url: https://my-domain.example.org/other/
+  then:
+    events:
+    - event: did-web-overwritten
+      data:
+        document_id: document-1
+        previous_did: did:web:my-domain.example.org
+        document: *did-web-document-with-issuer-keys
+- name: overwrite-did-key-document
+  given:
+  - event: created
+    data: *did-key-created
+  when:
+    command: overwrite-previous-did-web
+    actor: instance
+    data:
+      previous_did: did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+      public_url: https://new.example/
+  then:
+    rejection:
+      invariant: did-web-overwritten-only-as-authorized
+- name: overwrite-unknown-document
+  given: []
+  when:
+    command: overwrite-previous-did-web
+    actor: instance
+    data: *overwrite
+  then:
+    rejection:
+      invariant: did-web-overwritten-only-as-authorized
+- name: overwrite-other-did
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data: *issuer-keys-updated
+  when:
+    command: overwrite-previous-did-web
+    actor: instance
+    data:
+      previous_did: did:web:other.example
+      public_url: https://new.example/
+  then:
+    rejection:
+      invariant: did-web-overwritten-only-as-authorized
+- name: overwrite-with-ip-public-url
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data: *issuer-keys-updated
+  when:
+    command: overwrite-previous-did-web
+    actor: instance
+    data:
+      previous_did: did:web:my-domain.example.org
+      public_url: https://192.0.2.1/
+  then:
+    rejection:
+      invariant: did-web-of-a-domain
+- name: overwrite-with-opaque-public-url
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data: *issuer-keys-updated
+  when:
+    command: overwrite-previous-did-web
+    actor: instance
+    data:
+      previous_did: did:web:my-domain.example.org
+      public_url: data:text/plain,hello
+  then:
+    rejection:
+      invariant: did-web-of-an-origin
+- name: disable-document
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data: *issuer-keys-updated
+  when:
+    command: update-document-status
+    actor: instance
+    data:
+      status: Disabled
+  then:
+    events:
+    - event: status-updated
+      data:
+        document_id: document-1
+        status: Disabled
+- name: enable-document
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data: *issuer-keys-updated
+  - event: status-updated
+    data:
+      document_id: document-1
+      status: Disabled
+  when:
+    command: update-document-status
+    actor: instance
+    data:
+      status: SignAndValidate
+  then:
+    events:
+    - event: status-updated
+      data:
+        document_id: document-1
+        status: SignAndValidate
+- name: update-status-unchanged
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data: *issuer-keys-updated
+  when:
+    command: update-document-status
+    actor: instance
+    data:
+      status: SignAndValidate
+  then:
+    events:
+    - event: status-updated
+      data:
+        document_id: document-1
+        status: SignAndValidate
+- name: update-status-of-unknown-document
+  description: The document is not checked to exist; the event carries the empty document ID of a document never created.
+  given: []
+  when:
+    command: update-document-status
+    actor: instance
+    data:
+      status: Disabled
+  then:
+    events:
+    - event: status-updated
+      data:
+        document_id: ''
+        status: Disabled
+- name: add-service
+  description: The service of the identity services is DID method-agnostic; its ID is set to the document's DID and the
+    service ID.
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data: *issuer-keys-updated
+  when:
+    command: add-service
+    actor: instance
+    data:
+      service_id: linked-domains-service
+      service: &linked-domains-entry
+        id: did:place:holder#linked-domains-service
+        type: LinkedDomains
+        serviceEndpoint: https://my-domain.example.org
+  then:
+    events:
+    - event: service-added
+      data:
+        document_id: document-1
+        document: &did-web-document-with-linked-domains
+          '@context': *did-web-context
+          id: did:web:my-domain.example.org
+          verificationMethod:
+          - id: did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+            type: JsonWebKey2020
+            controller: did:web:my-domain.example.org
+            publicKeyJwk: *issuer-es256-key
+          - id: did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+            type: JsonWebKey2020
+            controller: did:web:my-domain.example.org
+            publicKeyJwk: *issuer-eddsa-key
+          authentication:
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          assertionMethod:
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          keyAgreement:
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          capabilityInvocation:
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          capabilityDelegation:
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          service:
+          - id: did:web:my-domain.example.org#linked-domains-service
+            type: LinkedDomains
+            serviceEndpoint: https://my-domain.example.org
+- name: add-service-again
+  description: A service of the same ID is replaced.
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data: *issuer-keys-updated
+  - event: service-added
+    data:
+      document_id: document-1
+      document: *did-web-document-with-linked-domains
+  when:
+    command: add-service
+    actor: instance
+    data:
+      service_id: linked-domains-service
+      service:
+        id: did:place:holder#linked-domains-service
+        type: LinkedDomains
+        serviceEndpoint:
+          origins:
+          - https://a.example
+          - https://b.example
+  then:
+    events:
+    - event: service-added
+      data:
+        document_id: document-1
+        document:
+          '@context': *did-web-context
+          id: did:web:my-domain.example.org
+          verificationMethod:
+          - id: did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+            type: JsonWebKey2020
+            controller: did:web:my-domain.example.org
+            publicKeyJwk: *issuer-es256-key
+          - id: did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+            type: JsonWebKey2020
+            controller: did:web:my-domain.example.org
+            publicKeyJwk: *issuer-eddsa-key
+          authentication:
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          assertionMethod:
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          keyAgreement:
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          capabilityInvocation:
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          capabilityDelegation:
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          service:
+          - id: did:web:my-domain.example.org#linked-domains-service
+            type: LinkedDomains
+            serviceEndpoint:
+              origins:
+              - https://a.example
+              - https://b.example
+- name: add-second-service
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data: *issuer-keys-updated
+  - event: service-added
+    data:
+      document_id: document-1
+      document: *did-web-document-with-linked-domains
+  when:
+    command: add-service
+    actor: instance
+    data:
+      service_id: linked-verifiable-presentation-service
+      service:
+        id: did:web:my-domain.example.org#linked-verifiable-presentation-service
+        type: LinkedVerifiablePresentation
+        serviceEndpoint:
+        - https://my-domain.example.org/linked-verifiable-presentations/presentation-1
+  then:
+    events:
+    - event: service-added
+      data:
+        document_id: document-1
+        document:
+          '@context': *did-web-context
+          id: did:web:my-domain.example.org
+          verificationMethod:
+          - id: did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+            type: JsonWebKey2020
+            controller: did:web:my-domain.example.org
+            publicKeyJwk: *issuer-es256-key
+          - id: did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+            type: JsonWebKey2020
+            controller: did:web:my-domain.example.org
+            publicKeyJwk: *issuer-eddsa-key
+          authentication:
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          assertionMethod:
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          keyAgreement:
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          capabilityInvocation:
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          capabilityDelegation:
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          service:
+          - id: did:web:my-domain.example.org#linked-domains-service
+            type: LinkedDomains
+            serviceEndpoint: https://my-domain.example.org
+          - id: did:web:my-domain.example.org#linked-verifiable-presentation-service
+            type: LinkedVerifiablePresentation
+            serviceEndpoint:
+            - https://my-domain.example.org/linked-verifiable-presentations/presentation-1
+- name: add-service-to-unknown-document
+  given: []
+  when:
+    command: add-service
+    actor: instance
+    data:
+      service_id: linked-domains-service
+      service: *linked-domains-entry
+  then:
+    rejection:
+      invariant: document-exists
+- name: add-service-under-invalid-id
+  description: A fragment with a space makes no DID URL.
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data: *issuer-keys-updated
+  when:
+    command: add-service
+    actor: instance
+    data:
+      service_id: linked domains
+      service: *linked-domains-entry
+  then:
+    rejection:
+      invariant: did-web-overwritten-only-as-authorized
+- name: remove-service
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data: *issuer-keys-updated
+  - event: service-added
+    data:
+      document_id: document-1
+      document: *did-web-document-with-linked-domains
+  when:
+    command: remove-service
+    actor: instance
+    data:
+      service_id: linked-domains-service
+  then:
+    events:
+    - event: service-removed
+      data:
+        document_id: document-1
+        document: *did-web-document-with-issuer-keys
+- name: remove-absent-service
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data: *issuer-keys-updated
+  when:
+    command: remove-service
+    actor: instance
+    data:
+      service_id: linked-domains-service
+  then:
+    events: []
+- name: remove-service-of-unknown-document
+  given: []
+  when:
+    command: remove-service
+    actor: instance
+    data:
+      service_id: linked-domains-service
+  then:
+    rejection:
+      invariant: document-exists
+- name: remove-service-under-invalid-id
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data: *issuer-keys-updated
+  when:
+    command: remove-service
+    actor: instance
+    data:
+      service_id: linked domains
+  then:
+    rejection:
+      invariant: did-web-overwritten-only-as-authorized
+- name: add-public-key
+  description: The verification method is named by the thumbprint of the key, which becomes its `kid`.
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data: *issuer-keys-updated
+  when:
+    command: add-public-key
+    actor: api-client
+    data:
+      public_key: &kms-key
+        kty: EC
+        crv: P-256
+        alg: ES256
+        x: f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU
+        y: x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0
+      key_id: key-1
+  then:
+    events:
+    - event: public-key-added
+      data: *key-added
+- name: add-eddsa-public-key
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data: *issuer-keys-updated
+  when:
+    command: add-public-key
+    actor: api-client
+    data:
+      public_key:
+        kty: OKP
+        crv: Ed25519
+        alg: EdDSA
+        x: 11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo
+      key_id: key-2
+  then:
+    events:
+    - event: public-key-added
+      data:
+        document_id: document-1
+        verification_method_id: did:web:my-domain.example.org#kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k
+        key_id: key-2
+        document:
+          '@context': *did-web-context
+          id: did:web:my-domain.example.org
+          verificationMethod:
+          - id: did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+            type: JsonWebKey2020
+            controller: did:web:my-domain.example.org
+            publicKeyJwk: *issuer-es256-key
+          - id: did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+            type: JsonWebKey2020
+            controller: did:web:my-domain.example.org
+            publicKeyJwk: *issuer-eddsa-key
+          - id: did:web:my-domain.example.org#kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k
+            type: JsonWebKey2020
+            controller: did:web:my-domain.example.org
+            publicKeyJwk:
+              kty: OKP
+              crv: Ed25519
+              x: 11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo
+              alg: EdDSA
+              kid: kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k
+          authentication:
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          - did:web:my-domain.example.org#kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k
+          assertionMethod:
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          - did:web:my-domain.example.org#kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k
+          keyAgreement:
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          - did:web:my-domain.example.org#kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k
+          capabilityInvocation:
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          - did:web:my-domain.example.org#kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k
+          capabilityDelegation:
+          - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          - did:web:my-domain.example.org#kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k
+- name: add-public-key-with-own-kid
+  description: The `kid` of the key is replaced by its thumbprint.
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data: *issuer-keys-updated
+  when:
+    command: add-public-key
+    actor: api-client
+    data:
+      public_key:
+        kty: EC
+        crv: P-256
+        alg: ES256
+        x: f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU
+        y: x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0
+        kid: mine
+      key_id: key-1
+  then:
+    events:
+    - event: public-key-added
+      data: *key-added
+- name: add-public-key-again
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data: *issuer-keys-updated
+  - event: public-key-added
+    data: *key-added
+  when:
+    command: add-public-key
+    actor: api-client
+    data:
+      public_key: *kms-key
+      key_id: key-1
+  then:
+    events: []
+- name: add-public-key-again-under-another-key-id
+  description: The method is that of the key; the key ID it was added with stays.
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data: *issuer-keys-updated
+  - event: public-key-added
+    data: *key-added
+  when:
+    command: add-public-key
+    actor: api-client
+    data:
+      public_key: *kms-key
+      key_id: key-9
+  then:
+    events: []
+- name: add-public-key-to-disabled-did-web-document
+  description: The aggregate does not check the status; the handler only finds an enabled `did:web` document.
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data: *issuer-keys-updated
+  - event: status-updated
+    data:
+      document_id: document-1
+      status: Disabled
+  when:
+    command: add-public-key
+    actor: api-client
+    data:
+      public_key: *kms-key
+      key_id: key-1
+  then:
+    events:
+    - event: public-key-added
+      data: *key-added
+- name: add-public-key-to-did-key-document
+  given:
+  - event: created
+    data: *did-key-created
+  when:
+    command: add-public-key
+    actor: api-client
+    data:
+      public_key: *kms-key
+      key_id: key-1
+  then:
+    rejection:
+      invariant: keys-added-to-did-web-only
+- name: add-public-key-to-unknown-document
+  given: []
+  when:
+    command: add-public-key
+    actor: api-client
+    data:
+      public_key: *kms-key
+      key_id: key-1
+  then:
+    rejection:
+      invariant: keys-added-to-did-web-only
+- name: add-public-key-without-algorithm
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data: *issuer-keys-updated
+  when:
+    command: add-public-key
+    actor: api-client
+    data:
+      public_key:
+        kty: EC
+        crv: P-256
+        x: f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU
+        y: x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0
+      key_id: key-1
+  then:
+    rejection:
+      invariant: signing-keys-name-their-algorithm
+- name: add-public-key-of-unsupported-algorithm
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data: *issuer-keys-updated
+  when:
+    command: add-public-key
+    actor: api-client
+    data:
+      public_key:
+        kty: EC
+        crv: P-256
+        alg: RS256
+        x: f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU
+        y: x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0
+      key_id: key-1
+  then:
+    rejection:
+      invariant: signing-keys-name-their-algorithm
+- name: add-incomplete-public-key
+  description: An EC key without `y` has no thumbprint.
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data: *issuer-keys-updated
+  when:
+    command: add-public-key
+    actor: api-client
+    data:
+      public_key:
+        kty: EC
+        crv: P-256
+        alg: ES256
+        x: f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU
+      key_id: key-1
+  then:
+    rejection:
+      invariant: added-key-complete
+- name: add-configured-issuer-key
+  description: The thumbprint of the configured ES256 issuer key is its `kid`, so its method exists already.
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data: *issuer-keys-updated
+  when:
+    command: add-public-key
+    actor: api-client
+    data:
+      public_key:
+        kty: EC
+        crv: P-256
+        alg: ES256
+        x: Fmk13gO2SGLbuXeL24qJPHCNncnI6lBu6ZQL2EVZv4E
+        y: fz2KvMhufzUpMeL9-K2re9fwA3mzg1bpfbceIQSuihY
+      key_id: key-1
+  then:
+    rejection:
+      invariant: verification-methods-unique
+- name: remove-public-key
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data: *issuer-keys-updated
+  - event: public-key-added
+    data: *key-added
+  when:
+    command: remove-public-key
+    actor: api-client
+    data:
+      verification_method_id: did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+  then:
+    events:
+    - event: public-key-removed
+      data:
+        document_id: document-1
+        verification_method_id: did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+        document: *did-web-document-with-issuer-keys
+- name: remove-deselected-public-key
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data: *issuer-keys-updated
+  - event: public-key-added
+    data: *key-added
+  - event: signing-key-selected
+    data: *key-selected
+  - event: signing-key-deselected
+    data:
+      document_id: document-1
+      algorithm: ES256
+  when:
+    command: remove-public-key
+    actor: api-client
+    data:
+      verification_method_id: did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+  then:
+    events:
+    - event: public-key-removed
+      data:
+        document_id: document-1
+        verification_method_id: did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+        document: *did-web-document-with-issuer-keys
+- name: remove-configured-issuer-key
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data: *issuer-keys-updated
+  - event: public-key-added
+    data: *key-added
+  when:
+    command: remove-public-key
+    actor: api-client
+    data:
+      verification_method_id: did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+  then:
+    rejection:
+      invariant: only-added-keys-removed
+- name: remove-unknown-public-key
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data: *issuer-keys-updated
+  when:
+    command: remove-public-key
+    actor: api-client
+    data:
+      verification_method_id: did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+  then:
+    rejection:
+      invariant: only-added-keys-removed
+- name: remove-selected-public-key
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data: *issuer-keys-updated
+  - event: public-key-added
+    data: *key-added
+  - event: signing-key-selected
+    data: *key-selected
+  when:
+    command: remove-public-key
+    actor: api-client
+    data:
+      verification_method_id: did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+  then:
+    rejection:
+      invariant: selected-signing-key-kept
+- name: select-added-key
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data: *issuer-keys-updated
+  - event: public-key-added
+    data: *key-added
+  when:
+    command: select-signing-key
+    actor: api-client
+    data:
+      verification_method_id: did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+  then:
+    events:
+    - event: signing-key-selected
+      data: *key-selected
+- name: select-selected-key-again
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data: *issuer-keys-updated
+  - event: public-key-added
+    data: *key-added
+  - event: signing-key-selected
+    data: *key-selected
+  when:
+    command: select-signing-key
+    actor: api-client
+    data:
+      verification_method_id: did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+  then:
+    events: []
+- name: select-configured-issuer-key
+  description: A configured issuer key can be selected too; it replaces the selection of its algorithm.
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data: *issuer-keys-updated
+  - event: public-key-added
+    data: *key-added
+  - event: signing-key-selected
+    data: *key-selected
+  when:
+    command: select-signing-key
+    actor: api-client
+    data:
+      verification_method_id: did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+  then:
+    events:
+    - event: signing-key-selected
+      data:
+        document_id: document-1
+        algorithm: ES256
+        verification_method_id: did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+- name: select-key-of-did-key-document
+  description: Any document takes a selection, not only `did:web`.
+  given:
+  - event: created
+    data: *did-key-created
+  - event: public-key-updated
+    data:
+      document_id: document-1
+      document:
+        id: did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        verificationMethod:
+        - id: did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+          type: JsonWebKey2020
+          controller: did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+          publicKeyJwk: *issuer-es256-key
+        authentication:
+        - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        assertionMethod:
+        - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        keyAgreement:
+        - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        capabilityInvocation:
+        - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        capabilityDelegation:
+        - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+  when:
+    command: select-signing-key
+    actor: api-client
+    data:
+      verification_method_id: did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+  then:
+    events:
+    - event: signing-key-selected
+      data:
+        document_id: document-1
+        algorithm: ES256
+        verification_method_id: did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+- name: select-unknown-method
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data: *issuer-keys-updated
+  when:
+    command: select-signing-key
+    actor: api-client
+    data:
+      verification_method_id: did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+  then:
+    rejection:
+      invariant: signing-key-in-the-document
+- name: select-method-without-algorithm
+  description: A verification method whose key names no algorithm, as no command of this context inserts one.
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data:
+      document_id: document-1
+      document:
+        '@context': *did-web-context
+        id: did:web:my-domain.example.org
+        verificationMethod:
+        - id: did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+          type: JsonWebKey2020
+          controller: did:web:my-domain.example.org
+          publicKeyJwk: *issuer-es256-key
+        - id: did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+          type: JsonWebKey2020
+          controller: did:web:my-domain.example.org
+          publicKeyJwk: *issuer-eddsa-key
+        - id: did:web:my-domain.example.org#no-algorithm
+          type: JsonWebKey2020
+          controller: did:web:my-domain.example.org
+          publicKeyJwk:
+            kty: EC
+            crv: P-256
+            x: f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU
+            y: x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0
+        authentication:
+        - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        - did:web:my-domain.example.org#no-algorithm
+        assertionMethod:
+        - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        - did:web:my-domain.example.org#no-algorithm
+        keyAgreement:
+        - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        - did:web:my-domain.example.org#no-algorithm
+        capabilityInvocation:
+        - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        - did:web:my-domain.example.org#no-algorithm
+        capabilityDelegation:
+        - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+        - did:web:my-domain.example.org#bQKQRzaop7CgEvqVq8UlgLGsdF-R-hnLFkKFZqW2VN0
+        - did:web:my-domain.example.org#no-algorithm
+  when:
+    command: select-signing-key
+    actor: api-client
+    data:
+      verification_method_id: did:web:my-domain.example.org#no-algorithm
+  then:
+    rejection:
+      invariant: signing-keys-name-their-algorithm
+- name: select-key-of-unknown-document
+  given: []
+  when:
+    command: select-signing-key
+    actor: api-client
+    data:
+      verification_method_id: did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U
+  then:
+    rejection:
+      invariant: document-exists
+- name: deselect-signing-key
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data: *issuer-keys-updated
+  - event: public-key-added
+    data: *key-added
+  - event: signing-key-selected
+    data: *key-selected
+  when:
+    command: deselect-signing-key
+    actor: api-client
+    data:
+      algorithm: ES256
+  then:
+    events:
+    - event: signing-key-deselected
+      data:
+        document_id: document-1
+        algorithm: ES256
+- name: deselect-without-selection
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data: *issuer-keys-updated
+  - event: public-key-added
+    data: *key-added
+  when:
+    command: deselect-signing-key
+    actor: api-client
+    data:
+      algorithm: ES256
+  then:
+    events: []
+- name: deselect-other-algorithm
+  given:
+  - event: created
+    data: *did-web-created
+  - event: public-key-updated
+    data: *issuer-keys-updated
+  - event: public-key-added
+    data: *key-added
+  - event: signing-key-selected
+    data: *key-selected
+  when:
+    command: deselect-signing-key
+    actor: api-client
+    data:
+      algorithm: EdDSA
+  then:
+    events: []

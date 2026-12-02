@@ -1,0 +1,172 @@
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: created
+scope:
+  domain: unicore
+  boundedContext: event-publishing
+  aggregate: event-publisher
+description: An event publisher was created, with its normalized configuration, header values included.
+data:
+  type: object
+  properties:
+    id: { type: string, description: Equal to the aggregate ID. }
+    name: { type: string }
+    description: { type: [string, "null"] }
+    enabled: { type: boolean }
+    filter:
+      type: object
+      properties:
+        types: { type: array, minItems: 1, items: { type: string } }
+      required: [types]
+      additionalProperties: false
+    config:
+      oneOf:
+        - type: object
+          properties:
+            type: { const: http }
+            targetUrl: { type: string }
+            headers: { type: object, additionalProperties: { type: string } }
+          required: [type, targetUrl]
+          additionalProperties: false
+        - type: object
+          properties:
+            type: { const: nats }
+            natsUrl: { type: string }
+            subject: { type: string }
+          required: [type, natsUrl, subject]
+          additionalProperties: false
+    occurred_at: { type: string, description: RFC 3339; a placeholder in scenarios. }
+  required: [id, name, description, enabled, filter, config, occurred_at]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: bc_event_publishing::domain::event_publisher::event::EventPublisherEvent::EventPublisherCreated
+    unicore.event-type: event-publisher-created
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: updated
+scope:
+  domain: unicore
+  boundedContext: event-publishing
+  aggregate: event-publisher
+description: An event publisher was changed; the event carries every value of the publisher but its ID and creation.
+data:
+  type: object
+  properties:
+    name: { type: string }
+    description: { type: [string, "null"] }
+    enabled: { type: boolean }
+    filter:
+      type: object
+      properties:
+        types: { type: array, minItems: 1, items: { type: string } }
+      required: [types]
+      additionalProperties: false
+    config:
+      oneOf:
+        - type: object
+          properties:
+            type: { const: http }
+            targetUrl: { type: string }
+            headers: { type: object, additionalProperties: { type: string } }
+          required: [type, targetUrl]
+          additionalProperties: false
+        - type: object
+          properties:
+            type: { const: nats }
+            natsUrl: { type: string }
+            subject: { type: string }
+          required: [type, natsUrl, subject]
+          additionalProperties: false
+    occurred_at: { type: string, description: RFC 3339; a placeholder in scenarios. }
+  required: [name, description, enabled, filter, config, occurred_at]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: bc_event_publishing::domain::event_publisher::event::EventPublisherEvent::EventPublisherUpdated
+    unicore.event-type: event-publisher-updated
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: activated
+scope:
+  domain: unicore
+  boundedContext: event-publishing
+  aggregate: event-publisher
+description: An event publisher was enabled; the event repeats its filter and configuration.
+data:
+  type: object
+  properties:
+    filter:
+      type: object
+      properties:
+        types: { type: array, minItems: 1, items: { type: string } }
+      required: [types]
+      additionalProperties: false
+    config:
+      oneOf:
+        - type: object
+          properties:
+            type: { const: http }
+            targetUrl: { type: string }
+            headers: { type: object, additionalProperties: { type: string } }
+          required: [type, targetUrl]
+          additionalProperties: false
+        - type: object
+          properties:
+            type: { const: nats }
+            natsUrl: { type: string }
+            subject: { type: string }
+          required: [type, natsUrl, subject]
+          additionalProperties: false
+    occurred_at: { type: string, description: RFC 3339; a placeholder in scenarios. }
+  required: [filter, config, occurred_at]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: bc_event_publishing::domain::event_publisher::event::EventPublisherEvent::EventPublisherActivated
+    unicore.event-type: event-publisher-activated
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: deactivated
+scope:
+  domain: unicore
+  boundedContext: event-publishing
+  aggregate: event-publisher
+description: An event publisher was disabled.
+data:
+  type: object
+  properties:
+    occurred_at: { type: string, description: RFC 3339; a placeholder in scenarios. }
+  required: [occurred_at]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: bc_event_publishing::domain::event_publisher::event::EventPublisherEvent::EventPublisherDeactivated
+    unicore.event-type: event-publisher-deactivated
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: deleted
+scope:
+  domain: unicore
+  boundedContext: event-publishing
+  aggregate: event-publisher
+description: An event publisher was deleted.
+data:
+  type: object
+  properties:
+    occurred_at: { type: string, description: RFC 3339; a placeholder in scenarios. }
+  required: [occurred_at]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: bc_event_publishing::domain::event_publisher::event::EventPublisherEvent::EventPublisherDeleted
+    unicore.event-type: event-publisher-deleted
+    unicore.event-version: "1"

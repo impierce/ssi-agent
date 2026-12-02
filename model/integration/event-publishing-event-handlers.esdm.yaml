@@ -1,0 +1,293 @@
+apiVersion: schema.esdm.io/core/v1
+kind: event-handler
+name: supervise-event-publisher-workers
+scope:
+  domain: unicore
+description: >-
+  Keeps one worker per enabled event publisher in the process that handled the command, as a query of the `cqrs-es`
+  framework that runs before the read models are updated. `created` and `updated` start or replace the worker of an
+  enabled publisher and stop that of a disabled one; `activated` starts or replaces it; `deactivated` and `deleted`
+  stop it. A worker whose filter and configuration are unchanged and that still runs is kept.
+deliveryGuarantee: at-most-once
+handles:
+  - { boundedContext: event-publishing, aggregate: event-publisher, event: created }
+  - { boundedContext: event-publishing, aggregate: event-publisher, event: updated }
+  - { boundedContext: event-publishing, aggregate: event-publisher, event: activated }
+  - { boundedContext: event-publishing, aggregate: event-publisher, event: deactivated }
+  - { boundedContext: event-publishing, aggregate: event-publisher, event: deleted }
+sideEffects:
+  - type: other
+    rule: >-
+      Starts a worker that subscribes to the event bus with the publisher's filter from the moment it starts, or
+      aborts the running one first. An HTTP worker that cannot be built (more headers than allowed, no HTTP client) is
+      not started, and the command still succeeds. A NATS worker connects in the background, retrying every 1 to 30
+      seconds; events it receives meanwhile wait in its subscription.
+constraints:
+  - name: per-process
+    rule: >-
+      Workers live in the process that handled the command; another instance on the same event store starts them only
+      at its next start, from the read model, and stops none. At start, every enabled publisher of the read model gets
+      a worker.
+  - name: after-commit-in-process
+    rule: >-
+      Runs after the events are committed, in the same process; a command whose process stops before the query runs
+      leaves the worker as it was until the next start.
+metadata:
+  annotations:
+    unicore.rust-fn: bc_event_publishing::application::supervisor::EventPublisherSupervisor::dispatch, bc_event_publishing::application::builder::EventPublishingContextBuilder::build
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event-handler
+name: forward-library-integration-events
+scope:
+  domain: unicore
+description: >-
+  Forwards the integration events that `publish-template-integration-events` publishes on the event bus for these
+  events to the enabled event publishers whose filter matches their type, and to the open streams of `GET /v0/events`
+  whose filter matches them. The handlers `forward-library-integration-events`, `forward-identity-integration-events`,
+  `forward-verification-integration-events` and `forward-issuance-integration-events` do this for one source context
+  each, since the linter refuses an event handler across contexts without a context mapping.
+deliveryGuarantee: at-most-once
+handles:
+  - { boundedContext: library, aggregate: template, event: created }
+  - { boundedContext: library, aggregate: template, event: title-updated }
+  - { boundedContext: library, aggregate: template, event: display-updated }
+  - { boundedContext: library, aggregate: template, event: tags-updated }
+  - { boundedContext: library, aggregate: template, event: status-updated }
+  - { boundedContext: library, aggregate: template, event: visibility-updated }
+  - { boundedContext: library, aggregate: template, event: description-updated }
+  - { boundedContext: library, aggregate: template, event: type-updated }
+  - { boundedContext: library, aggregate: template, event: schema-updated }
+  - { boundedContext: library, aggregate: template, event: schema-properties-attributes-updated }
+  - { boundedContext: library, aggregate: template, event: credential-expiration-updated }
+  - { boundedContext: library, aggregate: template, event: holder-authorization-updated }
+  - { boundedContext: library, aggregate: template, event: origin-updated }
+  - { boundedContext: library, aggregate: template, event: deleted }
+sideEffects:
+  - type: external-call
+    externalSystem: webhook-receiver
+    rule: >-
+      The worker of an HTTP publisher posts the CloudEvent as `application/cloudevents+json` to its target URL with its
+      headers, with a timeout of 10 seconds, no redirects and no proxy; the host must resolve only to addresses the
+      target URL rule of `event-publisher` permits, and the URL is checked again before each event. A failure or a
+      status other than `2xx` is logged, and the event is not sent again.
+  - type: external-call
+    externalSystem: nats-server
+    rule: >-
+      The worker of a NATS publisher publishes the CloudEvent as JSON on its subject with core NATS, without
+      acknowledgement; a failure is logged, and the event is not sent again.
+  - type: other
+    rule: >-
+      Each open stream of `GET /v0/events` whose filter (`types`, `sources`, `subject`, `since`, `until`) matches sends
+      a frame with the CloudEvent's ID (`%`, CR and LF percent-encoded) and type, and the CloudEvent as JSON, unless it
+      sent the same ID in its catch-up.
+constraints:
+  - name: live-only
+    rule: >-
+      A worker or stream receives only events published on the bus after it subscribed. Events published while no
+      worker ran are not delivered later; a stream catches up from the bus's history instead (event handler
+      `stream-integration-events-as-server-sent-events`).
+  - name: one-at-a-time
+    rule: >-
+      A worker sends events one after another in the order the bus delivers them; a slow target delays the next ones.
+      A worker or stream more than 1024 events behind loses the oldest ones; a worker logs how many, a stream sends a
+      `lagged` frame with the number.
+metadata:
+  annotations:
+    unicore.rust-fn: bc_event_publishing::infrastructure::http::HttpEventPublisherWorker::run, bc_event_publishing::infrastructure::nats::NatsEventPublisherWorker::spawn_resilient, agent_api_http::v0::events::events_sse_handler
+
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event-handler
+name: forward-identity-integration-events
+scope:
+  domain: unicore
+description: >-
+  Forwards the integration events that `publish-connection-integration-events` publishes on the event bus for these
+  events to the enabled event publishers whose filter matches their type, and to the open streams of `GET /v0/events`
+  whose filter matches them. The handlers `forward-library-integration-events`, `forward-identity-integration-events`,
+  `forward-verification-integration-events` and `forward-issuance-integration-events` do this for one source context
+  each, since the linter refuses an event handler across contexts without a context mapping.
+deliveryGuarantee: at-most-once
+handles:
+  - { boundedContext: identity, aggregate: connection, event: added }
+  - { boundedContext: identity, aggregate: connection, event: synced }
+  - { boundedContext: identity, aggregate: connection, event: changes-accepted }
+sideEffects:
+  - type: external-call
+    externalSystem: webhook-receiver
+    rule: >-
+      The worker of an HTTP publisher posts the CloudEvent as `application/cloudevents+json` to its target URL with its
+      headers, with a timeout of 10 seconds, no redirects and no proxy; the host must resolve only to addresses the
+      target URL rule of `event-publisher` permits, and the URL is checked again before each event. A failure or a
+      status other than `2xx` is logged, and the event is not sent again.
+  - type: external-call
+    externalSystem: nats-server
+    rule: >-
+      The worker of a NATS publisher publishes the CloudEvent as JSON on its subject with core NATS, without
+      acknowledgement; a failure is logged, and the event is not sent again.
+  - type: other
+    rule: >-
+      Each open stream of `GET /v0/events` whose filter (`types`, `sources`, `subject`, `since`, `until`) matches sends
+      a frame with the CloudEvent's ID (`%`, CR and LF percent-encoded) and type, and the CloudEvent as JSON, unless it
+      sent the same ID in its catch-up.
+constraints:
+  - name: live-only
+    rule: >-
+      A worker or stream receives only events published on the bus after it subscribed. Events published while no
+      worker ran are not delivered later; a stream catches up from the bus's history instead (event handler
+      `stream-integration-events-as-server-sent-events`).
+  - name: one-at-a-time
+    rule: >-
+      A worker sends events one after another in the order the bus delivers them; a slow target delays the next ones.
+      A worker or stream more than 1024 events behind loses the oldest ones; a worker logs how many, a stream sends a
+      `lagged` frame with the number.
+metadata:
+  annotations:
+    unicore.rust-fn: bc_event_publishing::infrastructure::http::HttpEventPublisherWorker::run, bc_event_publishing::infrastructure::nats::NatsEventPublisherWorker::spawn_resilient, agent_api_http::v0::events::events_sse_handler
+
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event-handler
+name: forward-verification-integration-events
+scope:
+  domain: unicore
+description: >-
+  Forwards the integration events that `publish-verification-integration-events` publishes on the event bus for these
+  events to the enabled event publishers whose filter matches their type, and to the open streams of `GET /v0/events`
+  whose filter matches them. The handlers `forward-library-integration-events`, `forward-identity-integration-events`,
+  `forward-verification-integration-events` and `forward-issuance-integration-events` do this for one source context
+  each, since the linter refuses an event handler across contexts without a context mapping.
+deliveryGuarantee: at-most-once
+handles:
+  - { boundedContext: verification, aggregate: authorization-request, event: created }
+  - { boundedContext: verification, aggregate: authorization-request, event: siopv2-authorization-response-verified }
+  - { boundedContext: verification, aggregate: authorization-request, event: oid4vp-authorization-response-verified }
+sideEffects:
+  - type: external-call
+    externalSystem: webhook-receiver
+    rule: >-
+      The worker of an HTTP publisher posts the CloudEvent as `application/cloudevents+json` to its target URL with its
+      headers, with a timeout of 10 seconds, no redirects and no proxy; the host must resolve only to addresses the
+      target URL rule of `event-publisher` permits, and the URL is checked again before each event. A failure or a
+      status other than `2xx` is logged, and the event is not sent again.
+  - type: external-call
+    externalSystem: nats-server
+    rule: >-
+      The worker of a NATS publisher publishes the CloudEvent as JSON on its subject with core NATS, without
+      acknowledgement; a failure is logged, and the event is not sent again.
+  - type: other
+    rule: >-
+      Each open stream of `GET /v0/events` whose filter (`types`, `sources`, `subject`, `since`, `until`) matches sends
+      a frame with the CloudEvent's ID (`%`, CR and LF percent-encoded) and type, and the CloudEvent as JSON, unless it
+      sent the same ID in its catch-up.
+constraints:
+  - name: live-only
+    rule: >-
+      A worker or stream receives only events published on the bus after it subscribed. Events published while no
+      worker ran are not delivered later; a stream catches up from the bus's history instead (event handler
+      `stream-integration-events-as-server-sent-events`).
+  - name: one-at-a-time
+    rule: >-
+      A worker sends events one after another in the order the bus delivers them; a slow target delays the next ones.
+      A worker or stream more than 1024 events behind loses the oldest ones; a worker logs how many, a stream sends a
+      `lagged` frame with the number.
+metadata:
+  annotations:
+    unicore.rust-fn: bc_event_publishing::infrastructure::http::HttpEventPublisherWorker::run, bc_event_publishing::infrastructure::nats::NatsEventPublisherWorker::spawn_resilient, agent_api_http::v0::events::events_sse_handler
+
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event-handler
+name: forward-issuance-integration-events
+scope:
+  domain: unicore
+description: >-
+  Forwards the integration events that `publish-issuance-integration-events` publishes on the event bus for these
+  events to the enabled event publishers whose filter matches their type, and to the open streams of `GET /v0/events`
+  whose filter matches them. The handlers `forward-library-integration-events`, `forward-identity-integration-events`,
+  `forward-verification-integration-events` and `forward-issuance-integration-events` do this for one source context
+  each, since the linter refuses an event handler across contexts without a context mapping.
+deliveryGuarantee: at-most-once
+handles:
+  - { boundedContext: issuance, aggregate: offer, event: credential-offer-created }
+  - { boundedContext: issuance, aggregate: offer, event: tx-code-generated }
+  - { boundedContext: issuance, aggregate: offer, event: credential-offer-email-sent }
+  - { boundedContext: issuance, aggregate: offer, event: credential-request-verified }
+  - { boundedContext: issuance, aggregate: credential, event: signed-credential-created }
+  - { boundedContext: issuance, aggregate: credential, event: signed }
+  - { boundedContext: issuance, aggregate: credential, event: status-updated }
+  - { boundedContext: issuance, aggregate: reissuance, event: created }
+sideEffects:
+  - type: external-call
+    externalSystem: webhook-receiver
+    rule: >-
+      The worker of an HTTP publisher posts the CloudEvent as `application/cloudevents+json` to its target URL with its
+      headers, with a timeout of 10 seconds, no redirects and no proxy; the host must resolve only to addresses the
+      target URL rule of `event-publisher` permits, and the URL is checked again before each event. A failure or a
+      status other than `2xx` is logged, and the event is not sent again.
+  - type: external-call
+    externalSystem: nats-server
+    rule: >-
+      The worker of a NATS publisher publishes the CloudEvent as JSON on its subject with core NATS, without
+      acknowledgement; a failure is logged, and the event is not sent again.
+  - type: other
+    rule: >-
+      Each open stream of `GET /v0/events` whose filter (`types`, `sources`, `subject`, `since`, `until`) matches sends
+      a frame with the CloudEvent's ID (`%`, CR and LF percent-encoded) and type, and the CloudEvent as JSON, unless it
+      sent the same ID in its catch-up.
+constraints:
+  - name: live-only
+    rule: >-
+      A worker or stream receives only events published on the bus after it subscribed. Events published while no
+      worker ran are not delivered later; a stream catches up from the bus's history instead (event handler
+      `stream-integration-events-as-server-sent-events`).
+  - name: one-at-a-time
+    rule: >-
+      A worker sends events one after another in the order the bus delivers them; a slow target delays the next ones.
+      A worker or stream more than 1024 events behind loses the oldest ones; a worker logs how many, a stream sends a
+      `lagged` frame with the number.
+metadata:
+  annotations:
+    unicore.rust-fn: bc_event_publishing::infrastructure::http::HttpEventPublisherWorker::run, bc_event_publishing::infrastructure::nats::NatsEventPublisherWorker::spawn_resilient, agent_api_http::v0::events::events_sse_handler
+
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event-handler
+name: stream-integration-events-as-server-sent-events
+scope:
+  domain: unicore
+description: >-
+  `GET /v0/events` streams the integration events of the event bus as server-sent events, filtered by the query
+  parameters `types`, `sources`, `subject`, `since` and `until`: first a catch-up from the bus's history, then the live
+  events. Each frame has the CloudEvent's ID (`%`, CR and LF percent-encoded) and type, and the CloudEvent as JSON. It
+  reads the integration events of every context that publishes them (library, identity, verification and issuance);
+  `handles` lists those of the verification context only, as the linter refuses an event handler across contexts
+  without a context mapping.
+deliveryGuarantee: at-most-once
+handles:
+  - { boundedContext: verification, aggregate: authorization-request, event: created }
+  - { boundedContext: verification, aggregate: authorization-request, event: siopv2-authorization-response-verified }
+  - { boundedContext: verification, aggregate: authorization-request, event: oid4vp-authorization-response-verified }
+sideEffects:
+  - type: other
+    rule: >-
+      Subscribes to the live events first, then reads up to `limit` events of the history (default 100, at most 1000,
+      0 for none): those after the event named by the header `Last-Event-ID`, or the latest ones. A `lagged` frame
+      reports a `Last-Event-ID` not found in the history, or live events the stream fell behind by; a `truncated`
+      frame, with the ID to resume after, reports a catch-up cut short by the limit. Live events already sent in the
+      catch-up are skipped. A keep-alive comment is sent every 15 seconds.
+constraints:
+  - name: history
+    rule: >-
+      With a MongoDB event store, the history is read from the stored events of the aggregates that have integration
+      events, at most 10000 documents per request, with types, `since` and `until` filtered after reading and
+      `subject` as the aggregate ID; a read failure answers `500`. Template events are not stored there, so with
+      MongoDB the history holds none (`publish-template-integration-events`), and a `Last-Event-ID` of a template event
+      is not found. With any other event store, the history is the last 500 events this process published, template
+      events included, lost at restart.
+  - name: authorized
+    rule: The route asks the authorization checker of `EventsState` for the operation `events.stream`.
+metadata:
+  annotations:
+    unicore.rust-fn: agent_api_http::v0::events::events_sse_handler, shared_kernel::event_bus::EventBusHandle::history_ascending

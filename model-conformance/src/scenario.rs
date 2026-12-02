@@ -30,6 +30,7 @@
 
 use crate::differences::{Deviation, KnownDifference};
 use crate::model::{Command, Feature, Model, Scenario, Then};
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Debug};
@@ -682,16 +683,18 @@ pub fn error_variant<E: Debug>(error: &E) -> String {
     format!("{enum_name}::{variant}")
 }
 
-/// The variant and data of an externally tagged enum value, `{"Variant": data}`.
+/// The variant and data of an externally tagged enum value, `{"Variant": data}`, or of a unit variant, which
+/// serializes as its bare name, `"Variant"`, and whose data are `{}`.
 ///
 /// # Errors
 ///
-/// If `value` is not an object with exactly one member.
+/// If `value` is neither an object with exactly one member nor a string.
 pub fn untag(value: Value) -> Result<(String, Value), String> {
     match value {
         Value::Object(members) if members.len() == 1 => {
             members.into_iter().next().ok_or_else(|| "an empty object".to_string())
         }
+        Value::String(variant) => Ok((variant, Value::Object(Map::new()))),
         other => Err(format!("not an externally tagged enum value: {other}")),
     }
 }
@@ -700,6 +703,23 @@ pub fn untag(value: Value) -> Result<(String, Value), String> {
 #[must_use]
 pub fn tag(variant: &str, data: Value) -> Value {
     Value::Object(Map::from_iter([(variant.to_string(), data)]))
+}
+
+/// The value of an externally tagged enum of `variant` with `data`: `{"Variant": data}`, or, for empty `data` that
+/// do not deserialize so, the unit variant `"Variant"`.
+///
+/// # Errors
+///
+/// If neither deserializes as `T`; the error is that of `{"Variant": data}`.
+pub fn from_tagged<T: DeserializeOwned>(variant: &str, data: Value) -> Result<T, String> {
+    let unit = data.as_object().is_some_and(Map::is_empty);
+    serde_json::from_value(tag(variant, data)).or_else(|error| {
+        if unit {
+            serde_json::from_value(Value::String(variant.to_string())).map_err(|_| error.to_string())
+        } else {
+            Err(error.to_string())
+        }
+    })
 }
 
 #[cfg(test)]
@@ -1100,6 +1120,32 @@ scenarios:
             untag(tagged).unwrap(),
             ("SwitchedOn".to_string(), json!({ "lamp_id": "lamp-1" }))
         );
-        assert!(untag(json!("SwitchedOn")).is_err());
+        assert_eq!(
+            untag(json!("SwitchedOff")).unwrap(),
+            ("SwitchedOff".to_string(), json!({}))
+        );
+        assert!(untag(json!(["SwitchedOn"])).is_err());
+    }
+
+    #[test]
+    fn reads_struct_and_unit_variants_from_their_data() {
+        #[derive(Debug, PartialEq, serde::Deserialize)]
+        enum LampEvent {
+            SwitchedOn { lamp_id: String },
+            SwitchedOff,
+        }
+
+        assert_eq!(
+            from_tagged::<LampEvent>("SwitchedOn", json!({ "lamp_id": "lamp-1" })),
+            Ok(LampEvent::SwitchedOn {
+                lamp_id: "lamp-1".to_string()
+            })
+        );
+        assert_eq!(
+            from_tagged::<LampEvent>("SwitchedOff", json!({})),
+            Ok(LampEvent::SwitchedOff)
+        );
+        assert!(from_tagged::<LampEvent>("SwitchedOn", json!({})).is_err());
+        assert!(from_tagged::<LampEvent>("SwitchedOff", json!({ "lamp_id": "lamp-1" })).is_err());
     }
 }

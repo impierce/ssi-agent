@@ -105,6 +105,10 @@ pub struct Query {
     pub scope: Scope,
     /// The read model the query reads.
     pub read_model: String,
+    /// The JSON Schema of its parameters, if the model gives one.
+    pub parameters: Option<Value>,
+    /// The JSON Schema of its result, if the model gives one.
+    pub result: Option<Value>,
     pub source: Source,
 }
 
@@ -112,6 +116,8 @@ pub struct Query {
 pub struct ReadModel {
     pub name: String,
     pub scope: Scope,
+    /// The JSON Schema of its content, if the model gives one.
+    pub schema: Option<Value>,
     pub source: Source,
 }
 
@@ -341,6 +347,8 @@ impl Model {
         #[serde(rename_all = "camelCase")]
         struct QueryBody {
             read_model: String,
+            parameters: Option<Value>,
+            result: Option<Value>,
         }
 
         let at = |error: serde_json::Error| Error(format!("{source}: {error}"));
@@ -395,12 +403,15 @@ impl Model {
                     name,
                     scope: header.scope,
                     read_model: body.read_model,
+                    parameters: body.parameters,
+                    result: body.result,
                     source,
                 });
             }
             "read-model" => self.read_models.push(ReadModel {
                 name,
                 scope: header.scope,
+                schema: document.get("schema").cloned(),
                 source,
             }),
             _ => self.add_feature(document, name, header.scope, source)?,

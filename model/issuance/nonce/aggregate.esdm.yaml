@@ -1,0 +1,25 @@
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: nonce
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  A `c_nonce` served at the nonce endpoint. Its ID is the nonce itself: 64 random hexadecimal characters the route
+  generates. It is never expired.
+identifiedBy:
+  source: generated
+  generator: random-hex-64
+state:
+  type: object
+  description: >-
+    The aggregate keeps the nonce and whether it was redeemed; no decision reads them. Every command is taken,
+    whatever the state.
+  properties:
+    c_nonce: { type: string, default: "" }
+    is_redeemed: { type: boolean, default: false }
+  required: [c_nonce, is_redeemed]
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::nonce::aggregate::Nonce
+    unicore.aggregate-type: nonce

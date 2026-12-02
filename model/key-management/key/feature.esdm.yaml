@@ -1,0 +1,224 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: key
+scope:
+  domain: unicore
+  boundedContext: key-management
+  aggregate: key
+description: >-
+  Behaviour of a key. The aggregate decides on where the key stands alone; the reference is taken as the service
+  built it.
+scenarios:
+  - name: create-key
+    given: []
+    when:
+      command: create-key
+      actor: api-client
+      data:
+        reference: &in-memory-key
+          provider_type: in_memory
+          provider_key_id: issuer
+          label: issuer
+          algorithm: ES256
+          public_key:
+            kty: EC
+            crv: P-256
+            x: f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU
+            y: x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0
+    then:
+      events:
+        - event: created
+          data: { reference: *in-memory-key }
+
+  - name: create-key-without-label
+    given: []
+    when:
+      command: create-key
+      actor: api-client
+      data:
+        reference: &aws-key
+          provider_type: aws_kms_ambient
+          provider_key_id: arn:aws:kms:eu-central-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab
+          label: null
+          algorithm: ES256
+          public_key:
+            kty: EC
+            crv: P-256
+            x: f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU
+            y: x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0
+    then:
+      events:
+        - event: created
+          data: { reference: *aws-key }
+
+  - name: create-key-with-settings
+    given: []
+    when:
+      command: create-key
+      actor: api-client
+      data:
+        reference: &stackit-key
+          provider_type: stackit_kms
+          settings:
+            projectId: 4a1d2f6e-0f33-4c55-9b56-6f8e8a2b1c3d
+            region: eu01
+            keyRingId: 9c0e7b52-5d2a-4f0e-8a51-3b6d1e2f4a7c
+            serviceAccountEmail: unicore-kms@sa.stackit.cloud
+          provider_key_id: 3f1c2b7a-6d4e-4f8a-9b2c-1e5d7a9c3b40/1
+          label: issuer
+          algorithm: ES256
+          public_key:
+            kty: EC
+            crv: P-256
+            x: f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU
+            y: x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0
+    then:
+      events:
+        - event: created
+          data: { reference: *stackit-key }
+
+  - name: create-ed25519-key
+    given: []
+    when:
+      command: create-key
+      actor: api-client
+      data:
+        reference: &ed25519-key
+          provider_type: in_memory
+          provider_key_id: signer
+          label: signer
+          algorithm: EdDSA
+          public_key:
+            kty: OKP
+            crv: Ed25519
+            x: 11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo
+    then:
+      events:
+        - event: created
+          data: { reference: *ed25519-key }
+
+  - name: create-recorded-key
+    given:
+      - event: created
+        data: { reference: *in-memory-key }
+    when:
+      command: create-key
+      actor: api-client
+      data: { reference: *in-memory-key }
+    then:
+      rejection:
+        invariant: recorded-once
+
+  - name: create-deleted-key
+    description: A deleted key stays deleted; it is not recorded again under its ID.
+    given:
+      - event: created
+        data: { reference: *in-memory-key }
+      - event: deleted
+        data: {}
+    when:
+      command: create-key
+      actor: api-client
+      data: { reference: *in-memory-key }
+    then:
+      rejection:
+        invariant: recorded-once
+
+  - name: adopt-key
+    given: []
+    when:
+      command: adopt-key
+      actor: api-client
+      data: { reference: *stackit-key }
+    then:
+      events:
+        - event: adopted
+          data: { reference: *stackit-key }
+
+  - name: adopt-recorded-key
+    given:
+      - event: created
+        data: { reference: *aws-key }
+    when:
+      command: adopt-key
+      actor: api-client
+      data: { reference: *aws-key }
+    then:
+      rejection:
+        invariant: recorded-once
+
+  - name: adopt-adopted-key
+    given:
+      - event: adopted
+        data: { reference: *aws-key }
+    when:
+      command: adopt-key
+      actor: api-client
+      data: { reference: *aws-key }
+    then:
+      rejection:
+        invariant: recorded-once
+
+  - name: adopt-deleted-key
+    given:
+      - event: adopted
+        data: { reference: *aws-key }
+      - event: deleted
+        data: {}
+    when:
+      command: adopt-key
+      actor: api-client
+      data: { reference: *aws-key }
+    then:
+      rejection:
+        invariant: recorded-once
+
+  - name: delete-created-key
+    given:
+      - event: created
+        data: { reference: *in-memory-key }
+    when:
+      command: delete-key
+      actor: api-client
+      data: {}
+    then:
+      events:
+        - event: deleted
+          data: {}
+
+  - name: delete-adopted-key
+    given:
+      - event: adopted
+        data: { reference: *stackit-key }
+    when:
+      command: delete-key
+      actor: api-client
+      data: {}
+    then:
+      events:
+        - event: deleted
+          data: {}
+
+  - name: delete-unknown-key
+    given: []
+    when:
+      command: delete-key
+      actor: api-client
+      data: {}
+    then:
+      rejection:
+        invariant: deleted-only-if-recorded
+
+  - name: delete-deleted-key
+    given:
+      - event: created
+        data: { reference: *in-memory-key }
+      - event: deleted
+        data: {}
+    when:
+      command: delete-key
+      actor: api-client
+      data: {}
+    then:
+      rejection:
+        invariant: deleted-only-if-recorded

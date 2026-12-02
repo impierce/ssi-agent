@@ -1,7 +1,7 @@
 use identity_kit::status_list::StatusListError as TokenStatusListError;
 use thiserror::Error;
 
-#[derive(Error, Debug)]
+#[derive(Error, Debug, strum::VariantNames)]
 pub enum StatusListError {
     #[error("Status list aggregate not found")]
     AggregateNotFound,

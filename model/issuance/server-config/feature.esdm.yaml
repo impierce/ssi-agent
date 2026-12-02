@@ -1,0 +1,2130 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: server-config
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: server-config
+description: 'Behaviour of the server config, with the test configuration: the public URL `https://my-domain.example.org/`
+  and the preferred signing algorithm `EdDSA`.'
+scenarios:
+- name: initialize-server-metadata
+  given: []
+  when:
+    command: initialize-server-metadata
+    actor: instance
+    data:
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+        authorization_endpoint: https://my-domain.example.org/auth/authorize
+        token_endpoint: https://my-domain.example.org/auth/token
+        pushed_authorization_request_endpoint: https://my-domain.example.org/auth/par
+        require_pushed_authorization_requests: true
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+      cryptographic_binding_methods_supported:
+      - did:jwk
+      - did:key
+      signing_algorithms_supported:
+      - EdDSA
+      - ES256
+  then:
+    events:
+    - event: server-metadata-initialized
+      data:
+        authorization_server_metadata:
+          issuer: https://my-domain.example.org/
+          authorization_endpoint: https://my-domain.example.org/auth/authorize
+          token_endpoint: https://my-domain.example.org/auth/token
+          pushed_authorization_request_endpoint: https://my-domain.example.org/auth/par
+          require_pushed_authorization_requests: true
+        credential_issuer_metadata:
+          credential_issuer: https://my-domain.example.org/
+          credential_endpoint: https://my-domain.example.org/openid4vci/credential
+          nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+          credential_configurations_supported: {}
+        cryptographic_binding_methods_supported:
+        - did:jwk
+        - did:key
+        signing_algorithms_supported:
+        - EdDSA
+        - ES256
+- name: initialize-server-metadata-again
+  description: Initialized again, the metadata no longer advertise the credential configuration the aggregate keeps.
+  given:
+  - event: server-metadata-initialized
+    data:
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+        authorization_endpoint: https://my-domain.example.org/auth/authorize
+        token_endpoint: https://my-domain.example.org/auth/token
+        pushed_authorization_request_endpoint: https://my-domain.example.org/auth/par
+        require_pushed_authorization_requests: true
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported: {}
+      cryptographic_binding_methods_supported:
+      - did:jwk
+      - did:key
+      signing_algorithms_supported:
+      - EdDSA
+      - ES256
+  - event: credential-configuration-updated
+    data:
+      credential_configuration_id: template-1
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported:
+          template-1:
+            format: vc+sd-jwt
+            credential_definition:
+              type:
+              - VerifiableCredential
+              - ExampleCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+            credential_metadata:
+              display:
+              - name: Example
+      credential_configurations:
+        template-1:
+        - false
+        - format: vc+sd-jwt
+          credential_definition:
+            type:
+            - VerifiableCredential
+            - ExampleCredential
+          cryptographic_binding_methods_supported:
+          - did:jwk
+          - did:key
+          credential_signing_alg_values_supported:
+          - EdDSA
+          proof_types_supported:
+            jwt:
+              proof_signing_alg_values_supported:
+              - EdDSA
+              - ES256
+          credential_metadata:
+            display:
+            - name: Example
+        - pre_authorized: true
+  when:
+    command: initialize-server-metadata
+    actor: instance
+    data:
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+        authorization_endpoint: https://my-domain.example.org/auth/authorize
+        token_endpoint: https://my-domain.example.org/auth/token
+        pushed_authorization_request_endpoint: https://my-domain.example.org/auth/par
+        require_pushed_authorization_requests: true
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+      cryptographic_binding_methods_supported:
+      - did:jwk
+      - did:key
+      signing_algorithms_supported:
+      - EdDSA
+      - ES256
+  then:
+    events:
+    - event: server-metadata-initialized
+      data:
+        authorization_server_metadata:
+          issuer: https://my-domain.example.org/
+          authorization_endpoint: https://my-domain.example.org/auth/authorize
+          token_endpoint: https://my-domain.example.org/auth/token
+          pushed_authorization_request_endpoint: https://my-domain.example.org/auth/par
+          require_pushed_authorization_requests: true
+        credential_issuer_metadata:
+          credential_issuer: https://my-domain.example.org/
+          credential_endpoint: https://my-domain.example.org/openid4vci/credential
+          nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+          credential_configurations_supported: {}
+        cryptographic_binding_methods_supported:
+        - did:jwk
+        - did:key
+        signing_algorithms_supported:
+        - EdDSA
+        - ES256
+- name: initialize-interactive-server-metadata
+  given: []
+  when:
+    command: initialize-server-metadata
+    actor: instance
+    data:
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+        authorization_endpoint: https://my-domain.example.org/auth/authorize
+        token_endpoint: https://my-domain.example.org/auth/token
+        pushed_authorization_request_endpoint: https://my-domain.example.org/auth/par
+        interactive_authorization_endpoint: https://my-domain.example.org/auth/par
+        require_interactive_authorization_request: true
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+      cryptographic_binding_methods_supported:
+      - did:jwk
+      - did:key
+      signing_algorithms_supported:
+      - EdDSA
+      - ES256
+  then:
+    events:
+    - event: server-metadata-initialized
+      data:
+        authorization_server_metadata:
+          issuer: https://my-domain.example.org/
+          authorization_endpoint: https://my-domain.example.org/auth/authorize
+          token_endpoint: https://my-domain.example.org/auth/token
+          pushed_authorization_request_endpoint: https://my-domain.example.org/auth/par
+          interactive_authorization_endpoint: https://my-domain.example.org/auth/par
+          require_interactive_authorization_request: true
+        credential_issuer_metadata:
+          credential_issuer: https://my-domain.example.org/
+          credential_endpoint: https://my-domain.example.org/openid4vci/credential
+          credential_configurations_supported: {}
+        cryptographic_binding_methods_supported:
+        - did:jwk
+        - did:key
+        signing_algorithms_supported:
+        - EdDSA
+        - ES256
+- name: update-issuer-url
+  description: Every endpoint the metadata have moves; the `vct` of a `dc+sd-jwt` configuration stays under the configured
+    public URL.
+  given:
+  - event: server-metadata-initialized
+    data:
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+        authorization_endpoint: https://my-domain.example.org/auth/authorize
+        token_endpoint: https://my-domain.example.org/auth/token
+        pushed_authorization_request_endpoint: https://my-domain.example.org/auth/par
+        require_pushed_authorization_requests: true
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported: {}
+      cryptographic_binding_methods_supported:
+      - did:jwk
+      - did:key
+      signing_algorithms_supported:
+      - EdDSA
+      - ES256
+  - event: credential-configuration-updated
+    data:
+      credential_configuration_id: template-1
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported:
+          template-1:
+            format: dc+sd-jwt
+            vct: https://my-domain.example.org/vct/dGVtcGxhdGUtMQ/0
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+            credential_metadata: {}
+      credential_configurations:
+        template-1:
+        - false
+        - format: dc+sd-jwt
+          vct: https://my-domain.example.org/vct/dGVtcGxhdGUtMQ/0
+          cryptographic_binding_methods_supported:
+          - did:jwk
+          - did:key
+          credential_signing_alg_values_supported:
+          - EdDSA
+          proof_types_supported:
+            jwt:
+              proof_signing_alg_values_supported:
+              - EdDSA
+              - ES256
+          credential_metadata: {}
+        - pre_authorized: true
+  when:
+    command: update-issuer-url
+    actor: instance
+    data:
+      url: https://other.example.org/
+  then:
+    events:
+    - event: issuer-url-updated
+      data:
+        authorization_server_metadata:
+          issuer: https://other.example.org/
+          authorization_endpoint: https://other.example.org/auth/authorize
+          token_endpoint: https://other.example.org/auth/token
+          pushed_authorization_request_endpoint: https://other.example.org/auth/par
+          require_pushed_authorization_requests: true
+        credential_issuer_metadata:
+          credential_issuer: https://other.example.org/
+          credential_endpoint: https://other.example.org/openid4vci/credential
+          nonce_endpoint: https://other.example.org/openid4vci/nonce
+          credential_configurations_supported:
+            template-1:
+              format: dc+sd-jwt
+              vct: https://my-domain.example.org/vct/dGVtcGxhdGUtMQ/0
+              cryptographic_binding_methods_supported:
+              - did:jwk
+              - did:key
+              credential_signing_alg_values_supported:
+              - EdDSA
+              proof_types_supported:
+                jwt:
+                  proof_signing_alg_values_supported:
+                  - EdDSA
+                  - ES256
+              credential_metadata: {}
+- name: update-issuer-url-of-metadata-without-endpoints
+  description: Endpoints the metadata do not have are not added, but the credential endpoint.
+  given:
+  - event: server-metadata-initialized
+    data:
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        credential_configurations_supported: {}
+      cryptographic_binding_methods_supported:
+      - did:jwk
+      - did:key
+      signing_algorithms_supported:
+      - EdDSA
+      - ES256
+  when:
+    command: update-issuer-url
+    actor: instance
+    data:
+      url: https://other.example.org/
+  then:
+    events:
+    - event: issuer-url-updated
+      data:
+        authorization_server_metadata:
+          issuer: https://other.example.org/
+        credential_issuer_metadata:
+          credential_issuer: https://other.example.org/
+          credential_endpoint: https://other.example.org/openid4vci/credential
+          credential_configurations_supported: {}
+- name: update-issuer-display
+  given:
+  - event: server-metadata-initialized
+    data:
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+        authorization_endpoint: https://my-domain.example.org/auth/authorize
+        token_endpoint: https://my-domain.example.org/auth/token
+        pushed_authorization_request_endpoint: https://my-domain.example.org/auth/par
+        require_pushed_authorization_requests: true
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported: {}
+      cryptographic_binding_methods_supported:
+      - did:jwk
+      - did:key
+      signing_algorithms_supported:
+      - EdDSA
+      - ES256
+  when:
+    command: update-issuer-display
+    actor: instance
+    data:
+      display:
+      - name: UniCore
+        locale: en
+  then:
+    events:
+    - event: issuer-display-updated
+      data:
+        credential_issuer_metadata:
+          credential_issuer: https://my-domain.example.org/
+          credential_endpoint: https://my-domain.example.org/openid4vci/credential
+          nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+          credential_configurations_supported: {}
+          display:
+          - name: UniCore
+            locale: en
+- name: remove-issuer-display
+  given:
+  - event: server-metadata-initialized
+    data:
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+        authorization_endpoint: https://my-domain.example.org/auth/authorize
+        token_endpoint: https://my-domain.example.org/auth/token
+        pushed_authorization_request_endpoint: https://my-domain.example.org/auth/par
+        require_pushed_authorization_requests: true
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported: {}
+        display:
+        - name: UniCore
+          locale: en
+      cryptographic_binding_methods_supported:
+      - did:jwk
+      - did:key
+      signing_algorithms_supported:
+      - EdDSA
+      - ES256
+  when:
+    command: update-issuer-display
+    actor: instance
+    data:
+      display: null
+  then:
+    events:
+    - event: issuer-display-updated
+      data:
+        credential_issuer_metadata:
+          credential_issuer: https://my-domain.example.org/
+          credential_endpoint: https://my-domain.example.org/openid4vci/credential
+          nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+          credential_configurations_supported: {}
+- name: update-cryptographic-binding-methods
+  given:
+  - event: server-metadata-initialized
+    data:
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+        authorization_endpoint: https://my-domain.example.org/auth/authorize
+        token_endpoint: https://my-domain.example.org/auth/token
+        pushed_authorization_request_endpoint: https://my-domain.example.org/auth/par
+        require_pushed_authorization_requests: true
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported: {}
+      cryptographic_binding_methods_supported:
+      - did:jwk
+      - did:key
+      signing_algorithms_supported:
+      - EdDSA
+      - ES256
+  - event: credential-configuration-updated
+    data:
+      credential_configuration_id: template-1
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported:
+          template-1:
+            format: vc+sd-jwt
+            credential_definition:
+              type:
+              - VerifiableCredential
+              - ExampleCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+            credential_metadata:
+              display:
+              - name: Example
+      credential_configurations:
+        template-1:
+        - false
+        - format: vc+sd-jwt
+          credential_definition:
+            type:
+            - VerifiableCredential
+            - ExampleCredential
+          cryptographic_binding_methods_supported:
+          - did:jwk
+          - did:key
+          credential_signing_alg_values_supported:
+          - EdDSA
+          proof_types_supported:
+            jwt:
+              proof_signing_alg_values_supported:
+              - EdDSA
+              - ES256
+          credential_metadata:
+            display:
+            - name: Example
+        - pre_authorized: true
+  when:
+    command: update-cryptographic-binding-methods
+    actor: instance
+    data:
+      cryptographic_binding_methods_supported:
+      - did:key
+  then:
+    events:
+    - event: cryptographic-binding-methods-updated
+      data:
+        cryptographic_binding_methods_supported:
+        - did:key
+        credential_issuer_metadata:
+          credential_issuer: https://my-domain.example.org/
+          credential_endpoint: https://my-domain.example.org/openid4vci/credential
+          nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+          credential_configurations_supported:
+            template-1:
+              format: vc+sd-jwt
+              credential_definition:
+                type:
+                - VerifiableCredential
+                - ExampleCredential
+              cryptographic_binding_methods_supported:
+              - did:key
+              credential_signing_alg_values_supported:
+              - EdDSA
+              proof_types_supported:
+                jwt:
+                  proof_signing_alg_values_supported:
+                  - EdDSA
+                  - ES256
+              credential_metadata:
+                display:
+                - name: Example
+        credential_configurations:
+          template-1:
+          - false
+          - format: vc+sd-jwt
+            credential_definition:
+              type:
+              - VerifiableCredential
+              - ExampleCredential
+            cryptographic_binding_methods_supported:
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+            credential_metadata:
+              display:
+              - name: Example
+          - pre_authorized: true
+- name: update-signing-algorithms
+  description: The configurations sign with the preferred signing algorithm `EdDSA` of the test configuration, whichever algorithms
+    are enabled.
+  given:
+  - event: server-metadata-initialized
+    data:
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+        authorization_endpoint: https://my-domain.example.org/auth/authorize
+        token_endpoint: https://my-domain.example.org/auth/token
+        pushed_authorization_request_endpoint: https://my-domain.example.org/auth/par
+        require_pushed_authorization_requests: true
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported: {}
+      cryptographic_binding_methods_supported:
+      - did:jwk
+      - did:key
+      signing_algorithms_supported:
+      - EdDSA
+      - ES256
+  - event: credential-configuration-updated
+    data:
+      credential_configuration_id: template-1
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported:
+          template-1:
+            format: vc+sd-jwt
+            credential_definition:
+              type:
+              - VerifiableCredential
+              - ExampleCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+            credential_metadata:
+              display:
+              - name: Example
+      credential_configurations:
+        template-1:
+        - false
+        - format: vc+sd-jwt
+          credential_definition:
+            type:
+            - VerifiableCredential
+            - ExampleCredential
+          cryptographic_binding_methods_supported:
+          - did:jwk
+          - did:key
+          credential_signing_alg_values_supported:
+          - EdDSA
+          proof_types_supported:
+            jwt:
+              proof_signing_alg_values_supported:
+              - EdDSA
+              - ES256
+          credential_metadata:
+            display:
+            - name: Example
+        - pre_authorized: true
+  when:
+    command: update-signing-algorithms
+    actor: instance
+    data:
+      signing_algorithms_supported:
+      - ES256
+  then:
+    events:
+    - event: signing-algorithms-updated
+      data:
+        signing_algorithms_supported:
+        - ES256
+        credential_issuer_metadata:
+          credential_issuer: https://my-domain.example.org/
+          credential_endpoint: https://my-domain.example.org/openid4vci/credential
+          nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+          credential_configurations_supported:
+            template-1:
+              format: vc+sd-jwt
+              credential_definition:
+                type:
+                - VerifiableCredential
+                - ExampleCredential
+              cryptographic_binding_methods_supported:
+              - did:jwk
+              - did:key
+              credential_signing_alg_values_supported:
+              - EdDSA
+              proof_types_supported:
+                jwt:
+                  proof_signing_alg_values_supported:
+                  - ES256
+              credential_metadata:
+                display:
+                - name: Example
+        credential_configurations:
+          template-1:
+          - false
+          - format: vc+sd-jwt
+            credential_definition:
+              type:
+              - VerifiableCredential
+              - ExampleCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - ES256
+            credential_metadata:
+              display:
+              - name: Example
+          - pre_authorized: true
+- name: add-vc-sd-jwt-credential-configuration
+  given:
+  - event: server-metadata-initialized
+    data:
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+        authorization_endpoint: https://my-domain.example.org/auth/authorize
+        token_endpoint: https://my-domain.example.org/auth/token
+        pushed_authorization_request_endpoint: https://my-domain.example.org/auth/par
+        require_pushed_authorization_requests: true
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported: {}
+      cryptographic_binding_methods_supported:
+      - did:jwk
+      - did:key
+      signing_algorithms_supported:
+      - EdDSA
+      - ES256
+  when:
+    command: update-credential-configuration
+    actor: instance
+    data:
+      credential_configuration:
+        credential_configuration_id: template-1
+        format: vc+sd-jwt
+        type:
+        - VerifiableCredential
+        - ExampleCredential
+        authorization:
+          pre_authorized: true
+        display:
+        - name: Example
+      provisioned: false
+  then:
+    events:
+    - event: credential-configuration-updated
+      data:
+        credential_configuration_id: template-1
+        credential_issuer_metadata:
+          credential_issuer: https://my-domain.example.org/
+          credential_endpoint: https://my-domain.example.org/openid4vci/credential
+          nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+          credential_configurations_supported:
+            template-1:
+              format: vc+sd-jwt
+              credential_definition:
+                type:
+                - VerifiableCredential
+                - ExampleCredential
+              cryptographic_binding_methods_supported:
+              - did:jwk
+              - did:key
+              credential_signing_alg_values_supported:
+              - EdDSA
+              proof_types_supported:
+                jwt:
+                  proof_signing_alg_values_supported:
+                  - EdDSA
+                  - ES256
+              credential_metadata:
+                display:
+                - name: Example
+        credential_configurations:
+          template-1:
+          - false
+          - format: vc+sd-jwt
+            credential_definition:
+              type:
+              - VerifiableCredential
+              - ExampleCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+            credential_metadata:
+              display:
+              - name: Example
+          - pre_authorized: true
+- name: add-jwt-vc-json-credential-configuration
+  given:
+  - event: server-metadata-initialized
+    data:
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+        authorization_endpoint: https://my-domain.example.org/auth/authorize
+        token_endpoint: https://my-domain.example.org/auth/token
+        pushed_authorization_request_endpoint: https://my-domain.example.org/auth/par
+        require_pushed_authorization_requests: true
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported: {}
+      cryptographic_binding_methods_supported:
+      - did:jwk
+      - did:key
+      signing_algorithms_supported:
+      - EdDSA
+      - ES256
+  when:
+    command: update-credential-configuration
+    actor: instance
+    data:
+      credential_configuration:
+        credential_configuration_id: template-1
+        format: jwt_vc_json
+        type:
+        - VerifiableCredential
+        - ExampleCredential
+        authorization:
+          pre_authorized: false
+      provisioned: false
+  then:
+    events:
+    - event: credential-configuration-updated
+      data:
+        credential_configuration_id: template-1
+        credential_issuer_metadata:
+          credential_issuer: https://my-domain.example.org/
+          credential_endpoint: https://my-domain.example.org/openid4vci/credential
+          nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+          credential_configurations_supported:
+            template-1:
+              format: jwt_vc_json
+              credential_definition:
+                type:
+                - VerifiableCredential
+                - ExampleCredential
+              cryptographic_binding_methods_supported:
+              - did:jwk
+              - did:key
+              credential_signing_alg_values_supported:
+              - EdDSA
+              proof_types_supported:
+                jwt:
+                  proof_signing_alg_values_supported:
+                  - EdDSA
+                  - ES256
+              credential_metadata: {}
+        credential_configurations:
+          template-1:
+          - false
+          - format: jwt_vc_json
+            credential_definition:
+              type:
+              - VerifiableCredential
+              - ExampleCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+            credential_metadata: {}
+          - pre_authorized: false
+- name: add-dc-sd-jwt-credential-configuration
+  description: A `dc+sd-jwt` configuration has a `vct` under the public URL, with the template's ID in base64url, and no `type`
+    values.
+  given:
+  - event: server-metadata-initialized
+    data:
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+        authorization_endpoint: https://my-domain.example.org/auth/authorize
+        token_endpoint: https://my-domain.example.org/auth/token
+        pushed_authorization_request_endpoint: https://my-domain.example.org/auth/par
+        require_pushed_authorization_requests: true
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported: {}
+      cryptographic_binding_methods_supported:
+      - did:jwk
+      - did:key
+      signing_algorithms_supported:
+      - EdDSA
+      - ES256
+  when:
+    command: update-credential-configuration
+    actor: instance
+    data:
+      credential_configuration:
+        credential_configuration_id: template-1
+        format: dc+sd-jwt
+        type:
+        - VerifiableCredential
+        - ExampleCredential
+        authorization:
+          pre_authorized: true
+          tx_code_constraints:
+            input_mode: numeric
+            length: 4
+      provisioned: false
+  then:
+    events:
+    - event: credential-configuration-updated
+      data:
+        credential_configuration_id: template-1
+        credential_issuer_metadata:
+          credential_issuer: https://my-domain.example.org/
+          credential_endpoint: https://my-domain.example.org/openid4vci/credential
+          nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+          credential_configurations_supported:
+            template-1:
+              format: dc+sd-jwt
+              vct: https://my-domain.example.org/vct/dGVtcGxhdGUtMQ/0
+              cryptographic_binding_methods_supported:
+              - did:jwk
+              - did:key
+              credential_signing_alg_values_supported:
+              - EdDSA
+              proof_types_supported:
+                jwt:
+                  proof_signing_alg_values_supported:
+                  - EdDSA
+                  - ES256
+              credential_metadata: {}
+        credential_configurations:
+          template-1:
+          - false
+          - format: dc+sd-jwt
+            vct: https://my-domain.example.org/vct/dGVtcGxhdGUtMQ/0
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+            credential_metadata: {}
+          - pre_authorized: true
+            tx_code_constraints:
+              input_mode: numeric
+              length: 4
+- name: add-second-credential-configuration
+  description: The event carries every credential configuration.
+  given:
+  - event: server-metadata-initialized
+    data:
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+        authorization_endpoint: https://my-domain.example.org/auth/authorize
+        token_endpoint: https://my-domain.example.org/auth/token
+        pushed_authorization_request_endpoint: https://my-domain.example.org/auth/par
+        require_pushed_authorization_requests: true
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported: {}
+      cryptographic_binding_methods_supported:
+      - did:jwk
+      - did:key
+      signing_algorithms_supported:
+      - EdDSA
+      - ES256
+  - event: credential-configuration-updated
+    data:
+      credential_configuration_id: template-1
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported:
+          template-1:
+            format: vc+sd-jwt
+            credential_definition:
+              type:
+              - VerifiableCredential
+              - ExampleCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+            credential_metadata:
+              display:
+              - name: Example
+      credential_configurations:
+        template-1:
+        - false
+        - format: vc+sd-jwt
+          credential_definition:
+            type:
+            - VerifiableCredential
+            - ExampleCredential
+          cryptographic_binding_methods_supported:
+          - did:jwk
+          - did:key
+          credential_signing_alg_values_supported:
+          - EdDSA
+          proof_types_supported:
+            jwt:
+              proof_signing_alg_values_supported:
+              - EdDSA
+              - ES256
+          credential_metadata:
+            display:
+            - name: Example
+        - pre_authorized: true
+  when:
+    command: update-credential-configuration
+    actor: instance
+    data:
+      credential_configuration:
+        credential_configuration_id: template-2
+        format: jwt_vc_json
+        type:
+        - VerifiableCredential
+        - ExampleCredential
+        authorization:
+          pre_authorized: true
+      provisioned: false
+  then:
+    events:
+    - event: credential-configuration-updated
+      data:
+        credential_configuration_id: template-2
+        credential_issuer_metadata:
+          credential_issuer: https://my-domain.example.org/
+          credential_endpoint: https://my-domain.example.org/openid4vci/credential
+          nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+          credential_configurations_supported:
+            template-1:
+              format: vc+sd-jwt
+              credential_definition:
+                type:
+                - VerifiableCredential
+                - ExampleCredential
+              cryptographic_binding_methods_supported:
+              - did:jwk
+              - did:key
+              credential_signing_alg_values_supported:
+              - EdDSA
+              proof_types_supported:
+                jwt:
+                  proof_signing_alg_values_supported:
+                  - EdDSA
+                  - ES256
+              credential_metadata:
+                display:
+                - name: Example
+            template-2:
+              format: jwt_vc_json
+              credential_definition:
+                type:
+                - VerifiableCredential
+                - ExampleCredential
+              cryptographic_binding_methods_supported:
+              - did:jwk
+              - did:key
+              credential_signing_alg_values_supported:
+              - EdDSA
+              proof_types_supported:
+                jwt:
+                  proof_signing_alg_values_supported:
+                  - EdDSA
+                  - ES256
+              credential_metadata: {}
+        credential_configurations:
+          template-1:
+          - false
+          - format: vc+sd-jwt
+            credential_definition:
+              type:
+              - VerifiableCredential
+              - ExampleCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+            credential_metadata:
+              display:
+              - name: Example
+          - pre_authorized: true
+          template-2:
+          - false
+          - format: jwt_vc_json
+            credential_definition:
+              type:
+              - VerifiableCredential
+              - ExampleCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+            credential_metadata: {}
+          - pre_authorized: true
+- name: replace-credential-configuration
+  given:
+  - event: server-metadata-initialized
+    data:
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+        authorization_endpoint: https://my-domain.example.org/auth/authorize
+        token_endpoint: https://my-domain.example.org/auth/token
+        pushed_authorization_request_endpoint: https://my-domain.example.org/auth/par
+        require_pushed_authorization_requests: true
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported: {}
+      cryptographic_binding_methods_supported:
+      - did:jwk
+      - did:key
+      signing_algorithms_supported:
+      - EdDSA
+      - ES256
+  - event: credential-configuration-updated
+    data:
+      credential_configuration_id: template-1
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported:
+          template-1:
+            format: vc+sd-jwt
+            credential_definition:
+              type:
+              - VerifiableCredential
+              - ExampleCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+            credential_metadata:
+              display:
+              - name: Example
+      credential_configurations:
+        template-1:
+        - false
+        - format: vc+sd-jwt
+          credential_definition:
+            type:
+            - VerifiableCredential
+            - ExampleCredential
+          cryptographic_binding_methods_supported:
+          - did:jwk
+          - did:key
+          credential_signing_alg_values_supported:
+          - EdDSA
+          proof_types_supported:
+            jwt:
+              proof_signing_alg_values_supported:
+              - EdDSA
+              - ES256
+          credential_metadata:
+            display:
+            - name: Example
+        - pre_authorized: true
+  when:
+    command: update-credential-configuration
+    actor: instance
+    data:
+      credential_configuration:
+        credential_configuration_id: template-1
+        format: jwt_vc_json
+        type:
+        - VerifiableCredential
+        - ExampleCredential
+        authorization:
+          pre_authorized: false
+      provisioned: false
+  then:
+    events:
+    - event: credential-configuration-updated
+      data:
+        credential_configuration_id: template-1
+        credential_issuer_metadata:
+          credential_issuer: https://my-domain.example.org/
+          credential_endpoint: https://my-domain.example.org/openid4vci/credential
+          nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+          credential_configurations_supported:
+            template-1:
+              format: jwt_vc_json
+              credential_definition:
+                type:
+                - VerifiableCredential
+                - ExampleCredential
+              cryptographic_binding_methods_supported:
+              - did:jwk
+              - did:key
+              credential_signing_alg_values_supported:
+              - EdDSA
+              proof_types_supported:
+                jwt:
+                  proof_signing_alg_values_supported:
+                  - EdDSA
+                  - ES256
+              credential_metadata: {}
+        credential_configurations:
+          template-1:
+          - false
+          - format: jwt_vc_json
+            credential_definition:
+              type:
+              - VerifiableCredential
+              - ExampleCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+            credential_metadata: {}
+          - pre_authorized: false
+- name: replace-provisioned-credential-configuration
+  given:
+  - event: server-metadata-initialized
+    data:
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+        authorization_endpoint: https://my-domain.example.org/auth/authorize
+        token_endpoint: https://my-domain.example.org/auth/token
+        pushed_authorization_request_endpoint: https://my-domain.example.org/auth/par
+        require_pushed_authorization_requests: true
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported: {}
+      cryptographic_binding_methods_supported:
+      - did:jwk
+      - did:key
+      signing_algorithms_supported:
+      - EdDSA
+      - ES256
+  - event: credential-configuration-updated
+    data:
+      credential_configuration_id: template-1
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported:
+          template-1:
+            format: vc+sd-jwt
+            credential_definition:
+              type:
+              - VerifiableCredential
+              - ExampleCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+            credential_metadata:
+              display:
+              - name: Example
+      credential_configurations:
+        template-1:
+        - true
+        - format: vc+sd-jwt
+          credential_definition:
+            type:
+            - VerifiableCredential
+            - ExampleCredential
+          cryptographic_binding_methods_supported:
+          - did:jwk
+          - did:key
+          credential_signing_alg_values_supported:
+          - EdDSA
+          proof_types_supported:
+            jwt:
+              proof_signing_alg_values_supported:
+              - EdDSA
+              - ES256
+          credential_metadata:
+            display:
+            - name: Example
+        - pre_authorized: true
+  when:
+    command: update-credential-configuration
+    actor: instance
+    data:
+      credential_configuration:
+        credential_configuration_id: template-1
+        format: vc+sd-jwt
+        type:
+        - VerifiableCredential
+        - ExampleCredential
+        authorization:
+          pre_authorized: true
+        display:
+        - name: Example
+      provisioned: false
+  then:
+    rejection:
+      invariant: provisioned-not-replaced-at-runtime
+- name: replace-provisioned-credential-configuration-by-provisioned
+  given:
+  - event: server-metadata-initialized
+    data:
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+        authorization_endpoint: https://my-domain.example.org/auth/authorize
+        token_endpoint: https://my-domain.example.org/auth/token
+        pushed_authorization_request_endpoint: https://my-domain.example.org/auth/par
+        require_pushed_authorization_requests: true
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported: {}
+      cryptographic_binding_methods_supported:
+      - did:jwk
+      - did:key
+      signing_algorithms_supported:
+      - EdDSA
+      - ES256
+  - event: credential-configuration-updated
+    data:
+      credential_configuration_id: template-1
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported:
+          template-1:
+            format: vc+sd-jwt
+            credential_definition:
+              type:
+              - VerifiableCredential
+              - ExampleCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+            credential_metadata:
+              display:
+              - name: Example
+      credential_configurations:
+        template-1:
+        - true
+        - format: vc+sd-jwt
+          credential_definition:
+            type:
+            - VerifiableCredential
+            - ExampleCredential
+          cryptographic_binding_methods_supported:
+          - did:jwk
+          - did:key
+          credential_signing_alg_values_supported:
+          - EdDSA
+          proof_types_supported:
+            jwt:
+              proof_signing_alg_values_supported:
+              - EdDSA
+              - ES256
+          credential_metadata:
+            display:
+            - name: Example
+        - pre_authorized: true
+  when:
+    command: update-credential-configuration
+    actor: instance
+    data:
+      credential_configuration:
+        credential_configuration_id: template-1
+        format: jwt_vc_json
+        type:
+        - VerifiableCredential
+        - ExampleCredential
+        authorization:
+          pre_authorized: true
+      provisioned: true
+  then:
+    events:
+    - event: credential-configuration-updated
+      data:
+        credential_configuration_id: template-1
+        credential_issuer_metadata:
+          credential_issuer: https://my-domain.example.org/
+          credential_endpoint: https://my-domain.example.org/openid4vci/credential
+          nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+          credential_configurations_supported:
+            template-1:
+              format: jwt_vc_json
+              credential_definition:
+                type:
+                - VerifiableCredential
+                - ExampleCredential
+              cryptographic_binding_methods_supported:
+              - did:jwk
+              - did:key
+              credential_signing_alg_values_supported:
+              - EdDSA
+              proof_types_supported:
+                jwt:
+                  proof_signing_alg_values_supported:
+                  - EdDSA
+                  - ES256
+              credential_metadata: {}
+        credential_configurations:
+          template-1:
+          - true
+          - format: jwt_vc_json
+            credential_definition:
+              type:
+              - VerifiableCredential
+              - ExampleCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+            credential_metadata: {}
+          - pre_authorized: true
+- name: provision-credential-configuration
+  description: A configuration replaced by a provisioned one becomes provisioned.
+  given:
+  - event: server-metadata-initialized
+    data:
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+        authorization_endpoint: https://my-domain.example.org/auth/authorize
+        token_endpoint: https://my-domain.example.org/auth/token
+        pushed_authorization_request_endpoint: https://my-domain.example.org/auth/par
+        require_pushed_authorization_requests: true
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported: {}
+      cryptographic_binding_methods_supported:
+      - did:jwk
+      - did:key
+      signing_algorithms_supported:
+      - EdDSA
+      - ES256
+  - event: credential-configuration-updated
+    data:
+      credential_configuration_id: template-1
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported:
+          template-1:
+            format: vc+sd-jwt
+            credential_definition:
+              type:
+              - VerifiableCredential
+              - ExampleCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+            credential_metadata:
+              display:
+              - name: Example
+      credential_configurations:
+        template-1:
+        - false
+        - format: vc+sd-jwt
+          credential_definition:
+            type:
+            - VerifiableCredential
+            - ExampleCredential
+          cryptographic_binding_methods_supported:
+          - did:jwk
+          - did:key
+          credential_signing_alg_values_supported:
+          - EdDSA
+          proof_types_supported:
+            jwt:
+              proof_signing_alg_values_supported:
+              - EdDSA
+              - ES256
+          credential_metadata:
+            display:
+            - name: Example
+        - pre_authorized: true
+  when:
+    command: update-credential-configuration
+    actor: instance
+    data:
+      credential_configuration:
+        credential_configuration_id: template-1
+        format: vc+sd-jwt
+        type:
+        - VerifiableCredential
+        - ExampleCredential
+        authorization:
+          pre_authorized: true
+        display:
+        - name: Example
+      provisioned: true
+  then:
+    events:
+    - event: credential-configuration-updated
+      data:
+        credential_configuration_id: template-1
+        credential_issuer_metadata:
+          credential_issuer: https://my-domain.example.org/
+          credential_endpoint: https://my-domain.example.org/openid4vci/credential
+          nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+          credential_configurations_supported:
+            template-1:
+              format: vc+sd-jwt
+              credential_definition:
+                type:
+                - VerifiableCredential
+                - ExampleCredential
+              cryptographic_binding_methods_supported:
+              - did:jwk
+              - did:key
+              credential_signing_alg_values_supported:
+              - EdDSA
+              proof_types_supported:
+                jwt:
+                  proof_signing_alg_values_supported:
+                  - EdDSA
+                  - ES256
+              credential_metadata:
+                display:
+                - name: Example
+        credential_configurations:
+          template-1:
+          - true
+          - format: vc+sd-jwt
+            credential_definition:
+              type:
+              - VerifiableCredential
+              - ExampleCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+            credential_metadata:
+              display:
+              - name: Example
+          - pre_authorized: true
+- name: add-credential-configuration-of-unknown-format
+  given:
+  - event: server-metadata-initialized
+    data:
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+        authorization_endpoint: https://my-domain.example.org/auth/authorize
+        token_endpoint: https://my-domain.example.org/auth/token
+        pushed_authorization_request_endpoint: https://my-domain.example.org/auth/par
+        require_pushed_authorization_requests: true
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported: {}
+      cryptographic_binding_methods_supported:
+      - did:jwk
+      - did:key
+      signing_algorithms_supported:
+      - EdDSA
+      - ES256
+  when:
+    command: update-credential-configuration
+    actor: instance
+    data:
+      credential_configuration:
+        credential_configuration_id: template-1
+        format: mso_mdoc
+        type:
+        - VerifiableCredential
+        - ExampleCredential
+        authorization:
+          pre_authorized: true
+        display:
+        - name: Example
+      provisioned: false
+  then:
+    rejection:
+      invariant: known-credential-format
+- name: add-credential-configuration-before-initialization
+  description: Before the initialization the configuration has no binding methods and no proof signing algorithms, and the
+    metadata are the defaults of the library.
+  given: []
+  when:
+    command: update-credential-configuration
+    actor: instance
+    data:
+      credential_configuration:
+        credential_configuration_id: template-1
+        format: vc+sd-jwt
+        type:
+        - VerifiableCredential
+        - ExampleCredential
+        authorization:
+          pre_authorized: true
+        display:
+        - name: Example
+      provisioned: false
+  then:
+    events:
+    - event: credential-configuration-updated
+      data:
+        credential_configuration_id: template-1
+        credential_issuer_metadata:
+          credential_issuer: https://example.com
+          credential_endpoint: https://example.com/
+          credential_configurations_supported:
+            template-1:
+              format: vc+sd-jwt
+              credential_definition:
+                type:
+                - VerifiableCredential
+                - ExampleCredential
+              credential_signing_alg_values_supported:
+              - EdDSA
+              proof_types_supported:
+                jwt:
+                  proof_signing_alg_values_supported: []
+              credential_metadata:
+                display:
+                - name: Example
+        credential_configurations:
+          template-1:
+          - false
+          - format: vc+sd-jwt
+            credential_definition:
+              type:
+              - VerifiableCredential
+              - ExampleCredential
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported: []
+            credential_metadata:
+              display:
+              - name: Example
+          - pre_authorized: true
+- name: remove-credential-configuration
+  given:
+  - event: server-metadata-initialized
+    data:
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+        authorization_endpoint: https://my-domain.example.org/auth/authorize
+        token_endpoint: https://my-domain.example.org/auth/token
+        pushed_authorization_request_endpoint: https://my-domain.example.org/auth/par
+        require_pushed_authorization_requests: true
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported: {}
+      cryptographic_binding_methods_supported:
+      - did:jwk
+      - did:key
+      signing_algorithms_supported:
+      - EdDSA
+      - ES256
+  - event: credential-configuration-updated
+    data:
+      credential_configuration_id: template-2
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported:
+          template-1:
+            format: vc+sd-jwt
+            credential_definition:
+              type:
+              - VerifiableCredential
+              - ExampleCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+            credential_metadata:
+              display:
+              - name: Example
+          template-2:
+            format: jwt_vc_json
+            credential_definition:
+              type:
+              - VerifiableCredential
+              - ExampleCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+            credential_metadata: {}
+      credential_configurations:
+        template-1:
+        - false
+        - format: vc+sd-jwt
+          credential_definition:
+            type:
+            - VerifiableCredential
+            - ExampleCredential
+          cryptographic_binding_methods_supported:
+          - did:jwk
+          - did:key
+          credential_signing_alg_values_supported:
+          - EdDSA
+          proof_types_supported:
+            jwt:
+              proof_signing_alg_values_supported:
+              - EdDSA
+              - ES256
+          credential_metadata:
+            display:
+            - name: Example
+        - pre_authorized: true
+        template-2:
+        - false
+        - format: jwt_vc_json
+          credential_definition:
+            type:
+            - VerifiableCredential
+            - ExampleCredential
+          cryptographic_binding_methods_supported:
+          - did:jwk
+          - did:key
+          credential_signing_alg_values_supported:
+          - EdDSA
+          proof_types_supported:
+            jwt:
+              proof_signing_alg_values_supported:
+              - EdDSA
+              - ES256
+          credential_metadata: {}
+        - pre_authorized: true
+  when:
+    command: remove-credential-configuration
+    actor: instance
+    data:
+      credential_configuration_id: template-2
+      provisioned: false
+  then:
+    events:
+    - event: credential-configuration-removed
+      data:
+        credential_configuration_id: template-2
+        credential_issuer_metadata:
+          credential_issuer: https://my-domain.example.org/
+          credential_endpoint: https://my-domain.example.org/openid4vci/credential
+          nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+          credential_configurations_supported:
+            template-1:
+              format: vc+sd-jwt
+              credential_definition:
+                type:
+                - VerifiableCredential
+                - ExampleCredential
+              cryptographic_binding_methods_supported:
+              - did:jwk
+              - did:key
+              credential_signing_alg_values_supported:
+              - EdDSA
+              proof_types_supported:
+                jwt:
+                  proof_signing_alg_values_supported:
+                  - EdDSA
+                  - ES256
+              credential_metadata:
+                display:
+                - name: Example
+        credential_configurations:
+          template-1:
+          - false
+          - format: vc+sd-jwt
+            credential_definition:
+              type:
+              - VerifiableCredential
+              - ExampleCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+            credential_metadata:
+              display:
+              - name: Example
+          - pre_authorized: true
+- name: remove-unknown-credential-configuration
+  description: Removing a configuration that is not there writes the event all the same.
+  given:
+  - event: server-metadata-initialized
+    data:
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+        authorization_endpoint: https://my-domain.example.org/auth/authorize
+        token_endpoint: https://my-domain.example.org/auth/token
+        pushed_authorization_request_endpoint: https://my-domain.example.org/auth/par
+        require_pushed_authorization_requests: true
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported: {}
+      cryptographic_binding_methods_supported:
+      - did:jwk
+      - did:key
+      signing_algorithms_supported:
+      - EdDSA
+      - ES256
+  - event: credential-configuration-updated
+    data:
+      credential_configuration_id: template-1
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported:
+          template-1:
+            format: vc+sd-jwt
+            credential_definition:
+              type:
+              - VerifiableCredential
+              - ExampleCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+            credential_metadata:
+              display:
+              - name: Example
+      credential_configurations:
+        template-1:
+        - false
+        - format: vc+sd-jwt
+          credential_definition:
+            type:
+            - VerifiableCredential
+            - ExampleCredential
+          cryptographic_binding_methods_supported:
+          - did:jwk
+          - did:key
+          credential_signing_alg_values_supported:
+          - EdDSA
+          proof_types_supported:
+            jwt:
+              proof_signing_alg_values_supported:
+              - EdDSA
+              - ES256
+          credential_metadata:
+            display:
+            - name: Example
+        - pre_authorized: true
+  when:
+    command: remove-credential-configuration
+    actor: instance
+    data:
+      credential_configuration_id: template-2
+      provisioned: false
+  then:
+    events:
+    - event: credential-configuration-removed
+      data:
+        credential_configuration_id: template-2
+        credential_issuer_metadata:
+          credential_issuer: https://my-domain.example.org/
+          credential_endpoint: https://my-domain.example.org/openid4vci/credential
+          nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+          credential_configurations_supported:
+            template-1:
+              format: vc+sd-jwt
+              credential_definition:
+                type:
+                - VerifiableCredential
+                - ExampleCredential
+              cryptographic_binding_methods_supported:
+              - did:jwk
+              - did:key
+              credential_signing_alg_values_supported:
+              - EdDSA
+              proof_types_supported:
+                jwt:
+                  proof_signing_alg_values_supported:
+                  - EdDSA
+                  - ES256
+              credential_metadata:
+                display:
+                - name: Example
+        credential_configurations:
+          template-1:
+          - false
+          - format: vc+sd-jwt
+            credential_definition:
+              type:
+              - VerifiableCredential
+              - ExampleCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+            credential_metadata:
+              display:
+              - name: Example
+          - pre_authorized: true
+- name: remove-provisioned-credential-configuration
+  given:
+  - event: server-metadata-initialized
+    data:
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+        authorization_endpoint: https://my-domain.example.org/auth/authorize
+        token_endpoint: https://my-domain.example.org/auth/token
+        pushed_authorization_request_endpoint: https://my-domain.example.org/auth/par
+        require_pushed_authorization_requests: true
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported: {}
+      cryptographic_binding_methods_supported:
+      - did:jwk
+      - did:key
+      signing_algorithms_supported:
+      - EdDSA
+      - ES256
+  - event: credential-configuration-updated
+    data:
+      credential_configuration_id: template-1
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported:
+          template-1:
+            format: vc+sd-jwt
+            credential_definition:
+              type:
+              - VerifiableCredential
+              - ExampleCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+            credential_metadata:
+              display:
+              - name: Example
+      credential_configurations:
+        template-1:
+        - true
+        - format: vc+sd-jwt
+          credential_definition:
+            type:
+            - VerifiableCredential
+            - ExampleCredential
+          cryptographic_binding_methods_supported:
+          - did:jwk
+          - did:key
+          credential_signing_alg_values_supported:
+          - EdDSA
+          proof_types_supported:
+            jwt:
+              proof_signing_alg_values_supported:
+              - EdDSA
+              - ES256
+          credential_metadata:
+            display:
+            - name: Example
+        - pre_authorized: true
+  when:
+    command: remove-credential-configuration
+    actor: instance
+    data:
+      credential_configuration_id: template-1
+      provisioned: false
+  then:
+    rejection:
+      invariant: provisioned-not-removed-at-runtime
+- name: remove-provisioned-credential-configuration-as-provisioned
+  given:
+  - event: server-metadata-initialized
+    data:
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+        authorization_endpoint: https://my-domain.example.org/auth/authorize
+        token_endpoint: https://my-domain.example.org/auth/token
+        pushed_authorization_request_endpoint: https://my-domain.example.org/auth/par
+        require_pushed_authorization_requests: true
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported: {}
+      cryptographic_binding_methods_supported:
+      - did:jwk
+      - did:key
+      signing_algorithms_supported:
+      - EdDSA
+      - ES256
+  - event: credential-configuration-updated
+    data:
+      credential_configuration_id: template-1
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported:
+          template-1:
+            format: vc+sd-jwt
+            credential_definition:
+              type:
+              - VerifiableCredential
+              - ExampleCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+            credential_metadata:
+              display:
+              - name: Example
+      credential_configurations:
+        template-1:
+        - true
+        - format: vc+sd-jwt
+          credential_definition:
+            type:
+            - VerifiableCredential
+            - ExampleCredential
+          cryptographic_binding_methods_supported:
+          - did:jwk
+          - did:key
+          credential_signing_alg_values_supported:
+          - EdDSA
+          proof_types_supported:
+            jwt:
+              proof_signing_alg_values_supported:
+              - EdDSA
+              - ES256
+          credential_metadata:
+            display:
+            - name: Example
+        - pre_authorized: true
+  when:
+    command: remove-credential-configuration
+    actor: instance
+    data:
+      credential_configuration_id: template-1
+      provisioned: true
+  then:
+    events:
+    - event: credential-configuration-removed
+      data:
+        credential_configuration_id: template-1
+        credential_issuer_metadata:
+          credential_issuer: https://my-domain.example.org/
+          credential_endpoint: https://my-domain.example.org/openid4vci/credential
+          nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+          credential_configurations_supported: {}
+        credential_configurations: {}

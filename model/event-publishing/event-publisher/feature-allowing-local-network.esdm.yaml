@@ -1,0 +1,60 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: event-publisher-allowing-local-network
+scope:
+  domain: unicore
+  boundedContext: event-publishing
+  aggregate: event-publisher
+description: >-
+  Behaviour of an event publisher in a build with the feature `allow-localhost`, which allows local network targets,
+  with the integration event type `com.impierce.unicore.issuance.credential.issued` registered.
+scenarios:
+  - name: create-http-publisher-for-local-network-when-allowed
+    given: []
+    when:
+      command: create-event-publisher
+      actor: api-client
+      data:
+        id: example-publisher-1
+        name: Example Webhook
+        description: null
+        enabled: true
+        filter:
+          types: [com.impierce.unicore.issuance.credential.issued]
+        config:
+          type: http
+          targetUrl: http://localhost:8080/unicore
+    then:
+      events:
+        - event: created
+          data:
+            id: example-publisher-1
+            name: Example Webhook
+            description: null
+            enabled: true
+            filter:
+              types: [com.impierce.unicore.issuance.credential.issued]
+            config:
+              type: http
+              targetUrl: http://localhost:8080/unicore
+            occurred_at: <time of the command>
+
+  - name: create-http-publisher-for-link-local-address-when-allowed
+    description: Link-local addresses stay refused.
+    given: []
+    when:
+      command: create-event-publisher
+      actor: api-client
+      data:
+        id: example-publisher-1
+        name: Example Webhook
+        description: null
+        enabled: true
+        filter:
+          types: [com.impierce.unicore.issuance.credential.issued]
+        config:
+          type: http
+          targetUrl: http://169.254.169.254/latest
+    then:
+      rejection:
+        invariant: http-target-url-permitted

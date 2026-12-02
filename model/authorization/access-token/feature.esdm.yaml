@@ -1,0 +1,126 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: access-token
+scope:
+  domain: unicore
+  boundedContext: authorization
+  aggregate: access-token
+description: Behaviour of an access token. Issuing checks nothing.
+scenarios:
+  - name: issue-token-for-authorization-code
+    description: As the token endpoint sends it after redeeming an authorization code.
+    given: []
+    when:
+      command: issue-access-token
+      actor: wallet
+      data:
+        access_token_id: example-access-token-id
+        user_id: user_id
+        client_id: unime
+        scopes: null
+        access_token_expires_in: 3600
+        refresh_token_expires_in: null
+        issuer_state: offer-1
+    then:
+      events:
+        - event: issued
+          data:
+            access_token_id: example-access-token-id
+            user_id: user_id
+            client_id: unime
+            scopes: null
+            issued_at: <time of the command>
+            access_token_expires_at: <3600 seconds after the time of the command>
+            refresh_token_expires_at: null
+            issuer_state: offer-1
+
+  - name: issue-token-for-pre-authorized-code
+    description: As the token endpoint sends it for a pre-authorized code, with the placeholder client ID.
+    given: []
+    when:
+      command: issue-access-token
+      actor: wallet
+      data:
+        access_token_id: example-access-token-id
+        user_id: user_id
+        client_id: client_id
+        scopes: null
+        access_token_expires_in: 3600
+        refresh_token_expires_in: null
+        issuer_state: offer-1
+    then:
+      events:
+        - event: issued
+          data:
+            access_token_id: example-access-token-id
+            user_id: user_id
+            client_id: client_id
+            scopes: null
+            issued_at: <time of the command>
+            access_token_expires_at: <3600 seconds after the time of the command>
+            refresh_token_expires_at: null
+            issuer_state: offer-1
+
+  - name: issue-token-with-scopes-and-refresh-token
+    description: Scopes and a refresh token expiry, which no service sends, are recorded.
+    given: []
+    when:
+      command: issue-access-token
+      actor: wallet
+      data:
+        access_token_id: example-access-token-id
+        user_id: example-user
+        client_id: example-client
+        scopes: openid
+        access_token_expires_in: 3600
+        refresh_token_expires_in: 86400
+        issuer_state: null
+    then:
+      events:
+        - event: issued
+          data:
+            access_token_id: example-access-token-id
+            user_id: example-user
+            client_id: example-client
+            scopes: openid
+            issued_at: <time of the command>
+            access_token_expires_at: <3600 seconds after the time of the command>
+            refresh_token_expires_at: <86400 seconds after the time of the command>
+            issuer_state: null
+
+  - name: issue-token-again
+    description: An issued token is issued again under its ID and replaced.
+    given:
+      - event: issued
+        data:
+          access_token_id: example-access-token-id
+          user_id: user_id
+          client_id: unime
+          scopes: null
+          issued_at: 1767225600
+          access_token_expires_at: 1767229200
+          refresh_token_expires_at: null
+          issuer_state: offer-1
+    when:
+      command: issue-access-token
+      actor: wallet
+      data:
+        access_token_id: example-access-token-id
+        user_id: user_id
+        client_id: client_id
+        scopes: null
+        access_token_expires_in: 3600
+        refresh_token_expires_in: null
+        issuer_state: null
+    then:
+      events:
+        - event: issued
+          data:
+            access_token_id: example-access-token-id
+            user_id: user_id
+            client_id: client_id
+            scopes: null
+            issued_at: <time of the command>
+            access_token_expires_at: <3600 seconds after the time of the command>
+            refresh_token_expires_at: null
+            issuer_state: null

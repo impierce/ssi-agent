@@ -1,0 +1,212 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: status-list
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: status-list
+description: >-
+  Behaviour of a status list. `<empty status list>` is a list of 8192 `VALID` entries; a placeholder of the form
+  `<list: ...; random elsewhere>` stands for a list with the entries it names and every other entry `VALID` or
+  `INVALID`.
+scenarios:
+  - name: create-status-list
+    given: []
+    when:
+      command: create-status-list
+      actor: instance
+      data: { id: status-list-1 }
+    then:
+      events:
+        - event: created
+          data:
+            id: status-list-1
+            status_list: <empty status list>
+            used_indices: []
+
+  - name: create-status-list-again
+    description: A list created again is empty, with no index in use.
+    given:
+      - event: created
+        data: { id: status-list-1, status_list: <empty status list>, used_indices: [] }
+      - event: index-added
+        data: { id: status-list-1, status_list: <empty status list>, used_indices: [123], index: 123, status: VALID }
+    when:
+      command: create-status-list
+      actor: instance
+      data: { id: status-list-1 }
+    then:
+      events:
+        - event: created
+          data:
+            id: status-list-1
+            status_list: <empty status list>
+            used_indices: []
+
+  - name: add-index
+    given:
+      - event: created
+        data: { id: status-list-1, status_list: <empty status list>, used_indices: [] }
+    when:
+      command: add-index
+      actor: instance
+      data: { index: 123, status: VALID }
+    then:
+      events:
+        - event: index-added
+          data:
+            id: status-list-1
+            status_list: "<list: 123 VALID; random elsewhere>"
+            used_indices: [123]
+            index: 123
+            status: VALID
+
+  - name: add-second-index
+    description: The entries in use keep their status; the new one gets the status of the command.
+    given:
+      - event: created
+        data: { id: status-list-1, status_list: <empty status list>, used_indices: [] }
+      - event: index-added
+        data: { id: status-list-1, status_list: <empty status list>, used_indices: [123], index: 123, status: VALID }
+    when:
+      command: add-index
+      actor: instance
+      data: { index: 8191, status: SUSPENDED }
+    then:
+      events:
+        - event: index-added
+          data:
+            id: status-list-1
+            status_list: "<list: 123 VALID, 8191 SUSPENDED; random elsewhere>"
+            used_indices: [123, 8191]
+            index: 8191
+            status: SUSPENDED
+
+  - name: add-used-index
+    given:
+      - event: created
+        data: { id: status-list-1, status_list: <empty status list>, used_indices: [] }
+      - event: index-added
+        data: { id: status-list-1, status_list: <empty status list>, used_indices: [123], index: 123, status: VALID }
+    when:
+      command: add-index
+      actor: instance
+      data: { index: 123, status: VALID }
+    then:
+      rejection:
+        invariant: index-unused
+
+  - name: add-index-beyond-the-list
+    given:
+      - event: created
+        data: { id: status-list-1, status_list: <empty status list>, used_indices: [] }
+    when:
+      command: add-index
+      actor: instance
+      data: { index: 8192, status: VALID }
+    then:
+      rejection:
+        invariant: index-in-range
+
+  - name: add-index-with-status-beyond-two-bits
+    given:
+      - event: created
+        data: { id: status-list-1, status_list: <empty status list>, used_indices: [] }
+    when:
+      command: add-index
+      actor: instance
+      data: { index: 123, status: 4 }
+    then:
+      rejection:
+        invariant: status-settable
+
+  - name: add-index-to-unknown-list
+    given: []
+    when:
+      command: add-index
+      actor: instance
+      data: { index: 123, status: VALID }
+    then:
+      rejection:
+        invariant: status-list-created
+
+  - name: update-index
+    given:
+      - event: created
+        data: { id: status-list-1, status_list: <empty status list>, used_indices: [] }
+      - event: index-added
+        data: { id: status-list-1, status_list: <empty status list>, used_indices: [123], index: 123, status: VALID }
+    when:
+      command: update-index
+      actor: instance
+      data: { index: 123, status: INVALID }
+    then:
+      events:
+        - event: index-updated
+          data:
+            id: status-list-1
+            status_list: "<list: 123 INVALID; random elsewhere>"
+            index: 123
+            status: INVALID
+
+  - name: update-index-to-status-three
+    description: The status 3, which the specification leaves to applications, is set and recorded as a number.
+    given:
+      - event: created
+        data: { id: status-list-1, status_list: <empty status list>, used_indices: [] }
+      - event: index-added
+        data: { id: status-list-1, status_list: <empty status list>, used_indices: [123], index: 123, status: VALID }
+    when:
+      command: update-index
+      actor: instance
+      data: { index: 123, status: 3 }
+    then:
+      events:
+        - event: index-updated
+          data:
+            id: status-list-1
+            status_list: "<list: 123 status 3; random elsewhere>"
+            index: 123
+            status: 3
+
+  - name: update-unused-index
+    description: >-
+      An index not in use is updated, and its status is overwritten by a random value in the same event, as every
+      entry not in use.
+    given:
+      - event: created
+        data: { id: status-list-1, status_list: <empty status list>, used_indices: [] }
+    when:
+      command: update-index
+      actor: instance
+      data: { index: 200, status: SUSPENDED }
+    then:
+      events:
+        - event: index-updated
+          data:
+            id: status-list-1
+            status_list: "<list: random everywhere>"
+            index: 200
+            status: SUSPENDED
+
+  - name: update-index-beyond-the-list
+    given:
+      - event: created
+        data: { id: status-list-1, status_list: <empty status list>, used_indices: [] }
+    when:
+      command: update-index
+      actor: instance
+      data: { index: 8192, status: INVALID }
+    then:
+      rejection:
+        invariant: status-settable
+
+  - name: update-index-of-unknown-list
+    given: []
+    when:
+      command: update-index
+      actor: instance
+      data: { index: 123, status: INVALID }
+    then:
+      rejection:
+        invariant: status-list-created

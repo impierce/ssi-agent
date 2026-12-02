@@ -7,7 +7,8 @@ use crate::domain::event_publisher::{
 use chrono::Utc;
 use shared_kernel::cqrs_es::{event_sink::EventSink, Aggregate};
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, shared_kernel::strum::VariantNames)]
+#[strum(crate = "shared_kernel::strum")]
 pub enum CreateEventPublisherError {
     #[error("Event publisher with ID `{0}` already exists")]
     AlreadyExists(String),

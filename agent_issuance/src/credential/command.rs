@@ -9,7 +9,7 @@ use crate::credential::aggregate::CredentialStatus;
 
 use super::{aggregate::CredentialExpiry, entity::Data};
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, strum::VariantNames)]
 #[serde(untagged)]
 pub enum CredentialCommand {
     CreateUnsignedCredential {

@@ -39,13 +39,21 @@ once_cell = { workspace = true, optional = true }
 rstest = { workspace = true, optional = true }
 
 [dev-dependencies]
+agent_api_http = { path = "../agent_api_http" }
 agent_authorization = { path = ".", features = ["test_utils"] }
+agent_issuance = { path = "../agent_issuance", features = ["test_utils"] }
 agent_secret_manager = { path = "../agent_secret_manager", features = [
     "test_utils",
 ] }
 agent_shared = { path = "../agent_shared", features = ["test_utils"] }
+agent_store = { path = "../agent_store" }
+model-conformance = { path = "../model-conformance" }
+shared-kernel = { workspace = true, features = ["test-utils"] }
+
+axum.workspace = true
 serial_test = "3.0"
 tokio.workspace = true
+tower.workspace = true
 tracing-test.workspace = true
 
 [features]

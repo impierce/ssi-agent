@@ -1,0 +1,36 @@
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: issued
+scope:
+  domain: unicore
+  boundedContext: authorization
+  aggregate: access-token
+description: An access token was issued.
+data:
+  type: object
+  properties:
+    access_token_id: { type: string }
+    user_id: { type: string }
+    client_id: { type: string }
+    scopes: { type: [string, "null"] }
+    issued_at: { type: [integer, string], description: Unix time in seconds; a placeholder in scenarios. }
+    access_token_expires_at: { type: [integer, string], description: Unix time in seconds; a placeholder in scenarios. }
+    refresh_token_expires_at:
+      type: [integer, string, "null"]
+      description: Unix time in seconds; a placeholder in scenarios.
+    issuer_state: { type: [string, "null"] }
+  required:
+    - access_token_id
+    - user_id
+    - client_id
+    - scopes
+    - issued_at
+    - access_token_expires_at
+    - refresh_token_expires_at
+    - issuer_state
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_authorization::domain::access_token::event::AccessTokenEvent::AccessTokenIssued
+    unicore.event-type: AccessTokenIssued
+    unicore.event-version: "1"

@@ -1,0 +1,70 @@
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: offer
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  A credential offer, from its creation for one or more templates through its delivery and the verified credential
+  request of a holder to the credential response. Its ID is chosen by the API client (`POST /v0/offers`,
+  `POST /v0/credentials`) or a UUID v4 the route generates (batch, reissuance); it is the issuer state of the
+  authorization code flow and the last path segment of the `credential_offer_uri`.
+identifiedBy:
+  source: generated
+  generator: uuid-or-chosen-by-the-api-client
+state:
+  type: object
+  description: >-
+    What the decisions need: the credential offer, the credential offer string, and the holder of the first verified
+    credential request. The aggregate keeps the grant types, the pre-authorized code, the transaction code, the
+    credentials, the credential response and the count of responses besides. `credential-offer-created` replaces the
+    offer and keeps the credentials and the holder; the aggregate sets the delivery options to none, the read model
+    keeps them.
+  properties:
+    credential_offer: { type: [object, "null"], default: null }
+    form_url_encoded_credential_offer: { type: [string, "null"], default: null }
+    subject_id: { type: [string, "null"], default: null }
+  required: [credential_offer, form_url_encoded_credential_offer, subject_id]
+invariants:
+  - name: offer-created
+    rule: >-
+      Credentials are added, an offer is sent and a credential request verified only for an offer that was created
+      (`OfferError::MissingCredentialOfferError`).
+  - name: templates-given
+    rule: An offer is created only for at least one template (`OfferError::MissingCredentialConfigurationIdsError`).
+  - name: target-url-joinable
+    rule: >-
+      An offer is sent to a wallet only at a URL that can take the path `credential_offer`
+      (`OfferError::InvalidCredentialOfferUriError`).
+  - name: offer-delivered
+    rule: An offer sent to a wallet is recorded only if the wallet answered (`OfferError::SendCredentialOfferError`).
+  - name: offer-accepted
+    rule: >-
+      An offer sent to a wallet is recorded only if the wallet answered with `2xx`, after redirects
+      (`OfferError::CredentialOfferNotAcceptedError`).
+  - name: credential-configuration-id-requested
+    rule: >-
+      A credential request is verified only if it names a credential configuration, not a credential identifier
+      (`OfferError::UnsupportedCredentialIdentifierError`).
+  - name: configuration-offered
+    rule: >-
+      A credential request is verified only for a credential configuration the offer offers
+      (`OfferError::UnknownCredentialConfiguration`).
+  - name: proof-given
+    rule: A credential request is verified only with key proofs (`OfferError::MissingProofError`).
+  - name: proof-valid
+    rule: >-
+      A credential request is verified only if each key proof is of type `openid4vci-proof+jwt`, is signed with an
+      algorithm the configuration takes, names its key by `kid` (the configurations bind to DIDs), verifies with that
+      key, has an `iat` and has the credential issuer as `aud`, and the metadata hold the configuration
+      (`OfferError::InvalidProofError`).
+  - name: holder-unchanged
+    rule: >-
+      A credential request is verified for an offer that is no public offer only if its proof is signed by a key of
+      the holder of the first verified request (`OfferError::HolderMismatchError`).
+  - name: credential-given
+    rule: A credential response is created only with a credential (`OfferError::MissingCredentialError`).
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::offer::aggregate::Offer
+    unicore.aggregate-type: offer

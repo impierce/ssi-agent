@@ -1,0 +1,117 @@
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: created
+scope:
+  domain: unicore
+  boundedContext: authorization
+  aggregate: oauth2-authorization-request
+description: >-
+  A pushed or interactive authorization request was recorded, with the parameters of the request and, for an
+  interactive one, the OpenID4VP request the wallet is to answer.
+data:
+  type: object
+  properties:
+    oauth2_authorization_request_id: { type: string }
+    response_type: { type: string }
+    state: { type: string, description: The `state` of the request; the empty string without one. }
+    client_id: { type: string }
+    redirect_uri: { type: [string, "null"] }
+    scope: { type: [string, "null"] }
+    issuer_state: { type: [string, "null"] }
+    authorization_details:
+      type: [array, "null"]
+      items:
+        type: object
+        properties:
+          type: { const: openid_credential }
+          credential_configuration_id: { type: string }
+        required: [type, credential_configuration_id]
+    code_challenge: { type: [string, "null"] }
+    code_challenge_method: { enum: [S256, plain, null] }
+    expires_at: { type: integer, description: Unix time in seconds. }
+    openid4vp_request: { type: [object, "null"], description: The OpenID4VP request of an interactive request. }
+  required:
+    - oauth2_authorization_request_id
+    - response_type
+    - state
+    - client_id
+    - redirect_uri
+    - scope
+    - issuer_state
+    - authorization_details
+    - code_challenge
+    - code_challenge_method
+    - expires_at
+    - openid4vp_request
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_authorization::domain::oauth2_authorization_request::event::OAuth2AuthorizationRequestEvent::OAuth2AuthorizationRequestCreated
+    unicore.event-type: OAuth2AuthorizationRequestCreated
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: expired
+scope:
+  domain: unicore
+  boundedContext: authorization
+  aggregate: oauth2-authorization-request
+description: >-
+  A decision on the request came after its expiry. The consent status is `Expired`, which the event repeats.
+data:
+  type: object
+  properties:
+    oauth2_authorization_request_id: { type: string }
+    consent_status: { const: Expired }
+  required: [oauth2_authorization_request_id, consent_status]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_authorization::domain::oauth2_authorization_request::event::OAuth2AuthorizationRequestEvent::OAuth2AuthorizationRequestExpired
+    unicore.event-type: OAuth2AuthorizationRequestExpired
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: consent-granted
+scope:
+  domain: unicore
+  boundedContext: authorization
+  aggregate: oauth2-authorization-request
+description: >-
+  The end-user granted consent, or the wallet answered with a verified OpenID4VP response. The event repeats the
+  consent status `Granted`.
+data:
+  type: object
+  properties:
+    oauth2_authorization_request_id: { type: string }
+    consent_status: { const: Granted }
+  required: [oauth2_authorization_request_id, consent_status]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_authorization::domain::oauth2_authorization_request::event::OAuth2AuthorizationRequestEvent::ConsentGranted
+    unicore.event-type: ConsentGranted
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: consent-rejected
+scope:
+  domain: unicore
+  boundedContext: authorization
+  aggregate: oauth2-authorization-request
+description: The end-user denied consent. The event repeats the consent status `Rejected`.
+data:
+  type: object
+  properties:
+    oauth2_authorization_request_id: { type: string }
+    consent_status: { const: Rejected }
+  required: [oauth2_authorization_request_id, consent_status]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_authorization::domain::oauth2_authorization_request::event::OAuth2AuthorizationRequestEvent::ConsentRejected
+    unicore.event-type: ConsentRejected
+    unicore.event-version: "1"

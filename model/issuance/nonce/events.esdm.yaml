@@ -1,0 +1,41 @@
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: generated
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: nonce
+description: A nonce was generated.
+data:
+  type: object
+  properties:
+    c_nonce: { type: string }
+    is_redeemed: { const: false, description: Always `false`. }
+  required: [c_nonce, is_redeemed]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::nonce::event::NonceEvent::NonceGenerated
+    unicore.event-type: NonceGenerated
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: redeemed
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: nonce
+description: A nonce was redeemed by a credential request.
+data:
+  type: object
+  properties:
+    c_nonce: { type: string, description: "The nonce of the command, which need not be the aggregate's." }
+    is_redeemed: { const: true, description: Always `true`. }
+  required: [c_nonce, is_redeemed]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::nonce::event::NonceEvent::NonceRedeemed
+    unicore.event-type: NonceRedeemed
+    unicore.event-version: "1"

@@ -24,11 +24,17 @@ url.workspace = true
 utoipa.workspace = true
 
 [dev-dependencies]
+agent_api_http = { path = "../../agent_api_http" }
+agent_shared = { path = "../../agent_shared", features = ["test_utils"] }
+bc-event-publishing = { path = "." }
+model-conformance = { path = "../../model-conformance" }
 shared-kernel = { workspace = true, features = ["test-utils"] }
 
+axum.workspace = true
 futures.workspace = true
 rstest.workspace = true
 testcontainers-modules = { version = "0.15", features = ["nats"] }
+tower.workspace = true
 tracing-test.workspace = true
 wiremock.workspace = true
 

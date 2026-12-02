@@ -1,0 +1,25 @@
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: reissuance
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  The record that a new credential and a new offer replace an issued credential. Its ID is a UUID v4 the route
+  generates, as are the IDs of the new credential and offer.
+identifiedBy:
+  source: generated
+  generator: uuid
+state:
+  type: object
+  description: The fields of the record; the decision reads only whether it was created.
+  properties:
+    created_at: { type: [string, "null"], default: null }
+  required: [created_at]
+invariants:
+  - name: created-once
+    rule: A reissuance is created only once (`ReissuanceError::AlreadyExists`).
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::reissuance::aggregate::Reissuance
+    unicore.aggregate-type: reissuance

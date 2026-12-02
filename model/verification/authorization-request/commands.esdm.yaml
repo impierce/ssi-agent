@@ -1,0 +1,156 @@
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: create-authorization-request
+scope:
+  domain: unicore
+  boundedContext: verification
+  aggregate: authorization-request
+description: >-
+  Creates an authorization request: a SIOPv2 request without a DCQL query, an OpenID4VP request with one, and its
+  request by reference.
+data:
+  type: object
+  properties:
+    state: { type: string, description: The ID of the request. }
+    nonce: { type: string }
+    dcql_query:
+      type: [object, "null"]
+      description: An OpenID4VP DCQL query; without one, the request is a SIOPv2 request.
+      properties:
+        credentials: { type: array, minItems: 1, items: { type: object } }
+      required: [credentials]
+    alternative_response_mode:
+      type: [string, "null"]
+      description: The response mode of an OpenID4VP request instead of `direct_post`; ignored for SIOPv2.
+  required: [state, nonce, dcql_query, alternative_response_mode]
+  additionalProperties: false
+publishes:
+  - created
+  - form-url-encoded-created
+actors:
+  - api-client
+  - authorization-server
+constraints:
+  - name: created-by-the-route
+    rule: >-
+      `POST /v0/authorization_requests` takes an optional `state` and an optional DCQL query; without `state` it
+      generates 64 random hexadecimal characters. It generates the nonce the same way and sends no alternative response
+      mode. After the command it sends `sign-authorization-request-object` (policy
+      `sign-authorization-request-object-after-creation`) and answers `201` with the request by reference as
+      `application/x-www-form-urlencoded` and `Location` `/v0/authorization_requests/<state>`, the state
+      percent-encoded. A malformed body is a `400`, a body of the wrong shape a `422`.
+  - name: created-by-the-authorization-server
+    rule: >-
+      For an interactive authorization, the authorization context sends the command with the issuer state of its
+      request, or the empty string without one, as `state`, a random nonce, a fixed DCQL query for two `dc+sd-jwt`
+      credentials and no alternative response mode, as `Caller::Internal`. It does not sign the request object; it reads
+      the request back, sets `response_mode` to `iae_post` in its copy and passes that copy on.
+  - name: values-of-the-configuration
+    rule: >-
+      The client ID is the DID of the instance for the preferred DID method and signing algorithm, prefixed with
+      `decentralized_identifier:` for OpenID4VP. The redirect or response URI is `redirect_uri` of the configuration,
+      the request URI `request_uri` of the configuration with the state as last path segment. The client metadata
+      carry the name, logo and description of the first `display` entry of the configuration, the enabled DID methods,
+      and for SIOPv2 the first enabled signing algorithm as `id_token_signed_response_alg` and all as
+      `id_token_signing_alg_values_supported`, for OpenID4VP `vp_formats_supported` of the configuration.
+  - name: not-checked-to-be-new
+    rule: >-
+      The command is not checked to be new; for an existing ID, the request and the request by reference are replaced,
+      and the signed request object and a verified response are kept.
+metadata:
+  annotations:
+    unicore.rust-type: agent_verification::authorization_request::command::AuthorizationRequestCommand::CreateAuthorizationRequest
+    unicore.operation: verification.authorization_requests.create
+    unicore.openapi-operation-id: create_authorization_request
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: sign-authorization-request-object
+scope:
+  domain: unicore
+  boundedContext: verification
+  aggregate: authorization-request
+description: Signs the authorization request as a request object.
+data:
+  type: object
+  additionalProperties: false
+publishes:
+  - object-signed
+actors:
+  - instance
+constraints:
+  - name: internal-only
+    rule: >-
+      Only `POST /v0/authorization_requests` sends the command, right after `create-authorization-request`. A failure is
+      a `500`, after the request was created.
+  - name: signing-key
+    rule: >-
+      The request object is a JWT of type `oauth-authz-req+jwt`, signed with the first enabled signing algorithm, whose
+      `kid` is the instance's verification method for the preferred DID method and that algorithm. Signing again signs
+      the current request again.
+metadata:
+  annotations:
+    unicore.rust-type: agent_verification::authorization_request::command::AuthorizationRequestCommand::SignAuthorizationRequestObject
+    unicore.operation: verification.authorization_requests.sign
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: verify-authorization-response
+scope:
+  domain: unicore
+  boundedContext: verification
+  aggregate: authorization-request
+description: Verifies a wallet's authorization response to the request named by its `state`.
+data:
+  type: object
+  properties:
+    authorization_response:
+      description: >-
+        A SIOPv2 response if it has an `id_token`, else an OpenID4VP response with a `vp_token`, which maps the IDs of
+        credential queries to presentations.
+      oneOf:
+        - type: object
+          properties:
+            id_token: { type: string }
+            state: { type: [string, "null"] }
+          required: [id_token]
+        - type: object
+          properties:
+            vp_token: { type: [object, string], description: An object; a placeholder in scenarios. }
+            state: { type: [string, "null"] }
+          required: [vp_token]
+          not: { required: [id_token] }
+  required: [authorization_response]
+  additionalProperties: false
+publishes:
+  - siopv2-authorization-response-verified
+  - oid4vp-authorization-response-verified
+actors:
+  - wallet
+  - authorization-server
+constraints:
+  - name: posted-to-redirect
+    rule: >-
+      `POST /redirect` takes the response form-URL-encoded, the VP token as a JSON string. A body that does not
+      deserialize is a `400`, a response without `state` a `400`, a `state` that names no request in the
+      `authorization-requests` read model a `404`. The command is sent to the request named by `state` as
+      `Caller::Anonymous`; a refusal is a `400` without detail, a missing request a `500`. A verified response is
+      answered `200` without body.
+  - name: submitted-at-the-authorization-server
+    rule: >-
+      For the follow-up of an interactive authorization, the authorization context passes the JSON `openid4vp_response`
+      the wallet sent to `/auth/par`; a response without `state` is refused there. The command is sent to the request
+      named by `state` as `Caller::Internal`, without reading the read model first.
+  - name: state-recorded
+    rule: >-
+      The verified event records the response's `state`; the aggregate is the one named by it, so the two are equal on
+      both routes.
+  - name: credential-status
+    rule: >-
+      The status of a credential with a status claim is checked by fetching its status list token over the network;
+      credentials without one are not looked up.
+metadata:
+  annotations:
+    unicore.rust-type: agent_verification::authorization_request::command::AuthorizationRequestCommand::VerifyAuthorizationResponse
+    unicore.operation: verification.authorization_requests.response.verify
+    unicore.openapi-operation-id: redirect

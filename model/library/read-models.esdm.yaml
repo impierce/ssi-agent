@@ -27,7 +27,7 @@ schema:
       credential_expiration: { type: object }
       description: { type: [string, "null"] }
       type: { type: array, items: { type: string } }
-      schema: { description: The JSON Schema of the claims, or `null`. }
+      schema: { description: "The JSON Schema of the claims, or `null`." }
       schema_properties_attributes: { type: [object, "null"] }
       holder_authorization: { type: object }
       origin: { type: [object, "null"] }

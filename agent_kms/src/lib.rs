@@ -4,6 +4,8 @@
 //! the provider, and hands them out to sign with. It is independent of the Stronghold-based `agent_secret_manager`.
 
 pub mod adapter;
+#[cfg(test)]
+mod conformance;
 pub mod key;
 pub mod key_provider;
 pub mod state;

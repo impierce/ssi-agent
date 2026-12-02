@@ -7,7 +7,7 @@ use serde::Deserialize;
 use shared_kernel::authorization::CommandOperation;
 use strum::EnumDiscriminants;
 
-#[derive(Debug, Deserialize, EnumDiscriminants)]
+#[derive(Debug, Deserialize, EnumDiscriminants, strum::VariantNames)]
 #[serde(untagged)]
 #[strum_discriminants(name(DocumentOperation))]
 pub enum DocumentCommand {

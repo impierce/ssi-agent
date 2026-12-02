@@ -334,7 +334,8 @@ pub enum EventPublisherConfig {
 }
 
 /// Why a transport configuration was rejected.
-#[derive(Debug, thiserror::Error, PartialEq, Eq, Clone)]
+#[derive(Debug, thiserror::Error, PartialEq, Eq, Clone, shared_kernel::strum::VariantNames)]
+#[strum(crate = "shared_kernel::strum")]
 pub enum InvalidPublisherConfig {
     #[error("Invalid HTTP target URL `{url}`: {reason}")]
     InvalidTargetUrl { url: String, reason: String },

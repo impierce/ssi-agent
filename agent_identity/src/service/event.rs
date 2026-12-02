@@ -6,7 +6,7 @@ use url::Url;
 
 use super::aggregate::{LinkedVerifiablePresentation, ServiceResource};
 
-#[derive(Clone, Debug, Deserialize, Serialize, Display, derive_more::PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, Display, derive_more::PartialEq, strum::VariantNames)]
 pub enum ServiceEvent {
     LinkedDomainsAdded {
         service_id: String,

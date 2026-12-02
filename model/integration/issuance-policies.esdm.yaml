@@ -1,0 +1,216 @@
+apiVersion: schema.esdm.io/core/v1
+kind: policy
+name: derive-credential-configurations-from-templates
+scope:
+  domain: unicore
+description: >-
+  As is: `TemplateReaction`, a projection of ArchitectureKit on the tree of the library's templates in EventSourcingDB
+  (`issuance-template-reaction`), which the application runs and which keeps each template as its events say;
+  `CredentialConfigurationProjection` decides on each event with the template as it is right after it. A published template has a credential configuration under
+  its ID, derived from it: `jwt_vc_json` for the W3C VC data model 1.1 or an organisation as holder, else
+  `vc+sd-jwt`; its `type` values, or `VerifiableCredential` (and `OpenBadgeCredential` for Open Badges) without them;
+  a display of the display name, or the title, and the logo; for `vc+sd-jwt`, claim descriptions of the schema under
+  `credentialSubject`; the holder authorization of the template.
+deliveryGuarantee: at-most-once
+handles:
+  - { boundedContext: library, aggregate: template, event: created }
+  - { boundedContext: library, aggregate: template, event: status-updated }
+  - { boundedContext: library, aggregate: template, event: title-updated }
+  - { boundedContext: library, aggregate: template, event: display-updated }
+  - { boundedContext: library, aggregate: template, event: type-updated }
+  - { boundedContext: library, aggregate: template, event: schema-updated }
+  - { boundedContext: library, aggregate: template, event: schema-properties-attributes-updated }
+  - { boundedContext: library, aggregate: template, event: holder-authorization-updated }
+  - { boundedContext: library, aggregate: template, event: deleted }
+emits:
+  - boundedContext: issuance
+    aggregate: server-config
+    command: update-credential-configuration
+  - boundedContext: issuance
+    aggregate: server-config
+    command: remove-credential-configuration
+constraints:
+  - name: by-event
+    rule: >-
+      `created` of a published template derives the configuration from the template; of another status, nothing.
+      `status-updated` to archived or deleted, and `deleted`, remove it. `status-updated` to another status and the
+      other events handled take the template as its events say after the event, and derive it again if it is
+      published, remove it if it is a draft, and remove it if it is archived or deleted. The tags, visibility,
+      description, credential expiration and origin of a template change nothing.
+  - name: skipped-when-unchanged
+    rule: >-
+      Before adding or replacing, the projection reads the `server-configs` read model and sends nothing if it
+      advertises exactly the configurations it holds and adding this one changes none; before removing the
+      configuration of a draft, it sends nothing if the read model advertises exactly its configurations and holds
+      none of that ID. Archiving and deleting always send the command.
+  - name: failures-logged
+    rule: >-
+      A failure of the command is logged at `warn` and not retried. The next event of the template derives the
+      configuration again, and so does the resync at the next start.
+  - name: at-start
+    rule: >-
+      At every start, the reaction observes the template events from the first one on. Those up to the revision of
+      the library's `templates` read model when the library context started are folded only; at that revision it
+      derives the configuration of every published template again, and removes that of every other template,
+      deleted ones included, unless the `server-configs` read model lists it as provisioned or, advertising its
+      configurations exactly, does not list it. A configuration whose ID is no template is left alone. The events
+      after it are reacted to. The application waits, before it serves, until the reaction has caught up, which
+      includes the resync, up to 30 seconds; after that it serves all the same and logs it at `warn`.
+  - name: after-the-command
+    rule: >-
+      Runs after the template's command was answered, in every instance, each sending the same commands. A template
+      route waits after its command until the `templates` read model and the reaction have handled the events the
+      command wrote, both within one deadline of 5 seconds from the write, then answers, also when the deadline
+      passed. The kit reconnects the reaction after a failure that may pass; a failure that will not pass ends its
+      run, logged once at `error`, and `/readyz` answers `503`; nothing retries it, a restart reads the events again.
+      An event the reaction skips, on a subject that names no template or of a type it does not know, moves its
+      progress on.
+metadata:
+  annotations:
+    unicore.rust-fn: agent_issuance::application::template_reaction::TemplateReaction, agent_issuance::application::credential_configuration_projection::CredentialConfigurationProjection::react, agent_issuance::application::credential_configuration_projection::CredentialConfigurationProjection::resync
+---
+apiVersion: schema.esdm.io/core/v1
+kind: policy
+name: sign-credential-at-creation
+scope:
+  domain: unicore
+description: >-
+  As is: not a subscriber to the event. After `create-unsigned-credential` succeeded at `POST /v0/credentials`,
+  `POST /v0/create-credentials-batch` or in the reissuance service, the route asks `SigningAtCreationPolicy` whether
+  the template's credentials are signed at creation; if so, it finds a status list with room for one index
+  (`create-status-list` without one), adds an index and sends `sign-credential` without holder, as
+  `Caller::Internal`, within the same request.
+deliveryGuarantee: at-most-once
+handles:
+  - { boundedContext: issuance, aggregate: credential, event: unsigned-credential-created }
+emits:
+  - { boundedContext: issuance, aggregate: status-list, command: create-status-list }
+  - { boundedContext: issuance, aggregate: status-list, command: add-index }
+  - { boundedContext: issuance, aggregate: credential, command: sign-credential }
+constraints:
+  - name: none-by-default
+    rule: The application uses `SignOnRedemption`, which signs no template's credentials at creation.
+  - name: no-retry
+    rule: >-
+      A failure answers the request with its error; the credential stays created and unsigned, an index added stays
+      in use.
+metadata:
+  annotations:
+    unicore.rust-fn: agent_issuance::application::signing_at_creation::sign_at_creation
+---
+apiVersion: schema.esdm.io/core/v1
+kind: policy
+name: offer-credential-after-creation
+scope:
+  domain: unicore
+description: >-
+  As is: not a subscriber to the event. After a credential is created (and signed at creation, if so), the route or
+  the reissuance service creates its offer and adds the credential to it, within the same request: `POST /v0/credentials`
+  reuses the offer of the given ID if the `offers` read model holds it, the batch and the reissuance service always
+  create a new one, with a new UUID. For a row of the batch with an email address, the route then sends
+  `send-credential-offer` by email.
+deliveryGuarantee: at-most-once
+handles:
+  - { boundedContext: issuance, aggregate: credential, event: unsigned-credential-created }
+  - { boundedContext: issuance, aggregate: credential, event: signed-credential-created }
+emits:
+  - { boundedContext: issuance, aggregate: offer, command: create-credential-offer }
+  - { boundedContext: issuance, aggregate: offer, command: add-credentials }
+  - { boundedContext: issuance, aggregate: offer, command: send-credential-offer }
+constraints:
+  - name: grant-of-the-template
+    rule: >-
+      A new offer gets the grant of the template's holder authorization, as `create-credential-offer` from
+      `POST /v0/offers` does; a reused offer keeps its grant.
+  - name: not-transactional
+    rule: >-
+      A failure after the credential is created leaves it created without offer, or in an offer without the email
+      request; the batch reports per row what was created.
+metadata:
+  annotations:
+    unicore.rust-fn: agent_api_http::v0::issuance::credentials::execute, agent_issuance::application::credential_offer::ensure_offer_contains_credential
+---
+apiVersion: schema.esdm.io/core/v1
+kind: policy
+name: create-credential-and-offer-after-reissuance
+scope:
+  domain: unicore
+description: >-
+  As is: not a subscriber to the event. After `create-reissuance` succeeded, `ReissuanceService::create` sends
+  `create-unsigned-credential` for the new credential with the template's configuration and expiry, signs it at
+  creation if the template asks for it, and creates its offer and adds the credential to it, within the same request.
+deliveryGuarantee: at-most-once
+handles:
+  - { boundedContext: issuance, aggregate: reissuance, event: created }
+emits:
+  - { boundedContext: issuance, aggregate: credential, command: create-unsigned-credential }
+  - { boundedContext: issuance, aggregate: offer, command: create-credential-offer }
+  - { boundedContext: issuance, aggregate: offer, command: add-credentials }
+constraints:
+  - name: not-transactional
+    rule: A failure leaves the reissuance recorded without its credential or offer; the request answers the error.
+metadata:
+  annotations:
+    unicore.rust-fn: agent_issuance::reissuance::service::ReissuanceService::create
+---
+apiVersion: schema.esdm.io/core/v1
+kind: policy
+name: sign-credentials-after-credential-request
+scope:
+  domain: unicore
+description: >-
+  As is: not a subscriber to the event. After `verify-credential-request` succeeded at `POST /openid4vci/credential`,
+  the route polls the `offers` read model until the offer has credentials, then signs each credential for the holder
+  and creates the credential response, within the same request.
+deliveryGuarantee: at-most-once
+handles:
+  - { boundedContext: issuance, aggregate: offer, event: credential-request-verified }
+emits:
+  - { boundedContext: issuance, aggregate: status-list, command: create-status-list }
+  - { boundedContext: issuance, aggregate: status-list, command: add-index }
+  - { boundedContext: issuance, aggregate: credential, command: sign-credential }
+  - { boundedContext: issuance, aggregate: offer, command: create-credential-response }
+constraints:
+  - name: polling
+    rule: >-
+      The offer is read every 100 ms until it has credentials, up to `external_server_response_timeout_ms`; then the
+      request fails with `500`. The holder is read from the same read model.
+  - name: how-each-credential-is-signed
+    rule: >-
+      Each credential is read from the `credentials` read model (`500` without it). A signed credential of an offer
+      that is no public offer is signed again on the entry it has, with `overwrite`; one signed by the API client,
+      without entry, is handed out as it is. Every other credential, and every credential of a public offer, is
+      signed on a new index of a status list with room for all of them (`create-status-list` without one).
+  - name: response
+    rule: >-
+      The signed credential and notification ID of each credential are read from the `credentials` read model and
+      sent as `create-credential-response`; the route answers with the response it reads back from the `offers` read
+      model.
+  - name: no-retry
+    rule: >-
+      A failure leaves what was done: the nonce redeemed, the holder recorded, credentials signed and indices in use.
+metadata:
+  annotations:
+    unicore.rust-fn: agent_api_http::v0::issuance::credential_issuer::credential::credential
+---
+apiVersion: schema.esdm.io/core/v1
+kind: policy
+name: update-status-list-after-credential-status
+scope:
+  domain: unicore
+description: >-
+  As is: not a subscriber to the event. After `update-credential-status` succeeded at
+  `PATCH /v0/credentials/<credential_id>`, the route sends `update-index` with the credential's index and the new
+  status to the status list named by the last path segment of the credential's status list URL, as
+  `Caller::Internal`, within the same request.
+deliveryGuarantee: at-most-once
+handles:
+  - { boundedContext: issuance, aggregate: credential, event: status-updated }
+emits:
+  - { boundedContext: issuance, aggregate: status-list, command: update-index }
+constraints:
+  - name: no-retry
+    rule: A failure answers the error of the status list; the credential's status stays changed.
+metadata:
+  annotations:
+    unicore.rust-fn: agent_api_http::v0::issuance::credentials::patch_credential

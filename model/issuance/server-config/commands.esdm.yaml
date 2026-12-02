@@ -1,0 +1,227 @@
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: initialize-server-metadata
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: server-config
+description: >-
+  Sets the metadata of the credential issuer and the authorization server.
+data:
+  type: object
+  properties:
+    authorization_server_metadata: { type: object, properties: { issuer: { type: string } }, required: [issuer] }
+    credential_issuer_metadata:
+      type: object
+      properties:
+        credential_issuer: { type: string }
+        credential_endpoint: { type: string }
+      required: [credential_issuer, credential_endpoint]
+    cryptographic_binding_methods_supported: { type: array, items: { type: string } }
+    signing_algorithms_supported: { type: array, items: { type: string } }
+  required: [authorization_server_metadata, credential_issuer_metadata, cryptographic_binding_methods_supported, signing_algorithms_supported]
+  additionalProperties: false
+publishes:
+  - server-metadata-initialized
+actors:
+  - instance
+constraints:
+  - name: at-start-without-view
+    rule: >-
+      At start, `load_server_metadata` sends it as `Caller::Internal` if the `server-configs` read model holds no server config, with metadata built from the configuration: issuer and endpoints under the public URL (`/auth/authorize`, `/auth/token`, `/auth/par`, `/openid4vci/credential`, `/openid4vci/nonce`), the first `display` entry of the configuration, the enabled DID methods sorted and the enabled signing algorithms. With `enable_interactive_authorization_flow`, the interactive authorization endpoint is `/auth/par` and required, and pushed authorization requests are not required; without it, they are required. A failure stops the start.
+  - name: not-checked-to-be-new
+    rule: >-
+      The command is not checked to be new; sent again, it replaces both metadata documents, the binding methods and the signing algorithms, and keeps the credential configurations, which the new credential issuer metadata then do not advertise.
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::server_config::command::ServerConfigCommand::InitializeServerMetadata
+    unicore.operation: issuance.configurations.metadata.initialize
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: update-issuer-url
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: server-config
+description: >-
+  Moves the issuer and the endpoints of both metadata documents to another URL.
+data:
+  type: object
+  properties:
+    url: { type: string }
+  required: [url]
+  additionalProperties: false
+publishes:
+  - issuer-url-updated
+actors:
+  - instance
+constraints:
+  - name: at-start-when-the-url-changed
+    rule: >-
+      At start, after reading the `server-configs` read model, `load_server_metadata` sends it as `Caller::Internal` with the public URL of the configuration when moving the metadata there would change them.
+  - name: endpoints-that-exist
+    rule: >-
+      Only the endpoints the metadata have are moved: the authorization, token, pushed authorization request and interactive authorization endpoints, and the nonce endpoint; the credential endpoint always. The `vct` of `dc+sd-jwt` configurations is not moved.
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::server_config::command::ServerConfigCommand::UpdateIssuerUrl
+    unicore.operation: issuance.configurations.issuer_url.update
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: update-issuer-display
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: server-config
+description: >-
+  Replaces the display of the credential issuer metadata.
+data:
+  type: object
+  properties:
+    display: { type: [array, "null"], items: { type: object } }
+  required: [display]
+  additionalProperties: false
+publishes:
+  - issuer-display-updated
+actors:
+  - instance
+constraints:
+  - name: at-start-when-the-display-changed
+    rule: >-
+      At start, `load_server_metadata` sends it as `Caller::Internal` with the first `display` entry of the configuration when the read model's display differs. `GET /.well-known/openid-credential-issuer` replaces the display by all `display` entries of the configuration anyway.
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::server_config::command::ServerConfigCommand::UpdateIssuerDisplay
+    unicore.operation: issuance.configurations.issuer_display.update
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: update-cryptographic-binding-methods
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: server-config
+description: >-
+  Replaces the cryptographic binding methods, in every credential configuration too.
+data:
+  type: object
+  properties:
+    cryptographic_binding_methods_supported: { type: array, items: { type: string } }
+  required: [cryptographic_binding_methods_supported]
+  additionalProperties: false
+publishes:
+  - cryptographic-binding-methods-updated
+actors:
+  - instance
+constraints:
+  - name: at-start-when-changed
+    rule: >-
+      At start, `update_cryptographic_binding_methods` sends it as `Caller::Internal` with the enabled DID methods, sorted, when the read model holds a server config with others.
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::server_config::command::ServerConfigCommand::UpdateCryptographicBindingMethods
+    unicore.operation: issuance.configurations.cryptographic_binding_methods.update
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: update-signing-algorithms
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: server-config
+description: >-
+  Replaces the signing algorithms; every credential configuration gets their proof signing algorithms and the preferred signing algorithm as credential signing algorithm.
+data:
+  type: object
+  properties:
+    signing_algorithms_supported: { type: array, items: { type: string } }
+  required: [signing_algorithms_supported]
+  additionalProperties: false
+publishes:
+  - signing-algorithms-updated
+actors:
+  - instance
+constraints:
+  - name: at-start-when-changed
+    rule: >-
+      At start, `update_signing_algorithms` sends it as `Caller::Internal` with the enabled signing algorithms when the read model holds a server config with others, or a credential configuration that advertises another credential signing algorithm than the preferred one.
+  - name: preferred-from-the-configuration
+    rule: >-
+      The credential signing algorithm is the preferred signing algorithm of the configuration, read when the command is handled.
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::server_config::command::ServerConfigCommand::UpdateSigningAlgorithms
+    unicore.operation: issuance.configurations.signing_algorithms.update
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: update-credential-configuration
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: server-config
+description: >-
+  Adds or replaces the credential configuration of a template.
+data:
+  type: object
+  properties:
+    credential_configuration:
+      type: object
+      description: >-
+        The template's ID as `credential_configuration_id`, the format, the `type` values, the credential metadata
+        (`display`, `claims`) flattened in, and the holder authorization.
+      properties:
+        credential_configuration_id: { type: string }
+        format: { type: string }
+        type: { type: array, items: { type: string } }
+        authorization: { type: object }
+      required: [credential_configuration_id, format]
+    provisioned: { type: boolean }
+  required: [credential_configuration, provisioned]
+  additionalProperties: false
+publishes:
+  - credential-configuration-updated
+actors:
+  - instance
+constraints:
+  - name: from-the-projection
+    rule: >-
+      The credential configuration projection sends it as `Caller::Internal`, not provisioned, for a published template (policy `derive-credential-configurations-from-templates`), and at start for every published template; nothing in production sends a provisioned one.
+  - name: derived-from-the-state
+    rule: >-
+      The configuration object takes the binding methods and the proof signing algorithms of the state and the preferred signing algorithm of the configuration; a `dc+sd-jwt` configuration gets the `vct` `<public URL>vct/<base64url of the ID>/0` of the configuration's public URL.
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::server_config::command::ServerConfigCommand::UpdateCredentialConfiguration
+    unicore.operation: issuance.configurations.credentials.update
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: remove-credential-configuration
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: server-config
+description: >-
+  Removes the credential configuration of a template; for an unknown ID the configurations stay as they are, and the event is written all the same.
+data:
+  type: object
+  properties:
+    credential_configuration_id: { type: string }
+    provisioned: { type: boolean }
+  required: [credential_configuration_id, provisioned]
+  additionalProperties: false
+publishes:
+  - credential-configuration-removed
+actors:
+  - instance
+constraints:
+  - name: from-the-projection
+    rule: >-
+      The credential configuration projection sends it as `Caller::Internal`, not provisioned, when a template is archived, deleted, or a draft that the read model lists or does not advertise exactly.
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::server_config::command::ServerConfigCommand::RemoveCredentialConfiguration
+    unicore.operation: issuance.configurations.credentials.remove

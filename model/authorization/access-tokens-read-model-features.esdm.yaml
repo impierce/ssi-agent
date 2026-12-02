@@ -1,0 +1,84 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: access-tokens
+scope:
+  domain: unicore
+  boundedContext: authorization
+  readModel: access-tokens
+description: What the token endpoint reads of an access token to build its claims.
+scenarios:
+  - name: read-token
+    given:
+      - boundedContext: authorization
+        aggregate: access-token
+        event: issued
+        data:
+          access_token_id: example-access-token-id
+          user_id: user_id
+          client_id: unime
+          scopes: null
+          issued_at: 1767225600
+          access_token_expires_at: 1767229200
+          refresh_token_expires_at: null
+          issuer_state: offer-1
+    when:
+      query: get-access-token-by-id
+      parameters: { access_token_id: example-access-token-id }
+    then:
+      result:
+        id: example-access-token-id
+        user_id: user_id
+        client_id: unime
+        scopes: null
+        issued_at: 1767225600
+        access_token_expires_at: 1767229200
+        refresh_token_expires_at: null
+        issuer_state: offer-1
+
+  - name: read-token-issued-again
+    given:
+      - boundedContext: authorization
+        aggregate: access-token
+        event: issued
+        data:
+          access_token_id: example-access-token-id
+          user_id: user_id
+          client_id: unime
+          scopes: null
+          issued_at: 1767225600
+          access_token_expires_at: 1767229200
+          refresh_token_expires_at: null
+          issuer_state: offer-1
+      - boundedContext: authorization
+        aggregate: access-token
+        event: issued
+        data:
+          access_token_id: example-access-token-id
+          user_id: example-user
+          client_id: example-client
+          scopes: openid
+          issued_at: 1767312000
+          access_token_expires_at: 1767315600
+          refresh_token_expires_at: 1767398400
+          issuer_state: null
+    when:
+      query: get-access-token-by-id
+      parameters: { access_token_id: example-access-token-id }
+    then:
+      result:
+        id: example-access-token-id
+        user_id: example-user
+        client_id: example-client
+        scopes: openid
+        issued_at: 1767312000
+        access_token_expires_at: 1767315600
+        refresh_token_expires_at: 1767398400
+        issuer_state: null
+
+  - name: read-unknown-token
+    given: []
+    when:
+      query: get-access-token-by-id
+      parameters: { access_token_id: example-access-token-id }
+    then:
+      result: null

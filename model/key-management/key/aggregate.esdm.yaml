@@ -1,0 +1,35 @@
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: key
+scope:
+  domain: unicore
+  boundedContext: key-management
+description: >-
+  A key in one of the instance's key providers, from its recording, when it was created or adopted, to its deletion.
+  What the key is lives in its events and the `keys` read model; the aggregate keeps only where it stands.
+identifiedBy:
+  source: generated
+  generator: uuid
+state:
+  type: object
+  description: >-
+    Where the key stands: `Unrecorded` before its first event, `Recorded` after `created` or `adopted`, `Deleted` after
+    `deleted`. The reference is not kept: no decision reads it.
+  properties:
+    status:
+      enum: [Unrecorded, Recorded, Deleted]
+      default: Unrecorded
+  required: [status]
+invariants:
+  - name: recorded-once
+    rule: >-
+      A key is created or adopted only while it is unrecorded; a recorded or deleted key is not recorded again
+      (`KeyError::AlreadyRecorded`).
+  - name: deleted-only-if-recorded
+    rule: >-
+      A key is deleted only while it is recorded; one never recorded, or deleted already, is not
+      (`KeyError::NotFound`).
+metadata:
+  annotations:
+    unicore.rust-type: agent_kms::key::aggregate::Key
+    unicore.aggregate-type: key

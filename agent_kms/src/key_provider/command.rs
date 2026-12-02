@@ -1,7 +1,8 @@
 use crate::key_provider::{aggregate::KeyProviderType, settings::KeyProviderSettings};
 use shared_kernel::authorization::CommandOperation;
+use strum::VariantNames;
 
-#[derive(Debug)]
+#[derive(Debug, VariantNames)]
 pub enum KeyProviderCommand {
     AddKeyProvider {
         provider_type: KeyProviderType,

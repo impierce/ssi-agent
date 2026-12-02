@@ -1,0 +1,141 @@
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-client-by-id
+scope:
+  domain: unicore
+  boundedContext: authorization
+description: >-
+  Reads the registration of one client. Internal: it has no route and is not authorized. `initialize` asks it before
+  it registers `unime`; the services of `/auth/par`, `/auth/authorize`, `/auth/consent` and `/auth/token` ask it for
+  the client of a request.
+readModel: clients
+parameters:
+  type: object
+  properties:
+    client_id: { type: string }
+  required: [client_id]
+result:
+  type: [object, "null"]
+  description: The registration as the `clients` read model holds it; `null` for a client never registered.
+actors:
+  - instance
+metadata:
+  annotations:
+    unicore.rust-fn: agent_shared::handlers::public_query_handler
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-oauth2-authorization-request-by-id
+scope:
+  domain: unicore
+  boundedContext: authorization
+description: >-
+  Reads one OAuth2 authorization request. Internal: it has no route and is not authorized. The services of
+  `/auth/par`, `/auth/authorize` and `/auth/consent` ask it for the request named by `request_uri` or `auth_session`.
+readModel: oauth2-authorization-requests
+parameters:
+  type: object
+  properties:
+    oauth2_authorization_request_id: { type: string }
+  required: [oauth2_authorization_request_id]
+result:
+  type: [object, "null"]
+  description: The request as the read model holds it; `null` for a request never created.
+actors:
+  - instance
+metadata:
+  annotations:
+    unicore.rust-fn: agent_shared::handlers::public_query_handler
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-consent-page
+scope:
+  domain: unicore
+  boundedContext: authorization
+description: >-
+  What the consent page at `GET /auth/consent` shows of a pushed authorization request: the client, its name, the
+  authorization details and the request URI the form sends back. `ConsentQueryService` reads the request and its
+  client; the handler renders them as HTML.
+readModel: oauth2-authorization-requests
+parameters:
+  type: object
+  properties:
+    request_uri: { type: string }
+  required: [request_uri]
+result:
+  oneOf:
+    - type: object
+      description: The data of the page, as `ConsentQueryService` gives them to the template.
+      properties:
+        client_id: { type: string }
+        client_name: { type: string, description: "The client's name, or its client ID without one." }
+        authorization_details: { type: [array, "null"] }
+        request_uri: { type: string }
+      required: [client_id, client_name, authorization_details, request_uri]
+    - type: object
+      description: >-
+        The error body of a `400`: `invalid_request` for an unknown request, `unauthorized_client` for a request whose
+        client is not registered.
+      properties:
+        error: { enum: [invalid_request, unauthorized_client] }
+      required: [error]
+constraints:
+  - name: any-consent-status
+    rule: >-
+      The page is shown whatever the consent status and expiry of the request; the error text of an unknown request
+      says "not found or expired", but the expiry is not looked at.
+actors:
+  - end-user
+metadata:
+  annotations:
+    unicore.rust-fn: agent_authorization::application::consent_query_service::ConsentQueryService::prepare_consent_page_data
+    unicore.openapi-operation-id: get_consent
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-authorization-code-by-id
+scope:
+  domain: unicore
+  boundedContext: authorization
+description: >-
+  Reads one authorization code. Internal: it has no route and is not authorized. The token endpoint reads the issuer
+  state of a code it has just redeemed.
+readModel: authorization-codes
+parameters:
+  type: object
+  properties:
+    authorization_code_id: { type: string }
+  required: [authorization_code_id]
+result:
+  type: [object, "null"]
+  description: The code as the read model holds it; `null` for a code never created.
+actors:
+  - instance
+metadata:
+  annotations:
+    unicore.rust-fn: agent_shared::handlers::public_query_handler
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-access-token-by-id
+scope:
+  domain: unicore
+  boundedContext: authorization
+description: >-
+  Reads one access token. Internal: it has no route and is not authorized. The token endpoint reads the token it has
+  just issued to build its claims. The issuance context checks access tokens by their signature, not with this query.
+readModel: access-tokens
+parameters:
+  type: object
+  properties:
+    access_token_id: { type: string }
+  required: [access_token_id]
+result:
+  type: [object, "null"]
+  description: The token as the read model holds it; `null` for a token never issued.
+actors:
+  - instance
+metadata:
+  annotations:
+    unicore.rust-fn: agent_shared::handlers::public_query_handler

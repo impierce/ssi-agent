@@ -3,8 +3,9 @@
 What came up while the domain was written down as an [ESDM](https://www.esdm.io) model: where the model deliberately
 differs from the code, where the first draft of the model was wrong, and what the as-is behaviour turned out to be.
 
-- **Covered so far:** the `holder` bounded context, now `bc-holder` alone; `agent_holder` was removed at the cut-over
-  (section 7, "Cut-over").
+- **Covered here:** the `holder` bounded context, now `bc-holder` alone; `agent_holder` was removed at the cut-over
+  (section 7, "Cut-over"). The model covers all eight bounded contexts; [`README.md`](README.md) lists them with
+  their findings.
 - **How the model is checked:** `model-conformance` and `bounded-contexts/bc-holder/src/conformance.rs` run every
   scenario against the deciders and the read models of `bc-holder`. Until the cut-over, `agent_holder/src/conformance.rs`
   compared names and ran them against `agent_holder` too.
@@ -51,7 +52,8 @@ The `state` of an aggregate is what its decisions need in `bc-holder`: `received
 
 Not in the model yet:
 
-- the use of holder presentations by the identity context (linked verifiable presentations);
+- the use of holder presentations by the identity context (linked verifiable presentations), which the identity
+  model states from its side (`model/identity/FINDINGS.md`);
 - the HTTP layer beyond the `operation_id` of each command and query;
 - result shapes of the queries, which are only outlined; the read-model features state them by example.
 
@@ -139,7 +141,8 @@ Found by running the scenarios against the code. The model now states what the c
 Not applied to any code. It is a list of questions, kept here until they are decided.
 
 Question: which of the 102 recorded events belong in the history, and which only record a step of a protocol
-exchange?
+exchange? 102 is the count of the event definitions of the time of this pass, before the model of every context
+was written; the model has 106 events now (`EVENTS.md` has one row for each).
 
 Tests applied:
 

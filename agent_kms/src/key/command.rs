@@ -1,10 +1,10 @@
 use crate::key::aggregate::KeyReference;
 use shared_kernel::authorization::CommandOperation;
-use strum::EnumDiscriminants;
+use strum::{EnumDiscriminants, VariantNames};
 
 /// What the `Key` aggregate is asked to record. A key is recorded once, by `CreateKey` or `AdoptKey`, and deleted
 /// once; any other order is refused.
-#[derive(Debug, EnumDiscriminants)]
+#[derive(Debug, EnumDiscriminants, VariantNames)]
 #[strum_discriminants(name(KeyOperation))]
 pub enum KeyCommand {
     /// Records a key this instance has just created in its provider.
