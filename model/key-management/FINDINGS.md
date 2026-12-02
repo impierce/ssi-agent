@@ -6,14 +6,15 @@ out to be. The layout follows `model/FINDINGS.md` and `model/library/FINDINGS.md
 
 - **Covered:** the aggregates `key-providers` and `key`, the read models `key-providers` and `keys`, their three
   queries, and the calls to key providers that record nothing (`key-provider-access`, prose only).
-- **How the model is checked:** `agent_kms/src/conformance.rs` compares names with the code, runs every scenario of
-  both aggregates with the `cqrs-es` test framework, answers every read-model scenario through the HTTP API of
-  `agent_api_http` (or, for `get-key-by-id`, which has no route, as the services read the view), validates the
-  scenario data against the model's schemas, and fails on an aggregate, read model, invariant, command, event or query
-  that no test runs.
+- **How the model is checked:** `bc-key-management/src/conformance.rs` compares names and registered schemas with
+  the model, runs every scenario of both aggregates against the deciders, answers every read-model scenario through the
+  projections and queries, validates the scenario data against the model's and the registered schemas, and fails on an
+  aggregate, read model, invariant, command, event or query that no test runs; `agent_api_http/tests/kms.rs` answers
+  the read-model scenarios through the HTTP API. Until the cut-over, `agent_kms/src/conformance.rs` ran the same
+  scenarios with the `cqrs-es` test framework (sections 1 to 7 describe that state).
 - **Rule:** the model was written to describe `agent_kms` as it is (sections 1 to 7). It now describes
-  `bc-key-management` (section 8); where `agent_kms` differs, its conformance test lists the scenario as a known
-  difference, documented in `BEHAVIOUR-CHANGES.md`. A finding listed here is not fixed by changing the model.
+  `bc-key-management` (section 8), the only implementation since the cut-over (section 9); where it differs from
+  `agent_kms` is in `BEHAVIOUR-CHANGES.md`. A finding listed here is not fixed by changing the model.
 - **Size:** 2 aggregates, 5 commands, 5 events, 9 invariants, 38 aggregate scenarios (24 of `key-providers` in two
   features, 14 of `key`), 2 read models, 3 queries, 13 read-model scenarios, no event handler, no policy.
 
@@ -251,7 +252,76 @@ against their own fakes of the providers' HTTP APIs.
 
 Not verified:
 
-- the facade behind the HTTP routes and the identity context on it (step 3);
+- the facade behind the HTTP routes and the identity context on it, verified at the cut-over (section 9);
 - a database restart while projections run, several instances on one database;
 - an unknown outcome of a write and a failed verification of an event, which no test can make the database produce;
   the handling of an unknown outcome in `create_key` is read.
+
+## 9. Cut-over
+
+Step 3 of `model/MIGRATION.md`: the routes of `agent_api_http/src/v0/kms` call `bc_key_management::facade::KeyManagement`;
+the identity context uses the context through its port `KeySource` and the context's port `KeyUsage`, both implemented
+over the facade in the composition root (`agent_application/src/document_keys.rs`); `agent_kms` (the `cqrs-es`
+aggregates, command handlers, views, services, the known differences and its conformance tests) is deleted. The last
+commit at which both implementations passed is `abfb59c2`; the `beta` branch is the reference for the behaviour
+before. What a client or operator observes differently is in `BEHAVIOUR-CHANGES.md`, section "Cut-over".
+
+### Decisions
+
+| Question | Decision | Alternative not taken | Why |
+| --- | --- | --- | --- |
+| Where do the values, the port of the providers and the response types go? | Into `bc-key-management`: `adapter.rs` (was `agent_kms/src/adapter.rs`, the port `KeyProviderAdapter`, `KeyProviderFactory`, `KeyProviderAdapters`, the in-memory and unreachable providers) and `settings.rs` (was `agent_kms/src/key_provider/settings.rs`) with `git mv`; `KeyProviderType` and `KeyReference` into `values.rs`, from the aggregate files that were deleted; the response types `KeyDto` and `KeyProviderDto` into `responses.rs`, which the routes re-export. | A crate of their own for the port | One crate per bounded context; `kms-aws` and `kms-stackit` depend on it as they depended on `agent_kms`. |
+| Where does the state of the routes live? | `KmsState` in `agent_api_http/src/v0/kms/state.rs`: the facade and the checker, which a deployment may replace. | `bc-key-management` | As `LibraryState`; the name is kept, so `ApiState.kms_state` keeps its meaning. |
+| How do the errors map? | `KeyManagementError` and the error enums of `bc-key-management` are mapped directly in `agent_api_http/src/v0/kms/error.rs`, with the problem types, titles and messages of before; `TooLarge` is `413`, a failure of the store as the library routes map it. | Convert to the error types of `agent_kms` | They are gone. |
+| How does identity reach the context? | Through the ports that exist: identity's `KeySource` (`KmsKeySource`, over `KeyManagement::signing_key`) and the context's `KeyUsage` (`DocumentKeyUsage`, over identity's `verification_method_of_key`), implemented in `agent_application`. Identity stays on `cqrs-es`. | A dependency of identity on the facade | Identity keeps its seam and its tests without a database. |
+| When does the context start? | After the holder context and before the identity context loads the keys of its documents, only with the `kms` feature flag, on the configured EventSourcingDB, with the deployment alias checked first. | With the other contexts on the event store | It needs no event store any more; identity reads its keys at start. |
+| What becomes of the stored events of `agent_kms`? | They stay in the event store, unread; the verification of persisted events accepts `key_providers` and `key` unread (`retired`). | Carry them over | Not decided by the team for any context; the remedy for identity is in K-B-15. |
+| What do the model's annotations name? | `unicore.rust-views` and `unicore.crate` name `bc-key-management`; `unicore.rust-type`, `unicore.event-type` and `unicore.event-version` are removed; `unicore.aggregate-type` stays, as the retired aggregate types. | Keep the names of `agent_kms` | As for the holder and the library. |
+| Which tests need a database? | All database tests of `bc-key-management`, the routes in `agent_api_http` (one database per test), the read-model scenarios through HTTP (`agent_api_http/tests/kms.rs`) and the application tests run in every test run; `docker-tests` of `bc-key-management` keeps `runs_on_a_database_in_a_container`. | Behind `docker-tests` | As decided for the holder. |
+
+### Workarounds and findings
+
+| What | Where | Why | What would remove it |
+| --- | --- | --- | --- |
+| The database tests reach the facade's deciders to remove a provider that has keys, as a removal racing a record can. | `facade.rs` (`inner` is `pub(crate)`), `eventsourcingdb_tests.rs` | The facade refuses the removal; the race cannot be timed in a test. | None needed. |
+| `KeyManagement::record_key` (feature `test_utils`) records a key without its provider, for the application's restart test, which cannot reach AWS KMS. | `facade.rs` | The test recorded the key with the command handler before. | A fake AWS KMS in the application tests. |
+| The `409` of `create-key` in the OpenAPI documents describes a label taken in the provider; it is also answered for a key recorded already (K-B-3), which only the in-memory provider can cause. Its description is unchanged, as only added responses were allowed. | `keys.rs` | The generated documents change only by added responses. | A description that names both. |
+| `agent_shared::conformance` is used by no crate of the holder, library or key management context now. | `agent_shared` | The contexts still on `cqrs-es` use it. | Their cut-overs. |
+
+### Ported tests
+
+The tests of `agent_kms` that the cut-over deleted, gone through one by one, and those of the other crates that used
+it. Each is (a) covered by a scenario of the model or a test of `bc-key-management`, (b) ported, or (c) no longer
+applicable.
+
+| Group of tests | Tests | (a) covered | (b) ported | (c) not applicable | Covered by, ported to, or why not applicable |
+| --- | --- | --- | --- | --- | --- |
+| `agent_kms` `key_provider/aggregate.rs` | 15 | 15 | 0 | 0 | the scenarios of `key-providers`: `add-aws-provider`, `add-second-provider-of-a-type`, `add-provider-with-blank-name`, `add-in-memory-provider-outside-development`, `add-in-memory-provider-in-development`, `remove-provider`, `add-provider-again-after-removal`, `add-provider-with-name-of-in-memory-provider-in-development`, `add-provider-with-name-of-hidden-in-memory-provider`, `add-hidden-in-memory-provider-again`, `remove-hidden-in-memory-provider`, `remove-provider-never-added`, `add-stackit-provider`, `add-stackit-provider-without-settings`, `add-aws-provider-with-settings` |
+| `agent_kms` `key/aggregate.rs` | 2 | 2 | 0 | 0 | `adopt-recorded-key`, `delete-deleted-key` |
+| `agent_kms` `key_provider/event.rs`, `views.rs` | 4 | 2 | 0 | 2 | `add-stackit-provider` with the registered schema; `list-leaves-out-removed-provider`. (c): reading an event and a view stored before providers had settings; no stored event or view of `agent_kms` is read. |
+| `agent_kms` `adapter.rs` | 4 | 0 | 4 | 0 | moved with the file, unchanged |
+| `agent_kms` `state.rs` | 8 | 6 | 2 | 0 | `list-leaves-out-hidden-in-memory-provider` (2), `calls_that_record_nothing_answer_the_provider` (3), `serves_the_use_cases_of_the_routes_and_of_identity`; ported: `builds_the_adapter_from_the_settings_the_provider_was_added_with`, `a_provider_whose_adapter_cannot_be_built_is_reported_unreachable` |
+| `agent_kms` `key/service.rs` | 25 | 17 | 8 | 0 | `asks_the_provider_nothing_before_every_question_is_answered`, `serves_the_use_cases_of_the_routes_and_of_identity` (2), `a_creation_failing_at_each_step_leaves_no_unrecorded_key_unless_it_must` (4), `a_creation_refused_by_the_decider_deletes_the_key_again`, `an_adoption_failing_at_each_step_records_nothing` (2), `two_adoptions_of_one_key_record_it_once`, `a_deletion_failing_at_each_step_keeps_the_key_recorded` (3), `a_key_signs_only_while_its_provider_holds_it` (3), `another_version_of_a_recorded_key_is_recorded_already`; ported to `records_the_key_although_the_caller_gives_up`, `refuses_an_algorithm_it_does_not_create_keys_for`, `adopts_an_ed25519_key_for_eddsa`, `a_key_signs_with_the_adapter_of_its_provider`, `a_key_without_an_adapter_or_of_another_algorithm_cannot_sign` (2), `a_key_signs_after_its_provider_is_removed_with_the_settings_it_was_created_with` (2) |
+| `agent_kms` `conformance.rs` | 10 | 9 | 0 | 1 | the tests of `bc-key-management/src/conformance.rs`; the two name inventories are `names_are_those_of_the_model`. (c): `known_differences_are_those_documented` compared `agent_kms` with the model; `behaviour_changes_with_a_heading_name_scenarios_of_the_model` keeps K-B-1 tied to its scenarios. |
+| **`agent_kms`, all** | **68** | **51** | **14** | **3** | |
+| `agent_api_http` `v0/kms/mod.rs` (routes) | 15 | 0 | 15 | 0 | the same bodies, on the facade with a database of their own each; one test added for `413` |
+| `agent_api_http` `v0/kms/error.rs` | 8 | 0 | 8 | 0 | into 4 tests: the problem details of `KeyProviderError`, `KeyStoreError`, `KeyError` and `KeyManagementError`, with the new variants; `KeyProviderAccessError`, `RemoveKeyProviderError`, `RecordKeyError` and `DeleteKeyError` are variants of `KeyManagementError` now |
+| `agent_application` (`lib.rs`, `document_keys.rs`, `event_verification.rs`, `tests/kms.rs`, `tests/common/mod.rs`) | 6 | 0 | 6 | 0 | the feature flag and the deployment alias on a test database; the errors of `SigningKeyError` by whether asking again can help; retired key events accepted unread; a key signs once its requests have answered, now also with `/readyz`; the restart flow of the event stores records its key with `record_key` and finds it on the second start (Docker only) |
+| `kms-aws`, `kms-stackit` | 47 + 45 | 0 | 92 | 0 | unchanged, against the port in `bc-key-management`; the STACKIT test of `same_key` checks `key_identity` (phase of the new implementation) |
+
+Unrecorded differences found by the ported tests: none.
+
+Verified: `cargo test --workspace` with the binary of EventSourcingDB 1.3.0; clippy of the workspace; the OpenAPI
+documents regenerated (changes: the `413` descriptions of `add-key-provider`, `create-key` and `adopt-key`, and a `503`
+of `create-key` and `adopt-key`); the read-model scenarios through the HTTP API; a key created, added and selected over
+HTTP signs for the `did:web` document of the application.
+
+Not verified:
+
+- the restart flow of the application with the event stores Postgres and MongoDB (Docker only, not available where this
+  was written), and the container path of the database tests;
+- the steps of the migration guide for the identity context against a document written by an earlier release; they
+  follow from the code of the identity context (`AddPublicKey` changes nothing for a method the document holds,
+  `RemovePublicKey` refuses a selected method, `sign_for_method` refuses a method whose key is gone, linked domains
+  sign for every method);
+- AWS KMS and STACKIT KMS themselves; their adapters are tested against fakes of their HTTP APIs.

@@ -62,8 +62,8 @@ Listed only in the first pass of `model/FINDINGS.md` section 5, which went over 
 - **Over 64 KiB:** whether the payload can exceed the limit of an event in EventSourcingDB, from the section "Event
   sizes" of the findings. `not listed`: the context's section does not list the event. `not stated`: the context's
   findings have no such section for this event (`holder` names only the credential and presentation events, B-27 in
-  `model/BEHAVIOUR-CHANGES.md`). `bc-holder` and `bc-library` refuse an event over the limit (B-27, and L-B-11 in
-  `model/library/BEHAVIOUR-CHANGES.md`).
+  `model/BEHAVIOUR-CHANGES.md`). `bc-holder`, `bc-library` and `bc-key-management` refuse an event over the limit
+  (B-27, L-B-11 in `model/library/BEHAVIOUR-CHANGES.md`, and K-B-6 in `model/key-management/BEHAVIOUR-CHANGES.md`).
 
 ## Events
 
@@ -97,10 +97,10 @@ Listed only in the first pass of `model/FINDINGS.md` section 5, which went over 
 | library | `template` | `holder-authorization-updated` | decisions: holder authorization; read models: `templates`; reactions: `derive-credential-configurations-from-templates`; integration event: `template.holder_authorization_updated` | no (first pass) | not listed |
 | library | `template` | `origin-updated` | decisions: origin; read models: `templates`; integration event: `template.origin_updated` | no (first pass) | not listed |
 | library | `template` | `deleted` | decisions: resets the state; read models: `templates`; reactions: `derive-credential-configurations-from-templates`; integration event: `template.deleted` | no (first pass) | not listed |
-| key-management | `key-providers` | `added` | decisions: provider names; read models: `key-providers` | no (first pass) | yes: `name`, `settings` (unlikely) |
+| key-management | `key-providers` | `added` | decisions: provider names; the facade: settings of an added provider; read models: `key-providers` | no (first pass) | yes: `name`, `settings` (unlikely; refused over the limit, K-B-6) |
 | key-management | `key-providers` | `removed` | decisions: provider names; read models: `key-providers` | no (first pass) | no: tiny |
-| key-management | `key` | `created` | decisions: status; read models: `keys` | no (first pass) | yes: `reference.settings`, `reference.label` |
-| key-management | `key` | `adopted` | decisions: status; read models: `keys` | no (first pass) | yes: `reference.settings` |
+| key-management | `key` | `created` | decisions: status; the facade: the reference, to delete and sign; read models: `keys` | no (first pass) | yes: `reference.settings`, `reference.label` (refused over the limit, K-B-6) |
+| key-management | `key` | `adopted` | decisions: status; the facade: the reference, to delete and sign; read models: `keys` | no (first pass) | yes: `reference.settings` (refused over the limit, K-B-6) |
 | key-management | `key` | `deleted` | decisions: status; read models: `keys` | no (first pass) | no: tiny |
 | identity | `connection` | `added` | decisions: URL, DIDs, display; read models: `connections`; integration event: `connection.invitation.created` | no (first pass) | yes: `validations` |
 | identity | `connection` | `synced` | decisions: pending changes; read models: `connections`; integration event: `connection.established` | first pass only | yes: `validations` |

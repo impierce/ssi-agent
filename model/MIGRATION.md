@@ -28,7 +28,9 @@ before.
 and `agent_holder` are removed, and the handlers call `bc_holder::facade::Holder` (`model/FINDINGS.md`, section 7,
 "Cut-over"). `library` was built without a port: `bc-library` offers a facade with one method per use case, and is cut
 over: the handlers and the issuance context use it, and `agent_library` is removed, without a configuration switch
-(`model/library/FINDINGS.md`, section 9).
+(`model/library/FINDINGS.md`, section 9). `key management` followed the library: `bc-key-management` offers a facade
+with one method per use case of the routes and of the identity context, the calls to key providers happen in the facade
+around pure deciders, and `agent_kms` is removed (`model/key-management/FINDINGS.md`, sections 8 and 9).
 
 ## Rules
 
@@ -70,7 +72,7 @@ over: the handlers and the issuance context use it, and `agent_library` is remov
 | --- | --- | --- | --- | --- | --- |
 | 1 | holder | `bc-holder` (was `agent_holder`) | 3 | 6 | cut over: `bc-holder` only, `agent_holder` removed; step 4: review of the cut-over worked off |
 | 2 | library | `bc-library` (was `agent_library`) | 2 | 23 | cut over: `bc-library` only, `agent_library` removed; step 4 for the cut-over open |
-| 3 | key management | `agent_kms` | 2 | 5 | step 1 done |
+| 3 | key management | `bc-key-management` (was `agent_kms`) | 2 | 5 | cut over: `bc-key-management` only, `agent_kms` removed; step 4 open |
 | 4 | identity | `agent_identity` | 4 | 25 | step 1 done |
 | 5 | authorization | `agent_authorization` | 4 | 8 | step 1 done |
 | 6 | verification | `agent_verification` | 1 | 3 | step 1 done |
@@ -122,9 +124,22 @@ event publishing shares.
   ported test that fails is a defect or a behaviour change to record. The library context deleted them at its
   cut-over and ported them afterwards (`model/library/FINDINGS.md`, section 9, "Ported tests of the aggregates").
 - Each context on EventSourcingDB has an authorization helper of its own (`bc_holder::access::Access`, `Access` of
-  `bc-library`), as long as their errors differ.
-- `/readyz` shows the projections of the holder and library contexts through `eventsourcingdb::Supervision`
-  (`model/BEHAVIOUR-CHANGES.md`, B-34; `model/library/BEHAVIOUR-CHANGES.md`); every context on EventSourcingDB adds
+  `bc-library` and of `bc-key-management`), as long as their errors differ.
+- The identity context, still on the event store, names keys of the key management context by ID in its events
+  (`PublicKeyAdded`). The keys recorded before the key management context moved are not carried over, so those IDs name
+  no key after the update, and an operator re-adds the keys to the `did:web` document
+  (`model/key-management/BEHAVIOUR-CHANGES.md`, K-B-15; the migration guide of the context). To revisit when identity
+  (step 4) is migrated: whether its own events are carried over, and how its references to other contexts are kept.
+- Checks that span two stores stay races: deleting a key asks the identity context, on the event store, whether a
+  verification method uses it, and no precondition spans both (`model/key-management/FINDINGS.md`, section 8).
+- In the model YAML, a flow mapping whose unquoted `description` holds a comma (`{ type: string, description: A, b. }`)
+  is read as two keys, the second with the value `null`, and `esdm lint` does not report it. The key management context
+  quoted its two; the identity, verification and other files still have such descriptions, which become part of the
+  registered event schemas once a context derives them from the model. Each context to come checks its events for
+  them before its cut-over.
+- `/readyz` shows the projections of the holder, library and (with the `kms` feature flag) key management contexts
+  through `eventsourcingdb::Supervision` (`model/BEHAVIOUR-CHANGES.md`, B-34; `model/library/BEHAVIOUR-CHANGES.md`;
+  `model/key-management/BEHAVIOUR-CHANGES.md`, K-B-17); every context on EventSourcingDB adds
   its own to `ReadinessState`. The application does not stop the projections on shutdown, since it has no graceful
   shutdown (`model/FINDINGS.md`, section 7); `LibraryTasks::stop` exists, but nothing calls it.
 - The design questions of section 3 of `model/library/FINDINGS.md` (two ways to delete a template, the lifecycle
