@@ -8,7 +8,8 @@ description: >-
   and publishes them on the in-process event bus, from which server-sent events and event publishing read. `added`
   becomes `com.impierce.unicore.connection.invitation.created`, with the connection ID as subject and the URL;
   `synced` and `changes-accepted` become `com.impierce.unicore.connection.established`, with the connection ID. The
-  events of documents, the profile and the services have no integration events.
+  events of documents, the profile and the services have no integration events. With a MongoDB event store, a change
+  stream of the stored events feeds the same bus as well.
 deliveryGuarantee: at-most-once
 handles:
   - { boundedContext: identity, aggregate: connection, event: added }

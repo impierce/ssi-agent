@@ -53,6 +53,10 @@ invariants:
     rule: >-
       The keys and services of a document are changed, and a signing key selected, only once the document has a DID
       document (`DocumentError::MissingDocumentError`).
+  - name: document-has-did-method
+    rule: >-
+      The keys of a document are updated only if it has a DID method (`DocumentError::MissingDidMethodError`). Only a
+      history without `created`, which no command writes, lacks one.
   - name: did-web-overwritten-only-as-authorized
     rule: >-
       Only a `did:web` document is overwritten, and only if the previous DID of the command is its DID; a service is

@@ -81,10 +81,6 @@ constraints:
     rule: >-
       For each algorithm, the verification method is also written into the signing cache of the secret manager
       (`Subject::insert_verification_method_id`), before the event is written and whether or not it is.
-  - name: defensive-state-checks
-    rule: >-
-      A document with a DID document but without DID method, which no history of commands produces, is refused
-      (`DocumentError::MissingDidMethodError`) and has no scenario.
 metadata:
   annotations:
     unicore.rust-type: agent_identity::document::command::DocumentCommand::UpdatePublicKeys

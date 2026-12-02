@@ -31,12 +31,9 @@ constraints:
       `http://`.
   - name: fetches-the-issuer
     rule: >-
-      The aggregate fetches, inside the command and without retry: the credential issuer metadata of the URL with the
-      HTTP client of the services (no redirects, no outbound policy, no limit on size or time); the DID configuration
-      of its origin under the outbound policy (`https`, or `http` on the local network with `allow-localhost`; public
-      addresses only; no redirects; at most 1 MiB; 30 seconds); the DID document of each DID linked there, with the
-      resolver of the secret manager; and each linked verifiable presentation those documents advertise, under the
-      outbound policy, at most 5 MiB.
+      The aggregate fetches, inside the command and without retry: the credential issuer metadata of the URL, the DID
+      configuration of its origin, the DID document of each DID linked there, with the resolver of the secret manager,
+      and each linked verifiable presentation those documents advertise.
   - name: did-configuration-outcomes
     rule: >-
       A DID configuration that cannot be had does not refuse the command; it is recorded as one invalid domain linkage
@@ -85,12 +82,9 @@ constraints:
       it comes.
   - name: fetches-the-issuer
     rule: >-
-      The aggregate fetches, inside the command and without retry: the credential issuer metadata of the URL with the
-      HTTP client of the services (no redirects, no outbound policy, no limit on size or time); the DID configuration
-      of its origin under the outbound policy (`https`, or `http` on the local network with `allow-localhost`; public
-      addresses only; no redirects; at most 1 MiB; 30 seconds); the DID document of each DID linked there, with the
-      resolver of the secret manager; and each linked verifiable presentation those documents advertise, under the
-      outbound policy, at most 5 MiB.
+      The aggregate fetches, inside the command and without retry: the credential issuer metadata of the URL, the DID
+      configuration of its origin, the DID document of each DID linked there, with the resolver of the secret manager,
+      and each linked verifiable presentation those documents advertise.
   - name: did-configuration-outcomes
     rule: >-
       A DID configuration that cannot be had does not refuse the command; it is recorded as one invalid domain linkage

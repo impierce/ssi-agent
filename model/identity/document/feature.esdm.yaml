@@ -492,6 +492,21 @@ scenarios:
           - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
           capabilityDelegation:
           - did:web:my-domain.example.org#oOY2dMVU7GK5al1q7EAxuoYloxMQlv5ZNZOatiUXQHg
+- name: update-public-keys-of-document-without-did-method
+  description: A history that begins without `created`, which no command writes.
+  given:
+  - event: public-key-updated
+    data:
+      document_id: document-1
+      document: *did-web-document-with-issuer-keys
+  when:
+    command: update-public-keys
+    actor: instance
+    data:
+      public_key_jwks: []
+  then:
+    rejection:
+      invariant: document-has-did-method
 - name: update-public-keys-of-unknown-document
   given: []
   when:
