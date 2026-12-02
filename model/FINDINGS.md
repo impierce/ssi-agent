@@ -231,9 +231,9 @@ made while writing the model and can be revisited.
 
 `bounded-contexts/bc-holder` implements the holder context a second time, on ArchitectureKit, next to `agent_holder`.
 It is a technical spike: the behaviour is the as-is behaviour, findings of section 3 included, but for the bugs it
-fixes (B-20 to B-22, B-28) and the size limit of its events (B-27). The 27 aggregate scenarios and 16 read-model scenarios are its acceptance test. The application
-runs the holder routes on it when the configuration has an `eventsourcingdb` section, and on `agent_holder` otherwise;
-the holder API tests run against both. None of these decisions is final. Where `bc-holder` behaves differently from
+fixes (B-20 to B-22, B-28) and the size limit of its events (B-27). The 27 aggregate scenarios and 16 read-model
+scenarios are its acceptance test. The application runs the holder routes on it when the configuration has an
+`eventsourcingdb` section, and on `agent_holder` otherwise; the holder API tests run against both. None of these decisions is final. Where `bc-holder` behaves differently from
 `agent_holder`, `model/BEHAVIOUR-CHANGES.md` lists it.
 
 | Question | Decision | Alternative not taken | Why |
@@ -339,7 +339,7 @@ Through the HTTP API, with the same binary:
 
 | Test | Verified |
 | --- | --- |
-| `agent_api_http/tests/holder.rs`, `eventsourcingdb::*` (12 tests) | Every holder API test body passes on `bc-holder` as on `agent_holder`, but for the outcomes of B-20, B-21, B-27 and B-28, which differ as documented; the authorization requests of every route are those of `agent_holder` and of the handlers before the port (also checked against the code before the port). |
+| `agent_api_http/tests/holder.rs`, `eventsourcingdb::*` (17 tests) | Every holder API test body passes on `bc-holder` as on `agent_holder`, but for the outcomes of B-5, B-20, B-21, B-27 and B-28, which differ as documented; the authorization requests of every route, made by an actor, are those of `agent_holder` and of the handlers before the port (also checked against the code before the port); a refused internal step of accepting answers `403` and leaves the same written; lists are newest first; IDs that are no subject segment or too long answer `404`. |
 | `eventsourcingdb_answers_a_conflict_with_503`, `eventsourcingdb_answers_a_stopped_database_with_500` | A real race answers `503` `persistence#aggregate-conflict`; a stopped database answers `500` `persistence#database-connection-error`. |
 | `signed_presentation_is_subject_to_authorization_on_eventsourcingdb` | A replaced checker is asked and its refusal answered with `403`. |
 | `publishes_signed_presentations_of_the_holder_on_eventsourcingdb` (`agent_application`, also on `cqrs-es`) | The identity context reads a signed presentation of the holder through the port, without the checker of the holder routes, and `None` for an unknown ID. |
