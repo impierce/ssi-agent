@@ -36,8 +36,8 @@ use crate::Id;
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use architecturekit::{
     step_stored, wait_caught_up, CancellationToken, CaughtUpError, Command, EventSchema, Events, ExecuteError,
-    InMemoryView, Permanent, ProjectionOptions, ProjectionRun, ReadError, ReadOptions, Reconnect, RegisterSchemasError,
-    Revision, Revisioned, State, Store, Subject, Subjects,
+    Permanent, ProjectionOptions, ProjectionRun, ReadError, ReadOptions, Reconnect, RegisterSchemasError, Revision,
+    Revisioned, State, Store, Subject, Subjects,
 };
 use eventsourcingdb::read_your_writes::written_event;
 use eventsourcingdb::{classify, error_chain, EventSize, StoreFailure, Supervision};
@@ -546,18 +546,6 @@ impl KeyManagement {
         Ok(key_management)
     }
 
-    /// The view of `key-providers`, to read with the functions of [`crate::queries`].
-    #[must_use]
-    pub fn key_providers_view(&self) -> &InMemoryView<KeyProviderType, KeyProviderItem> {
-        &self.inner.key_providers.view
-    }
-
-    /// The view of `keys`, to read with the functions of [`crate::queries`].
-    #[must_use]
-    pub fn keys_view(&self) -> &InMemoryView<String, KeyItem> {
-        &self.inner.keys.view
-    }
-
     /// The projections of the read models, watched since the start: a run that ends with a failure has been logged at
     /// `error`, and [`Supervision::is_ready`] tells the readiness probe whether the read models can be relied on.
     #[must_use]
@@ -881,8 +869,10 @@ impl KeyManagement {
         Ok(keys.into_iter().map(RecordedKey::from).collect())
     }
 
-    /// `get-key-by-id`: the reference of a recorded key that is not deleted, from the read model. Not authorized: it is
-    /// internal and has no route.
+    /// `get-key-by-id`: the reference of a recorded key that is not deleted, from the read model, for the read-model
+    /// scenarios of the model (feature `test_utils`). Not authorized: it is internal and has no route; what signs for
+    /// identity reads the key from its events ([`KeyManagement::signing_key`]).
+    #[cfg(feature = "test_utils")]
     pub async fn key(&self, id: &str) -> Option<KeyReference> {
         let Ok(key) = queries::key(&self.inner.keys.view, id).await;
         key
