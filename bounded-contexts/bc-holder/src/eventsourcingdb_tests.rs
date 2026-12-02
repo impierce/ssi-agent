@@ -765,6 +765,24 @@ async fn keeps_integers_beyond_two_to_the_fifty_third() {
     assert_eq!(*read.lock().unwrap(), [with_schema, without_schema]);
 }
 
+/// Events with data the registered schemas refuse.
+#[derive(Clone, Debug, architecturekit::Events)]
+enum Refused {
+    Rejected(CredentialOfferRejectedWithoutStatus),
+}
+
+/// A state that decides nothing.
+#[derive(Clone, Debug, Default)]
+struct Nothing;
+
+impl architecturekit::State for Nothing {
+    type Event = Refused;
+
+    fn evolve(self, _: &Refused) -> Self {
+        self
+    }
+}
+
 /// The failures of the store a command can meet are mapped to the errors of the port the HTTP API answers with: a
 /// database that cannot be reached to `Unavailable`, data the database refuses to `Unexpected`. A conflict is checked
 /// in `a_decision_on_a_state_that_has_moved_on_fails_with_a_conflict`.
@@ -775,18 +793,6 @@ async fn failures_of_the_store_map_to_errors_of_the_port() {
     let holder = start(&database, &services).await;
 
     // Data the registered schema refuses.
-    #[derive(Clone, Debug, architecturekit::Events)]
-    enum Refused {
-        Rejected(CredentialOfferRejectedWithoutStatus),
-    }
-    #[derive(Clone, Debug, Default)]
-    struct Nothing;
-    impl architecturekit::State for Nothing {
-        type Event = Refused;
-        fn evolve(self, _: &Refused) -> Self {
-            self
-        }
-    }
     let decider = architecturekit::Decider::new(
         |command: crate::received_offer::RejectCredentialOffer, _: Nothing| async move {
             Ok::<_, OfferError>(vec![Refused::Rejected(CredentialOfferRejectedWithoutStatus {
