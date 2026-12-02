@@ -606,6 +606,7 @@ async fn the_application_publishes_the_issuance_integration_events() {
         sources: vec!["/services/issuance".to_string()],
         ..EventFilter::default()
     });
+    state.verify_persisted_events().await;
     let app = router(state);
 
     let (status, template) = post(
