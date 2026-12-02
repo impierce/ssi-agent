@@ -892,6 +892,49 @@ async fn a_key_adopted_while_it_is_created_is_kept() {
     assert!(key_management.signing_key(&adopted.id).await.is_ok());
 }
 
+/// A key adopted by its label while its creation runs, before the creation fails to read its public key, stays in the
+/// provider, where the adopted record names it: the creation fails, and the adopted key is listed and signs. The
+/// provider names the created key by another version than the adopted one.
+#[tokio::test]
+async fn a_key_adopted_while_its_public_key_is_unreadable_is_kept() {
+    let database = Database::start().await;
+    let provider = Arc::new(FakeProvider::versioned());
+    let key_management = Arc::new(with_provider(&database, &provider).await);
+    let gate = Arc::new(Gate::default());
+    provider.fail(Failures {
+        creation_gate: Some(Arc::clone(&gate)),
+        ..Failures::default()
+    });
+    let creating = {
+        let key_management = Arc::clone(&key_management);
+        tokio::spawn(async move {
+            key_management
+                .create_key(internal(), IN_MEMORY, JwsAlgorithm::ES256, Some("issuer".to_string()))
+                .await
+        })
+    };
+    gate.entered().await;
+    provider.fail(Failures::default());
+
+    let adopted = key_management
+        .adopt_key(internal(), IN_MEMORY, "issuer".to_string())
+        .await
+        .unwrap();
+    provider.fail(Failures {
+        public_jwk: true,
+        ..Failures::default()
+    });
+    gate.release();
+    let created = creating.await.unwrap();
+    provider.fail(Failures::default());
+
+    assert!(matches!(created, Err(KeyManagementError::Provider(_))), "{created:?}");
+    assert!(!provider.calls().contains(&"delete"));
+    assert!(provider.store.exists(&"issuer".into()).await.unwrap());
+    assert_eq!(ids(&key_management).await, std::slice::from_ref(&adopted.id));
+    assert!(key_management.signing_key(&adopted.id).await.is_ok());
+}
+
 /// A creation during which the list of providers changes fails with a conflict when it records the key, and deletes
 /// the key from the provider again: no key is recorded with settings that may no longer be those of its provider.
 #[tokio::test]

@@ -338,14 +338,11 @@ impl Inner {
             algorithm,
             providers_read_at,
         } = creation;
-        let public_key = adapter
-            .public_jwk(key)
-            .await
-            .map_err(|error| RecordFailure::Unwritten {
-                cause: KeyManagementError::Provider(error),
-                attempt: None,
-            })?;
         let id = key_id(provider_type, settings.as_ref(), &adapter.key_identity(key));
+        let public_key = adapter.public_jwk(key).await.map_err(|error| RecordFailure::Unread {
+            cause: KeyManagementError::Provider(error),
+            id: id.clone(),
+        })?;
         let reference = KeyReference {
             provider_type,
             settings,
@@ -386,8 +383,8 @@ impl Inner {
     }
 
     /// Answers a creation of `key` by how its record went: a key whose record was written is never deleted from the
-    /// provider, also when reading what was written fails; any other failure is settled by
-    /// [`Inner::settle_unrecorded`].
+    /// provider, also when reading what was written fails; a key whose public key could not be read is settled by
+    /// [`Inner::settle_unread`], any other failure by [`Inner::settle_unrecorded`].
     pub(crate) async fn finish_creation(
         &self,
         adapter: &dyn KeyProviderAdapter,
@@ -397,6 +394,7 @@ impl Inner {
         match recorded {
             Ok(recorded) => Ok(recorded),
             Err(RecordFailure::Written(cause)) => Err(cause),
+            Err(RecordFailure::Unread { cause, id }) => self.settle_unread(adapter, key, cause, &id).await,
             Err(RecordFailure::Unwritten { cause, attempt }) => {
                 self.settle_unrecorded(adapter, key, cause, attempt.map(|attempt| *attempt))
                     .await
@@ -439,14 +437,54 @@ impl Inner {
                 }
             }
         }
-        match adapter.delete(&key).await {
-            Ok(()) => Err(cause),
-            Err(deletion) => Err(KeyManagementError::Abandoned {
+        delete_unrecorded(adapter, key, cause).await
+    }
+
+    /// Settles a key the provider created as `key`, to be recorded as `id`, whose public key could not be read, with
+    /// `cause`. A key recorded under `id` names the same provider key: another request may have adopted it by its label
+    /// meanwhile, which without the public key cannot be told apart from another key under the same name, as one the
+    /// in-memory provider lost on a restart. So it is kept in the provider, and the creation fails with `cause`. A key
+    /// not recorded is deleted from the provider again. If the read fails, the key is kept in the provider.
+    pub(crate) async fn settle_unread(
+        &self,
+        adapter: &dyn KeyProviderAdapter,
+        key: KeyId,
+        cause: KeyManagementError,
+        id: &Id,
+    ) -> Result<RecordedKey, KeyManagementError> {
+        match self.load_key(id).await {
+            Ok(recorded)
+                if recorded.status == Status::Recorded
+                    && recorded.reference.as_ref().is_some_and(|recorded| {
+                        adapter.key_identity(&recorded.provider_key_id) == adapter.key_identity(&key)
+                    }) =>
+            {
+                Err(cause)
+            }
+            Ok(_) => delete_unrecorded(adapter, key, cause).await,
+            Err(read) => Err(KeyManagementError::Unresolved {
                 key,
                 cause: Box::new(cause),
-                deletion,
+                read,
             }),
         }
+    }
+}
+
+/// Deletes a key the provider created as `key`, whose record failed with `cause`, from the provider again, and fails
+/// with `cause`, or with [`KeyManagementError::Abandoned`] if the deletion fails too.
+async fn delete_unrecorded(
+    adapter: &dyn KeyProviderAdapter,
+    key: KeyId,
+    cause: KeyManagementError,
+) -> Result<RecordedKey, KeyManagementError> {
+    match adapter.delete(&key).await {
+        Ok(()) => Err(cause),
+        Err(deletion) => Err(KeyManagementError::Abandoned {
+            key,
+            cause: Box::new(cause),
+            deletion,
+        }),
     }
 }
 
@@ -458,6 +496,9 @@ pub(crate) enum RecordFailure {
         cause: KeyManagementError,
         attempt: Option<Box<(Id, KeyReference)>>,
     },
+    /// Before the record was attempted, as the public key could not be read. `id` is the ID the key was to be
+    /// recorded with.
+    Unread { cause: KeyManagementError, id: Id },
     /// After the record was written: the key is recorded.
     Written(KeyManagementError),
 }
@@ -698,7 +739,9 @@ impl KeyManagement {
     /// store cannot tell whether it recorded the key, or the record conflicts or finds the key recorded, the key's
     /// events are read: a key recorded with the public key the provider gave, also by another request that adopted
     /// it meanwhile, is answered, any other is deleted again, and if the read fails too, the key is kept in the
-    /// provider ([`KeyManagementError::Unresolved`]). A key whose record was written is never deleted.
+    /// provider ([`KeyManagementError::Unresolved`]). When the provider cannot give the key's public key, the key's
+    /// events are read as well: a key recorded meanwhile, as by an adoption, is kept, and the creation fails. A key
+    /// whose record was written is never deleted.
     ///
     /// # Errors
     ///
