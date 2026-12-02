@@ -2,12 +2,13 @@
 
 pub mod catalog;
 pub mod error;
+pub mod state;
 
-use agent_library::state::LibraryState;
 use axum::{
     routing::{get, post},
     Router,
 };
+pub use state::LibraryState;
 use std::sync::Arc;
 
 use crate::{

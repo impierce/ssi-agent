@@ -13,15 +13,17 @@ agent_authorization = { path = "../agent_authorization" }
 agent_identity = { path = "../agent_identity" }
 agent_issuance = { path = "../agent_issuance" }
 agent_kms = { path = "../agent_kms" }
-agent_library = { path = "../agent_library" }
 agent_secret_manager = { path = "../agent_secret_manager" }
 agent_shared = { path = "../agent_shared" }
 agent_verification = { path = "../agent_verification" }
 bc-event-publishing.workspace = true
 bc-holder = { path = "../bounded-contexts/bc-holder" }
+bc-library = { path = "../bounded-contexts/bc-library" }
+eventsourcingdb = { path = "../infrastructure/stores/eventsourcingdb" }
 shared-kernel.workspace = true
 
 anyhow.workspace = true
+architecturekit = "1.0.2"
 askama = "0.14"
 axum.workspace = true
 axum-auth = "0.8"
@@ -64,7 +66,6 @@ agent_authorization = { path = "../agent_authorization", features = [
 agent_identity = { path = "../agent_identity", features = ["test_utils"] }
 agent_issuance = { path = "../agent_issuance", features = ["test_utils"] }
 agent_kms = { path = "../agent_kms", features = ["test_utils"] }
-agent_library = { path = "../agent_library", features = ["test_utils"] }
 agent_secret_manager = { path = "../agent_secret_manager", features = [
     "test_utils",
 ] }
@@ -75,6 +76,8 @@ agent_verification = { path = "../agent_verification", features = [
 ] }
 bc-event-publishing = { workspace = true, features = ["test-utils"] }
 bc-holder = { path = "../bounded-contexts/bc-holder", features = ["test_utils"] }
+bc-library = { path = "../bounded-contexts/bc-library", features = ["test_utils"] }
+model-conformance = { path = "../model-conformance" }
 shared-kernel = { workspace = true, features = ["test-utils"] }
 verification-authorization = { path = "../infrastructure/adapters/verification-authorization" }
 

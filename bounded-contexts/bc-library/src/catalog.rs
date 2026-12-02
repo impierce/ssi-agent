@@ -10,8 +10,8 @@ use crate::error::CatalogError::{
 };
 use crate::schemas::event;
 use crate::subjects::{CATALOGS, TEMPLATES};
+use crate::values::{CatalogDisplay, CatalogVisibility};
 use crate::Id;
-use agent_library::catalog::aggregate::{CatalogDisplay, CatalogVisibility};
 use architecturekit::{Command, Decider, Events, Precondition, Revision, State, Subject};
 use eventsourcingdb::EventSize;
 use serde::{Deserialize, Serialize};
@@ -149,11 +149,11 @@ fn fitting(size: &EventSize, catalog_id: &Id, events: Vec<CatalogEvent>) -> Resu
 }
 
 /// Implements the command traits of a command of a catalog, which holds its ID in `catalog_id` and declares "state as
-/// read", with the operation name `agent_library` gives it.
+/// read", with the operation name the `cqrs-es` implementation before the cut-over gives it.
 macro_rules! catalog_command {
     ($command:ident, $operation:literal) => {
         impl $command {
-            /// The operation name of the command, for authorization and the log, as `agent_library` names it.
+            /// The operation name of the command, for authorization and the log, as the `cqrs-es` implementation before the cut-over names it.
             pub const OPERATION: &'static str = $operation;
         }
 
@@ -287,7 +287,7 @@ pub struct AddTemplateIds {
 }
 
 impl AddTemplateIds {
-    /// The operation name of the command, for authorization and the log, as `agent_library` names it.
+    /// The operation name of the command, for authorization and the log, as the `cqrs-es` implementation before the cut-over names it.
     pub const OPERATION: &'static str = "library.catalogs.templates.add";
 }
 

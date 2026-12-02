@@ -1,11 +1,10 @@
-//! The rules the deciders of a template apply to the values of a command, as `agent_library` applies them. The checks
-//! of Open Badges 3.0 schemas and of origins are those of `agent_library`.
+//! The rules the deciders of a template apply to the values of a command, as the `cqrs-es` implementation before the cut-over applies them. The checks
+//! of Open Badges 3.0 schemas and of origins are those of the `cqrs-es` implementation before the cut-over.
 
 use crate::error::TemplateError;
-use agent_library::json_schema_validation::template_schema_validator;
-use agent_library::template::aggregate::{
-    is_array_schema, open_badges_required_leaf_paths, DataModel, Expiration, PropertyAttribute, Status,
-};
+use crate::json_schema_validation::template_schema_validator;
+use crate::open_badges::open_badges_required_leaf_paths;
+use crate::values::{DataModel, Expiration, PropertyAttribute, Status};
 use std::collections::{HashMap, HashSet};
 
 pub(crate) fn validate_json_schema(schema: &serde_json::Value) -> Result<(), TemplateError> {
@@ -22,6 +21,16 @@ pub(crate) fn validate_json_schema(schema: &serde_json::Value) -> Result<(), Tem
         ));
     }
     Ok(())
+}
+
+/// Whether a schema node describes an array: its `type` is `"array"`, or a list of types that has it.
+#[must_use]
+pub fn is_array_schema(schema: &serde_json::Value) -> bool {
+    match schema.get("type") {
+        Some(serde_json::Value::String(r#type)) => r#type == "array",
+        Some(serde_json::Value::Array(types)) => types.iter().any(|r#type| r#type.as_str() == Some("array")),
+        _ => false,
+    }
 }
 
 /// No property of an Open Badges template schema, at any depth, is an array.

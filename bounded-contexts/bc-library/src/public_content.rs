@@ -3,7 +3,8 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
-use super::aggregate::{DataModel, Display, Expiration, HolderType, PropertyAttribute, Template};
+use crate::values::{DataModel, Display, Expiration, HolderType, PropertyAttribute};
+use crate::views::Template;
 
 /// Prefix of a [`PublicTemplateContent::digest`], naming its hash algorithm.
 pub const DIGEST_PREFIX: &str = "sha256-";
@@ -35,6 +36,7 @@ impl PublicTemplateContent {
     /// Top-level members whose value is `null` are left out, so an absent optional field and a
     /// `null` one give the same digest, and adding an optional field keeps the digests of content
     /// that does not set it.
+    #[must_use]
     pub fn digest(&self) -> String {
         let hash = Sha256::digest(self.canonical_json());
         let mut digest = String::with_capacity(DIGEST_PREFIX.len() + 2 * hash.len());
@@ -80,6 +82,7 @@ impl From<Template> for PublicTemplateContent {
 
 impl Template {
     /// Public content of this template, as the public template projection shows it.
+    #[must_use]
     pub fn public_content(&self) -> PublicTemplateContent {
         PublicTemplateContent::from(self.clone())
     }
@@ -88,7 +91,7 @@ impl Template {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::template::aggregate::{FormFieldType, Logo};
+    use crate::values::{FormFieldType, Logo};
     use serde_json::json;
 
     fn minimal() -> PublicTemplateContent {

@@ -105,7 +105,7 @@ pub mod tests {
         let library_state = setup_library_state(&issuance_state).await;
         create_test_template(&library_state).await;
 
-        let mut app = issuance::router((issuance_state.clone(), library_state));
+        let mut app = issuance::router((issuance_state.clone(), library_state.state()));
 
         // We must create a signed credential first to initiate the status list creation. There is no other way we expose Status List creation through the endpoints.
         create_test_signed_credential(&mut app, &issuance_state, TEMPLATE_ID).await;
@@ -179,7 +179,7 @@ pub mod tests {
         let library_state = setup_library_state(&issuance_state).await;
         create_test_template(&library_state).await;
 
-        let mut app = issuance::router((issuance_state.clone(), library_state));
+        let mut app = issuance::router((issuance_state.clone(), library_state.state()));
 
         create_test_signed_credential(&mut app, &issuance_state, TEMPLATE_ID).await;
 

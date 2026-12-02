@@ -1,6 +1,7 @@
 use crate::error::IntoApiErrorExt;
 use crate::extractors::{JsonBody, PathParams, RequestActor};
 use crate::handlers::{caller, query_handler};
+use crate::v0::library::state::LibraryState;
 use agent_issuance::{
     credential::aggregate::CredentialExpiry,
     reissuance::{
@@ -9,7 +10,6 @@ use agent_issuance::{
     },
     state::IssuanceState,
 };
-use agent_library::state::LibraryState;
 use axum::Extension;
 use axum::{
     extract::{Json, State},
@@ -91,7 +91,7 @@ pub(crate) async fn credential_reissuances(
     };
 
     let response = service
-        .create(&state, &library_state, caller(actor), request)
+        .create(&state, library_state.as_ref(), caller(actor), request)
         .await
         .map_err(IntoApiErrorExt::into_api_error)?;
 
@@ -211,7 +211,7 @@ mod tests {
 
     async fn add_sd_jwt_credential_configuration(state: &IssuanceState) {
         let credential_configuration = serde_json::from_value::<CredentialConfiguration>(json!({
-            "credential_configuration_id": "SD-JWT VC",
+            "credential_configuration_id": "sd-jwt-vc",
             "format": "dc+sd-jwt",
             "display": [
                 {
@@ -254,7 +254,7 @@ mod tests {
             .unwrap()
             .unwrap()
             .credential_configurations
-            .get("SD-JWT VC")
+            .get("sd-jwt-vc")
             .unwrap()
             .1
             .clone();
@@ -294,38 +294,28 @@ mod tests {
         .unwrap();
     }
 
-    async fn test_library_state() -> Arc<LibraryState> {
-        let state =
-            Arc::new(agent_library::state::library_state(&InMemory, &Default::default(), Default::default()).await);
-        command_handler(
-            "SD-JWT VC",
-            &state.command.template,
-            agent_library::template::command::TemplateCommand::CreateNewTemplate {
-                template_id: "SD-JWT VC".to_owned(),
-                source_template_id: None,
-                title: "SD-JWT VC".to_owned(),
-                display: Box::new(None),
-                data_model: Default::default(),
-                holder_type: Default::default(),
-                tags: None,
-                status: agent_library::template::aggregate::Status::Published,
-                visibility: Default::default(),
-                credential_expiration: Some(agent_library::template::aggregate::Expiration::Never),
-                description: None,
-                r#type: vec![],
-                schema: Box::new(None),
-                schema_properties_attributes: None,
-                holder_authorization: Default::default(),
-                origin: None,
-            },
-        )
-        .await
-        .unwrap();
+    async fn test_library_state() -> crate::tests::TestLibrary {
+        let state = crate::tests::TestLibrary::start().await;
+        state
+            .library
+            .create_template_with_id(
+                &bc_library::access::Access::public(),
+                "sd-jwt-vc",
+                bc_library::facade::NewTemplate {
+                    title: "sd-jwt-vc".to_owned(),
+                    status: bc_library::values::Status::Published,
+                    credential_expiration: Some(bc_library::values::Expiration::Never),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
         state
     }
 
     async fn post_reissuance(state: Arc<IssuanceState>) -> (StatusCode, Value) {
-        let app = router((state, test_library_state().await));
+        let library = test_library_state().await;
+        let app = router((state, library.state()));
         let response = app
             .oneshot(
                 Request::builder()
@@ -335,7 +325,7 @@ mod tests {
                     .body(Body::from(
                         serde_json::to_vec(&json!({
                             "originalCredentialId": "11111111-1111-4111-8111-111111111111",
-                            "credentialConfigurationId": "SD-JWT VC",
+                            "credentialConfigurationId": "sd-jwt-vc",
                             "credential": {
                                 "first_name": "Ferris",
                                 "last_name": "Reissued",
@@ -366,7 +356,7 @@ mod tests {
 
         assert_eq!(status, StatusCode::CREATED);
         assert_eq!(body["originalCredentialId"], "11111111-1111-4111-8111-111111111111");
-        assert_eq!(body["credentialConfigurationId"], "SD-JWT VC");
+        assert_eq!(body["credentialConfigurationId"], "sd-jwt-vc");
         assert!(body["id"].is_string());
         assert!(body["newCredentialId"].is_string());
         assert!(body["offerId"].is_string());
@@ -446,7 +436,8 @@ mod tests {
         .unwrap();
 
         let proof = key_proof("did:key", Some(holder_did("did:key").await), TEST_NONCE).await;
-        let app = router((state.clone(), test_library_state().await));
+        let library = test_library_state().await;
+        let app = router((state.clone(), library.state()));
         let response = app
             .oneshot(
                 Request::builder()
@@ -456,7 +447,7 @@ mod tests {
                     .header(header::AUTHORIZATION, format!("Bearer {access_token}"))
                     .body(Body::from(
                         serde_json::to_vec(&json!({
-                            "credential_configuration_id": "SD-JWT VC",
+                            "credential_configuration_id": "sd-jwt-vc",
                             "proofs": {
                                 "jwt": [proof]
                             }
@@ -495,7 +486,8 @@ mod tests {
         let (status, created_body) = post_reissuance(state.clone()).await;
         assert_eq!(status, StatusCode::CREATED);
 
-        let app = router((state, test_library_state().await));
+        let library = test_library_state().await;
+        let app = router((state, library.state()));
         let response = app
             .oneshot(
                 Request::builder()
@@ -527,7 +519,8 @@ mod tests {
         assert_eq!(status, StatusCode::CREATED);
 
         let reissuance_id = created_body["id"].as_str().unwrap();
-        let app = router((state, test_library_state().await));
+        let library = test_library_state().await;
+        let app = router((state, library.state()));
         let response = app
             .oneshot(
                 Request::builder()
@@ -551,7 +544,8 @@ mod tests {
     #[tokio::test]
     async fn test_credential_reissuance_endpoint_returns_not_found_for_unknown_id() {
         let state = test_state().await;
-        let app = router((state, test_library_state().await));
+        let library = test_library_state().await;
+        let app = router((state, library.state()));
 
         let response = app
             .oneshot(
@@ -587,7 +581,7 @@ mod tests {
         create_original_credential(&state).await;
         Arc::get_mut(&mut state).unwrap().authorization_checker = Arc::new(DenyActor);
         let library = test_library_state().await;
-        let app = router((state.clone(), library));
+        let app = router((state.clone(), library.state()));
 
         for (method, path, body) in [
             (Method::GET, "/list-all-credential-reissuances", Body::empty()),
@@ -598,7 +592,7 @@ mod tests {
                 Body::from(
                     json!({
                         "originalCredentialId": "11111111-1111-4111-8111-111111111111",
-                        "credentialConfigurationId": "SD-JWT VC",
+                        "credentialConfigurationId": "sd-jwt-vc",
                         "credential": {},
                         "expiresAt": "never"
                     })
@@ -629,7 +623,7 @@ mod tests {
     #[test]
     fn reissuance_request_rejects_unsupported_status_action() {
         let error = serde_json::from_value::<CreateCredentialReissuanceRequest>(json!({
-            "originalCredentialId": "original", "credentialConfigurationId": "SD-JWT VC", "credential": {}, "expiresAt": "never", "statusAction": "revoked"
+            "originalCredentialId": "original", "credentialConfigurationId": "sd-jwt-vc", "credential": {}, "expiresAt": "never", "statusAction": "revoked"
         })).unwrap_err();
         assert!(error.to_string().contains("statusAction"));
     }
@@ -642,7 +636,7 @@ mod tests {
         assert_eq!(
             ReissuanceServiceError::Credential(CommandHandlerError::Aggregate(AggregateError::UserError(
                 agent_issuance::credential::error::CredentialError::InvalidCredentialPayloadError(
-                    agent_library::json_schema_validation::JsonSchemaError::InvalidJsonData("invalid".to_owned())
+                    bc_library::json_schema_validation::JsonSchemaError::InvalidJsonData("invalid".to_owned())
                 )
             )))
             .into_api_error()

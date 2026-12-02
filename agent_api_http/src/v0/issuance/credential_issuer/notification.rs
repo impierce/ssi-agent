@@ -129,7 +129,7 @@ mod tests {
         let library_state = setup_library_state(&issuance_state).await;
         create_test_template(&library_state).await;
 
-        let mut issuance_app = issuance::router((issuance_state.clone(), library_state));
+        let mut issuance_app = issuance::router((issuance_state.clone(), library_state.state()));
 
         credentials(&mut issuance_app).await;
         let grants = offers(&mut issuance_app, TEMPLATE_ID).await.unwrap();
@@ -181,7 +181,7 @@ mod tests {
         let library_state = setup_library_state(&issuance_state).await;
         create_test_template(&library_state).await;
 
-        let mut issuance_app = issuance::router((issuance_state.clone(), library_state));
+        let mut issuance_app = issuance::router((issuance_state.clone(), library_state.state()));
 
         credentials(&mut issuance_app).await;
         let grants = offers(&mut issuance_app, TEMPLATE_ID).await.unwrap();

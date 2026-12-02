@@ -2,53 +2,21 @@ pub mod openapi;
 pub mod queries;
 use crate::error::IntoApiErrorExt;
 use crate::extractors::{JsonBody, RequestActor};
-use crate::handlers::{caller, command_handler};
+use crate::handlers::caller;
+use crate::v0::library::state::LibraryState;
 use crate::API_VERSION;
-use agent_library::catalog::{
-    aggregate::{CatalogDisplay, CatalogVisibility},
-    command::CatalogCommand,
-    error::CatalogError,
-    views::CatalogView,
-};
 use axum::{
     extract::State,
     response::{IntoResponse, Response},
     Json,
 };
-use chrono::{DateTime, Utc};
-
-use agent_library::queries::get_catalog;
-use agent_library::state::LibraryState;
+pub use bc_library::responses::CatalogDto;
+use bc_library::values::{CatalogDisplay, CatalogVisibility};
 use http::StatusCode;
 use http_api_problem::ApiError;
 use hyper::header;
 use serde::{Deserialize, Serialize};
-use shared_kernel::authorization::Caller;
 use std::sync::Arc;
-
-/// Data transfer object for Catalogs.
-#[derive(Serialize, Deserialize, utoipa::ToSchema)]
-#[schema(as = Catalog)]
-pub struct CatalogDto {
-    #[serde(rename = "id")]
-    pub catalog_id: String,
-    pub display: CatalogDisplay,
-    pub template_ids: Vec<String>,
-    pub visibility: CatalogVisibility,
-    pub modified_at: DateTime<Utc>,
-}
-
-impl From<CatalogView> for CatalogDto {
-    fn from(v: CatalogView) -> Self {
-        Self {
-            catalog_id: v.catalog_id,
-            display: v.display,
-            template_ids: v.template_ids,
-            visibility: v.visibility,
-            modified_at: v.modified_at,
-        }
-    }
-}
 
 #[derive(Deserialize, Serialize, Default, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -74,6 +42,7 @@ pub struct CreateCatalogRequest {
         (status = 201, description = "Catalog created successfully", body = CatalogDto),
         (status = 400, description = "Malformed JSON request body, or an empty catalog name"),
         (status = 422, description = "Request body does not match the expected schema"),
+        (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the catalog is too large to be kept: an event of it would exceed 64 KiB"),
     )
     )]
 #[axum_macros::debug_handler]
@@ -82,39 +51,20 @@ pub(crate) async fn create_catalog(
     RequestActor(actor): RequestActor,
     JsonBody(CreateCatalogRequest { display, visibility }): JsonBody<CreateCatalogRequest>,
 ) -> Result<Response, ApiError> {
-    let catalog_id = uuid::Uuid::new_v4().to_string();
-
-    let command = CatalogCommand::CreateCatalog {
-        catalog_id: catalog_id.clone(),
-        display,
-        visibility,
-    };
-
-    command_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        &catalog_id,
-        &state.command.catalog,
-        command,
-    )
-    .await?;
-
-    // Return the created catalog
-    get_catalog(&state, Caller::Internal, &catalog_id)
+    let catalog = state
+        .library
+        .create_catalog(&state.access(caller(actor)), display, visibility)
         .await
-        .map_err(IntoApiErrorExt::into_api_error)?
-        .map(|catalog_view| {
-            (
-                StatusCode::CREATED,
-                [(
-                    header::LOCATION,
-                    format!("{API_VERSION}/get-catalog-by-id/{catalog_id}"),
-                )],
-                Json(CatalogDto::from(catalog_view)),
-            )
-                .into_response()
-        })
-        .ok_or_else(|| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR))
+        .map_err(IntoApiErrorExt::into_api_error)?;
+    Ok((
+        StatusCode::CREATED,
+        [(
+            header::LOCATION,
+            format!("{API_VERSION}/get-catalog-by-id/{}", catalog.catalog_id),
+        )],
+        Json(CatalogDto::from(catalog)),
+    )
+        .into_response())
 }
 
 #[derive(Deserialize, Serialize, Default, utoipa::ToSchema)]
@@ -140,6 +90,8 @@ pub struct AddTemplatesRequest {
         (status = 400, description = "Malformed JSON request body"),
         (status = 404, description = "Catalog not found"),
         (status = 422, description = "Request body does not match the expected schema"),
+        (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the catalog is too large to be kept: an event of it would exceed 64 KiB"),
+        (status = 503, description = "A listed template changed while the templates were added; nothing was written, try again"),
     )
     )]
 #[axum_macros::debug_handler]
@@ -151,32 +103,12 @@ pub(crate) async fn add_templates_to_catalog(
         template_ids,
     }): JsonBody<AddTemplatesRequest>,
 ) -> Result<Response, ApiError> {
-    get_catalog(&state, caller(actor.clone()), &catalog_id)
+    let catalog = state
+        .library
+        .add_templates_to_catalog(&state.access(caller(actor)), &catalog_id, template_ids)
         .await
-        .map_err(IntoApiErrorExt::into_api_error)?
-        .ok_or_else(|| CatalogError::CatalogNotFound(catalog_id.clone()).into_api_error())?;
-
-    let command = CatalogCommand::AddTemplateIds {
-        catalog_id: catalog_id.clone(),
-        template_ids,
-    };
-
-    command_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        &catalog_id,
-        &state.command.catalog,
-        command,
-    )
-    .await?;
-
-    // Return the updated catalog
-    get_catalog(&state, Caller::Internal, &catalog_id)
-        .await
-        .map_err(IntoApiErrorExt::into_api_error)?
-        .map(|catalog_view| (StatusCode::OK, Json(CatalogDto::from(catalog_view))).into_response())
-        // Deleted by a concurrent request after the command was accepted.
-        .ok_or_else(|| CatalogError::CatalogNotFound(catalog_id).into_api_error())
+        .map_err(IntoApiErrorExt::into_api_error)?;
+    Ok((StatusCode::OK, Json(CatalogDto::from(catalog))).into_response())
 }
 
 #[derive(Deserialize, Serialize, Default, utoipa::ToSchema)]
@@ -202,6 +134,7 @@ pub struct RemoveTemplatesRequest {
         (status = 400, description = "Malformed JSON request body"),
         (status = 404, description = "Catalog not found"),
         (status = 422, description = "Request body does not match the expected schema"),
+        (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the catalog is too large to be kept: an event of it would exceed 64 KiB"),
     )
     )]
 #[axum_macros::debug_handler]
@@ -213,32 +146,12 @@ pub(crate) async fn remove_templates_from_catalog(
         template_ids,
     }): JsonBody<RemoveTemplatesRequest>,
 ) -> Result<Response, ApiError> {
-    get_catalog(&state, caller(actor.clone()), &catalog_id)
+    let catalog = state
+        .library
+        .remove_templates_from_catalog(&state.access(caller(actor)), &catalog_id, template_ids)
         .await
-        .map_err(IntoApiErrorExt::into_api_error)?
-        .ok_or_else(|| CatalogError::CatalogNotFound(catalog_id.clone()).into_api_error())?;
-
-    let command = CatalogCommand::RemoveTemplateIds {
-        catalog_id: catalog_id.clone(),
-        template_ids,
-    };
-
-    command_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        &catalog_id,
-        &state.command.catalog,
-        command,
-    )
-    .await?;
-
-    // Return the updated catalog
-    get_catalog(&state, Caller::Internal, &catalog_id)
-        .await
-        .map_err(IntoApiErrorExt::into_api_error)?
-        .map(|catalog_view| (StatusCode::OK, Json(CatalogDto::from(catalog_view))).into_response())
-        // Deleted by a concurrent request after the command was accepted.
-        .ok_or_else(|| CatalogError::CatalogNotFound(catalog_id).into_api_error())
+        .map_err(IntoApiErrorExt::into_api_error)?;
+    Ok((StatusCode::OK, Json(CatalogDto::from(catalog))).into_response())
 }
 
 #[derive(Deserialize, Serialize, Default, utoipa::ToSchema)]
@@ -265,6 +178,7 @@ pub struct ChangeCatalogAppearanceRequest {
         (status = 400, description = "Malformed JSON request body"),
         (status = 404, description = "Catalog not found"),
         (status = 422, description = "Request body does not match the expected schema"),
+        (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the catalog is too large to be kept: an event of it would exceed 64 KiB"),
     )
     )]
 #[axum_macros::debug_handler]
@@ -273,32 +187,12 @@ pub(crate) async fn change_catalog_appearance(
     RequestActor(actor): RequestActor,
     JsonBody(ChangeCatalogAppearanceRequest { catalog_id, display }): JsonBody<ChangeCatalogAppearanceRequest>,
 ) -> Result<Response, ApiError> {
-    get_catalog(&state, caller(actor.clone()), &catalog_id)
+    let catalog = state
+        .library
+        .change_catalog_appearance(&state.access(caller(actor)), &catalog_id, display)
         .await
-        .map_err(IntoApiErrorExt::into_api_error)?
-        .ok_or_else(|| CatalogError::CatalogNotFound(catalog_id.clone()).into_api_error())?;
-
-    let command = CatalogCommand::ChangeCatalogAppearance {
-        catalog_id: catalog_id.clone(),
-        display: display.clone(),
-    };
-
-    command_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        &catalog_id,
-        &state.command.catalog,
-        command,
-    )
-    .await?;
-
-    // Return the updated catalog
-    get_catalog(&state, caller(actor.clone()), &catalog_id)
-        .await
-        .map_err(IntoApiErrorExt::into_api_error)?
-        .map(|catalog_view| (StatusCode::OK, Json(CatalogDto::from(catalog_view))).into_response())
-        // Deleted by a concurrent request after the command was accepted.
-        .ok_or_else(|| CatalogError::CatalogNotFound(catalog_id).into_api_error())
+        .map_err(IntoApiErrorExt::into_api_error)?;
+    Ok((StatusCode::OK, Json(CatalogDto::from(catalog))).into_response())
 }
 
 #[derive(Deserialize, Serialize, Default, utoipa::ToSchema)]
@@ -331,31 +225,12 @@ pub(crate) async fn make_catalog_public(
     RequestActor(actor): RequestActor,
     JsonBody(MakeCatalogPublicRequest { catalog_id }): JsonBody<MakeCatalogPublicRequest>,
 ) -> Result<Response, ApiError> {
-    get_catalog(&state, caller(actor.clone()), &catalog_id)
+    let catalog = state
+        .library
+        .make_catalog_public(&state.access(caller(actor)), &catalog_id)
         .await
-        .map_err(IntoApiErrorExt::into_api_error)?
-        .ok_or_else(|| CatalogError::CatalogNotFound(catalog_id.clone()).into_api_error())?;
-
-    let command = CatalogCommand::MakeCatalogPublic {
-        catalog_id: catalog_id.clone(),
-    };
-
-    command_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        &catalog_id,
-        &state.command.catalog,
-        command,
-    )
-    .await?;
-
-    // Return the updated catalog
-    get_catalog(&state, caller(actor.clone()), &catalog_id)
-        .await
-        .map_err(IntoApiErrorExt::into_api_error)?
-        .map(|catalog_view| (StatusCode::OK, Json(CatalogDto::from(catalog_view))).into_response())
-        // Deleted by a concurrent request after the command was accepted.
-        .ok_or_else(|| CatalogError::CatalogNotFound(catalog_id).into_api_error())
+        .map_err(IntoApiErrorExt::into_api_error)?;
+    Ok((StatusCode::OK, Json(CatalogDto::from(catalog))).into_response())
 }
 
 #[derive(Deserialize, Serialize, Default, utoipa::ToSchema)]
@@ -388,31 +263,12 @@ pub(crate) async fn make_catalog_private(
     RequestActor(actor): RequestActor,
     JsonBody(MakeCatalogPrivateRequest { catalog_id }): JsonBody<MakeCatalogPrivateRequest>,
 ) -> Result<Response, ApiError> {
-    get_catalog(&state, caller(actor.clone()), &catalog_id)
+    let catalog = state
+        .library
+        .make_catalog_private(&state.access(caller(actor)), &catalog_id)
         .await
-        .map_err(IntoApiErrorExt::into_api_error)?
-        .ok_or_else(|| CatalogError::CatalogNotFound(catalog_id.clone()).into_api_error())?;
-
-    let command = CatalogCommand::MakeCatalogPrivate {
-        catalog_id: catalog_id.clone(),
-    };
-
-    command_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        &catalog_id,
-        &state.command.catalog,
-        command,
-    )
-    .await?;
-
-    // Return the updated catalog
-    get_catalog(&state, caller(actor.clone()), &catalog_id)
-        .await
-        .map_err(IntoApiErrorExt::into_api_error)?
-        .map(|catalog_view| (StatusCode::OK, Json(CatalogDto::from(catalog_view))).into_response())
-        // Deleted by a concurrent request after the command was accepted.
-        .ok_or_else(|| CatalogError::CatalogNotFound(catalog_id).into_api_error())
+        .map_err(IntoApiErrorExt::into_api_error)?;
+    Ok((StatusCode::OK, Json(CatalogDto::from(catalog))).into_response())
 }
 
 #[derive(Deserialize, Serialize, Default, utoipa::ToSchema)]
@@ -445,32 +301,19 @@ pub(crate) async fn delete_catalog(
     RequestActor(actor): RequestActor,
     JsonBody(DeleteCatalogRequest { catalog_id }): JsonBody<DeleteCatalogRequest>,
 ) -> Result<Response, ApiError> {
-    get_catalog(&state, caller(actor.clone()), &catalog_id)
+    state
+        .library
+        .delete_catalog(&state.access(caller(actor)), &catalog_id)
         .await
-        .map_err(IntoApiErrorExt::into_api_error)?
-        .ok_or_else(|| CatalogError::CatalogNotFound(catalog_id.clone()).into_api_error())?;
-
-    let command = CatalogCommand::DeleteCatalog {
-        catalog_id: catalog_id.clone(),
-    };
-
-    command_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        &catalog_id,
-        &state.command.catalog,
-        command,
-    )
-    .await?;
+        .map_err(IntoApiErrorExt::into_api_error)?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::handlers::public_command_handler;
-    use agent_library::library_state;
-    use agent_store::in_memory::InMemory;
+    use crate::tests::TestLibrary;
+    use bc_library::access::Access;
     use shared_kernel::{
         async_trait,
         authorization::{
@@ -491,27 +334,29 @@ mod tests {
         }
     }
 
-    async fn catalog_state(requests: Arc<Mutex<Vec<AuthorizationRequest>>>, catalog_id: &str) -> Arc<LibraryState> {
-        let mut state = library_state(&InMemory, &Default::default(), vec![]).await;
-
-        public_command_handler(
-            catalog_id,
-            &state.command.catalog,
-            CatalogCommand::CreateCatalog {
-                catalog_id: catalog_id.to_string(),
-                display: CatalogDisplay {
+    /// A library with one catalog, and the state that checks with a checker that records what it is asked. Returns
+    /// the ID of the catalog.
+    async fn catalog_state(
+        requests: Arc<Mutex<Vec<AuthorizationRequest>>>,
+    ) -> (TestLibrary, Arc<LibraryState>, String) {
+        let library = TestLibrary::start().await;
+        let catalog = library
+            .library
+            .create_catalog(
+                &Access::public(),
+                CatalogDisplay {
                     name: "Catalog".to_string(),
                     description: String::new(),
                     icon: None,
                 },
-                visibility: CatalogVisibility::Private,
-            },
-        )
-        .await
-        .unwrap();
+                CatalogVisibility::Private,
+            )
+            .await
+            .unwrap();
 
+        let mut state = (*library.state()).clone();
         state.authorization_checker = Arc::new(CapturingAuthorizationChecker { requests });
-        Arc::new(state)
+        (library, Arc::new(state), catalog.catalog_id)
     }
 
     fn assert_catalog_mutation_sequence(
@@ -551,7 +396,6 @@ mod tests {
 
     #[tokio::test]
     async fn catalog_template_mutations_preserve_the_authorization_boundary() {
-        let catalog_id = "catalog-1";
         let actor = Actor::user("user@example.test");
 
         for (operation_name, add) in [
@@ -559,7 +403,8 @@ mod tests {
             ("library.catalogs.templates.remove", false),
         ] {
             let requests = Arc::new(Mutex::new(Vec::new()));
-            let state = catalog_state(Arc::clone(&requests), catalog_id).await;
+            let (_library, state, catalog_id) = catalog_state(Arc::clone(&requests)).await;
+            let catalog_id = catalog_id.as_str();
 
             if add {
                 add_templates_to_catalog(
@@ -600,11 +445,11 @@ mod tests {
         use serde_json::{json, Value};
         use tower::ServiceExt;
 
-        async fn setup() -> Router {
-            let state = Arc::new(library_state(&InMemory, &Default::default(), vec![]).await);
+        async fn setup() -> (TestLibrary, Router) {
+            let state = TestLibrary::start().await;
             create_test_template(&state).await;
-
-            crate::v0::library::router(state)
+            let router = crate::v0::library::router(state.state());
+            (state, router)
         }
 
         async fn send(app: &Router, request: Request<Body>) -> (StatusCode, http::HeaderMap, Value) {
@@ -668,7 +513,7 @@ mod tests {
 
         #[tokio::test]
         async fn catalog_lifecycle() {
-            let app = setup().await;
+            let (_library, app) = setup().await;
             let catalog_id = create(&app, "Catalog").await;
 
             let (status, catalog) = get(&app, &format!("/get-catalog-by-id/{catalog_id}")).await;
@@ -729,7 +574,7 @@ mod tests {
 
         #[tokio::test]
         async fn get_all_catalogs_is_empty_without_catalogs() {
-            let app = setup().await;
+            let (_library, app) = setup().await;
 
             let (status, catalogs) = get(&app, "/get-all-catalogs").await;
 
@@ -739,7 +584,7 @@ mod tests {
 
         #[tokio::test]
         async fn empty_catalog_names_are_rejected() {
-            let app = setup().await;
+            let (_library, app) = setup().await;
 
             let (status, _) = post(
                 &app,
@@ -761,7 +606,7 @@ mod tests {
 
         #[tokio::test]
         async fn adding_an_unknown_template_is_rejected() {
-            let app = setup().await;
+            let (_library, app) = setup().await;
             let catalog_id = create(&app, "Catalog").await;
 
             let (status, _) = post(
@@ -776,7 +621,7 @@ mod tests {
 
         #[tokio::test]
         async fn adding_a_deleted_template_is_rejected() {
-            let app = setup().await;
+            let (_library, app) = setup().await;
             let catalog_id = create(&app, "Catalog").await;
             let (status, _) = post(
                 &app,
@@ -800,7 +645,7 @@ mod tests {
 
         #[tokio::test]
         async fn mutations_on_unknown_or_deleted_catalogs_return_not_found() {
-            let app = setup().await;
+            let (_library, app) = setup().await;
             let deleted_catalog_id = create(&app, "Catalog").await;
             let (status, _) = post(&app, "/delete-catalog", json!({ "catalogId": deleted_catalog_id })).await;
             assert_eq!(status, StatusCode::NO_CONTENT);

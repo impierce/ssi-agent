@@ -3,6 +3,7 @@ use crate::extractors::{JsonBody, PathParams, RequestActor};
 use crate::handlers::{
     authorize_command, caller, command_handler, internal_command_handler, internal_query_handler, query_handler,
 };
+use crate::v0::library::state::LibraryState;
 use crate::API_VERSION;
 pub use agent_issuance::application::template_issuance::SchemaViolation;
 use agent_issuance::application::{
@@ -23,8 +24,6 @@ use agent_issuance::{
     },
     state::{IssuanceState, SERVER_CONFIG_ID},
 };
-use agent_library::state::LibraryState;
-use agent_library::template::aggregate::Template;
 use agent_shared::config::{Authorization, BITS_PER_STATUS};
 use agent_shared::signed_credential_format::{detect_signed_credential_format, SignedCredentialFormat};
 use axum::Extension;
@@ -33,6 +32,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
+use bc_library::views::Template;
 use http_api_problem::ApiError;
 use hyper::header;
 use identity_kit::status_list::StatusType;
@@ -238,7 +238,7 @@ async fn resolve_template(
     library_state: &Arc<LibraryState>,
     template_id: &str,
 ) -> Result<ResolvedTemplate, ApiError> {
-    let template = published_template(library_state, caller(actor.clone()), template_id)
+    let template = published_template(library_state.as_ref(), caller(actor.clone()), template_id)
         .await
         .map_err(IntoApiErrorExt::into_api_error)?;
 
@@ -967,19 +967,16 @@ pub async fn patch_credential(
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::tests::TestLibrary;
     use crate::tests::{OFFER_ID, TEMPLATE_ID};
     use crate::v0::issuance::{credential_issuer::token_status_list::tests::create_test_signed_credential, router};
     use crate::API_VERSION;
-    use agent_issuance::application::credential_configuration_projection::CredentialConfigurationProjection;
     use agent_issuance::application::template_issuance::{
         expiration_to_credential_expiry, validate_expiry_within_template_deadline,
     };
     use agent_issuance::issuance_state;
     use agent_issuance::offer::{aggregate::Offer, error::OfferError};
     use agent_issuance::{services::IssuanceServices, state::initialize};
-    use agent_library::library_state;
-    use agent_library::template::aggregate::{DataModel, Display, Expiration, HolderType, Status, Visibility};
-    use agent_library::template::command::TemplateCommand;
     use agent_secret_manager::service::Service;
     use agent_secret_manager::subject::Subject;
     use agent_shared::application_state::{Command, CommandHandler};
@@ -992,6 +989,9 @@ pub mod tests {
         Router,
     };
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    use bc_library::access::Access;
+    use bc_library::facade::NewTemplate;
+    use bc_library::values::{DataModel, Display, Expiration, HolderType, Status, Visibility};
     use cqrs_es::AggregateError;
     use identity_kit::status_list::StatusListToken;
     use lazy_static::lazy_static;
@@ -1033,19 +1033,11 @@ pub mod tests {
         });
     }
 
-    /// Creates a [LibraryState] with the [CredentialConfigurationProjection] properly wired
-    /// to the given [IssuanceState], mirroring the production application setup. When a template
-    /// is created or updated through this library state, the credential configuration in the
-    /// issuance state is automatically synchronized via the projection.
-    pub async fn setup_library_state(issuance_state: &Arc<IssuanceState>) -> Arc<LibraryState> {
-        let (projection, view_handle) = CredentialConfigurationProjection::new(issuance_state.clone());
-        let event_bus = shared_kernel::event_bus::EventBusHandle::default();
-        let lib = Arc::new(library_state(&InMemory, &event_bus, vec![Box::new(projection)]).await);
-        assert!(
-            view_handle.set(lib.query.template.clone()).is_ok(),
-            "template view already initialized"
-        );
-        lib
+    /// The library context on a database of the test's own, with the reaction of issuance to its template events
+    /// running against the given [IssuanceState], mirroring the production application setup. When a template is
+    /// created or updated, the credential configuration in the issuance state follows it.
+    pub async fn setup_library_state(issuance_state: &Arc<IssuanceState>) -> TestLibrary {
+        TestLibrary::with_issuance(issuance_state).await
     }
 
     pub async fn create_new_template(
@@ -1157,46 +1149,48 @@ pub mod tests {
     pub async fn create_test_template_with_auth(library_state: &Arc<LibraryState>, pre_authorized: bool) -> String {
         let template_id = TEMPLATE_ID.to_string();
 
-        command_handler(
-            library_state.authorization_checker.clone(),
-            None,
-            &template_id,
-            &library_state.command.template,
-            TemplateCommand::CreateNewTemplate {
-                template_id: template_id.clone(),
-                source_template_id: None,
-                title: "Test Template".to_string(),
-                display: Box::new(Some(Display {
-                    name: "Verifiable Credential".to_string(),
-                    logo: None,
-                })),
-                data_model: DataModel::W3CVcDataModelV1_1,
-                holder_type: HolderType::Individual,
-                tags: None,
-                status: Status::Published,
-                visibility: Visibility::Private,
-                credential_expiration: Some(Expiration::Never),
-                description: None,
-                r#type: vec!["VerifiableCredential".to_string()],
-                schema: Box::new(Some(json!({
-                    "type": "object",
-                    "properties": {
-                        "id": { "type": "string" },
-                        "first_name": { "type": "string" },
-                        "last_name": { "type": "string" }
+        library_state
+            .library
+            .create_template_with_id(
+                &Access::new(
+                    library_state.authorization_checker.clone(),
+                    shared_kernel::authorization::Caller::Anonymous,
+                ),
+                &template_id,
+                NewTemplate {
+                    title: "Test Template".to_string(),
+                    display: Some(Display {
+                        name: "Verifiable Credential".to_string(),
+                        logo: None,
+                    }),
+                    data_model: DataModel::W3CVcDataModelV1_1,
+                    holder_type: HolderType::Individual,
+                    tags: None,
+                    status: Status::Published,
+                    visibility: Visibility::Private,
+                    credential_expiration: Some(Expiration::Never),
+                    description: None,
+                    r#type: vec!["VerifiableCredential".to_string()],
+                    schema: Some(json!({
+                        "type": "object",
+                        "properties": {
+                            "id": { "type": "string" },
+                            "first_name": { "type": "string" },
+                            "last_name": { "type": "string" }
+                        },
+                        "required": ["first_name", "last_name"]
+                    })),
+                    schema_properties_attributes: None,
+                    holder_authorization: agent_shared::config::Authorization {
+                        pre_authorized,
+                        tx_code_constraints: None,
                     },
-                    "required": ["first_name", "last_name"]
-                }))),
-                schema_properties_attributes: None,
-                holder_authorization: agent_shared::config::Authorization {
-                    pre_authorized,
-                    tx_code_constraints: None,
+                    origin: None,
                 },
-                origin: None,
-            },
-        )
-        .await
-        .unwrap();
+            )
+            .await
+            .unwrap();
+        library_state.wait_for_template_reactions().await;
 
         template_id
     }
@@ -1425,7 +1419,7 @@ pub mod tests {
         let library_state = setup_library_state(&issuance_state).await;
         let template_id = create_test_template(&library_state).await;
 
-        let mut app = router((issuance_state.clone(), library_state));
+        let mut app = router((issuance_state.clone(), library_state.state()));
 
         let credential_endpoint = create_test_signed_credential(&mut app, &issuance_state, &template_id).await;
         patch_credential(&mut app, credential_endpoint).await;
@@ -1440,7 +1434,7 @@ pub mod tests {
         let library_state = setup_library_state(&issuance_state).await;
         let template_id = create_test_template(&library_state).await;
 
-        let mut app = router((issuance_state.clone(), library_state));
+        let mut app = router((issuance_state.clone(), library_state.state()));
 
         let credential_endpoint = create_test_signed_credential(&mut app, &issuance_state, &template_id).await;
 
@@ -1475,7 +1469,7 @@ pub mod tests {
         let library_state = setup_library_state(&issuance_state).await;
         let template_id = create_test_template(&library_state).await;
 
-        let mut app = router((issuance_state.clone(), library_state));
+        let mut app = router((issuance_state.clone(), library_state.state()));
 
         let credential_endpoint = credentials_with_template(&mut app, &template_id).await;
 
@@ -1523,7 +1517,7 @@ pub mod tests {
         let library_state = setup_library_state(&issuance_state).await;
         let template_id = create_test_template(&library_state).await;
 
-        let mut app = router((issuance_state.clone(), library_state));
+        let mut app = router((issuance_state.clone(), library_state.state()));
 
         credentials_with_template(&mut app, &template_id).await;
     }
@@ -1535,7 +1529,7 @@ pub mod tests {
         initialize(&issuance_state).await.unwrap();
 
         let library_state = setup_library_state(&issuance_state).await;
-        let mut app = router((issuance_state.clone(), library_state));
+        let mut app = router((issuance_state.clone(), library_state.state()));
 
         let response = unsigned_credentials_request_with_template(&mut app, "").await;
 
@@ -1552,7 +1546,7 @@ pub mod tests {
         initialize(&issuance_state).await.unwrap();
 
         let library_state = setup_library_state(&issuance_state).await;
-        let mut app = router((issuance_state.clone(), library_state));
+        let mut app = router((issuance_state.clone(), library_state.state()));
 
         let response = unsigned_credentials_request_with_template(&mut app, "missing-template").await;
 
@@ -1568,7 +1562,7 @@ pub mod tests {
             Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
         initialize(&issuance_state).await.unwrap();
 
-        let library_state = Arc::new(library_state(&InMemory, &Default::default(), vec![]).await);
+        let library_state = crate::tests::TestLibrary::start().await;
         let template_id = create_new_template(
             &library_state,
             Status::Published,
@@ -1578,7 +1572,7 @@ pub mod tests {
         )
         .await;
 
-        let mut app = router((issuance_state.clone(), library_state));
+        let mut app = router((issuance_state.clone(), library_state.state()));
         let response = unsigned_credentials_request_with_template(&mut app, &template_id).await;
 
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -1602,7 +1596,7 @@ pub mod tests {
         )
         .await;
 
-        let mut app = router((issuance_state.clone(), library_state));
+        let mut app = router((issuance_state.clone(), library_state.state()));
         let response = signed_credentials_with_template(
             &mut app,
             &template_id,
@@ -1639,7 +1633,7 @@ pub mod tests {
         )
         .await;
 
-        let mut app = router((issuance_state.clone(), library_state));
+        let mut app = router((issuance_state.clone(), library_state.state()));
 
         for template_id in [&draft_template_id, &archived_template_id] {
             let response = unsigned_credentials_request_with_template(&mut app, template_id).await;
@@ -1666,7 +1660,7 @@ pub mod tests {
         )
         .await;
 
-        let mut app = router((issuance_state.clone(), library_state));
+        let mut app = router((issuance_state.clone(), library_state.state()));
         let signed_credential = build_test_signed_jwt_vc_json();
         let response =
             signed_credentials_with_template(&mut app, &template_id, &signed_credential, Some(json!("never"))).await;
@@ -1692,7 +1686,7 @@ pub mod tests {
         )
         .await;
 
-        let mut app = router((issuance_state.clone(), library_state));
+        let mut app = router((issuance_state.clone(), library_state.state()));
         let response =
             signed_credentials_with_template(&mut app, &template_id, &build_test_signed_jwt_vc_json(), None).await;
 
@@ -1710,7 +1704,7 @@ pub mod tests {
 
         let library_state = setup_library_state(&issuance_state).await;
         let template_id = create_test_template(&library_state).await;
-        let mut app = router((issuance_state.clone(), library_state));
+        let mut app = router((issuance_state.clone(), library_state.state()));
 
         async fn send(app: &mut Router, method: http::Method, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
             let response = app
@@ -1924,7 +1918,7 @@ pub mod tests {
         initialize(&issuance_state).await.unwrap();
         let library_state = setup_library_state(&issuance_state).await;
         let template_id = create_test_template(&library_state).await;
-        let mut app = router((issuance_state, library_state));
+        let mut app = router((issuance_state, library_state.state()));
 
         for path in [VERIFY_BATCH, CREATE_BATCH] {
             let response =
@@ -1957,7 +1951,7 @@ pub mod tests {
             "jwt_vc_json",
         )
         .await;
-        let mut app = router((issuance_state, library_state));
+        let mut app = router((issuance_state, library_state.state()));
 
         for path in [VERIFY_BATCH, CREATE_BATCH] {
             let response = batch_request(
@@ -1987,7 +1981,7 @@ pub mod tests {
         initialize(&issuance_state).await.unwrap();
         let library_state = setup_library_state(&issuance_state).await;
         let template_id = create_test_template(&library_state).await;
-        let mut app = router((issuance_state.clone(), library_state));
+        let mut app = router((issuance_state.clone(), library_state.state()));
 
         let response = batch_request(
             &mut app,
@@ -2041,7 +2035,7 @@ pub mod tests {
         initialize(&issuance_state).await.unwrap();
         let library_state = setup_library_state(&issuance_state).await;
         let template_id = create_test_template(&library_state).await;
-        let mut app = router((issuance_state.clone(), library_state));
+        let mut app = router((issuance_state.clone(), library_state.state()));
 
         // Sending is only authorized when a row asks for an email.
         let response = batch_request(
@@ -2073,7 +2067,7 @@ pub mod tests {
         initialize(&issuance_state).await.unwrap();
         let library_state = setup_library_state(&issuance_state).await;
         let template_id = create_test_template(&library_state).await;
-        let mut app = router((issuance_state.clone(), library_state));
+        let mut app = router((issuance_state.clone(), library_state.state()));
 
         let response = batch_request(
             &mut app,
@@ -2134,7 +2128,7 @@ pub mod tests {
         initialize(&issuance_state).await.unwrap();
         let library_state = setup_library_state(&issuance_state).await;
         let template_id = create_test_template(&library_state).await;
-        let mut app = router((issuance_state.clone(), library_state));
+        let mut app = router((issuance_state.clone(), library_state.state()));
 
         let response = batch_request(
             &mut app,
@@ -2169,9 +2163,7 @@ pub mod tests {
     /// issues credentials whose claims have that shape.
     #[tokio::test]
     async fn test_template_with_nested_objects_lists_and_tables_issues_credentials() {
-        use agent_library::template::aggregate::test_utils::{
-            structured_claims, structured_schema, structured_schema_properties_attributes,
-        };
+        use bc_library::test_utils::{structured_claims, structured_schema, structured_schema_properties_attributes};
 
         let issuance_state =
             Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
@@ -2210,7 +2202,7 @@ pub mod tests {
             json!(structured_schema_properties_attributes())
         );
 
-        let mut app = router((issuance_state.clone(), library_state));
+        let mut app = router((issuance_state.clone(), library_state.state()));
         let mut without_employer = structured_claims();
         without_employer["Work experience"][1]
             .as_object_mut()
@@ -2271,7 +2263,7 @@ pub mod tests {
         initialize(&issuance_state).await.unwrap();
         let library_state = setup_library_state(&issuance_state).await;
         let template_id = create_test_template(&library_state).await;
-        let mut app = router((issuance_state.clone(), library_state));
+        let mut app = router((issuance_state.clone(), library_state.state()));
 
         let response = batch_request(
             &mut app,
@@ -2309,7 +2301,7 @@ pub mod tests {
         initialize(&issuance_state).await.unwrap();
         let library_state = setup_library_state(&issuance_state).await;
         let template_id = create_test_template(&library_state).await;
-        let mut app = router((issuance_state.clone(), library_state));
+        let mut app = router((issuance_state.clone(), library_state.state()));
 
         let response = batch_request(
             &mut app,
@@ -2343,7 +2335,7 @@ pub mod tests {
 
     mod expiration_to_credential_expiry_tests {
         use super::*;
-        use agent_library::template::aggregate::Expiration;
+        use bc_library::values::Expiration;
 
         #[test]
         fn never_maps_to_never() {
@@ -2510,7 +2502,7 @@ pub mod tests {
         let template_id = create_test_template(&library_state).await;
         assert_eq!(template_id, TEMPLATE_ID);
 
-        (router((issuance_state, library_state)), template_id)
+        (router((issuance_state, library_state.state())), template_id)
     }
 
     async fn credential_by_id(app: &mut Router, credential_id: &str) -> Value {

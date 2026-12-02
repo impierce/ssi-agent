@@ -12,7 +12,6 @@ use agent_issuance::{
     server_config::aggregate::ServerConfig, status_list::aggregate::StatusListAggregate,
 };
 use agent_kms::{key::aggregate::Key, key_provider::aggregate::KeyProviders};
-use agent_library::{catalog::aggregate::Catalog, template::aggregate::Template};
 use agent_store::event_verification::RawStoredEvent;
 pub use agent_store::event_verification::{EventVerificationError, EventVerificationReport, EventVerifier};
 use agent_verification::authorization_request::aggregate::AuthorizationRequest;
@@ -34,8 +33,8 @@ static CORE_EVENT_VERIFIERS: LazyLock<[EventVerifier; 24]> = LazyLock::new(|| {
         EventVerifier::for_aggregate::<Document>(),
         EventVerifier::for_aggregate::<Profile>(),
         EventVerifier::for_aggregate::<Service>(),
-        EventVerifier::for_aggregate::<Template>(),
-        EventVerifier::for_aggregate::<Catalog>(),
+        EventVerifier::new("template", retired),
+        EventVerifier::new("catalog", retired),
         EventVerifier::for_aggregate::<ServerConfig>(),
         EventVerifier::for_aggregate::<IssuanceCredential>(),
         EventVerifier::for_aggregate::<Reissuance>(),
@@ -53,10 +52,10 @@ static CORE_EVENT_VERIFIERS: LazyLock<[EventVerifier; 24]> = LazyLock::new(|| {
     ]
 });
 
-/// Accepts an event of an aggregate type no context reads any more: the holder context's events of its `cqrs-es`
-/// implementation (`holder_credential`, `presentation`, `received_offer`), which stay in an event store written before
-/// the holder context moved to EventSourcingDB. They are neither read nor carried over, so they cannot be incompatible,
-/// and an event store that holds them still becomes ready.
+/// Accepts an event of an aggregate type no context reads any more: the events of the `cqrs-es` implementations of the
+/// holder context (`holder_credential`, `presentation`, `received_offer`) and of the library context (`template`,
+/// `catalog`), which stay in an event store written before the context moved to EventSourcingDB. They are neither read
+/// nor carried over, so they cannot be incompatible, and an event store that holds them still becomes ready.
 fn retired(_: &RawStoredEvent) -> Result<(), String> {
     Ok(())
 }
@@ -152,6 +151,26 @@ mod tests {
         );
 
         assert_eq!(report.checked, 3);
+        assert!(report.is_compatible(), "{:?}", report.incompatible);
+    }
+
+    /// The library's events of its `cqrs-es` implementation, left in an event store, are accepted unread, whatever
+    /// their payload.
+    #[test]
+    fn retired_library_events_are_accepted_unread() {
+        let report = verify_events_with(
+            ["template", "catalog"].map(|aggregate_type| RawStoredEvent {
+                aggregate_type: aggregate_type.to_string(),
+                aggregate_id: "id".to_string(),
+                sequence: 1,
+                event_type: "Retired".to_string(),
+                event_version: "1".to_string(),
+                payload: serde_json::json!({ "no longer": "read" }),
+            }),
+            core_event_verifiers(),
+        );
+
+        assert_eq!(report.checked, 2);
         assert!(report.is_compatible(), "{:?}", report.incompatible);
     }
 }

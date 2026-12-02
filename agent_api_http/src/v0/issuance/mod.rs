@@ -32,9 +32,9 @@ use crate::v0::issuance::{
     },
     reissuance::{all_credential_reissuances, credential_reissuance, credential_reissuances},
 };
+use crate::v0::library::state::LibraryState;
 use crate::API_VERSION;
 use agent_issuance::state::IssuanceState;
-use agent_library::state::LibraryState;
 use axum::routing::get;
 use axum::{routing::post, Router};
 use std::sync::Arc;
@@ -81,7 +81,7 @@ pub fn router((issuance_state, library_state): (Arc<IssuanceState>, Arc<LibraryS
             "/ietf-oauth-token-status-list/{path}",
             get(token_status_list).layer(CompressionLayer::new()),
         )
-        // TODO: Move this route to `../library` once `agent_library` is properly implemented.
+        // TODO: Move this route to `../library` once the library context is properly implemented.
         .route(
             "/vct/{credential_configuration_id}/{version}",
             get(ietf_oauth_sd_jwt_vc::type_metadata),

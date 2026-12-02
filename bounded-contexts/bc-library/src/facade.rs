@@ -20,21 +20,19 @@ use crate::catalog::{
     CreateCatalog, DeleteCatalog, ExistingTemplates, MakeCatalogPrivate, MakeCatalogPublic, RemoveTemplateIds,
 };
 use crate::error::{CatalogError, TemplateError};
+use crate::origin::TemplateOrigin;
 use crate::projections::{CatalogItem, Catalogs, TemplateItem, Templates};
 use crate::subjects::{CATALOGS, TEMPLATES};
 use crate::template::{
     create_new_template, delete_template, update_template, CreateNewTemplate, DeleteTemplate, TemplateChanges,
     TemplateDecider, TemplateEvent, UpdateTemplate,
 };
-use crate::{queries, Id};
-use agent_library::catalog::aggregate::{CatalogDisplay, CatalogVisibility};
-use agent_library::catalog::views::view_all_catalogs::AllCatalogsView;
-use agent_library::catalog::views::CatalogView;
-use agent_library::template::aggregate::{
-    DataModel, Display, Expiration, HolderType, PropertyAttribute, Status, Template, Visibility,
+use crate::values::{
+    CatalogDisplay, CatalogVisibility, DataModel, Display, Expiration, HolderType, PropertyAttribute, Status,
+    Visibility,
 };
-use agent_library::template::origin::TemplateOrigin;
-use agent_library::template::views::all_templates::AllTemplatesView;
+use crate::views::{AllCatalogsView, AllTemplatesView, CatalogView, Template};
+use crate::{queries, Id};
 use agent_shared::config::Authorization;
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use architecturekit::{
@@ -432,6 +430,62 @@ impl Library {
         .await
     }
 
+    /// [`Library::create_template`] under the ID `template_id` instead of a new one, for tests of other contexts that
+    /// name their templates (feature `test_utils`).
+    ///
+    /// # Errors
+    ///
+    /// As [`Library::create_template`]; [`TemplateError::TemplateNotFound`] for an ID that is no subject segment.
+    #[cfg(feature = "test_utils")]
+    pub async fn create_template_with_id(
+        &self,
+        access: &Access,
+        template_id: &str,
+        template: NewTemplate,
+    ) -> Result<Template, LibraryError> {
+        let id = id_or(template_id, || {
+            LibraryError::Template(TemplateError::TemplateNotFound(template_id.to_string()))
+        })?;
+        let NewTemplate {
+            title,
+            display,
+            data_model,
+            holder_type,
+            tags,
+            status,
+            visibility,
+            credential_expiration,
+            description,
+            r#type,
+            schema,
+            schema_properties_attributes,
+            holder_authorization,
+            origin,
+        } = template;
+        self.create(
+            access,
+            CreateNewTemplate {
+                template_id: id,
+                source_template_id: None,
+                title,
+                display,
+                data_model,
+                holder_type,
+                tags,
+                status,
+                visibility,
+                credential_expiration,
+                description,
+                r#type,
+                schema,
+                schema_properties_attributes,
+                holder_authorization,
+                origin,
+            },
+        )
+        .await
+    }
+
     /// `POST /v0/duplicate-template`: a copy of the template `source_template_id`, as its events say, under a new ID:
     /// its title followed by ` Copy`, a private draft, without origin. Answers with the copy.
     ///
@@ -518,9 +572,7 @@ impl Library {
         })?;
         // As the handler did: a malformed origin is refused before any command is authorized.
         if let Some(Some(origin)) = &changes.origin {
-            origin
-                .validate()
-                .map_err(|error| LibraryError::Template(error.into()))?;
+            origin.validate().map_err(LibraryError::Template)?;
         }
         for operation in changes.operations() {
             access.authorize_command(template_id, operation).await?;

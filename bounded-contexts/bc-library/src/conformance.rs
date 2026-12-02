@@ -11,6 +11,7 @@ use crate::catalog::{
 use crate::event_types;
 use crate::projections::{Catalogs, Templates};
 use crate::queries;
+use crate::responses::{CatalogDto, PublicTemplateDto, TemplateDto};
 use crate::subjects::{CATALOGS, TEMPLATES};
 use crate::template::{
     create_new_template, delete_template, replace_content, update_credential_expiration, update_description,
@@ -18,9 +19,6 @@ use crate::template::{
     update_status, update_tags, update_template, update_title, update_type, update_visibility, TemplateEvent,
 };
 use crate::Id;
-use agent_api_http::public::templates::PublicTemplateDto;
-use agent_api_http::v0::library::catalog::CatalogDto;
-use agent_api_http::v0::templates::TemplateDto;
 use architecturekit::testing::{given, project, stored_events_at};
 use architecturekit::{Command, Decider, Events, ExecuteError, Projection, Revision, State, Subject, SubjectScheme};
 use chrono::{DateTime, Days, Utc};
@@ -468,4 +466,36 @@ async fn templates_answer_as_modelled() {
     )
     .await
     .assert_conforms();
+}
+
+/// Every bug fix of `model/library/BEHAVIOUR-CHANGES.md` with a heading of its own names the scenarios that show it,
+/// and each is a scenario of the model of the library context, which this crate passes: the record of what changed
+/// stays checked after the implementation it changed from was removed.
+#[test]
+fn bug_fixes_name_scenarios_of_the_model() {
+    let path = Model::default_directory().join("library/BEHAVIOUR-CHANGES.md");
+    let markdown = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let documented = model_conformance::differences::documented_scenarios(&markdown).unwrap();
+    let model = model();
+    let bug_fixes: BTreeSet<&str> = markdown
+        .lines()
+        .filter_map(|line| line.strip_prefix("### "))
+        .filter_map(|heading| heading.split_once(':').map(|(id, _)| id))
+        .collect();
+    assert_eq!(
+        bug_fixes,
+        BTreeSet::from(["L-B-1", "L-B-2", "L-B-3", "L-B-4", "L-B-16"])
+    );
+    for entry in &bug_fixes {
+        let scenarios = documented
+            .get(*entry)
+            .unwrap_or_else(|| panic!("{entry} names no scenario"));
+        assert!(!scenarios.is_empty(), "{entry} names no scenario");
+        for scenario in scenarios {
+            assert!(
+                model.has_scenario(LIBRARY, scenario),
+                "{entry} names `{scenario}`, which no feature of `{LIBRARY}` has"
+            );
+        }
+    }
 }

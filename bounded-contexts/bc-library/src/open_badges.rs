@@ -1,4 +1,4 @@
-use super::error::TemplateError;
+use crate::error::TemplateError;
 
 fn ob_system_managed_fields() -> &'static [&'static str] {
     &["id", "type"]
@@ -44,7 +44,7 @@ fn ob_collect_path_to_def_recursive(
                 let child_path = if path.is_empty() {
                     prop_name.clone()
                 } else {
-                    format!("{}/{}", path, prop_name)
+                    format!("{path}/{prop_name}")
                 };
                 ob_collect_path_to_def_recursive(defs, next_def, &child_path, result, def_stack);
             }
@@ -60,7 +60,7 @@ fn ob_collect_path_to_def_recursive(
 fn ob_spec_required_by_path() -> std::collections::HashMap<String, Vec<String>> {
     let ob_schema = ob_json_schema();
     let Some(defs) = ob_schema.get("$defs").and_then(|d| d.as_object()) else {
-        return Default::default();
+        return std::collections::HashMap::default();
     };
     let system_managed = ob_system_managed_fields();
     ob_build_path_to_def(defs)
@@ -74,7 +74,7 @@ fn ob_spec_required_by_path() -> std::collections::HashMap<String, Vec<String>> 
                     arr.iter()
                         .filter_map(|v| v.as_str())
                         .filter(|k| !system_managed.contains(k))
-                        .map(|k| k.to_string())
+                        .map(std::string::ToString::to_string)
                         .collect()
                 })
                 .unwrap_or_default();
@@ -91,7 +91,7 @@ fn ob_spec_required_by_path() -> std::collections::HashMap<String, Vec<String>> 
 /// These are UniCore-opinionated requirements that guide API callers toward producing
 /// meaningful credentials without needing to know OB specifics themselves.
 ///
-/// Adding an entry here is the single place to extend UniCore's required-field policy
+/// Adding an entry here is the single place to extend `UniCore`'s required-field policy
 /// without touching validation, schema-injection, or `non_removable` logic.
 fn ob_opinionated_required_by_path() -> &'static [(&'static str, &'static [&'static str])] {
     &[
@@ -108,14 +108,14 @@ fn ob_opinionated_required_by_path() -> &'static [(&'static str, &'static [&'sta
 /// `AchievementSubject` declares `"additionalProperties": true`, so a `profile` object is
 /// permitted on the subject root to carry the recipient's OB 3.0 `Profile` data - all other
 /// homes for the recipient's profile seemed unsuitable. No spec `$def` governs it, so instead
-/// of leaving its interior open, UniCore constrains it to exactly these four fields with enforced
+/// of leaving its interior open, `UniCore` constrains it to exactly these four fields with enforced
 /// types: `givenName`/`familyName`/`email`/`dateOfBirth` are all strings, `email` carries
 /// `format: "email"` and `dateOfBirth` carries `format: "date"`.
 ///
 /// Each entry is an exact pin, not a lower bound: a field whose def declares no `format` must not
 /// carry one either. A caller-supplied format on `givenName`/`familyName` is therefore rejected —
-/// UniCore decides what these fields mean, and an unvetted `format` would let callers constrain
-/// them in ways UniCore never agreed to (e.g. `format: "email"` on `givenName`).
+/// `UniCore` decides what these fields mean, and an unvetted `format` would let callers constrain
+/// them in ways `UniCore` never agreed to (e.g. `format: "email"` on `givenName`).
 ///
 /// This is the single source of truth for both the allowed property set (its presence adds
 /// `profile` to the subject root's allowed keys, see [`validate_ob_properties_recursive`]) and
@@ -143,7 +143,7 @@ fn ob_opinionated_defs() -> &'static std::collections::HashMap<String, serde_jso
 /// Splits a schema path into its parent path and final segment, e.g. `"profile"` → `("", "profile")`
 /// and `"profile/address"` → `("profile", "address")`.
 fn split_parent_path(path: &str) -> (&str, &str) {
-    path.rsplit_once("/").unwrap_or(("", path))
+    path.rsplit_once('/').unwrap_or(("", path))
 }
 
 /// Navigates through `properties` segments to the schema node at `path`, i.e. the node that
@@ -163,7 +163,7 @@ fn props_at_path<'a>(
     node_at_path(schema, path)?.get("properties")?.as_object()
 }
 
-/// Returns the combined required child keys per schema path: OB 3.0 spec + UniCore extras.
+/// Returns the combined required child keys per schema path: OB 3.0 spec + `UniCore` extras.
 fn ob_combined_required_by_path() -> std::collections::HashMap<String, Vec<String>> {
     let mut combined = ob_spec_required_by_path();
     for (path, children) in ob_opinionated_required_by_path() {
@@ -194,7 +194,7 @@ fn ob_required_reachable_paths(
                 let child_path = if path.is_empty() {
                     child.clone()
                 } else {
-                    format!("{}/{}", path, child)
+                    format!("{path}/{child}")
                 };
                 // Only follow into a child path if it also has required children itself.
                 if combined.contains_key(&child_path) && reachable.insert(child_path.clone()) {
@@ -215,6 +215,7 @@ fn ob_required_reachable_paths(
 ///
 /// These paths are used to mark the corresponding `PropertyAttribute` entries as
 /// `non_removable = true`.
+#[must_use]
 pub fn open_badges_required_leaf_paths() -> Vec<String> {
     let combined = ob_combined_required_by_path();
     let ob_schema = ob_json_schema();
@@ -227,7 +228,7 @@ pub fn open_badges_required_leaf_paths() -> Vec<String> {
     let mut leaf_paths: Vec<String> = combined
         .iter()
         .flat_map(|(path, children)| {
-            let def_name = path_to_def.get(path.as_str()).map(|d| d.as_str());
+            let def_name = path_to_def.get(path.as_str()).map(std::string::String::as_str);
             let def_props = def_name
                 .and_then(|n| defs.and_then(|d| d.get(n)))
                 .and_then(|def| def.get("properties"))
@@ -237,16 +238,15 @@ pub fn open_badges_required_leaf_paths() -> Vec<String> {
                 // A property is an intermediate node when the spec $def references it via $ref.
                 let is_intermediate = def_props
                     .and_then(|p| p.get(child.as_str()))
-                    .map(|prop_schema| prop_schema.get("$ref").is_some())
-                    .unwrap_or(false);
+                    .is_some_and(|prop_schema| prop_schema.get("$ref").is_some());
 
                 if is_intermediate {
                     None
                 } else {
                     let full_path = if path.is_empty() {
-                        format!("/{}", child)
+                        format!("/{child}")
                     } else {
-                        format!("/{}/{}", path, child)
+                        format!("/{path}/{child}")
                     };
                     Some(full_path)
                 }
@@ -259,10 +259,11 @@ pub fn open_badges_required_leaf_paths() -> Vec<String> {
 }
 
 /// Whether the property at `path`, the property names from the credential subject down, is one of OB 3.0 or of
-/// UniCore's opinionated defs, rather than one a template adds.
+/// `UniCore`'s opinionated defs, rather than one a template adds.
 ///
 /// Mirrors [`validate_ob_properties_recursive`]: where a def governs a level, only its properties (and opinionated
 /// ones) are allowed there, so a template adds properties only below a property without a def.
+#[must_use]
 pub fn is_open_badges_standard_property(path: &[&str]) -> bool {
     let Some(defs) = ob_json_schema().get("$defs").and_then(|defs| defs.as_object()) else {
         return false;
@@ -301,26 +302,30 @@ pub fn is_open_badges_standard_property(path: &[&str]) -> bool {
     true
 }
 
-/// Returns a lazily-initialised reference to the parsed OpenBadges 3.0 JSON Schema.
+/// Returns a lazily-initialised reference to the parsed `OpenBadges` 3.0 JSON Schema.
 fn ob_json_schema() -> &'static serde_json::Value {
     static OB_SCHEMA: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
     OB_SCHEMA.get_or_init(|| {
-        serde_json::from_str(include_str!("../json_schemas/OpenBadgeCredentialV3.json"))
+        serde_json::from_str(include_str!("json_schemas/OpenBadgeCredentialV3.json"))
             .expect("OpenBadgeCredentialV3.json must be valid JSON")
     })
 }
 
 /// Validates that the nested OB template schema only uses property names that are valid
-/// according to the OpenBadges 3.0 JSON Schema specification.
+/// according to the `OpenBadges` 3.0 JSON Schema specification.
 ///
 /// Starts at `AchievementSubject` and follows `$ref` links to determine the allowed
 /// property set at each nesting level. Any property not present in the resolved `$def`
 /// is rejected. Unknown nesting levels (no `$ref` in the parent def) are left open.
+///
+/// # Errors
+///
+/// If a property is not allowed, or has a type the policy refuses.
 pub fn validate_open_badges_schema_properties(schema: &serde_json::Value) -> Result<(), TemplateError> {
     let ob_schema = ob_json_schema();
-    let defs = match ob_schema.get("$defs").and_then(|d| d.as_object()) {
-        Some(d) => d,
-        None => return Ok(()), // Cannot validate without defs; pass through.
+    // Cannot validate without defs; pass through.
+    let Some(defs) = ob_schema.get("$defs").and_then(|d| d.as_object()) else {
+        return Ok(());
     };
     let root_def = defs.get("AchievementSubject");
     validate_ob_properties_recursive(schema, "", root_def, defs)?;
@@ -329,7 +334,7 @@ pub fn validate_open_badges_schema_properties(schema: &serde_json::Value) -> Res
 
 /// Reports whether a schema node matches the `type`/`format` a synthetic def declares.
 /// Both are compared exactly: a def that declares no `format` requires the node to have none
-/// either, so callers cannot attach a format UniCore has not sanctioned.
+/// either, so callers cannot attach a format `UniCore` has not sanctioned.
 fn schema_matches_def(actual: &serde_json::Value, expected: &serde_json::Value) -> bool {
     actual.get("type") == expected.get("type") && actual.get("format") == expected.get("format")
 }
@@ -386,15 +391,14 @@ fn validate_ob_properties_recursive(
     current_def: Option<&serde_json::Value>,
     defs: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<(), TemplateError> {
-    let properties = match schema.get("properties").and_then(|p| p.as_object()) {
-        Some(p) => p,
-        None => return Ok(()),
+    let Some(properties) = schema.get("properties").and_then(|p| p.as_object()) else {
+        return Ok(());
     };
 
     // Determine the set of allowed property names at this level from the current def.
     let mut allowed: Option<std::collections::HashSet<&str>> = current_def
         .and_then(|def| def.get("properties").and_then(|p| p.as_object()))
-        .map(|props| props.keys().map(|k| k.as_str()).collect());
+        .map(|props| props.keys().map(std::string::String::as_str).collect());
 
     // Merge in UniCore's opinionated synthetic defs that live directly under this path
     // (e.g. `profile` under the root), so they are permitted alongside the spec properties.
@@ -417,9 +421,9 @@ fn validate_ob_properties_recursive(
         }
 
         let child_path = if current_path.is_empty() {
-            key.to_string()
+            key.clone()
         } else {
-            format!("{}/{}", current_path, key)
+            format!("{current_path}/{key}")
         };
 
         // Resolve the child def by following the $ref in the current def's properties, falling
@@ -437,7 +441,7 @@ fn validate_ob_properties_recursive(
     }
 
     if !disallowed.is_empty() {
-        disallowed.sort();
+        disallowed.sort_unstable();
         return Err(TemplateError::DisallowedOpenBadgesProperties(format!(
             "The following properties are not allowed for OpenBadges 3.0 templates at path `/{current_path}`: [{}]",
             disallowed.join(", ")
@@ -447,11 +451,15 @@ fn validate_ob_properties_recursive(
     Ok(())
 }
 
-/// Validates that all required OB 3.0 leaf fields (spec-required + UniCore opinionated)
+/// Validates that all required OB 3.0 leaf fields (spec-required + `UniCore` opinionated)
 /// are present in the template schema, and that each leaf has `type: "string"` or a `const`.
 ///
 /// Required fields are derived from `ob_combined_required_by_path()` so this function
 /// automatically reflects any changes to the spec JSON file or the opinionated extras list.
+///
+/// # Errors
+///
+/// If a required field is missing or has another type.
 pub fn validate_open_badges_required_properties(schema: &serde_json::Value) -> Result<(), TemplateError> {
     let combined = ob_combined_required_by_path();
     let required_reachable = ob_required_reachable_paths(&combined);
@@ -498,7 +506,7 @@ pub fn validate_open_badges_required_properties(schema: &serde_json::Value) -> R
                     };
                     missing.push(full);
                     let node_path = if path.is_empty() {
-                        child.to_string()
+                        child.clone()
                     } else {
                         format!("{path}/{child}")
                     };
@@ -516,7 +524,7 @@ pub fn validate_open_badges_required_properties(schema: &serde_json::Value) -> R
                         None => {
                             missing.push(full);
                             let node_path = if path.is_empty() {
-                                child.to_string()
+                                child.clone()
                             } else {
                                 format!("{path}/{child}")
                             };
@@ -552,7 +560,7 @@ pub fn validate_open_badges_required_properties(schema: &serde_json::Value) -> R
 }
 
 /// Injects `required` arrays into the OB 3.0 template schema at every nesting level
-/// that has required children (spec-required + UniCore opinionated extras).
+/// that has required children (spec-required + `UniCore` opinionated extras).
 ///
 /// Only injects a key if the corresponding property already exists in the schema at
 /// that level — missing optional properties are not forced into `required`.

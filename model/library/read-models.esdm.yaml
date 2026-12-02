@@ -96,7 +96,7 @@ projections:
       ID.
 metadata:
   annotations:
-    unicore.rust-views: agent_library::template::views::TemplateView, agent_library::template::views::all_templates::AllTemplatesView
+    unicore.rust-views: bc_library::projections::Templates
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: read-model
@@ -158,4 +158,4 @@ projections:
     rule: Set `deleted`, which takes the catalog out.
 metadata:
   annotations:
-    unicore.rust-views: agent_library::catalog::views::CatalogView, agent_library::catalog::views::view_all_catalogs::AllCatalogsView
+    unicore.rust-views: bc_library::projections::Catalogs

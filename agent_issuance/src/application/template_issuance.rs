@@ -1,11 +1,9 @@
+use super::templates::Templates;
 use crate::credential::aggregate::CredentialExpiry;
-use agent_library::{
-    json_schema_validation::template_schema_validator,
-    queries,
-    state::LibraryState,
-    template::aggregate::{Expiration, Status, Template},
-};
 use agent_shared::handlers::QueryHandlerError;
+use bc_library::json_schema_validation::template_schema_validator;
+use bc_library::values::{Expiration, Status};
+use bc_library::views::Template;
 use serde_json::Value;
 use shared_kernel::authorization::Caller;
 
@@ -41,14 +39,15 @@ pub enum TemplateIssuanceError {
 }
 
 pub async fn published_template(
-    state: &LibraryState,
+    templates: &dyn Templates,
     caller: Caller,
     template_id: &str,
 ) -> Result<Template, TemplateIssuanceError> {
     if template_id.is_empty() {
         return Err(TemplateIssuanceError::MissingTemplateId);
     }
-    let template = queries::get_template(state, caller, template_id)
+    let template = templates
+        .template(caller, template_id)
         .await?
         .ok_or_else(|| TemplateIssuanceError::TemplateNotFound(template_id.to_owned()))?;
     if template.status != Status::Published {
@@ -154,7 +153,7 @@ pub fn validate_expiry_within_template_deadline(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_library::template::aggregate::test_utils::{structured_claims, structured_schema};
+    use bc_library::test_utils::{structured_claims, structured_schema};
     use rstest::rstest;
     use serde_json::json;
 
