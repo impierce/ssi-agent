@@ -728,7 +728,7 @@ fn behaviour_changes_with_a_heading_name_scenarios_of_the_model() {
         .collect();
     assert_eq!(
         headed,
-        BTreeSet::from(["A-B-1", "A-B-2", "A-B-3", "A-B-4", "A-B-5", "A-B-6"])
+        BTreeSet::from(["A-B-1", "A-B-2", "A-B-3", "A-B-4", "A-B-5", "A-B-6", "A-B-23"])
     );
     for entry in &headed {
         let scenarios = documented

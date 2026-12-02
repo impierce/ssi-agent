@@ -46,12 +46,27 @@ but for these, listed with their entries in `model/authorization/BEHAVIOUR-CHANG
 - Of two requests that decide on one authorization request at the same time, or redeem one code, one fails as the
   route answers such a refusal today (A-B-10, A-B-18).
 - An access token whose signing fails is not recorded (A-B-7).
+- The consent page (`GET /auth/consent`) of a request whose hour has passed answers `400` `invalid_request`, as for an
+  unknown request (A-B-23).
+- The members of JSON objects in `openid4vp_request` of the interactive response and in `authorization_details` on the
+  consent page come in lexicographic order (A-B-26).
+- With several instances, the consent page of a request pushed through another instance can answer `400`
+  `invalid_request` until this instance has read the request's event (A-B-28).
 
 ## 4. What changes for operators
 
 - `/readyz` answers `503` while a read model of the context has not caught up or has stopped (`authorization-clients`,
-  `authorization-oauth2-authorization-requests`, `authorization-authorization-codes`, `authorization-access-tokens`).
+  `authorization-oauth2-authorization-requests`).
 - The context logs `Authorization context runs on EventSourcingDB` at `info` at start. The log lines of its commands
-  name an instance by the segment of its subject, not by its ID.
-- Each instance keeps the read models in memory and rebuilds them from all events at start, so the start takes longer
-  the more requests, codes and tokens were recorded.
+  name an instance by the segment of its subject, not by its ID (A-B-12). To find the lines of one request, code or
+  token whose ID you hold, compute its segment as `bc_authorization::subjects::segment` does: take the SHA-256 of the
+  namespace `unicore/authorization/subject-segment/v1`, the aggregate name (`oauth2-authorization-request`,
+  `authorization-code`, `access-token` or `client`) and the ID, each preceded by its length in bytes as eight bytes
+  big-endian; its first 16 bytes, as a UUID of version 8 and the RFC 9562 variant, are the segment.
+- Each instance keeps two read models in memory, the registered clients and the requests whose hour has not passed,
+  and rebuilds them from all events of clients and requests at start, so the start takes longer the more requests
+  were recorded. Codes and tokens are not held in memory (A-B-13, A-B-23, A-B-24).
+- Clients, requests, codes and tokens are kept across restarts, also where `event_store` is the in-memory store
+  (A-B-29).
+- A code that cannot be created at `GET /auth/authorize` is no longer logged `Failed to create authorization code` at
+  `error`; the failed command is logged once (A-B-30).
