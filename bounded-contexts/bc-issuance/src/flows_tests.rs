@@ -346,7 +346,7 @@ async fn the_credential_endpoint_signs_and_answers_and_a_retry_with_a_new_nonce_
     let token = access_token("offer-1").await;
 
     let response = issuance
-        .issue_credentials(&token, credential_request(TEMPLATE, &nonce).await)
+        .issue_credentials(&Access::internal(), &token, credential_request(TEMPLATE, &nonce).await)
         .await
         .unwrap();
 
@@ -364,7 +364,7 @@ async fn the_credential_endpoint_signs_and_answers_and_a_retry_with_a_new_nonce_
     // The same proof again: its nonce is redeemed.
     assert!(matches!(
         issuance
-            .issue_credentials(&token, credential_request(TEMPLATE, &nonce).await)
+            .issue_credentials(&Access::internal(), &token, credential_request(TEMPLATE, &nonce).await)
             .await,
         Err(CredentialEndpointError::InvalidNonce)
     ));
@@ -372,7 +372,7 @@ async fn the_credential_endpoint_signs_and_answers_and_a_retry_with_a_new_nonce_
     // A retry with a new nonce, as a wallet does after `invalid_nonce`: signed again on the same entry.
     let nonce = issuance.generate_nonce(&Access::public()).await.unwrap();
     issuance
-        .issue_credentials(&token, credential_request(TEMPLATE, &nonce).await)
+        .issue_credentials(&Access::internal(), &token, credential_request(TEMPLATE, &nonce).await)
         .await
         .unwrap();
     let credential = issuance
@@ -400,6 +400,7 @@ async fn the_credential_endpoint_refuses_an_unknown_nonce_and_a_foreign_token_be
     assert!(matches!(
         issuance
             .issue_credentials(
+                &Access::internal(),
                 &access_token("offer-1").await,
                 credential_request(TEMPLATE, "example-unknown-nonce").await
             )
@@ -408,7 +409,11 @@ async fn the_credential_endpoint_refuses_an_unknown_nonce_and_a_foreign_token_be
     ));
     assert!(matches!(
         issuance
-            .issue_credentials("no.token.here", credential_request(TEMPLATE, "example").await)
+            .issue_credentials(
+                &Access::internal(),
+                "no.token.here",
+                credential_request(TEMPLATE, "example").await
+            )
             .await,
         Err(CredentialEndpointError::AccessToken(_))
     ));
@@ -425,6 +430,7 @@ async fn a_refused_request_has_used_its_nonce_and_writes_nothing_else() {
 
     let refused = issuance
         .issue_credentials(
+            &Access::internal(),
             &access_token("offer-1").await,
             credential_request(SD_JWT_TEMPLATE, &nonce).await,
         )
@@ -455,7 +461,7 @@ async fn the_credential_endpoint_waits_for_the_credentials_of_the_offer() {
 
     let waiting = tokio::spawn({
         let issuance = Arc::clone(&issuance);
-        async move { issuance.issue_credentials(&token, request).await }
+        async move { issuance.issue_credentials(&Access::internal(), &token, request).await }
     });
     // The request is verified before it waits; then the API client adds the credential.
     while !stored_types(&database)
@@ -500,6 +506,7 @@ async fn the_credential_endpoint_gives_up_on_an_offer_without_credentials() {
 
     let result = issuance
         .issue_credentials(
+            &Access::internal(),
             &access_token("offer-1").await,
             credential_request(TEMPLATE, &nonce).await,
         )
@@ -526,7 +533,7 @@ async fn a_public_offer_signs_its_credentials_on_a_new_entry_for_each_holder_req
     for _ in 0..2 {
         let nonce = issuance.generate_nonce(&Access::public()).await.unwrap();
         issuance
-            .issue_credentials(&token, credential_request(TEMPLATE, &nonce).await)
+            .issue_credentials(&Access::internal(), &token, credential_request(TEMPLATE, &nonce).await)
             .await
             .unwrap();
     }
@@ -632,7 +639,7 @@ async fn a_notification_is_recorded_on_the_credential_of_its_id() {
     let (credential_id, nonce) = offered(&issuance, TEMPLATE, "offer-1", json!({ "name": "Ferris" })).await;
     let token = access_token("offer-1").await;
     let response = issuance
-        .issue_credentials(&token, credential_request(TEMPLATE, &nonce).await)
+        .issue_credentials(&Access::internal(), &token, credential_request(TEMPLATE, &nonce).await)
         .await
         .unwrap();
     let notification_id = serde_json::to_value(response).unwrap()["notification_id"].clone();
@@ -1090,11 +1097,15 @@ async fn the_flows_log_no_secret_and_no_personal_data() {
         let token = access_token(offer_id).await;
         let refused_nonce = issuance.generate_nonce(&Access::public()).await.unwrap();
         assert!(issuance
-            .issue_credentials(&token, credential_request(SD_JWT_TEMPLATE, &refused_nonce).await)
+            .issue_credentials(
+                &Access::internal(),
+                &token,
+                credential_request(SD_JWT_TEMPLATE, &refused_nonce).await
+            )
             .await
             .is_err());
         let response = issuance
-            .issue_credentials(&token, credential_request(TEMPLATE, &nonce).await)
+            .issue_credentials(&Access::internal(), &token, credential_request(TEMPLATE, &nonce).await)
             .await
             .unwrap();
         let response = serde_json::to_value(response).unwrap();
@@ -1150,4 +1161,532 @@ async fn an_offer_too_large_to_be_kept_is_refused() {
         Err(IssueError::Offer(OfferError::TooLarge))
     ));
     assert_eq!(stored(&database).await.len(), before);
+}
+
+/// Records every question it is asked, and allows all but the operations in `refused`.
+struct Recording {
+    asked: std::sync::Mutex<Vec<shared_kernel::authorization::AuthorizationRequest>>,
+    refused: Vec<&'static str>,
+}
+
+impl Recording {
+    fn refusing(refused: &[&'static str]) -> Arc<Self> {
+        Arc::new(Self {
+            asked: std::sync::Mutex::default(),
+            refused: refused.to_vec(),
+        })
+    }
+
+    /// The questions asked since the last call, each as `<caller> <command|query> <operation> <ID>`, with every UUID
+    /// as `<id>`.
+    fn take(&self) -> Vec<String> {
+        use shared_kernel::authorization::{AuthorizationOperation, Caller};
+
+        let id = |id: &str| {
+            if uuid::Uuid::parse_str(id).is_ok() {
+                "<id>".to_string()
+            } else {
+                id.to_string()
+            }
+        };
+        std::mem::take(&mut *self.asked.lock().unwrap())
+            .iter()
+            .map(|request| {
+                let caller = match &request.caller {
+                    Caller::Actor(_) => "actor",
+                    Caller::Internal => "internal",
+                    Caller::Anonymous => "anonymous",
+                };
+                match &request.operation {
+                    AuthorizationOperation::Command {
+                        aggregate_id,
+                        operation_name,
+                        ..
+                    } => format!("{caller} command {operation_name} {}", id(aggregate_id)),
+                    AuthorizationOperation::Query {
+                        resource_id,
+                        operation_name,
+                    } => format!(
+                        "{caller} query {operation_name} {}",
+                        resource_id.as_deref().map_or_else(|| "-".to_string(), id)
+                    ),
+                }
+            })
+            .collect()
+    }
+}
+
+#[async_trait::async_trait]
+impl shared_kernel::authorization::AuthorizationChecker for Recording {
+    async fn is_authorized(
+        &self,
+        request: &shared_kernel::authorization::AuthorizationRequest,
+    ) -> Result<(), shared_kernel::authorization::AuthorizationError> {
+        use shared_kernel::authorization::AuthorizationOperation;
+
+        self.asked.lock().unwrap().push(request.clone());
+        let operation_name = match &request.operation {
+            AuthorizationOperation::Command { operation_name, .. }
+            | AuthorizationOperation::Query { operation_name, .. } => *operation_name,
+        };
+        if self.refused.contains(&operation_name) {
+            Err(shared_kernel::authorization::AuthorizationError::Forbidden)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+fn actor_access(checker: &Arc<Recording>) -> Access {
+    Access::new(
+        Arc::clone(checker) as Arc<dyn shared_kernel::authorization::AuthorizationChecker>,
+        shared_kernel::authorization::Caller::Actor(shared_kernel::authorization::Actor::user("user@example.test")),
+    )
+}
+
+/// Every use case of the routes asks the checker of the routes the questions, in the order, the routes and services
+/// of `agent_issuance` asked (`model/issuance/FINDINGS.md`, section 9, "Authorization questions per use case"), but
+/// the reads of an answer after its write, which the answers built from the events written replace (S-B-32).
+#[tokio::test]
+#[serial_test::serial]
+#[allow(clippy::too_many_lines, reason = "one call per use case")]
+async fn asks_the_checker_as_the_routes_did() {
+    let database = Database::start().await;
+    let issuance = prepared(&database, fixed_services(&ManualClock::default()), true).await;
+    let checker = Recording::refusing(&[]);
+    let access = actor_access(&checker);
+
+    let created = issuance
+        .create_credential(&access, TEMPLATE, "offer-1", unsigned(json!({ "name": "Ferris" })))
+        .await
+        .unwrap();
+    assert_eq!(
+        checker.take(),
+        [
+            "actor query library.templates.get template-1",
+            "actor query issuance.configurations.get SERVER-CONFIG-001",
+            "actor command issuance.credentials.unsigned.create <id>",
+            "internal command issuance.status_lists.create <id>",
+            "internal command issuance.status_lists.indices.add <id>",
+            "internal command issuance.credentials.sign <id>",
+            "actor query issuance.offers.get offer-1",
+            "actor command issuance.offers.create offer-1",
+            "actor command issuance.offers.credentials.add offer-1",
+        ],
+        "create a credential and its offer"
+    );
+
+    issuance
+        .create_credential(&access, TEMPLATE, "offer-1", unsigned(json!({ "name": "Corro" })))
+        .await
+        .unwrap();
+    assert_eq!(
+        checker.take(),
+        [
+            "actor query library.templates.get template-1",
+            "actor query issuance.configurations.get SERVER-CONFIG-001",
+            "actor command issuance.credentials.unsigned.create <id>",
+            "internal command issuance.status_lists.indices.add <id>",
+            "internal command issuance.credentials.sign <id>",
+            "actor query issuance.offers.get offer-1",
+            "actor command issuance.offers.credentials.add offer-1",
+        ],
+        "create a credential for an offer that exists"
+    );
+
+    issuance
+        .create_offer(&access, "offer-2", vec![TEMPLATE.to_string()], None)
+        .await
+        .unwrap();
+    assert_eq!(
+        checker.take(),
+        [
+            "actor query library.templates.get template-1",
+            "actor query issuance.offers.get offer-2",
+            "actor command issuance.offers.create offer-2",
+            "actor query issuance.offers.get offer-2",
+        ],
+        "create an offer"
+    );
+    issuance
+        .create_offer(&access, "offer-2", vec![TEMPLATE.to_string()], None)
+        .await
+        .unwrap();
+    assert_eq!(
+        checker.take(),
+        [
+            "actor query library.templates.get template-1",
+            "actor query issuance.offers.get offer-2",
+            "actor query issuance.offers.get offer-2",
+        ],
+        "create an offer that exists"
+    );
+
+    issuance
+        .create_credentials_batch(
+            &access,
+            TEMPLATE,
+            None,
+            vec![BatchRow {
+                claims: json!({ "name": "Ferris" }),
+                recipient_email: None,
+            }],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        checker.take(),
+        [
+            "actor query library.templates.get template-1",
+            "actor query issuance.configurations.get SERVER-CONFIG-001",
+            "actor command issuance.credentials.unsigned.create <id>",
+            "actor command issuance.offers.create <id>",
+            "actor command issuance.offers.credentials.add <id>",
+            "actor command issuance.credentials.unsigned.create <id>",
+            "internal command issuance.status_lists.indices.add <id>",
+            "internal command issuance.credentials.sign <id>",
+            "actor command issuance.offers.create <id>",
+            "actor command issuance.offers.credentials.add <id>",
+        ],
+        "create a batch"
+    );
+
+    issuance
+        .update_credential_status(&access, &created.credential_id, StatusType::INVALID)
+        .await
+        .unwrap();
+    assert_eq!(
+        checker.take(),
+        [
+            "actor query issuance.credentials.get <id>",
+            "actor command issuance.credentials.status.update <id>",
+            "internal command issuance.status_lists.indices.update <id>",
+        ],
+        "update the status of a credential"
+    );
+
+    let original = issuance
+        .create_credential(
+            &Access::internal(),
+            SD_JWT_TEMPLATE,
+            "offer-3",
+            NewCredential::Unsigned {
+                credential: json!({ "first_name": "Ferris" }),
+                expires_at: Some(CredentialExpiry::Never),
+            },
+        )
+        .await
+        .unwrap();
+    issuance
+        .reissue_credential(
+            &access,
+            ReissueRequest {
+                original_credential_id: original.credential_id,
+                credential_configuration_id: SD_JWT_TEMPLATE.to_string(),
+                credential: json!({ "first_name": "Ferris" }),
+                expires_at: None,
+                reason: None,
+                trigger_type: None,
+                triggered_by: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        checker.take(),
+        [
+            "actor query issuance.credentials.get <id>",
+            "actor query issuance.configurations.get SERVER-CONFIG-001",
+            "actor query library.templates.get sd-jwt-template",
+            "actor command issuance.credential_reissuances.create <id>",
+            "actor command issuance.credentials.unsigned.create <id>",
+            "internal command issuance.status_lists.indices.add <id>",
+            "internal command issuance.credentials.sign <id>",
+            "actor command issuance.offers.create <id>",
+            "actor command issuance.offers.credentials.add <id>",
+            "actor query issuance.offers.get <id>",
+        ],
+        "reissue a credential"
+    );
+
+    issuance
+        .create_public_offer(&access, "offer-2", TEMPLATE)
+        .await
+        .unwrap();
+    assert_eq!(
+        checker.take(),
+        [
+            "actor query issuance.offers.get offer-2",
+            "actor query library.templates.get template-1",
+            "actor command issuance.public_offers.create public_offer:offer-2",
+        ],
+        "create a public offer"
+    );
+    issuance.list_public_offers(&access).await.unwrap();
+    assert_eq!(
+        checker.take(),
+        [
+            "actor query issuance.public_offers.list -",
+            "actor query issuance.offers.get offer-2",
+        ],
+        "list the public offers"
+    );
+
+    issuance
+        .create_credential(
+            &Access::internal(),
+            TEMPLATE,
+            "offer-2",
+            unsigned(json!({ "name": "Ferris" })),
+        )
+        .await
+        .unwrap();
+    let nonce = issuance.generate_nonce(&Access::public()).await.unwrap();
+    issuance
+        .issue_credentials(
+            &access,
+            &access_token("offer-2").await,
+            credential_request(TEMPLATE, &nonce).await,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        checker.take(),
+        ["internal command issuance.status_lists.indices.add <id>"],
+        "the credential endpoint, for a public offer"
+    );
+}
+
+fn refused_template(result: &Result<impl std::fmt::Debug, IssueError>) -> bool {
+    matches!(
+        result,
+        Err(IssueError::Template(TemplateIssuanceError::Query(
+            agent_shared::handlers::QueryHandlerError::Authorization(_)
+        )))
+    )
+}
+
+/// A caller who may not read a template is refused where the routes refused it: `403` when a credential, an offer or a
+/// reissuance is created, `404` when a public offer is.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_caller_who_may_not_read_the_template_is_refused_as_before() {
+    let database = Database::start().await;
+    let issuance = prepared(&database, fixed_services(&ManualClock::default()), true).await;
+    let original = issuance
+        .create_credential(
+            &Access::internal(),
+            SD_JWT_TEMPLATE,
+            "offer-1",
+            NewCredential::Unsigned {
+                credential: json!({ "first_name": "Ferris" }),
+                expires_at: Some(CredentialExpiry::Never),
+            },
+        )
+        .await
+        .unwrap();
+    let access = actor_access(&Recording::refusing(&["library.templates.get"]));
+    let before = stored(&database).await.len();
+
+    let credential = issuance
+        .create_credential(&access, TEMPLATE, "offer-2", unsigned(json!({ "name": "Ferris" })))
+        .await;
+    assert!(refused_template(&credential), "{credential:?}");
+    let offer = issuance
+        .create_offer(&access, "offer-2", vec![TEMPLATE.to_string()], None)
+        .await;
+    assert!(refused_template(&offer), "{offer:?}");
+    let reissued = issuance
+        .reissue_credential(
+            &access,
+            ReissueRequest {
+                original_credential_id: original.credential_id,
+                credential_configuration_id: SD_JWT_TEMPLATE.to_string(),
+                credential: json!({ "first_name": "Ferris" }),
+                expires_at: None,
+                reason: None,
+                trigger_type: None,
+                triggered_by: None,
+            },
+        )
+        .await;
+    assert!(refused_template(&reissued), "{reissued:?}");
+    let public_offer = issuance.create_public_offer(&access, "offer-1", TEMPLATE).await;
+    assert!(
+        matches!(
+            public_offer,
+            Err(IssueError::InvalidRequest(InvalidRequest::PublicOfferTemplateNotFound))
+        ),
+        "{public_offer:?}"
+    );
+    assert_eq!(stored(&database).await.len(), before);
+}
+
+/// A caller who may not read an offer is refused (`403`) where the routes read it for their answer: before an offer
+/// that exists is reused or answered, after a reissuance, and for each offer of the list of public offers.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_caller_who_may_not_read_the_offer_is_refused_as_before() {
+    let database = Database::start().await;
+    let issuance = prepared(&database, fixed_services(&ManualClock::default()), true).await;
+    let internal = Access::internal();
+    let original = issuance
+        .create_credential(
+            &internal,
+            SD_JWT_TEMPLATE,
+            "offer-1",
+            NewCredential::Unsigned {
+                credential: json!({ "first_name": "Ferris" }),
+                expires_at: Some(CredentialExpiry::Never),
+            },
+        )
+        .await
+        .unwrap();
+    issuance
+        .create_public_offer(&internal, "offer-1", SD_JWT_TEMPLATE)
+        .await
+        .unwrap();
+    let access = actor_access(&Recording::refusing(&["issuance.offers.get"]));
+    let unauthorized = |result: &Result<_, IssueError>| matches!(result, Err(IssueError::Unauthorized(_)));
+
+    let credential = issuance
+        .create_credential(&access, SD_JWT_TEMPLATE, "offer-1", unsigned(json!({})))
+        .await
+        .map(|_| ());
+    assert!(unauthorized(&credential), "{credential:?}");
+    let offer = issuance
+        .create_offer(&access, "offer-1", vec![SD_JWT_TEMPLATE.to_string()], None)
+        .await
+        .map(|_| ());
+    assert!(unauthorized(&offer), "{offer:?}");
+    let before = stored_types(&database).await.len();
+    let reissued = issuance
+        .reissue_credential(
+            &access,
+            ReissueRequest {
+                original_credential_id: original.credential_id,
+                credential_configuration_id: SD_JWT_TEMPLATE.to_string(),
+                credential: json!({ "first_name": "Ferris" }),
+                expires_at: None,
+                reason: None,
+                trigger_type: None,
+                triggered_by: None,
+            },
+        )
+        .await
+        .map(|_| ());
+    assert!(unauthorized(&reissued), "{reissued:?}");
+    // Refused after the reissuance, its credential and its offer were written, as before.
+    assert_eq!(
+        count(&stored_types(&database).await[before..], "offer.credentials-added"),
+        1
+    );
+    assert!(matches!(
+        issuance.list_public_offers(&access).await,
+        Err(shared_kernel::authorization::AuthorizationError::Forbidden)
+    ));
+}
+
+/// A caller who may read and add to offers but not create them reuses an offer that exists, as before: the creation
+/// is asked only for an offer that does not exist.
+#[tokio::test]
+#[serial_test::serial]
+async fn the_creation_of_an_offer_is_asked_only_for_a_new_offer() {
+    let database = Database::start().await;
+    let issuance = prepared(&database, fixed_services(&ManualClock::default()), false).await;
+    let created = issuance
+        .create_offer(&Access::internal(), "offer-1", vec![TEMPLATE.to_string()], None)
+        .await
+        .unwrap();
+    let access = actor_access(&Recording::refusing(&["issuance.offers.create"]));
+
+    assert_eq!(
+        issuance
+            .create_offer(&access, "offer-1", vec![TEMPLATE.to_string()], None)
+            .await
+            .unwrap(),
+        created
+    );
+    issuance
+        .create_credential(&access, TEMPLATE, "offer-1", unsigned(json!({ "name": "Ferris" })))
+        .await
+        .unwrap();
+    assert!(matches!(
+        issuance
+            .create_offer(&access, "offer-2", vec![TEMPLATE.to_string()], None)
+            .await,
+        Err(IssueError::Unauthorized(_))
+    ));
+}
+
+/// A caller who may read a credential but not update its status is refused (`403`) before it learns whether the
+/// credential has a status list entry, as before.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_status_update_is_authorized_before_a_missing_entry_is_refused() {
+    let database = Database::start().await;
+    let issuance = start(&database).await;
+    let created = issuance
+        .create_credential(
+            &Access::internal(),
+            TEMPLATE,
+            "offer-1",
+            unsigned(json!({ "name": "Ferris" })),
+        )
+        .await
+        .unwrap();
+    let access = actor_access(&Recording::refusing(&["issuance.credentials.status.update"]));
+
+    let updated = issuance
+        .update_credential_status(&access, &created.credential_id, StatusType::INVALID)
+        .await;
+    assert!(matches!(updated, Err(IssueError::Unauthorized(_))), "{updated:?}");
+}
+
+/// The steps of the instance within a request ask the checker of the routes as `Caller::Internal`: a refused index
+/// allocation fails the signing at creation and the credential endpoint, both `500` as before.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_refused_index_allocation_fails_the_request_as_before() {
+    let database = Database::start().await;
+    let issuance = prepared(&database, fixed_services(&ManualClock::default()), true).await;
+    let refusing = actor_access(&Recording::refusing(&["issuance.status_lists.indices.add"]));
+
+    let created = issuance
+        .create_credential(&refusing, TEMPLATE, "offer-1", unsigned(json!({ "name": "Ferris" })))
+        .await;
+    assert!(
+        matches!(created, Err(IssueError::IndexAllocationRefused(_))),
+        "{created:?}"
+    );
+
+    issuance
+        .create_offer(&Access::internal(), "offer-2", vec![TEMPLATE.to_string()], None)
+        .await
+        .unwrap();
+    issuance
+        .create_public_offer(&Access::internal(), "offer-2", TEMPLATE)
+        .await
+        .unwrap();
+    issuance
+        .create_credential(
+            &Access::internal(),
+            TEMPLATE,
+            "offer-2",
+            unsigned(json!({ "name": "Ferris" })),
+        )
+        .await
+        .unwrap();
+    let nonce = issuance.generate_nonce(&Access::public()).await.unwrap();
+    let issued = issuance
+        .issue_credentials(
+            &refusing,
+            &access_token("offer-2").await,
+            credential_request(TEMPLATE, &nonce).await,
+        )
+        .await;
+    assert!(
+        matches!(issued, Err(CredentialEndpointError::Unauthorized(_))),
+        "{issued:?}"
+    );
 }

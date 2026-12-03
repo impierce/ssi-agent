@@ -64,7 +64,9 @@ impl LibraryState {
     }
 }
 
-/// Issuance reads the templates it issues from through this port, with the checker of the routes.
+/// Issuance reads the templates it issues from through this port. The state the application gives issuance keeps the
+/// checker that allows everything: the use cases of issuance ask `library.templates.get` of the checker of the issuance
+/// routes, for their caller, before they read.
 #[shared_kernel::async_trait]
 impl bc_issuance::templates::Templates for LibraryState {
     async fn template(

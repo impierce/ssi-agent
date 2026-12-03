@@ -52,7 +52,7 @@ pub(crate) async fn credential(
     })?;
     let credential_response = state
         .issuance
-        .issue_credentials(&access_token, credential_request)
+        .issue_credentials(&state.access(None), &access_token, credential_request)
         .await?;
     Ok((StatusCode::OK, Json(credential_response)).into_response())
 }

@@ -71,6 +71,9 @@ entries in `model/issuance/BEHAVIOUR-CHANGES.md`:
 - A lost race of two writes at the credential, notification or status list routes is `503`
   `persistence#aggregate-conflict`, no longer `500` (S-B-27).
 - The integration events of offers, credentials and reissuances carry no `callerid` or `callertype` (S-B-26).
+- The authorization checker of the routes is asked the questions it was asked before, in the same order, but for the
+  reads of an answer after its write as `Caller::Internal` (`issuance.offers.get`, `issuance.credentials.get`), which
+  are gone (S-B-32).
 - In the builds of the tests only: the `id` of W3C credentials, the notification IDs, the times, the pre-authorized
   codes and the first status list are no longer fixed values (S-B-19).
 

@@ -364,6 +364,7 @@ impl IntoApiErrorExt for IssueError {
             IssueError::StatusList(error) => error.into_api_error(),
             IssueError::PublicOffer(error) => error.into_api_error(),
             IssueError::Reissuance(error) => error.into_api_error(),
+            IssueError::IndexAllocationRefused(_) => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
             IssueError::Store(failure) => failure.into_api_error(),
         }
     }
@@ -743,6 +744,16 @@ pub mod tests {
                 IssueError::Reissuance(ReissuanceError::AlreadyExists),
                 StatusCode::CONFLICT,
                 Some("issuance#reissuance-already-exists"),
+            ),
+            (
+                IssueError::IndexAllocationRefused(shared_kernel::authorization::AuthorizationError::Forbidden),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                None,
+            ),
+            (
+                IssueError::Unauthorized(shared_kernel::authorization::AuthorizationError::Forbidden),
+                StatusCode::FORBIDDEN,
+                Some("authorization#forbidden"),
             ),
             (
                 IssueError::Store(StoreFailure::Conflict),

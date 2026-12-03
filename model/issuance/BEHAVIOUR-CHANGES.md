@@ -195,3 +195,12 @@ same way (`the_application_publishes_the_issuance_integration_events`) and chang
 | S-B-29 | A notification with a description of any size was kept. | A notification whose event would exceed 64 KiB (an `event_description` of more than about 64,675 characters) is `400` `invalid_notification_request`. Test: `endpoint_errors_successfully_convert_to_public_errors`. | `agent_api_http/src/v0/issuance/error.rs` | foundation (EventSourcingDB) |
 | S-B-30 | `GET /v0/list-all-credential-reissuances` listed the reissuances in no defined order (a `HashMap`). | In the order of their creation. Test: `a_reissuance_is_recorded_under_a_new_id_and_listed`. | `projections.rs`, `queries.rs` | bug fix |
 | S-B-31 | The application initialized the server config with `agent_issuance::state::initialize`, which panicked on a failure, and `/readyz` showed no projection of issuance. | The start prepares the server config through the facade, before the authorization context starts, and fails with an error naming the cause; the application then starts the reaction to template events and the bridge, and waits for them, up to 30 seconds each, before it serves. `/readyz` shows the projections of issuance (`issuance-public-offers`, `issuance-reissuances`, `issuance-status-lists`, `issuance-credentials`, `issuance-offers`, `issuance-server-configs`), the reaction (`issuance-template-reaction`, as before) and the bridge (`event-bus-issuance-offer-bridge`, `-credential-`, `-reissuance-`). Test: `the_application_publishes_the_issuance_integration_events` reads `/readyz`. | `agent_application/src/lib.rs`, `issuance.rs` | foundation (ArchitectureKit) |
+
+## Review of the cut-over
+
+What the review of the cut-over changed or recorded, per item of its worklist; each finding was checked against the
+code before it was acted on.
+
+| ID | Before (`agent_issuance`) | After (`bc-issuance`) | Where | Type |
+| --- | --- | --- | --- | --- |
+| S-B-32 | `POST /v0/credentials` read its answer after the writes, through the query handlers, as `Caller::Internal`: the offer (`issuance.offers.get`) and the credential (`issuance.credentials.get`); `POST /v0/create-credentials-batch` read the offer of each row so (`issuance.offers.get`). | The answers are built from the events written, so these reads, and their questions to the checker, are gone; every other question of the routes is asked as before, in the same order (`FINDINGS.md`, section 9, "Authorization questions per use case"; test `asks_the_checker_as_the_routes_did`). | `flows.rs` | foundation (ArchitectureKit) |

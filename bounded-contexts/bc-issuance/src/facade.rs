@@ -711,14 +711,19 @@ impl Issuance {
         Ok(queries::public_offer(&state))
     }
 
-    /// `GET /v0/get-all-public-offers`: every public offer that is not deleted, newest first.
+    /// `GET /v0/get-all-public-offers`: every public offer that is not deleted, newest first, with the number of
+    /// responses of its offer, which the caller is asked `issuance.offers.get` for, offer by offer, as before.
     ///
     /// # Errors
     ///
     /// If the caller may not.
     pub async fn list_public_offers(&self, access: &Access) -> Result<Vec<PublicOfferSummary>, AuthorizationError> {
         access.authorize_query(None, "issuance.public_offers.list").await?;
-        Ok(queries::list_public_offers(&self.inner.public_offers.view, &self.inner.offers.view).await)
+        let summaries = queries::list_public_offers(&self.inner.public_offers.view, &self.inner.offers.view).await;
+        for summary in &summaries {
+            access.authorize_query(Some(&summary.id), "issuance.offers.get").await?;
+        }
+        Ok(summaries)
     }
 
     /// `POST /v0/reissue-credential`, once the credential and the template are checked: records the reissuance under a
