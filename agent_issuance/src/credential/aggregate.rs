@@ -19,7 +19,7 @@ use identity_kit::sd_jwt_vc::{
 use identity_kit::status_list::{StatusListRef, StatusListToken, StatusType};
 use identity_kit::vc::Timestamp;
 use jsonwebtoken::Header;
-use oid4vc_core::jwt;
+use oid4vc_core::{jwt, Sign as _};
 use oid4vci::credential_format_profiles::ietf_sd_jwt_vc::dc_sd_jwt::{DcSdJwt, DcSdJwtParameters};
 use oid4vci::credential_format_profiles::vc_jose_cose::vc_sd_jwt::{self, VcSdJwt, VcSdJwtParameters};
 use oid4vci::credential_format_profiles::w3c_verifiable_credentials::jwt_vc_json::{
@@ -372,12 +372,20 @@ impl Aggregate for Credential {
 
                         vc_jwt_object.insert("status".to_string(), json!(status_claim));
 
+                        let algorithm = jwt_vc_json_algorithm(signer.alg())?;
+                        let did_method = get_preferred_did_method().to_string();
+                        // `jwt::encode` looks the key identifier up again and fails as a whole, so a missing one is
+                        // told apart here: past this check, a failure is the key's.
+                        if services.issuer.key_id(&did_method, algorithm).await.is_none() {
+                            return Err(KeyIdError);
+                        }
+
                         // jwt::encode sets the header by itself.
                         json!(jwt::encode(
                             services.issuer.clone(),
-                            Header::new(jwt_vc_json_algorithm(signer.alg())?),
+                            Header::new(algorithm),
                             vc_jwt_object,
-                            &get_preferred_did_method().to_string()
+                            &did_method
                         )
                         .await
                         .map_err(|error| CredentialError::SigningError(error.to_string()))?)
@@ -956,7 +964,10 @@ impl Credential {
     async fn signer(&self, issuer: &Arc<Subject>) -> Result<SubjectSigner, CredentialError> {
         let algorithm = match self.signing_algorithm {
             Some(algorithm) => algorithm,
-            None => JwsAlgorithm::try_from(get_preferred_signing_algorithm()).map_err(|_| KeyIdError)?,
+            None => {
+                let preferred = get_preferred_signing_algorithm();
+                JwsAlgorithm::try_from(preferred).map_err(|_| UnsupportedPreferredSigningAlgorithm(preferred))?
+            }
         };
         let did_method = get_preferred_did_method();
         SubjectSigner::new(issuer.clone(), did_method, algorithm)
@@ -1515,8 +1526,10 @@ pub mod credential_tests {
         signed_credential.as_str().unwrap()
     }
 
-    /// The test issuer, with an ML-DSA-65 key signing for the preferred DID method, and that key.
-    async fn issuer_with_ml_dsa_key() -> (
+    /// The test issuer, with a key of `algorithm` signing for the preferred DID method, and that key.
+    async fn issuer_with_key(
+        algorithm: JwsAlgorithm,
+    ) -> (
         Arc<IssuerSubject>,
         identity_kit::keys::KeySigner<Arc<dyn identity_kit::keys::KeyStore>>,
     ) {
@@ -1526,17 +1539,12 @@ pub mod credential_tests {
 
         let issuer = IssuerSubject::test_subject().await;
         let store: Arc<dyn KeyStore> = Arc::new(InMemoryKeyStore::new());
-        let key = store
-            .generate(KeySpec::new(KeyType::Akp, JwsAlgorithm::MlDsa65))
-            .await
-            .unwrap();
-        let key = KeySigner::new(store, key, JwsAlgorithm::MlDsa65).await.unwrap();
-        let method: identity_kit::did::DidUrl = "did:web:example.org#ml-dsa".parse().unwrap();
+        let key_type = KeyType::for_algorithm(algorithm).unwrap();
+        let key = store.generate(KeySpec::new(key_type, algorithm)).await.unwrap();
+        let key = KeySigner::new(store, key, algorithm).await.unwrap();
+        let method: identity_kit::did::DidUrl = "did:web:example.org#added-key".parse().unwrap();
         issuer
-            .insert_verification_method_id(
-                StorageKey::new(get_preferred_did_method(), JwsAlgorithm::MlDsa65),
-                method.clone(),
-            )
+            .insert_verification_method_id(StorageKey::new(get_preferred_did_method(), algorithm), method.clone())
             .await
             .unwrap();
         issuer
@@ -1572,7 +1580,7 @@ pub mod credential_tests {
     #[serial_test::serial]
     #[tokio::test]
     async fn sd_jwt_vc_is_signed_with_the_templates_algorithm() {
-        let (issuer, key) = issuer_with_ml_dsa_key().await;
+        let (issuer, key) = issuer_with_key(JwsAlgorithm::MlDsa65).await;
 
         let events = sign_credential(
             issuer,
@@ -1588,6 +1596,25 @@ pub mod credential_tests {
         assert!(jws
             .verify(&identity_kit::jose::DefaultVerifier, key.public_jwk())
             .is_ok());
+    }
+
+    /// The test configuration prefers EdDSA, so this template's ES256 is not the preferred algorithm.
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn jwt_vc_json_is_signed_with_the_templates_algorithm() {
+        let (issuer, _key) = issuer_with_key(JwsAlgorithm::ES256).await;
+
+        let events = sign_credential(
+            issuer,
+            JWT_VC_JSON_VC1_1_CREDENTIAL_CONFIGURATION.clone(),
+            UNSIGNED_VC1_1_CREDENTIAL.clone(),
+            Some(JwsAlgorithm::ES256),
+        )
+        .await
+        .unwrap();
+
+        let header = jsonwebtoken::decode_header(signed_credential(&events)).unwrap();
+        assert_eq!(header.alg, jsonwebtoken::Algorithm::ES256);
     }
 
     #[serial_test::serial]
@@ -1610,22 +1637,22 @@ pub mod credential_tests {
         );
     }
 
+    #[rstest]
+    #[case::vc_sd_jwt(VC2_SD_JWT_CREDENTIAL_CONFIGURATION.clone(), UNSIGNED_VC2_SD_JWT_CREDENTIAL.clone())]
+    #[case::dc_sd_jwt(DC_SD_JWT_CREDENTIAL_CONFIGURATION.clone(), UNSIGNED_DC_SD_JWT_CREDENTIAL.clone())]
     #[serial_test::serial]
     #[tokio::test]
-    async fn an_sd_jwt_vc_the_issuer_key_cannot_sign_is_not_issued() {
+    async fn an_sd_jwt_vc_the_issuer_key_cannot_sign_is_not_issued(
+        #[case] credential_configuration: CredentialConfigurationsSupportedObject,
+        #[case] unsigned_credential: serde_json::Value,
+    ) {
         use identity_kit::keys::InMemoryKeyStore;
 
         // A store without the issuer keys, so that every signature fails.
         let mut issuer = IssuerSubject::test_subject().await;
         issuer.key_store = Arc::new(InMemoryKeyStore::new());
 
-        let result = sign_credential(
-            Arc::new(issuer),
-            VC2_SD_JWT_CREDENTIAL_CONFIGURATION.clone(),
-            UNSIGNED_VC2_SD_JWT_CREDENTIAL.clone(),
-            None,
-        )
-        .await;
+        let result = sign_credential(Arc::new(issuer), credential_configuration, unsigned_credential, None).await;
 
         assert!(matches!(result, Err(CredentialError::SigningError(_))));
     }
