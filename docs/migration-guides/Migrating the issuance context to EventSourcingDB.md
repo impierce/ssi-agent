@@ -36,7 +36,10 @@ instance knows nothing it issued before:
   status list (`credentialStatus`, `status`), and `GET /ietf-oauth-token-status-list/<id>` answers `404` without body
   for every list of before. A verifier can no longer read the status of such a credential: a status set before the
   update, a revocation or a suspension, is no longer served, and the status of these credentials can no longer be
-  changed through UniCore. If credentials in the field must stay revocable, issue them again after the update.
+  changed through UniCore. What a verifier concludes from a status list it cannot fetch is the verifier's policy. If you
+  rely on revocations or suspensions of credentials issued before the update, plan for it before you update: issue
+  them again, or keep the previous instance serving their status lists. If credentials in the field must stay
+  revocable, issue them again after the update.
 - **Reissuances** of before are no longer listed.
 - **The server config** (the credential issuer metadata and the credential configurations) is built again at the first
   start, from the configuration and from the templates of the library context; the metadata a wallet reads are the same
