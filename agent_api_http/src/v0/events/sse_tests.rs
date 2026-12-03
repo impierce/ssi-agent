@@ -65,13 +65,17 @@ const SOURCE: &str = "https://unicore.test";
 
 /// The integration event of a stored event of the tests: of type `com.impierce.unicore.<type>`, with the `source`,
 /// `subject` and `data` the stored data name.
-fn integration_event(event_type: &str, data: &serde_json::Value) -> Option<CloudEvent> {
-    let event_type = event_type.strip_prefix("com.impierce.unicore.test-context.")?;
-    Some(
-        CloudEvent::new(format!("com.impierce.unicore.{event_type}"), data["source"].as_str()?)
-            .with_subject(data["subject"].as_str()?)
+fn integration_event(event_type: &str, data: &serde_json::Value) -> Result<Option<CloudEvent>, serde_json::Error> {
+    let Some(event_type) = event_type.strip_prefix("com.impierce.unicore.test-context.") else {
+        return Ok(None);
+    };
+    let source: String = serde_json::from_value(data["source"].clone())?;
+    let subject: String = serde_json::from_value(data["subject"].clone())?;
+    Ok(Some(
+        CloudEvent::new(format!("com.impierce.unicore.{event_type}"), source)
+            .with_subject(subject)
             .with_data(data["data"].clone()),
-    )
+    ))
 }
 
 pub(crate) const TEST_CONTEXT: ContextIntegrationEvents = ContextIntegrationEvents {

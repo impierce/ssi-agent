@@ -80,13 +80,23 @@ pub const INTEGRATION_EVENTS: shared_kernel::ContextIntegrationEvents = shared_k
 };
 
 /// The integration event of a stored connection event, by its type and data, with the payload, type and subject of
-/// [`integration_event`]; the stream sets its ID and time. `None` for an event of another aggregate or context, of a
-/// type without integration event, or whose data does not decode.
-#[must_use]
-pub fn stored_integration_event(event_type: &str, data: &serde_json::Value) -> Option<CloudEvent> {
+/// [`integration_event`]; the stream sets its ID and time. `Ok(None)` for an event of another aggregate or context, or
+/// of a type without integration event.
+///
+/// # Errors
+///
+/// If the data of a connection event does not decode.
+pub fn stored_integration_event(
+    event_type: &str,
+    data: &serde_json::Value,
+) -> Result<Option<CloudEvent>, serde_json::Error> {
     use architecturekit::Events as _;
-    let event = ConnectionEvent::from_data(event_type, data.clone())?.ok()?;
-    integration_event(&event)?.into_cloud_event(None, None).ok()
+    let Some(event) = ConnectionEvent::from_data(event_type, data.clone()) else {
+        return Ok(None);
+    };
+    integration_event(&event?)
+        .map(|integration_event| integration_event.into_cloud_event(None, None))
+        .transpose()
 }
 
 #[cfg(test)]
@@ -162,7 +172,9 @@ mod tests {
     #[test]
     fn the_integration_event_of_a_stored_event_is_that_of_its_typed_event() {
         use architecturekit::Events as _;
-        let projected = stored_integration_event(added().event_type(), &added().to_data().unwrap()).unwrap();
+        let projected = stored_integration_event(added().event_type(), &added().to_data().unwrap())
+            .unwrap()
+            .unwrap();
         assert_eq!(
             projected.event_type,
             "com.impierce.unicore.connection.invitation.created"
@@ -176,12 +188,13 @@ mod tests {
             connection_id: "conn-1".to_string(),
         });
         assert_eq!(
-            stored_integration_event(removed.event_type(), &removed.to_data().unwrap()),
+            stored_integration_event(removed.event_type(), &removed.to_data().unwrap()).unwrap(),
             None
         );
         assert_eq!(
-            stored_integration_event("com.impierce.unicore.identity.profile.created", &json!({})),
+            stored_integration_event("com.impierce.unicore.identity.profile.created", &json!({})).unwrap(),
             None
         );
+        assert!(stored_integration_event(added().event_type(), &json!({ "connection_id": 1 })).is_err());
     }
 }

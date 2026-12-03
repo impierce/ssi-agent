@@ -179,7 +179,7 @@ mod tests {
                     variants,
                 },
                 stored_event_types: &[],
-                integration_event: |_, _| None,
+                integration_event: |_, _| Ok(None),
             }
         }
         const FIRST: &[IntegrationEventVariantDoc] = &[IntegrationEventVariantDoc {

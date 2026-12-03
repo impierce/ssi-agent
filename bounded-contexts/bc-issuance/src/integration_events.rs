@@ -264,21 +264,26 @@ pub const INTEGRATION_EVENTS: shared_kernel::ContextIntegrationEvents = shared_k
 };
 
 /// The integration event of a stored event of an offer, a credential or a reissuance, by its type and data, with the
-/// payload, type and subject of [`WithIntegrationEvent::integration_event`]; the stream sets its ID and time. `None`
-/// for an event of another aggregate or context, of a type without integration event, or whose data does not decode.
-#[must_use]
-pub fn integration_event(event_type: &str, data: &serde_json::Value) -> Option<CloudEvent> {
+/// payload, type and subject of [`WithIntegrationEvent::integration_event`]; the stream sets its ID and time.
+/// `Ok(None)` for an event of another aggregate or context, or of a type without integration event.
+///
+/// # Errors
+///
+/// If the data of an event of an offer, a credential or a reissuance does not decode.
+pub fn integration_event(event_type: &str, data: &serde_json::Value) -> Result<Option<CloudEvent>, serde_json::Error> {
     use architecturekit::Events as _;
     let integration_event = if let Some(event) = OfferEvent::from_data(event_type, data.clone()) {
-        event.ok()?.integration_event()
+        event?.integration_event()
     } else if let Some(event) = CredentialEvent::from_data(event_type, data.clone()) {
-        event.ok()?.integration_event()
+        event?.integration_event()
+    } else if let Some(event) = ReissuanceEvent::from_data(event_type, data.clone()) {
+        event?.integration_event()
     } else {
-        ReissuanceEvent::from_data(event_type, data.clone())?
-            .ok()?
-            .integration_event()
+        return Ok(None);
     };
-    integration_event?.into_cloud_event(None, None).ok()
+    integration_event
+        .map(|integration_event| integration_event.into_cloud_event(None, None))
+        .transpose()
 }
 
 #[cfg(test)]
@@ -475,7 +480,9 @@ mod tests {
             triggered_by: None,
             created_at: time(),
         });
-        let projected = integration_event(event.event_type(), &event.to_data().unwrap()).unwrap();
+        let projected = integration_event(event.event_type(), &event.to_data().unwrap())
+            .unwrap()
+            .unwrap();
         let expected = event.integration_event().unwrap().into_cloud_event(None, None).unwrap();
         assert_eq!(
             (
@@ -495,12 +502,9 @@ mod tests {
             .event_types()
             .any(|event_type| event_type == "com.impierce.unicore.issuance.credential.reissued"));
         assert_eq!(
-            integration_event("com.impierce.unicore.library.template.created", &serde_json::json!({})),
+            integration_event("com.impierce.unicore.library.template.created", &serde_json::json!({})).unwrap(),
             None
         );
-        assert_eq!(
-            integration_event(event.event_type(), &serde_json::json!({ "unexpected": true })),
-            None
-        );
+        assert!(integration_event(event.event_type(), &serde_json::json!({ "unexpected": true })).is_err());
     }
 }

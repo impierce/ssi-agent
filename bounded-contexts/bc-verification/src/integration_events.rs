@@ -166,23 +166,34 @@ pub const INTEGRATION_EVENTS: shared_kernel::ContextIntegrationEvents = shared_k
 /// The integration event of a stored request event, by its type and data, with the payload, type and subject of
 /// [`integration_event`]; the stream sets its ID and time. The ID of the request is the `state` of the request of
 /// `created`, and the `state` of a verified response, which the facade requires and by which it found the request.
-/// `None` for an event of another aggregate or context, of a type without integration event, without `state`, or whose
-/// data does not decode.
-#[must_use]
-pub fn stored_integration_event(event_type: &str, data: &serde_json::Value) -> Option<CloudEvent> {
+/// `Ok(None)` for an event of another aggregate or context, of a type without integration event, or without `state`.
+///
+/// # Errors
+///
+/// If the data of a request event does not decode.
+pub fn stored_integration_event(
+    event_type: &str,
+    data: &serde_json::Value,
+) -> Result<Option<CloudEvent>, serde_json::Error> {
     use architecturekit::Events as _;
-    let event = AuthorizationRequestEvent::from_data(event_type, data.clone())?.ok()?;
-    let request_id = match &event {
-        AuthorizationRequestEvent::Created(created) => state_of(&created.authorization_request)?.to_string(),
-        AuthorizationRequestEvent::SIOPv2ResponseVerified(verified) => verified.state.clone()?,
-        AuthorizationRequestEvent::OID4VPResponseVerified(verified) => verified.state.clone()?,
-        AuthorizationRequestEvent::FormUrlEncodedCreated(_) | AuthorizationRequestEvent::ObjectSigned(_) => {
-            return None
-        }
+    let Some(event) = AuthorizationRequestEvent::from_data(event_type, data.clone()) else {
+        return Ok(None);
     };
-    integration_event(&event, &request_id)?
-        .into_cloud_event(None, None)
-        .ok()
+    let event = event?;
+    let request_id = match &event {
+        AuthorizationRequestEvent::Created(created) => {
+            state_of(&created.authorization_request).map(ToString::to_string)
+        }
+        AuthorizationRequestEvent::SIOPv2ResponseVerified(verified) => verified.state.clone(),
+        AuthorizationRequestEvent::OID4VPResponseVerified(verified) => verified.state.clone(),
+        AuthorizationRequestEvent::FormUrlEncodedCreated(_) | AuthorizationRequestEvent::ObjectSigned(_) => None,
+    };
+    let Some(request_id) = request_id else {
+        return Ok(None);
+    };
+    integration_event(&event, &request_id)
+        .map(|integration_event| integration_event.into_cloud_event(None, None))
+        .transpose()
 }
 
 #[cfg(test)]
@@ -282,7 +293,9 @@ mod tests {
             })
         };
         let event = verified(Some("req-1"));
-        let projected = stored_integration_event(event.event_type(), &event.to_data().unwrap()).unwrap();
+        let projected = stored_integration_event(event.event_type(), &event.to_data().unwrap())
+            .unwrap()
+            .unwrap();
         assert_eq!(
             projected.event_type,
             "com.impierce.unicore.verification.presentation.verified"
@@ -294,8 +307,9 @@ mod tests {
         );
         let event = verified(None);
         assert_eq!(
-            stored_integration_event(event.event_type(), &event.to_data().unwrap()),
+            stored_integration_event(event.event_type(), &event.to_data().unwrap()).unwrap(),
             None
         );
+        assert!(stored_integration_event(event.event_type(), &json!({ "validated": "yes" })).is_err());
     }
 }

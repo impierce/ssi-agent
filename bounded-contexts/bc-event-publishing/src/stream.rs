@@ -28,6 +28,7 @@ use shared_kernel::ContextIntegrationEvents;
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::broadcast;
+use tracing::{debug, warn};
 
 /// How many integration events a subscriber may fall behind before it loses the oldest, as the event bus allowed.
 pub const FAN_OUT_CAPACITY: usize = 1024;
@@ -79,13 +80,29 @@ struct Shared {
 impl Shared {
     /// The integration event of a stored event, from the context whose list names its type; that context alone reads
     /// its data.
-    fn integration_event(&self, event_type: &str, data: &serde_json::Value) -> Option<CloudEvent> {
-        let context = self.contexts.iter().find(|context| context.reads(event_type))?;
-        (context.integration_event)(event_type, data)
+    fn integration_event(
+        &self,
+        event_type: &str,
+        data: &serde_json::Value,
+    ) -> Result<Option<CloudEvent>, serde_json::Error> {
+        match self.contexts.iter().find(|context| context.reads(event_type)) {
+            Some(context) => (context.integration_event)(event_type, data),
+            None => Ok(None),
+        }
     }
 
+    /// The integration event of `stored`, with its ID and time; none for an event whose data its context cannot
+    /// decode, which is skipped and logged at `debug` only, since every catch-up meets it again.
     fn of_stored(&self, stored: &StoredEvent) -> Option<CloudEvent> {
-        let mut event = self.integration_event(stored.ty(), stored.data())?;
+        let Ok(event) = self.integration_event(stored.ty(), stored.data()) else {
+            debug!(
+                event_id = stored.id(),
+                event_type = stored.ty(),
+                "Catch-up skips a stored event whose data does not decode"
+            );
+            return None;
+        };
+        let mut event = event?;
         event.id = stored.id().to_string();
         event.time = Some(*stored.time());
         Some(event)
@@ -104,10 +121,19 @@ impl architecturekit::Projection for Follower {
     type Error = Infallible;
 
     async fn apply(&self, event: Envelope<StoredEvent>) -> Result<(), Infallible> {
-        if let Some(mut integration_event) = self.shared.integration_event(event.data.ty(), event.data.data()) {
-            integration_event.id = event.id.to_string();
-            integration_event.time = Some(event.time);
-            self.shared.fan_out.send(integration_event);
+        match self.shared.integration_event(event.data.ty(), event.data.data()) {
+            Ok(Some(mut integration_event)) => {
+                integration_event.id = event.id.to_string();
+                integration_event.time = Some(event.time);
+                self.shared.fan_out.send(integration_event);
+            }
+            Ok(None) => {}
+            // One event that does not decode must not stop the integration events of every context.
+            Err(_) => warn!(
+                event_id = %event.id,
+                event_type = event.data.ty(),
+                "Integration event stream skips a stored event whose data does not decode"
+            ),
         }
         Ok(())
     }
@@ -435,7 +461,7 @@ impl EventBus for FanOut {
 
 /// Logs a projection that reads again after reading failed, at `warn`: it may pass, and needs attention if it repeats.
 fn log_reconnect(reconnect: &architecturekit::Reconnect) {
-    tracing::warn!(
+    warn!(
         projection = reconnect.projection.as_deref().unwrap_or_default(),
         attempt = reconnect.attempt,
         delay_ms = u64::try_from(reconnect.delay.as_millis()).unwrap_or(u64::MAX),

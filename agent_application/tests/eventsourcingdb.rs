@@ -984,12 +984,15 @@ const MADE_UP_STORED: &str = "com.impierce.unicore.made-up.thing.happened";
 /// Its integration event type.
 const MADE_UP: &str = "com.impierce.unicore.made_up.thing.happened";
 
-fn made_up_integration_event(event_type: &str, data: &Value) -> Option<shared_kernel::event_bus::CloudEvent> {
-    (event_type == MADE_UP_STORED).then(|| {
+fn made_up_integration_event(
+    event_type: &str,
+    data: &Value,
+) -> Result<Option<shared_kernel::event_bus::CloudEvent>, serde_json::Error> {
+    Ok((event_type == MADE_UP_STORED).then(|| {
         shared_kernel::event_bus::CloudEvent::new(MADE_UP, "/services/made-up")
             .with_subject(data["id"].as_str().unwrap_or_default())
             .with_data(data.clone())
-    })
+    }))
 }
 
 const MADE_UP_CONTEXT: agent_application::ContextIntegrationEvents = agent_application::ContextIntegrationEvents {

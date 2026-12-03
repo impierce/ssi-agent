@@ -15,12 +15,17 @@ const SOURCE: &str = "https://unicore.test";
 const HAPPENED: &str = "com.impierce.unicore.test.thing.happened";
 const IGNORED: &str = "com.impierce.unicore.test.thing.ignored";
 
-fn integration_event(event_type: &str, data: &Value) -> Option<CloudEvent> {
-    (event_type == HAPPENED).then(|| {
+/// The integration event of a stored event of the tests; data without a string `id` does not decode.
+fn integration_event(event_type: &str, data: &Value) -> Result<Option<CloudEvent>, serde_json::Error> {
+    if event_type != HAPPENED {
+        return Ok(None);
+    }
+    let id: String = serde_json::from_value(data["id"].clone())?;
+    Ok(Some(
         CloudEvent::new("com.impierce.unicore.test.happened", "/services/test")
-            .with_subject(data["id"].as_str().unwrap_or_default())
-            .with_data(data.clone())
-    })
+            .with_subject(id)
+            .with_data(data.clone()),
+    ))
 }
 
 const TEST_CONTEXT: ContextIntegrationEvents = ContextIntegrationEvents {
@@ -220,4 +225,52 @@ async fn the_catch_up_reads_at_most_its_cap_of_stored_events() {
     let whole = stream.catch_up_reading_at_most(&all, None, 100, 5).await.unwrap();
     assert_eq!(ids(&whole), [first.as_str(), last.as_str()]);
     assert!(!whole.truncated);
+}
+
+/// A stored event of a type a context reads whose data does not decode is skipped: live, it is logged once at `warn`
+/// with its ID and type only, and the stream goes on, ready, with the next event; the catch-up skips it.
+#[tokio::test]
+#[tracing_test::traced_test]
+async fn a_stored_event_that_does_not_decode_is_skipped_and_the_stream_goes_on() {
+    let database = Database::start().await;
+    let stream = start(&database).await;
+    let mut events = stream.subscribe(EventFilter::default());
+
+    let undecodable = database
+        .client()
+        .write_events(
+            vec![EventCandidate::builder()
+                .source(SOURCE.to_string())
+                .subject("/test/thing/broken".to_string())
+                .ty(HAPPENED.to_string())
+                .data(json!({ "id": 7, "secret": "not-logged" }))
+                .build()],
+            vec![],
+        )
+        .await
+        .unwrap()[0]
+        .id()
+        .to_string();
+    let next_id = write(&database, HAPPENED, "b").await;
+    assert_eq!(next(&mut events).await.unwrap().id, next_id);
+    assert!(stream.supervision().is_ready());
+
+    let message = "Integration event stream skips a stored event whose data does not decode";
+    logs_assert(|lines: &[&str]| {
+        let skipped: Vec<_> = lines.iter().filter(|line| line.contains(message)).collect();
+        match skipped.as_slice() {
+            [line]
+                if line.contains(" WARN ")
+                    && line.contains(&format!("event_id={undecodable}"))
+                    && line.contains(HAPPENED)
+                    && !line.contains("not-logged") =>
+            {
+                Ok(())
+            }
+            _ => Err(format!("one warning with ID and type: {skipped:?}")),
+        }
+    });
+
+    let caught_up = stream.catch_up(&EventFilter::default(), None, 100).await.unwrap();
+    assert_eq!(ids(&caught_up), [next_id.as_str()]);
 }

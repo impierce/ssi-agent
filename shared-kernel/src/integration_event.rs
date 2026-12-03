@@ -230,7 +230,9 @@ pub trait IntegrationEvent: Serialize + Send + Sync + 'static {
 /// application: the documentation of its [`IntegrationEvent`] enum, whose variants list its types, and the pure function
 /// that turns a domain event of the context, as stored (its type and data), into zero or one integration event.
 ///
-/// The function sets everything but the `id` and the `time`, which the stream takes from the stored event.
+/// The function sets everything but the `id` and the `time`, which the stream takes from the stored event. It tells
+/// "no integration event" (`Ok(None)`) from "an event of the context whose data does not decode" (`Err`), so that
+/// the stream can skip the latter and say so.
 #[derive(Debug, Clone, Copy)]
 pub struct ContextIntegrationEvents {
     /// The documentation of the integration events, with their types and their `source`.
@@ -238,9 +240,11 @@ pub struct ContextIntegrationEvents {
     /// The types of the stored domain events the function reads, one list per aggregate: the stream hands a stored
     /// event only to the context whose list names its type, and reads nothing else of an event no context names.
     pub stored_event_types: &'static [&'static [&'static str]],
-    /// The integration event of a stored domain event of the context, given its event type and data; `None` for an
-    /// event of another context, of a type without integration event, or whose data the context cannot read.
-    pub integration_event: fn(event_type: &str, data: &serde_json::Value) -> Option<CloudEvent>,
+    /// The integration event of a stored domain event of the context, given its event type and data: `Ok(None)` for an
+    /// event of another context or of a type without integration event, and an error for an event of a type the
+    /// context reads whose data does not decode.
+    pub integration_event:
+        fn(event_type: &str, data: &serde_json::Value) -> Result<Option<CloudEvent>, serde_json::Error>,
 }
 
 impl ContextIntegrationEvents {

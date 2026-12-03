@@ -220,13 +220,20 @@ pub const INTEGRATION_EVENTS: shared_kernel::ContextIntegrationEvents = shared_k
 };
 
 /// The integration event of a stored template event, by its type and data, with the payload, type and subject of
-/// [`TemplateIntegrationEvent::from`]; the stream sets its ID and time. `None` for an event of another aggregate or
-/// context, or whose data does not decode.
-#[must_use]
-pub fn integration_event(event_type: &str, data: &serde_json::Value) -> Option<CloudEvent> {
+/// [`TemplateIntegrationEvent::from`]; the stream sets its ID and time. `Ok(None)` for an event of another aggregate or
+/// context.
+///
+/// # Errors
+///
+/// If the data of a template event does not decode.
+pub fn integration_event(event_type: &str, data: &serde_json::Value) -> Result<Option<CloudEvent>, serde_json::Error> {
     use architecturekit::Events as _;
-    let event = TemplateEvent::from_data(event_type, data.clone())?.ok()?;
-    TemplateIntegrationEvent::from(&event).into_cloud_event(None, None).ok()
+    let Some(event) = TemplateEvent::from_data(event_type, data.clone()) else {
+        return Ok(None);
+    };
+    TemplateIntegrationEvent::from(&event?)
+        .into_cloud_event(None, None)
+        .map(Some)
 }
 
 #[cfg(test)]
@@ -285,7 +292,9 @@ mod tests {
             template_id: "tmpl-1".to_string(),
             title: "New Title".to_string(),
         });
-        let projected = integration_event(event.event_type(), &event.to_data().unwrap()).unwrap();
+        let projected = integration_event(event.event_type(), &event.to_data().unwrap())
+            .unwrap()
+            .unwrap();
         assert_eq!(projected.event_type, "com.impierce.unicore.template.title_updated");
         assert_eq!(projected.source, "/services/template");
         assert_eq!(projected.subject.as_deref(), Some("tmpl-1"));
@@ -294,8 +303,9 @@ mod tests {
             Some(serde_json::json!({ "template_id": "tmpl-1", "title": "New Title" }))
         );
         assert_eq!(
-            integration_event("com.impierce.unicore.identity.connection.added", &serde_json::json!({})),
+            integration_event("com.impierce.unicore.identity.connection.added", &serde_json::json!({})).unwrap(),
             None
         );
+        assert!(integration_event(event.event_type(), &serde_json::json!({ "title": 1 })).is_err());
     }
 }
