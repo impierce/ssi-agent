@@ -599,7 +599,16 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let status = response.status();
+        let problem: Value =
+            serde_json::from_slice(&axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(
+            (status, &problem["title"]),
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                &serde_json::json!("Authorization Unavailable")
+            )
+        );
     }
 
     #[serial_test::serial]

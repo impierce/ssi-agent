@@ -33,7 +33,7 @@ pub(crate) async fn get_all_catalogs(
     let catalogs = list_catalogs(&state, caller(actor))
         .await
         .map_err(IntoApiErrorExt::into_api_error)?;
-    let filtered_catalogs: Vec<CatalogDto> = catalogs.into_iter().rev().map(CatalogDto::from).collect();
+    let filtered_catalogs: Vec<CatalogDto> = crate::utils::newest_first(catalogs).map(CatalogDto::from).collect();
 
     Ok((StatusCode::OK, Json(filtered_catalogs)).into_response())
 }

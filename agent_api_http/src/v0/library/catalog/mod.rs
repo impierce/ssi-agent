@@ -2,7 +2,7 @@ pub mod openapi;
 pub mod queries;
 use crate::error::IntoApiErrorExt;
 use crate::extractors::{JsonBody, RequestActor};
-use crate::handlers::{caller, command_handler};
+use crate::handlers::{authorize_command, caller, command_handler};
 use crate::API_VERSION;
 use agent_library::catalog::{
     aggregate::{CatalogDisplay, CatalogVisibility},
@@ -160,6 +160,21 @@ pub(crate) async fn add_templates_to_catalog(
         .map_err(IntoApiErrorExt::into_api_error)?
         .ok_or_else(|| CatalogError::CatalogNotFound(catalog_id.clone()).into_api_error())?;
 
+    let command = CatalogCommand::AddTemplateIds {
+        catalog_id: catalog_id.clone(),
+        template_ids: template_ids.clone(),
+    };
+    // Authorized before the templates are looked up, so a caller who may not add templates is refused whatever they
+    // name.
+    authorize_command(
+        state.authorization_checker.as_ref(),
+        actor.clone(),
+        &catalog_id,
+        &command,
+    )
+    .await
+    .map_err(IntoApiErrorExt::into_api_error)?;
+
     // A template hidden from the caller is refused exactly like a missing one, as the catalog itself refuses those.
     let not_found = templates_not_found(&state, caller(actor.clone()), &template_ids)
         .await
@@ -167,11 +182,6 @@ pub(crate) async fn add_templates_to_catalog(
     if !not_found.is_empty() {
         return Err(CatalogError::TemplateNotFound(not_found.join(", ")).into_api_error());
     }
-
-    let command = CatalogCommand::AddTemplateIds {
-        catalog_id: catalog_id.clone(),
-        template_ids,
-    };
 
     command_handler(
         state.authorization_checker.clone(),
@@ -526,72 +536,130 @@ mod tests {
         Arc::new(state)
     }
 
-    fn assert_catalog_mutation_sequence(
-        requests: &[AuthorizationRequest],
-        actor: &Actor,
-        catalog_id: &str,
-        command_operation_name: &'static str,
-    ) {
-        // The changed catalog is read back filtered for the actor, which authorizes nothing more.
-        assert_eq!(requests.len(), 2);
-        assert_eq!(requests[0].caller, Caller::Actor(actor.clone()));
-        assert_eq!(requests[1].caller, Caller::Actor(actor.clone()));
+    fn get_catalog_operation(catalog_id: &str) -> AuthorizationOperation {
+        AuthorizationOperation::Query {
+            resource_id: Some(catalog_id.to_string()),
+            operation_name: "library.catalogs.get",
+        }
+    }
 
+    fn catalog_command(catalog_id: &str, operation_name: &'static str) -> AuthorizationOperation {
+        AuthorizationOperation::Command {
+            aggregate_id: catalog_id.to_string(),
+            resource_id: None,
+            operation_name,
+        }
+    }
+
+    fn operations(requests: &Mutex<Vec<AuthorizationRequest>>) -> Vec<(Caller, AuthorizationOperation)> {
+        requests
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|request| (request.caller.clone(), request.operation.clone()))
+            .collect()
+    }
+
+    /// The changed catalog is read back filtered for the actor, which authorizes nothing more.
+    #[tokio::test]
+    async fn adding_templates_to_a_catalog_preserves_the_authorization_boundary() {
+        let catalog_id = "catalog-1";
+        let actor = Actor::user("user@example.test");
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let state = catalog_state(Arc::clone(&requests), catalog_id).await;
+
+        add_templates_to_catalog(
+            State(state),
+            RequestActor(Some(actor.clone())),
+            JsonBody(AddTemplatesRequest {
+                catalog_id: catalog_id.to_string(),
+                template_ids: Vec::new(),
+            }),
+        )
+        .await
+        .unwrap();
+
+        // The command is authorized once before the templates are looked up, and once as it runs.
+        let caller = Caller::Actor(actor);
         assert_eq!(
-            requests[0].operation,
-            AuthorizationOperation::Query {
-                resource_id: Some(catalog_id.to_string()),
-                operation_name: "library.catalogs.get",
-            }
-        );
-        assert_eq!(
-            requests[1].operation,
-            AuthorizationOperation::Command {
-                aggregate_id: catalog_id.to_string(),
-                resource_id: None,
-                operation_name: command_operation_name,
-            }
+            operations(&requests),
+            [
+                (caller.clone(), get_catalog_operation(catalog_id)),
+                (
+                    caller.clone(),
+                    catalog_command(catalog_id, "library.catalogs.templates.add")
+                ),
+                (caller, catalog_command(catalog_id, "library.catalogs.templates.add")),
+            ]
         );
     }
 
+    /// The changed catalog is read back filtered for the actor, which authorizes nothing more.
     #[tokio::test]
-    async fn catalog_template_mutations_preserve_the_authorization_boundary() {
+    async fn removing_templates_from_a_catalog_preserves_the_authorization_boundary() {
         let catalog_id = "catalog-1";
         let actor = Actor::user("user@example.test");
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let state = catalog_state(Arc::clone(&requests), catalog_id).await;
 
-        for (operation_name, add) in [
-            ("library.catalogs.templates.add", true),
-            ("library.catalogs.templates.remove", false),
-        ] {
-            let requests = Arc::new(Mutex::new(Vec::new()));
-            let state = catalog_state(Arc::clone(&requests), catalog_id).await;
+        remove_templates_from_catalog(
+            State(state),
+            RequestActor(Some(actor.clone())),
+            JsonBody(RemoveTemplatesRequest {
+                catalog_id: catalog_id.to_string(),
+                template_ids: Vec::new(),
+            }),
+        )
+        .await
+        .unwrap();
 
-            if add {
-                add_templates_to_catalog(
-                    State(state),
-                    RequestActor(Some(actor.clone())),
-                    JsonBody(AddTemplatesRequest {
-                        catalog_id: catalog_id.to_string(),
-                        template_ids: Vec::new(),
-                    }),
-                )
-                .await
-                .unwrap();
-            } else {
-                remove_templates_from_catalog(
-                    State(state),
-                    RequestActor(Some(actor.clone())),
-                    JsonBody(RemoveTemplatesRequest {
-                        catalog_id: catalog_id.to_string(),
-                        template_ids: Vec::new(),
-                    }),
-                )
-                .await
-                .unwrap();
+        let caller = Caller::Actor(actor);
+        assert_eq!(
+            operations(&requests),
+            [
+                (caller.clone(), get_catalog_operation(catalog_id)),
+                (caller, catalog_command(catalog_id, "library.catalogs.templates.remove")),
+            ]
+        );
+    }
+
+    /// Allows everything but adding templates to catalogs.
+    struct DeniesAddingTemplates;
+
+    #[async_trait]
+    impl AuthorizationChecker for DeniesAddingTemplates {
+        async fn is_authorized(&self, request: &AuthorizationRequest) -> Result<(), AuthorizationError> {
+            match request.operation {
+                AuthorizationOperation::Command {
+                    operation_name: "library.catalogs.templates.add",
+                    ..
+                } => Err(AuthorizationError::Forbidden),
+                _ => Ok(()),
             }
-
-            assert_catalog_mutation_sequence(&requests.lock().unwrap(), &actor, catalog_id, operation_name);
         }
+    }
+
+    #[tokio::test]
+    async fn adding_a_missing_template_without_permission_to_add_answers_forbidden() {
+        let catalog_id = "catalog-1";
+        let mut state = (*catalog_state(Arc::default(), catalog_id).await).clone();
+        state.authorization_checker = Arc::new(DeniesAddingTemplates);
+
+        let error = add_templates_to_catalog(
+            State(Arc::new(state)),
+            RequestActor(Some(Actor::user("user@example.test"))),
+            JsonBody(AddTemplatesRequest {
+                catalog_id: catalog_id.to_string(),
+                template_ids: vec!["missing-template".to_string()],
+            }),
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(
+            (error.status(), error.title()),
+            (StatusCode::FORBIDDEN, Some("Forbidden"))
+        );
     }
 
     mod endpoints {

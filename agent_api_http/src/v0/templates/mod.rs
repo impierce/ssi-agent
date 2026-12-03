@@ -21,7 +21,7 @@ use http_api_problem::ApiError;
 use hyper::{header, StatusCode};
 use identity_kit::jose::JwsAlgorithm;
 use serde::{Deserialize, Serialize};
-use shared_kernel::authorization::{Caller, CallerAccess};
+use shared_kernel::authorization::CallerAccess;
 use std::{collections::HashMap, sync::Arc};
 use uuid::Uuid;
 
@@ -234,7 +234,7 @@ pub(crate) async fn create_template(
     .await?;
 
     // Return the template.
-    queries::get_template(&state, Caller::Internal, &template_id)
+    queries::get_changed_template(&state, caller(actor), &template_id)
         .await
         .map_err(IntoApiErrorExt::into_api_error)?
         .map(|template_view| {
@@ -321,7 +321,7 @@ pub(crate) async fn duplicate_template(
     .await?;
 
     // Return the duplicated template.
-    let new_template = queries::get_template(&state, Caller::Internal, &new_template_id)
+    let new_template = queries::get_changed_template(&state, caller(actor), &new_template_id)
         .await
         .map_err(IntoApiErrorExt::into_api_error)?
         .ok_or_else(|| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR))?;
@@ -762,6 +762,7 @@ mod tests {
     use agent_store::in_memory::InMemory;
     use axum::{body::to_bytes, response::IntoResponse};
     use serde_json::json;
+    use shared_kernel::authorization::Caller;
     use std::sync::Arc;
 
     async fn create_source_template(state: &Arc<LibraryState>, template_id: &str, visibility: Visibility) {
