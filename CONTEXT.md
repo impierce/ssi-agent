@@ -22,7 +22,7 @@ Find where domain concepts live in code:
 | `bc-verification`     | Verification, relying party         | `AuthorizationRequest`                | `src/request.rs`, `src/facade.rs` (on ArchitectureKit and EventSourcingDB) |
 | `bc-authorization`    | OAuth 2.0 authorization server      | `Client`, `OAuth2AuthorizationRequest`, `AuthorizationCode`, `AccessToken` | `src/request.rs`, `src/code.rs`, `src/facade.rs` (on ArchitectureKit and EventSourcingDB) |
 | `bc-identity`         | DID, Profile, Service, Connection   | `Profile`, `Document`, `Service`, `Connection` | `src/document.rs`, `src/profile.rs`, `src/facade.rs` (on ArchitectureKit and EventSourcingDB) |
-| `agent_api_http`      | HTTP API, Handlers, Routing         | N/A (presentation layer)              | `src/handlers.rs`, `src/v0/`                            |
+| `agent_api_http`      | HTTP API, Handlers, Routing         | N/A (presentation layer)              | `src/lib.rs`, `src/v0/`                                 |
 | `bc-library`          | Templates, Catalogs                 | `Template`, `Catalog`                 | `src/template.rs`, `src/catalog.rs`, `src/facade.rs` (on ArchitectureKit and EventSourcingDB) |
 | `bc-key-management`   | Key providers, Keys                 | `KeyProvider`, `Key`                  | `src/key.rs`, `src/key_providers.rs`, `src/facade.rs` (on ArchitectureKit and EventSourcingDB) |
 | `bc-event-publishing` | Event publishers, integration event stream | `EventPublisher`              | `src/publisher.rs`, `src/stream.rs`, `src/facade.rs` (on ArchitectureKit and EventSourcingDB) |
