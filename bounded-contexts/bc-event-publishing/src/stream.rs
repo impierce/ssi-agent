@@ -8,6 +8,8 @@
 //! - **ID:** the integration event of a stored event has the stored event's ID, a decimal number, as its `id`: unique
 //!   across contexts, which share one database, and growing with every event, so that `Last-Event-ID` is a position.
 //!   The `time` is the stored event's time.
+//! - **Catch-up:** reads at most [`MAX_EVENTS_READ_PER_CATCH_UP`] stored events per request, matching or not, and
+//!   hands a stored event only to the context whose list names its type.
 //! - **Delivery:** at most once. A subscriber gets the events applied after it subscribed; one more than
 //!   [`FAN_OUT_CAPACITY`] behind loses the oldest and gets [`EventBusError::Lagged`]. The position of the stream lives
 //!   in memory: after a failure that may pass, the projection reads again from the last event it applied, and after a
@@ -29,6 +31,9 @@ use tokio::sync::broadcast;
 
 /// How many integration events a subscriber may fall behind before it loses the oldest, as the event bus allowed.
 pub const FAN_OUT_CAPACITY: usize = 1024;
+
+/// How many stored events a catch-up reads at most, matching or not, as the reader of the history before examined.
+pub const MAX_EVENTS_READ_PER_CATCH_UP: usize = 10_000;
 
 /// The name of the projection of the stream, as `/readyz` and the log name it.
 const PROJECTION_NAME: &str = "integration-event-stream";
@@ -54,10 +59,14 @@ pub struct CatchUp {
     /// The `Last-Event-ID` asked for is no position of this database: not a decimal number, or after its last event.
     /// The events are then the latest ones.
     pub unknown_last_event_id: bool,
-    /// The catch-up stopped on the limit before the last event stored.
+    /// The catch-up stopped before the last event stored: on the limit, or after reading
+    /// [`MAX_EVENTS_READ_PER_CATCH_UP`] stored events.
     pub truncated: bool,
-    /// The ID of the last stored event the catch-up read, matching or not: where a truncated catch-up goes on, and up
-    /// to which a live event was in reach of the catch-up.
+    /// Where a truncated catch-up after a `Last-Event-ID` goes on: the last stored event it read, matching or not.
+    /// `None` for the latest events, which a later request cannot continue.
+    pub resume_after: Option<String>,
+    /// The ID of the last stored event the catch-up read, matching or not, up to which a live event was in reach of
+    /// the catch-up.
     pub read_up_to: Option<String>,
 }
 
@@ -68,10 +77,11 @@ struct Shared {
 }
 
 impl Shared {
+    /// The integration event of a stored event, from the context whose list names its type; that context alone reads
+    /// its data.
     fn integration_event(&self, event_type: &str, data: &serde_json::Value) -> Option<CloudEvent> {
-        self.contexts
-            .iter()
-            .find_map(|context| (context.integration_event)(event_type, data))
+        let context = self.contexts.iter().find(|context| context.reads(event_type))?;
+        (context.integration_event)(event_type, data)
     }
 
     fn of_stored(&self, stored: &StoredEvent) -> Option<CloudEvent> {
@@ -232,31 +242,44 @@ impl IntegrationEventStream {
         last_event_id: Option<&str>,
         limit: usize,
     ) -> Result<CatchUp, CatchUpError> {
+        self.catch_up_reading_at_most(filter, last_event_id, limit, MAX_EVENTS_READ_PER_CATCH_UP)
+            .await
+    }
+
+    /// [`IntegrationEventStream::catch_up`], reading at most `cap` stored events.
+    pub(crate) async fn catch_up_reading_at_most(
+        &self,
+        filter: &EventFilter,
+        last_event_id: Option<&str>,
+        limit: usize,
+        cap: usize,
+    ) -> Result<CatchUp, CatchUpError> {
         let last = last_event(&self.store).await.map_err(CatchUpError)?;
         let after = match last_event_id {
             None => None,
             Some(id) => match id.parse::<Revision>() {
                 Ok(position) if last.is_some_and(|last| position <= last) => Some(position),
                 _ => {
-                    let mut latest = self.latest(filter, limit, last).await?;
+                    let mut latest = self.latest(filter, limit, last, cap).await?;
                     latest.unknown_last_event_id = true;
                     return Ok(latest);
                 }
             },
         };
         match after {
-            Some(after) => self.after(filter, after, limit, last).await,
-            None => self.latest(filter, limit, last).await,
+            Some(after) => self.after(filter, after, limit, last, cap).await,
+            None => self.latest(filter, limit, last, cap).await,
         }
     }
 
-    /// The matching events after `after`, up to `last`, at most `limit`, oldest first.
+    /// The matching events after `after`, up to `last`, at most `limit`, oldest first, from at most `cap` stored events.
     async fn after(
         &self,
         filter: &EventFilter,
         after: Revision,
         limit: usize,
         last: Option<Revision>,
+        cap: usize,
     ) -> Result<CatchUp, CatchUpError> {
         let mut catch_up = CatchUp {
             read_up_to: Some(after.to_string()),
@@ -281,7 +304,13 @@ impl IntegrationEventStream {
             .await
             .map_err(CatchUpError)?
             .boxed();
+        let mut read = 0usize;
         while let Some(stored) = events.try_next().await.map_err(CatchUpError)? {
+            if read == cap {
+                catch_up.truncated = true;
+                break;
+            }
+            read += 1;
             if let Some(event) = self.shared.of_stored(&stored).filter(|event| filter.matches(event)) {
                 if catch_up.events.len() == limit {
                     catch_up.truncated = true;
@@ -291,15 +320,21 @@ impl IntegrationEventStream {
             }
             catch_up.read_up_to = Some(stored.id().to_string());
         }
+        if catch_up.truncated {
+            catch_up.resume_after.clone_from(&catch_up.read_up_to);
+        }
         Ok(catch_up)
     }
 
-    /// The latest `limit` matching events up to `last`, oldest first.
+    /// The latest `limit` matching events up to `last`, oldest first, from at most `cap` stored events. Reading stops
+    /// at the cap as the reader of the history before stopped: the events that matched are answered, and the catch-up
+    /// is truncated, without a position to resume after.
     async fn latest(
         &self,
         filter: &EventFilter,
         limit: usize,
         last: Option<Revision>,
+        cap: usize,
     ) -> Result<CatchUp, CatchUpError> {
         let mut catch_up = CatchUp {
             read_up_to: last.map(|last| last.to_string()),
@@ -323,7 +358,13 @@ impl IntegrationEventStream {
             .await
             .map_err(CatchUpError)?
             .boxed();
+        let mut read = 0usize;
         while let Some(stored) = events.try_next().await.map_err(CatchUpError)? {
+            if read == cap {
+                catch_up.truncated = true;
+                break;
+            }
+            read += 1;
             if let Some(event) = self.shared.of_stored(&stored).filter(|event| filter.matches(event)) {
                 catch_up.events.push(event);
                 if catch_up.events.len() == limit {

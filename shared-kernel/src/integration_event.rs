@@ -235,12 +235,23 @@ pub trait IntegrationEvent: Serialize + Send + Sync + 'static {
 pub struct ContextIntegrationEvents {
     /// The documentation of the integration events, with their types and their `source`.
     pub docs: IntegrationEventGroupDoc,
+    /// The types of the stored domain events the function reads, one list per aggregate: the stream hands a stored
+    /// event only to the context whose list names its type, and reads nothing else of an event no context names.
+    pub stored_event_types: &'static [&'static [&'static str]],
     /// The integration event of a stored domain event of the context, given its event type and data; `None` for an
     /// event of another context, of a type without integration event, or whose data the context cannot read.
     pub integration_event: fn(event_type: &str, data: &serde_json::Value) -> Option<CloudEvent>,
 }
 
 impl ContextIntegrationEvents {
+    /// Whether the function reads stored events of `event_type`.
+    #[must_use]
+    pub fn reads(&self, event_type: &str) -> bool {
+        self.stored_event_types
+            .iter()
+            .any(|event_types| event_types.contains(&event_type))
+    }
+
     /// The integration event types of the context.
     pub fn event_types(&self) -> impl Iterator<Item = &'static str> {
         self.docs.variants.iter().map(|variant| variant.event_type)

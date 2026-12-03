@@ -255,6 +255,11 @@ impl IntegrationEvents {
 /// The integration events of the issuance context, for the integration event stream of the application.
 pub const INTEGRATION_EVENTS: shared_kernel::ContextIntegrationEvents = shared_kernel::ContextIntegrationEvents {
     docs: <IssuanceIntegrationEvent as IntegrationEvent>::DOCS,
+    stored_event_types: &[
+        <OfferEvent as architecturekit::Events>::EVENT_TYPES,
+        <CredentialEvent as architecturekit::Events>::EVENT_TYPES,
+        <ReissuanceEvent as architecturekit::Events>::EVENT_TYPES,
+    ],
     integration_event,
 };
 

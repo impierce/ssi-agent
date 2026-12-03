@@ -87,6 +87,13 @@ pub(crate) const TEST_CONTEXT: ContextIntegrationEvents = ContextIntegrationEven
             fields: &[],
         }],
     },
+    stored_event_types: &[&[
+        "com.impierce.unicore.test-context.issuance.credential.offered",
+        "com.impierce.unicore.test-context.issuance.credential.issued",
+        "com.impierce.unicore.test-context.issuance.credential.revoked",
+        "com.impierce.unicore.test-context.template.created",
+        "com.impierce.unicore.test-context.template.title_updated",
+    ]],
     integration_event,
 };
 

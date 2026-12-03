@@ -159,6 +159,7 @@ impl IntegrationEvents {
 /// The integration events of the verification context, for the integration event stream of the application.
 pub const INTEGRATION_EVENTS: shared_kernel::ContextIntegrationEvents = shared_kernel::ContextIntegrationEvents {
     docs: <VerificationIntegrationEvent as shared_kernel::IntegrationEvent>::DOCS,
+    stored_event_types: &[<AuthorizationRequestEvent as architecturekit::Events>::EVENT_TYPES],
     integration_event: stored_integration_event,
 };
 

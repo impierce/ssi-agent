@@ -75,6 +75,7 @@ pub fn cloud_event(
 /// application.
 pub const INTEGRATION_EVENTS: shared_kernel::ContextIntegrationEvents = shared_kernel::ContextIntegrationEvents {
     docs: <ConnectionIntegrationEvent as shared_kernel::IntegrationEvent>::DOCS,
+    stored_event_types: &[<ConnectionEvent as architecturekit::Events>::EVENT_TYPES],
     integration_event: stored_integration_event,
 };
 

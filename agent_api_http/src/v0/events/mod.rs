@@ -316,20 +316,21 @@ pub async fn events_sse_handler(
         catchup_items.push(Ok(frame_of(&cloud_event)));
     }
 
-    // 4a. The catch-up stopped on the limit, so events between the last one above and the live stream are in neither.
+    // 4a. The catch-up stopped on the limit, or on the number of stored events it reads, so events between the last one
+    // above and the live stream are in neither.
     if catch_up.truncated {
         let mut frame = sse::Event::default().event("truncated").data(
             json!({
                 "warning": "Catch-up truncated; events between the last catch-up event and the live stream were not delivered",
                 "limit": limit,
-                "resume_after": catch_up.read_up_to.as_deref().map(encode_event_id),
+                "resume_after": catch_up.resume_after.as_deref().map(encode_event_id),
             })
             .to_string(),
         );
 
         // A browser `EventSource` takes its next `Last-Event-ID` from the frame's `id` and never
         // from the payload, so without this a reconnect repeats the query that truncated.
-        if let Some(resume_after) = catch_up.read_up_to.as_deref() {
+        if let Some(resume_after) = catch_up.resume_after.as_deref() {
             frame = frame.id(encode_event_id(resume_after));
         }
 

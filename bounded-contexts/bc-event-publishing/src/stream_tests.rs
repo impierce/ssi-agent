@@ -36,6 +36,7 @@ const TEST_CONTEXT: ContextIntegrationEvents = ContextIntegrationEvents {
             fields: &[],
         }],
     },
+    stored_event_types: &[&[HAPPENED]],
     integration_event,
 };
 
@@ -125,6 +126,7 @@ async fn the_catch_up_reads_the_integration_events_of_before_from_the_database()
     assert_eq!(ids(&cut), [second.as_str()]);
     assert!(cut.truncated);
     assert_eq!(cut.read_up_to.as_deref(), Some(second.as_str()));
+    assert_eq!(cut.resume_after.as_deref(), Some(second.as_str()));
     assert!(stream
         .catch_up(&all, Some(&third), 100)
         .await
@@ -173,4 +175,49 @@ async fn a_subscriber_that_falls_behind_is_told_how_many_it_lost() {
     assert!(matches!(next(&mut lagging).await, Err(EventBusError::Lagged(3))));
     assert_eq!(next(&mut lagging).await.unwrap().id, written[3]);
     assert_eq!(next(&mut lagging).await.unwrap().id, written[4]);
+}
+
+/// A catch-up reads at most as many stored events as its cap, matching or not: after a `Last-Event-ID` it reports a
+/// cut with the last event read to resume after; the latest events are those that matched among the events read, and
+/// the cut is reported without a position. A cap the range does not exceed cuts nothing.
+#[tokio::test]
+async fn the_catch_up_reads_at_most_its_cap_of_stored_events() {
+    let database = Database::start().await;
+    let first = write(&database, HAPPENED, "a").await;
+    let mut ignored = Vec::new();
+    for index in 0..3 {
+        ignored.push(write(&database, IGNORED, &format!("x{index}")).await);
+    }
+    let last = write(&database, HAPPENED, "b").await;
+    let stream = start(&database).await;
+    let all = EventFilter::default();
+
+    let after = stream
+        .catch_up_reading_at_most(&all, Some(&first), 100, 3)
+        .await
+        .unwrap();
+    assert!(after.events.is_empty());
+    assert!(after.truncated);
+    assert_eq!(after.resume_after.as_deref(), Some(ignored[2].as_str()));
+    let resumed = stream
+        .catch_up_reading_at_most(&all, after.resume_after.as_deref(), 100, 3)
+        .await
+        .unwrap();
+    assert_eq!(ids(&resumed), [last.as_str()]);
+    assert!(!resumed.truncated);
+    assert_eq!(resumed.resume_after, None);
+    let exactly = stream
+        .catch_up_reading_at_most(&all, Some(&first), 100, 4)
+        .await
+        .unwrap();
+    assert_eq!(ids(&exactly), [last.as_str()]);
+    assert!(!exactly.truncated);
+
+    let latest = stream.catch_up_reading_at_most(&all, None, 100, 3).await.unwrap();
+    assert_eq!(ids(&latest), [last.as_str()]);
+    assert!(latest.truncated);
+    assert_eq!(latest.resume_after, None);
+    let whole = stream.catch_up_reading_at_most(&all, None, 100, 5).await.unwrap();
+    assert_eq!(ids(&whole), [first.as_str(), last.as_str()]);
+    assert!(!whole.truncated);
 }

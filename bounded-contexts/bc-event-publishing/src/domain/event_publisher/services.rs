@@ -178,6 +178,7 @@ mod tests {
                     description: "",
                     variants,
                 },
+                stored_event_types: &[],
                 integration_event: |_, _| None,
             }
         }

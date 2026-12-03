@@ -215,6 +215,7 @@ pub fn cloud_event(event: &TemplateEvent, sequence: usize, time: DateTime<Utc>) 
 /// application.
 pub const INTEGRATION_EVENTS: shared_kernel::ContextIntegrationEvents = shared_kernel::ContextIntegrationEvents {
     docs: <TemplateIntegrationEvent as IntegrationEvent>::DOCS,
+    stored_event_types: &[<TemplateEvent as architecturekit::Events>::EVENT_TYPES],
     integration_event,
 };
 
