@@ -291,8 +291,8 @@ pub(crate) async fn duplicate_template(
         schema: original_template.schema,
         schema_properties_attributes: original_template.schema_properties_attributes,
         holder_authorization: original_template.holder_authorization,
-        // A duplicate is a local copy, not an import.
         signing_algorithm: original_template.signing_algorithm,
+        // A duplicate is a local copy, not an import.
         origin: None,
     };
 

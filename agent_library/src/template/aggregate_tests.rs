@@ -4348,6 +4348,37 @@ async fn update_signing_algorithm_sets_and_clears_it(
 #[rstest]
 #[serial_test::serial]
 #[tokio::test]
+async fn a_new_template_refuses_an_unsupported_signing_algorithm(template_id: String) {
+    TemplateTestFramework::with(())
+        .given_no_previous_events()
+        .when_async(TemplateCommand::CreateNewTemplate {
+            template_id,
+            source_template_id: None,
+            title: "Diploma".to_string(),
+            display: Box::new(None),
+            data_model: DataModel::W3CVcDataModelV2_0,
+            holder_type: HolderType::Individual,
+            tags: None,
+            status: Status::Draft,
+            visibility: Visibility::Private,
+            credential_expiration: None,
+            description: None,
+            r#type: vec![],
+            schema: Box::new(None),
+            schema_properties_attributes: None,
+            holder_authorization: Authorization::default(),
+            signing_algorithm: Some(JwsAlgorithm::RS256),
+            origin: None,
+        })
+        .await
+        .then_expect_error_message(
+            "Credentials can't be signed with RS256; use ES256, EdDSA, ML-DSA-44, ML-DSA-65 or ML-DSA-87",
+        )
+}
+
+#[rstest]
+#[serial_test::serial]
+#[tokio::test]
 async fn a_template_refuses_an_unsupported_signing_algorithm(template_id: String) {
     TemplateTestFramework::with(())
         .given(vec![template_created_event_with_status(&template_id, Status::Draft)])

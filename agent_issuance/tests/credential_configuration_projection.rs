@@ -1481,10 +1481,8 @@ async fn credential_configuration_advertises_the_templates_signing_algorithm() {
 async fn credential_configuration_without_an_algorithm_advertises_the_preferred_one() {
     let advertised = advertised_signing_algorithms(None).await;
 
-    assert_eq!(
-        serde_json::to_value(advertised).unwrap(),
-        serde_json::json!([serde_json::to_value(agent_shared::config::get_preferred_signing_algorithm()).unwrap()])
-    );
+    // The test configuration prefers EdDSA.
+    assert_eq!(serde_json::to_value(advertised).unwrap(), serde_json::json!(["EdDSA"]));
 }
 
 #[tokio::test]
