@@ -1,7 +1,7 @@
 //! Smoke tests: the complete application state and router start up against the in-memory event store and serve
 //! requests on every surface (probes, metadata, configuration, API and protocol endpoints).
 
-use agent_application::{core_event_verifiers, router, state, ApplicationState};
+use agent_application::{router, state, ApplicationState};
 use agent_secret_manager::subject::Subject;
 use axum::{body::Body, extract::Request, http::StatusCode, Router};
 use bc_holder::test_database::Database;
@@ -45,7 +45,7 @@ async fn get(app: &Router, uri: &str) -> (StatusCode, Value) {
 #[serial]
 async fn the_application_starts_and_serves_every_surface() {
     let (state, _database) = application_state().await;
-    state.verify_persisted_events().await;
+    state.mark_ready();
     let app = router(state);
 
     for uri in [
@@ -73,7 +73,7 @@ async fn the_application_starts_and_serves_every_surface() {
 
 #[tokio::test]
 #[serial]
-async fn the_application_is_not_ready_until_its_persisted_events_are_verified() {
+async fn the_application_is_not_ready_until_it_is_marked_ready() {
     let (state, _database) = application_state().await;
     let app = router(state);
 
@@ -87,13 +87,8 @@ async fn the_application_is_not_ready_until_its_persisted_events_are_verified() 
 
 #[tokio::test]
 #[serial]
-async fn readiness_can_be_granted_explicitly_or_by_custom_event_verifiers() {
+async fn readiness_is_granted_explicitly() {
     let (state, _database) = application_state().await;
-    state.verify_persisted_events_with(core_event_verifiers()).await;
-    let (status, _) = get(&router(state), "/readyz").await;
-    assert_eq!(status, StatusCode::OK);
-
-    let (state, _other_database) = application_state().await;
     state.mark_ready();
     let (status, _) = get(&router(state), "/readyz").await;
     assert_eq!(status, StatusCode::OK);
@@ -103,7 +98,7 @@ async fn readiness_can_be_granted_explicitly_or_by_custom_event_verifiers() {
 #[serial]
 async fn the_application_is_not_ready_while_the_projections_of_the_holder_do_not_run() {
     let (state, _database) = application_state().await;
-    state.verify_persisted_events().await;
+    state.mark_ready();
     let holder = state.api.holder_state.clone().unwrap().holder.clone();
     let app = router(state);
     let (status, _) = get(&app, "/readyz").await;
@@ -121,7 +116,7 @@ async fn the_application_is_not_ready_while_the_projections_of_the_holder_do_not
 #[serial]
 async fn the_application_is_not_ready_while_the_projections_of_the_library_do_not_run() {
     let (state, _database) = application_state().await;
-    state.verify_persisted_events().await;
+    state.mark_ready();
     let library = state.api.library_state.clone().unwrap().library.clone();
     let app = router(state);
     let (status, _) = get(&app, "/readyz").await;
@@ -137,7 +132,7 @@ async fn the_application_is_not_ready_while_the_projections_of_the_library_do_no
 #[serial]
 async fn the_application_is_not_ready_while_the_projections_of_the_identity_context_do_not_run() {
     let (state, _database) = application_state().await;
-    state.verify_persisted_events().await;
+    state.mark_ready();
     let identity = state.api.identity_state.clone().unwrap().identity.clone();
     let app = router(state);
     let (status, _) = get(&app, "/readyz").await;

@@ -12,7 +12,6 @@ publish.workspace = true
 agent_api_http = { path = "../agent_api_http" }
 agent_secret_manager = { path = "../agent_secret_manager" }
 agent_shared = { path = "../agent_shared" }
-agent_store = { path = "../agent_store" }
 bc-authorization = { path = "../bounded-contexts/bc-authorization" }
 bc-event-publishing.workspace = true
 bc-holder = { path = "../bounded-contexts/bc-holder" }
@@ -75,7 +74,7 @@ jsonwebtoken.workspace = true
 reqwest.workspace = true
 serde_norway.workspace = true
 serial_test = "3.0"
-testcontainers-modules = { version = "0.15", features = ["postgres"] }
+testcontainers-modules = "0.15"
 tower.workspace = true
 tracing-test.workspace = true
 url.workspace = true
@@ -83,14 +82,6 @@ url.workspace = true
 [features]
 # Enables the integration tests that start their dependencies (databases, collectors) in Docker containers.
 docker-tests = []
-
-[[test]]
-name = "postgres"
-required-features = ["docker-tests"]
-
-[[test]]
-name = "mongodb"
-required-features = ["docker-tests"]
 
 [[test]]
 name = "telemetry"

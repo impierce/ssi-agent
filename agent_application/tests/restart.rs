@@ -1,8 +1,10 @@
-//! Shared flow for the event store integration tests.
+//! The state of every context survives a restart: the application writes through its routes and facades, starts again
+//! on the same EventSourcingDB, and serves what was written. Each file in `tests/` runs in its own process, so the
+//! configuration this test changes is that of this test binary only.
 
 use agent_application::{router, state, ApplicationState};
 use agent_secret_manager::subject::Subject;
-use agent_shared::config::{config_mut, EventStoreConfig, EventStoreType, SupportedDidMethod, ToggleOptions};
+use agent_shared::config::{config_mut, SupportedDidMethod, ToggleOptions};
 use axum::{body::Body, extract::Request, http::StatusCode, Router};
 use bc_identity::access::Access;
 use bc_identity::key_source::{KeySource, KeySourceError};
@@ -37,19 +39,12 @@ async fn application_state() -> ApplicationState {
     state(Arc::new(Subject::test_subject().await)).await.unwrap()
 }
 
-/// Starts the application against the given event store, writes through the API, then starts it again on the same
-/// store (as after a restart), and asserts that the persisted events are verified and the data is served again.
-///
-/// The event store is configured through [`config_mut`], since the `test_utils` configuration overrides
-/// `UNICORE__EVENT_STORE__CONNECTION_STRING`. Each file in `tests/` runs in its own process, so this only affects the
-/// configuration of the calling test binary.
-pub async fn assert_state_survives_a_restart(type_: EventStoreType, connection_string: String) {
-    config_mut().event_store = EventStoreConfig {
-        type_,
-        connection_string: Some(connection_string),
-    };
+/// Starts the application on an EventSourcingDB of the test's own, writes through the API, then starts it again on the
+/// same database (as after a restart), and asserts that it turns ready and serves the data again.
+#[tokio::test]
+async fn application_state_survives_a_restart() {
     config_mut().feature.kms = true;
-    // Both starts run the holder context on the same EventSourcingDB, as the other contexts on the same event store.
+    // Both starts run every context on the same EventSourcingDB.
     let _database = bc_holder::test_utils::configure_test_database().await;
     config_mut().did_methods.insert(
         SupportedDidMethod::Web,
@@ -60,7 +55,7 @@ pub async fn assert_state_survives_a_restart(type_: EventStoreType, connection_s
     );
 
     let state = application_state().await;
-    state.verify_persisted_events().await;
+    state.mark_ready();
     let issuance = state.api.issuance_state.as_ref().expect("issuance is enabled");
     let reissuance_id = issuance
         .issuance
@@ -174,13 +169,9 @@ pub async fn assert_state_survives_a_restart(type_: EventStoreType, connection_s
     assert_eq!(status, StatusCode::CREATED);
     let catalog_id = catalog["id"].as_str().unwrap().to_string();
 
-    // Restart: a new application state on the same event store.
+    // Restart: a new application state on the same EventSourcingDB.
     let state = application_state().await;
-    let report = state.event_verification.verify_events().await.unwrap();
-    assert!(report.is_compatible(), "{:?}", report.incompatible);
-    assert_eq!(report.checked, 0, "a context still writes to the previous event store");
-
-    state.verify_persisted_events().await;
+    state.mark_ready();
     let app = router(state);
     assert_reissuance_views(&app, &reissuance_id).await;
 

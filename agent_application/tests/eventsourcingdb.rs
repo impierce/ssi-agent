@@ -404,7 +404,7 @@ async fn the_application_bridges_the_connection_events_after_its_start() {
         .unwrap();
     // The stream starts from the last event stored: nothing of before reaches a subscriber, and it keeps no history.
     let mut events = state.integration_events().subscribe(connections());
-    state.verify_persisted_events().await;
+    state.mark_ready();
     let app = router(state);
     let (status, connection) = get(&app, "/v0/connections/conn-1").await;
     assert_eq!(
@@ -488,7 +488,7 @@ async fn the_application_bridges_the_verification_events_after_its_start() {
         .await
         .unwrap();
     let mut events = state.integration_events().subscribe(presentations());
-    state.verify_persisted_events().await;
+    state.mark_ready();
     let app = router(state);
     let (status, before) = get(&app, "/v0/authorization_requests/before").await;
     assert_eq!(
@@ -604,7 +604,7 @@ async fn the_application_publishes_the_issuance_integration_events() {
         sources: vec!["/services/issuance".to_string()],
         ..EventFilter::default()
     });
-    state.verify_persisted_events().await;
+    state.mark_ready();
     let issuance = &state.api.issuance_state.as_ref().unwrap().issuance;
     let watched: Vec<&str> = issuance
         .supervision()
@@ -909,7 +909,7 @@ async fn the_application_publishes_from_eventsourcingdb() {
             state_with_holder_services(Arc::new(Subject::test_subject().await), HolderServices::default().await)
                 .await
                 .unwrap();
-        state.verify_persisted_events().await;
+        state.mark_ready();
         let events_state = state.api.events_state.as_ref().unwrap();
         let watched: Vec<String> = state
             .integration_events
@@ -1054,7 +1054,7 @@ async fn an_application_adds_the_integration_events_of_its_own_contexts() {
     )
     .await
     .unwrap();
-    state.verify_persisted_events().await;
+    state.mark_ready();
     let app = router(state);
 
     let (status, publisher) = post(

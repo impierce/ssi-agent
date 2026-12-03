@@ -64,7 +64,6 @@ agent_secret_manager = { path = "../agent_secret_manager", features = [
     "test_utils",
 ] }
 agent_shared = { path = "../agent_shared", features = ["test_utils"] }
-agent_store = { path = "../agent_store" }
 bc-authorization = { path = "../bounded-contexts/bc-authorization", features = ["test_utils"] }
 bc-event-publishing = { workspace = true, features = ["test-utils"] }
 bc-holder = { path = "../bounded-contexts/bc-holder", features = ["test_utils"] }

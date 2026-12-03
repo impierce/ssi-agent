@@ -48,7 +48,7 @@ fn configure() {
 /// The application on the configured test database, its routes, and the subject it signs with.
 async fn start(subject: &Arc<Subject>) -> Router {
     let state = state(Arc::clone(subject)).await.unwrap();
-    state.verify_persisted_events().await;
+    state.mark_ready();
     router(state)
 }
 
