@@ -52,7 +52,6 @@ identity-kit = { workspace = true, features = ["in-memory"] }
 architecturekit = { version = "1.0.2", features = ["testing"] }
 rstest.workspace = true
 serial_test = "3.0"
-shared-kernel = { workspace = true, features = ["test-utils"] }
 tracing-test.workspace = true
 wiremock.workspace = true
 

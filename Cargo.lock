@@ -73,7 +73,6 @@ dependencies = [
  "bc-library",
  "bc-verification",
  "chrono",
- "cqrs-es",
  "eventsourcingdb 0.1.0",
  "flate2",
  "futures",
@@ -220,13 +219,10 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "config",
- "cqrs-es",
  "dotenvy",
  "flate2",
  "identity-kit",
- "indexmap 2.14.2",
  "jsonwebtoken",
- "model-conformance",
  "oid4vc-core",
  "oid4vci",
  "oid4vp",
@@ -241,7 +237,6 @@ dependencies = [
  "strum 0.26.3",
  "temp-env",
  "thiserror 1.0.69",
- "time",
  "tokio",
  "tracing",
  "url",
@@ -1781,19 +1776,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5ca28b0ae3115b884660db4118d803791fd6756b6e88f39c0f3f7859060d7566"
 dependencies = [
  "libc",
-]
-
-[[package]]
-name = "cqrs-es"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "de58236a73fe80ff6cd1af71c5205ce5652033f0cb47b42f820d82481903fe12"
-dependencies = [
- "async-trait",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
 ]
 
 [[package]]
@@ -5931,17 +5913,12 @@ dependencies = [
  "async-trait",
  "chrono",
  "convert_case 0.11.0",
- "cqrs-es",
  "futures",
  "serde",
  "serde_json",
  "slug",
  "strum 0.28.0",
  "thiserror 1.0.69",
- "tokio",
- "tokio-stream",
- "tracing",
- "url",
  "utoipa",
  "uuid",
 ]

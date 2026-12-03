@@ -33,7 +33,6 @@ utoipa.workspace = true
 agent_shared = { path = "../../agent_shared", features = ["test_utils"] }
 bc-library = { path = ".", features = ["test_utils"] }
 model-conformance = { path = "../../model-conformance" }
-shared-kernel = { workspace = true, features = ["test-utils"] }
 
 architecturekit = { version = "1.0.2", features = ["testing"] }
 rstest.workspace = true

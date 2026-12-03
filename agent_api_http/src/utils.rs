@@ -8,7 +8,10 @@ use indexmap::IndexMap;
 use oid4vc_core::utils::form_urlencoded::from_form_urlencoded_string;
 use serde::de::DeserializeOwned;
 
-pub use agent_shared::custom_queries::newest_first;
+/// Iterates over the values of an insertion-ordered map from newest to oldest.
+pub fn newest_first<K, V>(values: IndexMap<K, V>) -> impl Iterator<Item = V> {
+    values.into_values().rev()
+}
 
 /// Borrows an insertion-ordered map from newest to oldest.
 pub fn newest_first_ref<K, V>(values: &IndexMap<K, V>) -> impl Iterator<Item = &V> {

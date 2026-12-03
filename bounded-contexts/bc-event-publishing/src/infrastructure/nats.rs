@@ -194,14 +194,6 @@ impl NatsEventPublisherWorker {
                     );
                     continue;
                 }
-                Err(err) => {
-                    tracing::error!(
-                        publisher_id = %self.id,
-                        error = %err,
-                        "NATS event publisher worker encountered event bus error"
-                    );
-                    continue;
-                }
             };
 
             let payload = match serde_json::to_vec(&cloud_event) {
