@@ -95,7 +95,7 @@ sections 9 and 10).
 | 4 | identity | `bc-identity` (was `agent_identity`) | 4 | 25 | cut over: `bc-identity` only, `agent_identity` removed (`model/identity/FINDINGS.md`, section 9); step 4: review of the cut-over worked off (`model/identity/BEHAVIOUR-CHANGES.md`, section "Review of the cut-over") |
 | 5 | authorization | `bc-authorization` (was `agent_authorization`) | 4 | 8 | cut over: `bc-authorization` only, `agent_authorization` removed (`model/authorization/FINDINGS.md`, section 9); both passed at `cb1b85b8`; step 4: review of the cut-over worked off (`model/authorization/BEHAVIOUR-CHANGES.md`, section "Review of the cut-over") |
 | 6 | verification | `bc-verification` (was `agent_verification`) | 1 | 3 | cut over: `bc-verification` only, `agent_verification` removed (`model/verification/FINDINGS.md`, section 9); both passed at `5386bdda`, the last commit with both is `883cd9fd`; step 4: review of the cut-over worked off (`model/verification/BEHAVIOUR-CHANGES.md`, section "Review of the cut-over") |
-| 7 | issuance | `bc-issuance` (was `agent_issuance`) | 7 | 27 | cut over: `bc-issuance` only, `agent_issuance` removed (`model/issuance/FINDINGS.md`, section 9); both passed at `a9adeb9b`, the last commit with both is `cc231e69`; step 4 open |
+| 7 | issuance | `bc-issuance` (was `agent_issuance`) | 7 | 27 | cut over: `bc-issuance` only, `agent_issuance` removed (`model/issuance/FINDINGS.md`, section 9); both passed at `a9adeb9b`, the last commit with both is `cc231e69`; step 4: review of the cut-over worked off (`model/issuance/BEHAVIOUR-CHANGES.md`, section "Review of the cut-over") |
 | 8 | event publishing | `bc-event-publishing` | 1 | 5 | cut over: the facade, the integration event stream and the workers of `bc-event-publishing`, the aggregate on `cqrs-es` and the event bus of the application removed (`model/event-publishing/FINDINGS.md`, section 10); both passed at `01ddceff`, the last commit with both is `2b192d3f`; step 4 open |
 | 9 | removal of what is left: `agent_store`, the `cqrs-es` parts of `shared-kernel`, the event bus, the `event_store` configuration, the dependencies | | | | not started |
 
@@ -161,7 +161,7 @@ event publishing shares.
   nonces, public offers and reissuances of before are unknown afterwards, and the server config is built again at
   start. Credentials already issued name status lists the instance no longer has: their status list URLs answer `404`,
   so verifiers cannot read their status, and it cannot be changed (`model/issuance/BEHAVIOUR-CHANGES.md`, S-B-25; the
-  migration guide of the context).
+  migration guide of the context, which also says what an operator who relies on revocations of before plans for).
 - A context whose aggregate IDs are chosen by callers or are values a caller presents names its subjects by a segment
   derived from the ID (`eventsourcingdb::hashed_segment`, a name-based UUID of SHA-256, as key management's key ID),
   under a namespace of its own: the authorization context and the verification context, whose aggregate ID is a

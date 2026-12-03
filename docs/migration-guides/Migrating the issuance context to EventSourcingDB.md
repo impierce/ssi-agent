@@ -36,7 +36,10 @@ instance knows nothing it issued before:
   status list (`credentialStatus`, `status`), and `GET /ietf-oauth-token-status-list/<id>` answers `404` without body
   for every list of before. A verifier can no longer read the status of such a credential: a status set before the
   update, a revocation or a suspension, is no longer served, and the status of these credentials can no longer be
-  changed through UniCore. If credentials in the field must stay revocable, issue them again after the update.
+  changed through UniCore. What a verifier concludes from a status list it cannot fetch is the verifier's policy. If you
+  rely on revocations or suspensions of credentials issued before the update, plan for it before you update: issue
+  them again, or keep the previous instance serving their status lists. If credentials in the field must stay
+  revocable, issue them again after the update.
 - **Reissuances** of before are no longer listed.
 - **The server config** (the credential issuer metadata and the credential configurations) is built again at the first
   start, from the configuration and from the templates of the library context; the metadata a wallet reads are the same
@@ -60,10 +63,15 @@ entries in `model/issuance/BEHAVIOUR-CHANGES.md`:
   credential without entry or never created is refused before anything is written (S-B-13).
 - **Sizes:** a request whose event would exceed the 64 KiB of an EventSourcingDB event is refused with `413` and the
   problem types `issuance#credential-too-large`, `issuance#offer-too-large`, `issuance#public-offer-too-large` or
-  `issuance#reissuance-too-large`; a notification with a description of more than about 64 KiB is `400`
+  `issuance#reissuance-too-large` (`docs/problem-details/issuance.md`); a notification with a description of more than about 64 KiB is `400`
   `invalid_notification_request` (S-B-18, S-B-28, S-B-29). **Claims of more than about 48 KiB** are created with `201`,
   but the credential signed from them does not fit an event, so the credential endpoint answers `500` when a wallet asks
-  for it; the size of a signed credential is not known before it is signed, so the creation cannot refuse them.
+  for it; the size of a signed credential is not known before it is signed, so the creation cannot refuse them. A
+  credential response holds one credential, the last of the offer, as before, so an offer with several credentials is
+  not limited by their sum; but it holds the offer ID too, so a signed credential close to the limit does not fit the
+  response of an offer with a long ID, nor does a credential your backend signed of 64,678 to 64,690 characters: the
+  credential endpoint answers `500`, and each request of the wallet writes the redemption of its nonce, the verified
+  request and the signed credentials again. Keep offer IDs short (a UUID) when credentials are large.
 - **Member order:** the claims of a credential come back with their members in lexicographic order, at every depth, in
   `GET /v0/credentials/<id>` and in the signed credential, whose payload, and the order of the disclosures and digests
   of an SD-JWT credential, follow it (S-B-20). Their values are unchanged. This is an open decision of the team, as for
@@ -71,6 +79,9 @@ entries in `model/issuance/BEHAVIOUR-CHANGES.md`:
 - A lost race of two writes at the credential, notification or status list routes is `503`
   `persistence#aggregate-conflict`, no longer `500` (S-B-27).
 - The integration events of offers, credentials and reissuances carry no `callerid` or `callertype` (S-B-26).
+- The authorization checker of the routes is asked the questions it was asked before, in the same order, but for the
+  reads of an answer after its write as `Caller::Internal` (`issuance.offers.get`, `issuance.credentials.get`), which
+  are gone (S-B-32).
 - In the builds of the tests only: the `id` of W3C credentials, the notification IDs, the times, the pre-authorized
   codes and the first status list are no longer fixed values (S-B-19).
 
@@ -85,7 +96,9 @@ entries in `model/issuance/BEHAVIOUR-CHANGES.md`:
   offer, nonce or public offer by the hashed segment of its subject, never by its ID; a refused command is logged once,
   on `Command rejected`, its detail only with `dev.log_sensitive_values` (S-B-17).
 - The start prepares the server config before the authorization context starts, and fails with an error naming the
-  cause instead of a panic (S-B-31).
+  cause instead of a panic (S-B-31). Instances that start at the same time on one database, also with a configuration
+  that differs, as in a rolling update, all start: an instance whose change of the server config conflicts with
+  another's prepares it again on the state the other wrote, up to three times (S-B-34).
 - Each instance keeps the read models in memory, until it stops: every credential with its claims and signed credential,
   every offer with its codes, every public offer, reissuance and status list, and the server config. They are rebuilt
   from all events at start, so the start takes longer the more credentials were issued; the bridge reads the events of

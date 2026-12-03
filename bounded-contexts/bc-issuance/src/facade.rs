@@ -10,7 +10,9 @@
 //!   [`READ_YOUR_WRITES`] for all its commands together, and not at all, or no longer, while a projection has stopped.
 //!   A read model that does not catch up in time is logged, and the use case answers as carried out, which it was.
 //! - **Conflicts:** no command is decided again after a conflict, but for the index allocation, which chooses another
-//!   index, as before. The store has no conflict retries.
+//!   index, as before, and, since the review of the cut-over, `add-credentials` and the start, which decide again on
+//!   the state as it is then. A conflicting creation of an offer is an offer that existed. The store has no conflict
+//!   retries.
 //! - **Log:** the commands are logged by the last segment of their subject: the hashed segment for nonces and public
 //!   offers, never the nonce or the offer ID.
 
@@ -134,6 +136,9 @@ pub struct Settings {
 /// How often the index allocation tries again after another index was added to the list it chose at the same time,
 /// as before.
 pub const ALLOCATION_ATTEMPTS: usize = 5;
+
+/// How often the start prepares the server config when another instance changed it at the same time.
+pub const PREPARE_ATTEMPTS: usize = 3;
 
 /// An entry of a status list given to a credential.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -711,14 +716,19 @@ impl Issuance {
         Ok(queries::public_offer(&state))
     }
 
-    /// `GET /v0/get-all-public-offers`: every public offer that is not deleted, newest first.
+    /// `GET /v0/get-all-public-offers`: every public offer that is not deleted, newest first, with the number of
+    /// responses of its offer, which the caller is asked `issuance.offers.get` for, offer by offer, as before.
     ///
     /// # Errors
     ///
     /// If the caller may not.
     pub async fn list_public_offers(&self, access: &Access) -> Result<Vec<PublicOfferSummary>, AuthorizationError> {
         access.authorize_query(None, "issuance.public_offers.list").await?;
-        Ok(queries::list_public_offers(&self.inner.public_offers.view, &self.inner.offers.view).await)
+        let summaries = queries::list_public_offers(&self.inner.public_offers.view, &self.inner.offers.view).await;
+        for summary in &summaries {
+            access.authorize_query(Some(&summary.id), "issuance.offers.get").await?;
+        }
+        Ok(summaries)
     }
 
     /// `POST /v0/reissue-credential`, once the credential and the template are checked: records the reissuance under a
@@ -733,7 +743,16 @@ impl Issuance {
         access: &Access,
         reissuance: NewReissuance,
     ) -> Result<ReissuanceItem, Failure<ReissuanceError>> {
-        let deadline = deadline();
+        self.create_reissuance_until(access, reissuance, deadline()).await
+    }
+
+    /// [`Self::create_reissuance`] within a use case: waits for the read model until `deadline`, that of the use case.
+    pub(crate) async fn create_reissuance_until(
+        &self,
+        access: &Access,
+        reissuance: NewReissuance,
+        deadline: tokio::time::Instant,
+    ) -> Result<ReissuanceItem, Failure<ReissuanceError>> {
         let reissuance_id = ReissuanceId::new(self.inner.services.new_id().to_string())
             .map_err(|error| Failure::Store(StoreFailure::Unexpected(Box::new(error))))?;
         access
@@ -804,10 +823,20 @@ impl Issuance {
     ///
     /// If the caller may not, the last attempt is refused or conflicts, or the store fails.
     pub async fn allocate_index(&self, access: &Access) -> Result<StatusListEntry, Failure<StatusListError>> {
+        self.allocate_index_until(access, deadline()).await
+    }
+
+    /// [`Self::allocate_index`] within a use case: a list it creates is waited for in the read model until `deadline`,
+    /// that of the use case.
+    pub(crate) async fn allocate_index_until(
+        &self,
+        access: &Access,
+        deadline: tokio::time::Instant,
+    ) -> Result<StatusListEntry, Failure<StatusListError>> {
         let mut full: HashSet<String> = HashSet::new();
         let mut attempt = 1;
         loop {
-            let status_list_id = self.status_list_with_room(access, &full).await?;
+            let status_list_id = self.status_list_with_room(access, &full, deadline).await?;
             let state: StatusListState = self.inner.load(&subjects::status_list(&status_list_id)).await?;
             let outcome = match state.unused_index(self.inner.services.randomness()) {
                 None => Err(Failure::Refused(StatusListError::NoRoom)),
@@ -849,6 +878,7 @@ impl Issuance {
         &self,
         access: &Access,
         full: &HashSet<String>,
+        deadline: tokio::time::Instant,
     ) -> Result<StatusListId, Failure<StatusListError>> {
         let lists = queries::list_status_lists(&self.inner.status_lists.view).await;
         if let Some(list) = lists
@@ -876,7 +906,7 @@ impl Issuance {
             &self.inner.status_lists.view,
             &self.inner.status_lists_run,
             &written,
-            deadline(),
+            deadline,
             "status-lists",
         )
         .await;
@@ -932,12 +962,13 @@ impl Issuance {
         .map(Some)
     }
 
-    /// Executes `command` on the server config, waits for the `server-configs` read model to show what it wrote, and
-    /// answers whether it wrote anything.
+    /// Executes `command` on the server config, waits for the `server-configs` read model to show what it wrote, until
+    /// `deadline`, that of the use case, and answers whether it wrote anything.
     async fn change_server_config(
         &self,
         access: &Access,
         command: ServerConfigCommand,
+        deadline: tokio::time::Instant,
     ) -> Result<bool, Failure<ServerConfigError>> {
         access
             .authorize_command(crate::server_config::AGGREGATE_ID, command.operation_name())
@@ -949,7 +980,7 @@ impl Issuance {
             &self.inner.server_configs.view,
             &self.inner.server_configs_run,
             &written,
-            deadline(),
+            deadline,
             "server-configs",
         )
         .await;
@@ -959,12 +990,29 @@ impl Issuance {
     /// The start: initializes the metadata of the server config from the configuration if they were not initialized,
     /// or else moves them to the configured public URL and sets the first display entry of the configuration; then
     /// sets the enabled DID methods, sorted, as binding methods and the enabled signing algorithms. It decides from the
-    /// state of the server config, and each decider writes nothing for a command that changes nothing.
+    /// state of the server config, and each decider writes nothing for a command that changes nothing. When another
+    /// instance changed the server config at the same time (a conflict), it loads the state again and prepares once
+    /// more, at most [`PREPARE_ATTEMPTS`] times. Its commands wait for the read model with one deadline together.
     ///
     /// # Errors
     ///
-    /// If the caller may not, a command is refused, or the store fails.
+    /// If the caller may not, a command is refused, the last attempt conflicts, or the store fails.
     pub async fn prepare_server_config(&self, access: &Access) -> Result<(), Failure<ServerConfigError>> {
+        let deadline = deadline();
+        let mut attempt = 1;
+        loop {
+            match self.prepare_server_config_once(access, deadline).await {
+                Err(Failure::Store(StoreFailure::Conflict)) if attempt < PREPARE_ATTEMPTS => attempt += 1,
+                prepared => return prepared,
+            }
+        }
+    }
+
+    async fn prepare_server_config_once(
+        &self,
+        access: &Access,
+        deadline: tokio::time::Instant,
+    ) -> Result<(), Failure<ServerConfigError>> {
         use agent_shared::config::{
             config, get_all_enabled_did_methods, get_all_enabled_signing_algorithms_supported,
             get_preferred_signing_algorithm,
@@ -989,9 +1037,10 @@ impl Issuance {
                 ServerConfigCommand::UpdateIssuerUrl {
                     url: public_url.clone(),
                 },
+                deadline,
             )
             .await?;
-            self.change_server_config(access, ServerConfigCommand::UpdateIssuerDisplay { display })
+            self.change_server_config(access, ServerConfigCommand::UpdateIssuerDisplay { display }, deadline)
                 .await?;
         } else {
             // If `enable_interactive_authorization_flow` is enabled, then the `require_pushed_authorization_requests`
@@ -1035,6 +1084,7 @@ impl Issuance {
             self.change_server_config(
                 access,
                 ServerConfigCommand::InitializeServerMetadata(Box::new(initialized)),
+                deadline,
             )
             .await?;
         }
@@ -1043,6 +1093,7 @@ impl Issuance {
             ServerConfigCommand::UpdateCryptographicBindingMethods {
                 cryptographic_binding_methods_supported,
             },
+            deadline,
         )
         .await?;
         self.change_server_config(
@@ -1051,6 +1102,7 @@ impl Issuance {
                 signing_algorithms_supported,
                 preferred_signing_algorithm: get_preferred_signing_algorithm(),
             },
+            deadline,
         )
         .await?;
         Ok(())
@@ -1077,6 +1129,7 @@ impl Issuance {
                 public_url,
                 preferred_signing_algorithm: agent_shared::config::get_preferred_signing_algorithm(),
             },
+            deadline(),
         )
         .await
     }
@@ -1099,6 +1152,7 @@ impl Issuance {
                 credential_configuration_id: credential_configuration_id.to_string(),
                 provisioned,
             },
+            deadline(),
         )
         .await
     }

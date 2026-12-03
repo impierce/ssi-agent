@@ -297,10 +297,15 @@ pub(crate) fn credential_offer_created(length: usize) -> (String, Vec<crate::off
 
 /// The response of an offer of a UUID with a credential of `length` characters.
 pub(crate) fn credential_response_created(length: usize) -> Vec<crate::offer::OfferEvent> {
+    credential_response_of(&uuid::Uuid::nil().to_string(), length)
+}
+
+/// The response of the offer `offer_id` with a credential of `length` characters.
+fn credential_response_of(offer_id: &str, length: usize) -> Vec<crate::offer::OfferEvent> {
     use crate::offer::{CredentialResponseCreated, OfferEvent, OfferStatus};
 
     vec![OfferEvent::CredentialResponseCreated(CredentialResponseCreated {
-        offer_id: uuid::Uuid::nil().to_string(),
+        offer_id: offer_id.to_string(),
         credential_response: serde_json::from_value(serde_json::json!({
             "credentials": [{ "credential": "c".repeat(length) }],
             "notification_id": "0".repeat(64),
@@ -320,6 +325,43 @@ pub(crate) const LONGEST_NOTIFICATION_DESCRIPTION: usize = 64_675;
 pub(crate) const LONGEST_OFFER_ID_OF_AN_OFFER: usize = 32_106;
 /// The longest credential of a credential response that fits.
 pub(crate) const LONGEST_RESPONSE_CREDENTIAL: usize = 64_677;
+/// The longest credential the API client signed whose `signed-credential-created` fits.
+pub(crate) const LONGEST_CLIENT_SIGNED_CREDENTIAL: usize = 64_690;
+/// The longest offer ID whose response holds a signed credential of [`LONGEST_SIGNED_CREDENTIAL`] characters.
+pub(crate) const LONGEST_OFFER_ID_OF_A_LONGEST_RESPONSE: usize = 78;
+
+/// A response holds the one credential handed out, the last of the offer, so the credentials of an offer do not add
+/// up in it. It holds the offer ID besides: a credential that fits `signed` fits the response of an offer whose ID is
+/// a UUID, not that of an offer with a long ID; a credential the API client signed can fit its creation but not a
+/// response.
+#[test]
+fn measured_thresholds_of_a_response() {
+    let credential = subjects::credential(&credential_id());
+    let client_signed = |length: usize| {
+        vec![crate::credential::CredentialEvent::SignedCredentialCreated(
+            crate::credential::SignedCredentialCreated {
+                credential_id: uuid::Uuid::nil().to_string(),
+                template_id: Some("template-1".to_string()),
+                signed_credential: serde_json::Value::String("s".repeat(length)),
+                notification_id: Some("0".repeat(64)),
+            },
+        )]
+    };
+    assert_eq!(
+        longest(|length| size().all_fit(&credential, &client_signed(length))),
+        LONGEST_CLIENT_SIGNED_CREDENTIAL
+    );
+    assert_eq!(
+        longest(|length| {
+            let offer_id = "o".repeat(length);
+            size().all_fit(
+                &subjects::offer(&offer_id),
+                &credential_response_of(&offer_id, LONGEST_SIGNED_CREDENTIAL),
+            )
+        }),
+        LONGEST_OFFER_ID_OF_A_LONGEST_RESPONSE
+    );
+}
 
 #[test]
 fn measured_thresholds_of_credentials_and_offers() {

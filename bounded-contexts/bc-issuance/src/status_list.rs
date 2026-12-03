@@ -328,3 +328,45 @@ pub fn update_index(size: EventSize, services: Services) -> StatusListDecider<Up
         }
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+
+    /// Draws the given values, in their order.
+    struct Drawn(Mutex<VecDeque<u64>>);
+
+    impl Drawn {
+        fn of<const N: usize>(values: [u64; N]) -> Self {
+            Self(Mutex::new(values.into()))
+        }
+    }
+
+    impl Randomness for Drawn {
+        fn below(&self, bound: u64) -> u64 {
+            let value = self.0.lock().unwrap().pop_front().expect("a value to draw");
+            assert!(value < bound);
+            value
+        }
+
+        fn fill(&self, _bytes: &mut [u8]) {
+            unreachable!("an index draws numbers only")
+        }
+    }
+
+    /// Ported from `an_unused_index_skips_the_used_ones` of `agent_issuance`: the index is drawn at random now, so the
+    /// draws are given; a list with [`LIMIT`] indices in use has no room.
+    #[test]
+    fn an_unused_index_skips_the_used_ones() {
+        let mut state = StatusListState::default();
+        assert_eq!(state.unused_index(&Drawn::of([7])), Some(7));
+
+        state.used_indices = vec![7, 8];
+        assert_eq!(state.unused_index(&Drawn::of([7, 8, 9])), Some(9));
+
+        state.used_indices = (0..LIMIT).collect();
+        assert_eq!(state.unused_index(&Drawn::of([])), None);
+    }
+}

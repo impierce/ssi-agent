@@ -9,11 +9,12 @@
 //! `start`, the ID of the last template event when the library context had started, and resyncs at `start` (see
 //! [`TemplateReaction`]).
 
+use agent_api_http::v0::library::state::TemplateReactionRun;
 use architecturekit::{wait_caught_up, CancellationToken, ProjectionRun, Revisioned as _};
 use bc_issuance::facade::Issuance;
 use bc_issuance::template_reaction::{TemplateReaction, PROJECTION_NAME as REACTION_NAME};
 use bc_library::facade::Library;
-use eventsourcingdb::{error_chain, Connection, Progress, Supervision};
+use eventsourcingdb::{error_chain, Connection, Supervision};
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
@@ -75,8 +76,9 @@ impl LibraryTasks {
     /// Starts the reaction of issuance against `issuance`, acting on the template events after the last one the library
     /// context had read when it started. Waits, up to [`CONSUMERS_START_TIMEOUT`], until it has caught up, so that the
     /// issuer metadata is served with the configurations converged; one that takes longer, or stops before, is logged
-    /// and the start goes on. Returns the tasks and the progress of the reaction, which the template routes wait for.
-    pub(crate) async fn start(library: Arc<Library>, issuance: Arc<Issuance>) -> (Self, Progress) {
+    /// and the start goes on. Returns the tasks and the progress and run of the reaction, which the template routes
+    /// wait for.
+    pub(crate) async fn start(library: Arc<Library>, issuance: Arc<Issuance>) -> (Self, TemplateReactionRun) {
         let Ok(start) = library.templates_view().revision().await;
         let token = library.child_token();
         let reaction = Arc::new(TemplateReaction::new(issuance, start));
@@ -84,12 +86,16 @@ impl LibraryTasks {
         let progress = reaction.progress();
         let reaction_run = library.start_template_projection(reaction, REACTION_NAME, token.clone());
         wait_for_the_consumers(&[&reaction_run], CONSUMERS_START_TIMEOUT).await;
+        let reaction = TemplateReactionRun {
+            progress,
+            run: Some(reaction_run.clone()),
+        };
         let tasks = Self {
             library,
             token,
             supervision: Supervision::start("library-consumers", vec![reaction_run]),
         };
-        (tasks, progress)
+        (tasks, reaction)
     }
 
     /// The projection of the reaction, watched since the start, for the readiness probe.

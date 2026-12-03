@@ -901,7 +901,7 @@ paths:
         '409':
           description: A public offer with this ID already exists
         '413':
-          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
+          description: 'Request body larger than `max_request_body_bytes` (2 MiB by default), or the public offer is too large to be kept: an event of it would exceed 64 KiB (`issuance#public-offer-too-large`)'
         '415':
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
@@ -948,7 +948,7 @@ paths:
         '404':
           description: Template not found
         '413':
-          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
+          description: 'Request body larger than `max_request_body_bytes` (2 MiB by default), or the credential or its offer is too large to be kept: an event of it would exceed 64 KiB (`issuance#credential-too-large`, `issuance#offer-too-large`)'
         '415':
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
@@ -2062,7 +2062,7 @@ paths:
         '400':
           description: Template IDs are missing or invalid
         '413':
-          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
+          description: 'Request body larger than `max_request_body_bytes` (2 MiB by default), or the offer is too large to be kept: an event of it would exceed 64 KiB (`issuance#offer-too-large`)'
         '415':
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
@@ -2088,7 +2088,7 @@ paths:
         '404':
           description: The credential offer does not exist
         '413':
-          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
+          description: 'Request body larger than `max_request_body_bytes` (2 MiB by default), or the record of the email request is too large to be kept: an event of it would exceed 64 KiB (`issuance#offer-too-large`)'
         '415':
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
@@ -2114,7 +2114,7 @@ paths:
         '404':
           description: The credential offer does not exist
         '413':
-          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
+          description: 'Request body larger than `max_request_body_bytes` (2 MiB by default), or the record of the delivery is too large to be kept: an event of it would exceed 64 KiB (`issuance#offer-too-large`); the offer was sent'
         '415':
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
@@ -2218,7 +2218,7 @@ paths:
         '409':
           description: A reissuance of the original credential already exists
         '413':
-          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
+          description: 'Request body larger than `max_request_body_bytes` (2 MiB by default), or the reissuance, the new credential or its offer is too large to be kept: an event of it would exceed 64 KiB (`issuance#reissuance-too-large`, `issuance#credential-too-large`, `issuance#offer-too-large`)'
         '415':
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':

@@ -154,6 +154,7 @@ impl ScenarioAdapter for OfferAdapter {
                 let decider = send_credential_offer(size(), services, reqwest::Client::new());
                 decide(&decider, history, command).await
             }
+            // TODO: refactor test
             "verify-credential-request" => {
                 let VerifyData {
                     offer_id,

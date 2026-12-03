@@ -208,6 +208,7 @@ pub struct BatchFailedProblem {
         ),
         (status = 400, description = "Missing or empty `templateId`"),
         (status = 404, description = "Template not found"),
+        (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the credential or its offer is too large to be kept: an event of it would exceed 64 KiB (`issuance#credential-too-large`, `issuance#offer-too-large`)"),
         (status = 422, description = "Request body does not match the expected schema"),
     )
 )]

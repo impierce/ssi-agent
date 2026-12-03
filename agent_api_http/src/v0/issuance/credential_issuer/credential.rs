@@ -39,6 +39,7 @@ use std::sync::Arc;
             example = json!({"error": "invalid_token"}),
         ),
         (status = 415, description = "The request body is not `application/json`"),
+        (status = 503, description = "A write of the request conflicted with another one recorded at the same time (`persistence#aggregate-conflict`); ask again with a new nonce"),
     )
 )]
 #[axum_macros::debug_handler]
@@ -52,7 +53,7 @@ pub(crate) async fn credential(
     })?;
     let credential_response = state
         .issuance
-        .issue_credentials(&access_token, credential_request)
+        .issue_credentials(&state.access(None), &access_token, credential_request)
         .await?;
     Ok((StatusCode::OK, Json(credential_response)).into_response())
 }

@@ -108,6 +108,7 @@ impl Default for CredentialStatus {
     }
 }
 
+// TODO: rename to `DataCredentialCreated`?
 /// An unsigned credential was created from a template's configuration and claims.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UnsignedCredentialCreated {

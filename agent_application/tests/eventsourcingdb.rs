@@ -605,6 +605,25 @@ async fn the_application_publishes_the_issuance_integration_events() {
         ..EventFilter::default()
     });
     state.verify_persisted_events().await;
+    let issuance = &state.api.issuance_state.as_ref().unwrap().issuance;
+    let watched: Vec<&str> = issuance
+        .supervision()
+        .runs()
+        .iter()
+        .chain(state.library_tasks.supervision().runs())
+        .filter_map(|run| run.name())
+        .collect();
+    for name in [
+        "issuance-public-offers",
+        "issuance-reissuances",
+        "issuance-status-lists",
+        "issuance-credentials",
+        "issuance-offers",
+        "issuance-server-configs",
+        "issuance-template-reaction",
+    ] {
+        assert!(watched.contains(&name), "`/readyz` watches {name}: {watched:?}");
+    }
     let app = router(state);
 
     let (status, template) = post(

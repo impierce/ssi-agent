@@ -46,6 +46,46 @@ pub struct Services {
     randomness: Arc<dyn Randomness>,
     #[cfg(test)]
     pub(crate) hold: Option<Arc<crate::eventsourcingdb_tests::Hold>>,
+    #[cfg(test)]
+    pub(crate) pause: Option<Arc<Pause>>,
+}
+
+/// Where the credential endpoint, waiting for the credentials of an offer, has read something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ObservationPoint {
+    /// It has read the ID of the last event of the offer, and not loaded the offer yet.
+    LastEventRead,
+    /// It has loaded the offer, without credentials, and not observed its subject yet.
+    OfferLoaded,
+}
+
+/// Holds the credential endpoint at one [`ObservationPoint`] until a test releases it.
+#[cfg(test)]
+pub(crate) struct Pause {
+    at: ObservationPoint,
+    reached: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+#[cfg(test)]
+impl Pause {
+    pub(crate) fn at(at: ObservationPoint) -> Self {
+        Self {
+            at,
+            reached: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+        }
+    }
+
+    /// Waits until the endpoint is held.
+    pub(crate) async fn reached(&self) {
+        self.reached.notified().await;
+    }
+
+    /// Lets the endpoint go on.
+    pub(crate) fn release(&self) {
+        self.release.notify_one();
+    }
 }
 
 impl fmt::Debug for Services {
@@ -63,6 +103,8 @@ impl Services {
             randomness,
             #[cfg(test)]
             hold: None,
+            #[cfg(test)]
+            pause: None,
         }
     }
 
@@ -116,5 +158,20 @@ impl Services {
         if let Some(hold) = &self.hold {
             hold.arrive().await;
         }
+    }
+
+    /// Where the credential endpoint has read something while it waits for the credentials of an offer. The tests of
+    /// this crate hold it there to write in between; elsewhere it does nothing.
+    #[allow(clippy::unused_async, reason = "awaits only in the tests of this crate")]
+    pub(crate) async fn observation_point(&self, point: ObservationPoint) {
+        #[cfg(test)]
+        if let Some(pause) = &self.pause {
+            if pause.at == point {
+                pause.reached.notify_one();
+                pause.release.notified().await;
+            }
+        }
+        #[cfg(not(test))]
+        let _ = point;
     }
 }

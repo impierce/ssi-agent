@@ -23,12 +23,14 @@ use crate::public_offer::PublicOffer;
 use crate::queries;
 use crate::reissuance::NewReissuance;
 use crate::server_config::ServerConfig;
+use crate::services::ObservationPoint;
 use crate::subjects::{self, CredentialId, StatusListId};
 use crate::templates::{
     published_template, schema_has_only_consts, template_credential_expiry, validate_credential_against_template,
-    ReissuancePolicyError, ReissuancePolicyRequest, TemplateIssuanceError,
+    ReissuancePolicyError, ReissuancePolicyRequest, TemplateIssuanceError, Templates,
 };
 use agent_shared::config::{config, get_preferred_did_method, get_preferred_signing_algorithm, Authorization};
+use agent_shared::handlers::QueryHandlerError;
 use agent_shared::signed_credential_format::{detect_signed_credential_format, SignedCredentialFormat};
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use architecturekit::{Event, ReadError, Subject};
@@ -45,8 +47,13 @@ use oid4vci::credential_response::CredentialResponse;
 use oid4vci::notification_request::NotificationRequest;
 use serde_json::{json, Value};
 use shared_kernel::authorization::AuthorizationError;
+use shared_kernel::authorization::Caller;
 use std::time::Duration;
 use tracing::debug;
+
+/// How often a credential is added to an offer after another change of the offer was written at the same time, as
+/// the index allocation tries again.
+pub const ADD_ATTEMPTS: usize = crate::facade::ALLOCATION_ATTEMPTS;
 
 /// The most rows a batch takes.
 pub const MAX_BATCH_SIZE: usize = 1000;
@@ -120,6 +127,9 @@ pub enum IssueError {
     PublicOffer(PublicOfferError),
     #[error(transparent)]
     Reissuance(ReissuanceError),
+    /// The checker refused a step of the index allocation of a signing at creation, which the routes answered `500`.
+    #[error("The index allocation was refused")]
+    IndexAllocationRefused(#[source] AuthorizationError),
     #[error(transparent)]
     Store(#[from] StoreFailure),
 }
@@ -414,9 +424,18 @@ impl Issuance {
         Ok(self.server_config().await?)
     }
 
+    /// The templates of the library context as the caller of `access` reads them: each read asks the checker of
+    /// `access` `library.templates.get` for the template first, as the routes asked the checker of the library's routes.
+    fn templates_for<'a>(&'a self, access: &'a Access) -> AskedTemplates<'a> {
+        AskedTemplates {
+            access,
+            templates: self.inner.templates.as_ref(),
+        }
+    }
+
     /// Loads the template and its credential configuration, rejecting templates that cannot issue.
     async fn resolve_template(&self, access: &Access, template_id: &str) -> Result<ResolvedTemplate, IssueError> {
-        let template = published_template(self.inner.templates.as_ref(), access.caller(), template_id).await?;
+        let template = published_template(&self.templates_for(access), access.caller(), template_id).await?;
         let (_, credential_configuration, authorization) = self
             .server_config_for(access)
             .await?
@@ -526,7 +545,36 @@ impl Issuance {
             .await?)
     }
 
-    async fn add_credential_to_offer(
+    /// Whether the offer `offer_id` exists, from the state of its subject, read with the caller's question
+    /// `issuance.offers.get`, as the routes asked before they reused an offer.
+    async fn offer_exists(&self, access: &Access, offer_id: &str) -> Result<bool, IssueError> {
+        access.authorize_query(Some(offer_id), "issuance.offers.get").await?;
+        let state: Offer = self.inner.load(&subjects::offer(offer_id)).await?;
+        Ok(queries::offer(&state).is_some())
+    }
+
+    /// Creates the offer `offer_id`, which did not exist when it was read; of two creations at once, the one that
+    /// loses the race writes nothing, as for an offer that existed.
+    pub(crate) async fn create_offer_if_new(
+        &self,
+        access: &Access,
+        offer_id: &str,
+        template_ids: Vec<String>,
+        grants: (Vec<GrantType>, Option<TxCodeConstraints>),
+        delivery_options: Option<DeliveryOptions>,
+    ) -> Result<Vec<StoredEvent>, IssueError> {
+        match self
+            .create_offer_of(access, offer_id, template_ids, grants, delivery_options, true)
+            .await
+        {
+            Err(IssueError::Store(StoreFailure::Conflict)) => Ok(vec![]),
+            written => written,
+        }
+    }
+
+    /// Adds the credential to the offer; when another change of the offer was written at the same time (a conflict), it
+    /// decides again on the offer as it is then, at most [`ADD_ATTEMPTS`] times.
+    pub(crate) async fn add_credential_to_offer(
         &self,
         access: &Access,
         offer_id: &str,
@@ -540,17 +588,39 @@ impl Issuance {
             template_ids: vec![template_id.to_string()],
             by_value: config().credential_offer_by_value_enabled,
         };
-        Ok(self
-            .inner
-            .execute_with_detail(&self.inner.deciders.add_credentials, command, OfferError::detail)
-            .await?)
+        let mut attempt = 1;
+        loop {
+            match self
+                .inner
+                .execute_with_detail(
+                    &self.inner.deciders.add_credentials,
+                    command.clone(),
+                    OfferError::detail,
+                )
+                .await
+            {
+                Err(Failure::Store(StoreFailure::Conflict)) if attempt < ADD_ATTEMPTS => attempt += 1,
+                written => return Ok(written?),
+            }
+        }
     }
 
     /// Signs an unsigned credential without holder binding on a new status-list entry, so it is issued without an
-    /// offer being redeemed, as the instance.
-    async fn sign_at_creation(&self, credential_id: &CredentialId) -> Result<Vec<StoredEvent>, IssueError> {
-        let internal = Access::internal();
-        let entry = self.allocate_index(&internal).await?;
+    /// offer being redeemed, as the instance, with the checker of `access`.
+    async fn sign_at_creation(
+        &self,
+        access: &Access,
+        credential_id: &CredentialId,
+        deadline: tokio::time::Instant,
+    ) -> Result<Vec<StoredEvent>, IssueError> {
+        let internal = access.as_internal();
+        let entry = self
+            .allocate_index_until(&internal, deadline)
+            .await
+            .map_err(|failure| match failure {
+                Failure::Unauthorized(error) => IssueError::IndexAllocationRefused(error),
+                failure => failure.into(),
+            })?;
         self.sign(&internal, credential_id, None, false, None, &entry).await
     }
 
@@ -677,19 +747,20 @@ impl Issuance {
         all_written.extend(created);
 
         if !is_signed && resolved.signs_at_creation {
-            all_written.extend(self.sign_at_creation(&credential_id).await?);
+            all_written.extend(self.sign_at_creation(access, &credential_id, deadline).await?);
         }
-        all_written.extend(
-            self.create_offer_of(
-                access,
-                offer_id,
-                vec![resolved.template.template_id.clone()],
-                resolved.grants(),
-                None,
-                true,
-            )
-            .await?,
-        );
+        if !self.offer_exists(access, offer_id).await? {
+            all_written.extend(
+                self.create_offer_if_new(
+                    access,
+                    offer_id,
+                    vec![resolved.template.template_id.clone()],
+                    resolved.grants(),
+                    None,
+                )
+                .await?,
+            );
+        }
         all_written.extend(
             self.add_credential_to_offer(access, offer_id, credential_id.as_str(), &resolved.template.template_id)
                 .await?,
@@ -830,7 +901,7 @@ impl Issuance {
         for (index, row) in validated {
             let mut issued = Issued::default();
             let result = self
-                .execute_row(access, &resolved, row, &mut issued, &mut all_written)
+                .execute_row(access, &resolved, row, &mut issued, &mut all_written, deadline)
                 .await;
             outcomes.push(BatchOutcome {
                 index,
@@ -850,6 +921,7 @@ impl Issuance {
         row: ValidatedRow,
         issued: &mut Issued,
         all_written: &mut Vec<StoredEvent>,
+        deadline: tokio::time::Instant,
     ) -> Result<(), IssueError> {
         let ValidatedRow {
             credential_id,
@@ -861,7 +933,7 @@ impl Issuance {
         all_written.extend(self.create_unsigned(access, create_credential).await?);
         issued.credential_id = Some(credential_id.to_string());
         if resolved.signs_at_creation {
-            all_written.extend(self.sign_at_creation(&credential_id).await?);
+            all_written.extend(self.sign_at_creation(access, &credential_id, deadline).await?);
         }
         let mut offer_written = self
             .create_offer_of(
@@ -918,8 +990,7 @@ impl Issuance {
         let mut first_authorization = None;
         for template_id in &template_ids {
             let template = self
-                .inner
-                .templates
+                .templates_for(access)
                 .template(access.caller(), template_id)
                 .await
                 .map_err(TemplateIssuanceError::Query)?
@@ -930,22 +1001,20 @@ impl Issuance {
             first_authorization.get_or_insert(template.holder_authorization);
         }
         let authorization = first_authorization.unwrap_or_default();
-        access.authorize_query(Some(offer_id), "issuance.offers.get").await?;
-        let written = match self
-            .create_offer_of(
+        let written = if self.offer_exists(access, offer_id).await? {
+            vec![]
+        } else {
+            self.create_offer_if_new(
                 access,
                 offer_id,
                 template_ids,
                 grants_of(&authorization),
                 delivery_options,
-                true,
             )
-            .await
-        {
-            // Another request created the offer meanwhile: it is answered as one that existed.
-            Err(IssueError::Store(StoreFailure::Conflict)) => vec![],
-            written => written?,
+            .await?
         };
+        // The answer is the offer, which the route read for the caller before.
+        access.authorize_query(Some(offer_id), "issuance.offers.get").await?;
         let credential_offer = if let Some(credential_offer) = credential_offer_string(&written, None) {
             credential_offer
         } else {
@@ -1019,13 +1088,13 @@ impl Issuance {
             .await?
             .ok_or(IssueError::NotFound)?;
         let id = CredentialId::new(credential_id).map_err(|_| IssueError::NotFound)?;
+        access
+            .authorize_command(credential_id, UpdateCredentialStatus::OPERATION)
+            .await?;
         let entry = credential.credential_status;
         let Some(status_list_id) = status_list_id_of(&entry.status_list_url) else {
             return Err(IssueError::Credential(CredentialError::NoStatusListEntry));
         };
-        access
-            .authorize_command(credential_id, UpdateCredentialStatus::OPERATION)
-            .await?;
         self.update_index(&access.as_internal(), &status_list_id, entry.index, status)
             .await?;
         let written = self
@@ -1079,7 +1148,7 @@ impl Issuance {
             return Err(InvalidRequest::CredentialConfigurationMismatch.into());
         }
         let template = published_template(
-            self.inner.templates.as_ref(),
+            &self.templates_for(access),
             access.caller(),
             &request.credential_configuration_id,
         )
@@ -1101,7 +1170,7 @@ impl Issuance {
         // Persist the audit relation before exposing a replacement through an offer.
         // These aggregates are not transactional: later failures may leave an incomplete relation.
         let reissuance = self
-            .create_reissuance(
+            .create_reissuance_until(
                 access,
                 NewReissuance {
                     original_credential_id: original.credential_id.clone(),
@@ -1112,6 +1181,7 @@ impl Issuance {
                     trigger_type: request.trigger_type,
                     triggered_by: request.triggered_by,
                 },
+                deadline,
             )
             .await?;
         let create_credential = CreateUnsignedCredential {
@@ -1131,7 +1201,7 @@ impl Issuance {
             .signs_at_creation(&request.credential_configuration_id)
             .await
         {
-            all_written.extend(self.sign_at_creation(&new_credential_id).await?);
+            all_written.extend(self.sign_at_creation(access, &new_credential_id, deadline).await?);
         }
         let mut offer_written = self
             .create_offer_of(
@@ -1154,6 +1224,8 @@ impl Issuance {
         );
         let credential_offer = credential_offer_string(&offer_written, None);
         all_written.extend(offer_written);
+        // The answer holds the new offer's credential offer string, which the service read for the caller before.
+        access.authorize_query(Some(&offer_id), "issuance.offers.get").await?;
         self.wait_for_credentials_and_offers(&all_written, deadline).await;
         Ok(Reissued {
             reissuance_id: reissuance.id,
@@ -1182,8 +1254,7 @@ impl Issuance {
             return Err(IssueError::NotFound);
         }
         let template = self
-            .inner
-            .templates
+            .templates_for(access)
             .template(access.caller(), template_id)
             .await
             .ok()
@@ -1226,10 +1297,18 @@ impl Issuance {
         let until = tokio::time::Instant::now() + timeout;
         let subject = subjects::offer(offer_id);
         let last = self.last_event_id(&subject).await?;
+        self.inner
+            .services
+            .observation_point(ObservationPoint::LastEventRead)
+            .await;
         let offer: Offer = self.inner.load(&subject).await?;
         if !offer.credential_ids.is_empty() {
             return Ok(offer);
         }
+        self.inner
+            .services
+            .observation_point(ObservationPoint::OfferLoaded)
+            .await;
         let options = ObserveEventsOptions {
             from_latest_event: None,
             lower_bound: last.as_deref().map(|id| Bound {
@@ -1265,7 +1344,8 @@ impl Issuance {
         }
     }
 
-    /// `POST /openid4vci/credential`: checks the access token, whose `issuer_state` names the offer; redeems the nonce
+    /// `POST /openid4vci/credential`, with the checker of the routes in `access`, which the index allocation asks as
+    /// the instance; the other commands ask as [`Access::public`]: checks the access token, whose `issuer_state` names the offer; redeems the nonce
     /// of the key proofs; verifies the credential request against the metadata of the server config and whether the
     /// offer is a public offer; waits for the offer's credentials (D2), up to `external_server_response_timeout_ms`;
     /// signs each for the holder, on the entry it has or a new one (a public offer's on a new one each time, one signed
@@ -1281,10 +1361,10 @@ impl Issuance {
     )]
     pub async fn issue_credentials(
         &self,
+        access: &Access,
         access_token: &str,
         credential_request: CredentialRequest,
     ) -> Result<CredentialResponse, CredentialEndpointError> {
-        let deadline = deadline();
         let public = Access::public();
         let claims = access_token::validate(&self.inner.issuer, access_token).await?;
         // The Access Token must contain the `issuer_state` claim, which is used to identify the `offer_id`.
@@ -1344,6 +1424,8 @@ impl Issuance {
         let timeout = Duration::from_millis(config().external_server_response_timeout_ms);
         // TODO: replace this polling solution with a call to the `TxChannelRegistry` as described here: https://github.com/impierce/ssi-agent/issues/75
         let offer = self.offer_with_credentials(&offer_id, timeout).await?;
+        // The wait for the credentials may take longer than the read-your-writes deadline: that starts after it.
+        let deadline = deadline();
 
         // A Credential signed at creation is signed again for the holder, keeping its status-list entry. The credentials of a
         // Public Offer are shared by all its holders: each one gets them signed for itself, with an index of its own. A
@@ -1375,7 +1457,7 @@ impl Issuance {
                     // Find a status list which is not full
                     // TODO: this contains quite some domain logic and should actually be moved there.
                     Some(
-                        self.allocate_index(&Access::internal())
+                        self.allocate_index_until(&access.as_internal(), deadline)
                             .await
                             .map_err(|failure| match failure {
                                 Failure::Unauthorized(error) => CredentialEndpointError::Unauthorized(error),
@@ -1498,5 +1580,23 @@ fn validate_signed_credential_format(
             expected: expected.as_str().to_string(),
         }
         .into())
+    }
+}
+
+/// The templates of the library context read through [`AskedTemplates::templates`], each after the question
+/// `library.templates.get` for its ID to the checker of [`AskedTemplates::access`].
+struct AskedTemplates<'a> {
+    access: &'a Access,
+    templates: &'a dyn Templates,
+}
+
+#[async_trait::async_trait]
+impl Templates for AskedTemplates<'_> {
+    async fn template(&self, caller: Caller, template_id: &str) -> Result<Option<Template>, QueryHandlerError> {
+        self.access
+            .authorize_query(Some(template_id), "library.templates.get")
+            .await
+            .map_err(QueryHandlerError::Authorization)?;
+        self.templates.template(caller, template_id).await
     }
 }
