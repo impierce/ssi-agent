@@ -910,6 +910,25 @@ async fn the_application_publishes_from_eventsourcingdb() {
                 .await
                 .unwrap();
         state.verify_persisted_events().await;
+        let events_state = state.api.events_state.as_ref().unwrap();
+        let watched: Vec<String> = state
+            .integration_events
+            .supervision()
+            .runs()
+            .iter()
+            .chain(events_state.event_publishing.as_ref().unwrap().supervision().runs())
+            .chain(state.publisher_workers.supervision().runs())
+            .filter_map(|run| run.name().map(str::to_string))
+            .collect();
+        assert_eq!(
+            watched,
+            [
+                "integration-event-stream",
+                "event-publishing-event-publishers",
+                "event-publishing-workers"
+            ],
+            "`/readyz` watches the stream, the read model of the publishers and their workers"
+        );
         router(state)
     };
     let app = start().await;
