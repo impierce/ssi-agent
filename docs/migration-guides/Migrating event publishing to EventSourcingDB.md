@@ -28,8 +28,8 @@ reading them.
 - After the update, `GET /v0/get-event-publisher-list` is empty, and **no webhook or NATS subject receives events**
   until its publisher is created again. Note the publishers before the update (the list answers them, with header
   values redacted as `****`: keep the real values at hand), and create them again afterwards. They get new IDs.
-- Events of the other contexts stored before the update were delivered when they happened; they are not delivered
-  again.
+- Events of the other contexts stored before the update were delivered to publishers when they happened; they are not
+  delivered to publishers again. The catch-up of `GET /v0/events` does return them (section 3).
 
 ## 3. What changes for subscribers of `GET /v0/events`
 
@@ -47,6 +47,12 @@ The frames, their fields, the filters (`types`, `sources`, `subject`, `since`, `
   started and those another instance wrote (P-B-2). With MongoDB it held none of the template, connection,
   verification and issuance events since those contexts moved; with PostgreSQL or the in-memory store it held only the
   last 500 events of the process.
+- **Without `Last-Event-ID`, the catch-up is the latest `limit` events of all stored ones** (100 by default), not of
+  the events since the process started: a client that reconnects without `Last-Event-ID` receives again events it may
+  have received before the update.
+- **The catch-up reads at most 10,000 stored events per request** (P-B-15). A filter that matches few of the stored
+  events can stop it before `limit` events matched; it then emits a `truncated` frame. After a `Last-Event-ID`, its
+  `resume_after` is the last stored event read; without one, `resume_after` is `null` and the frame has no `id`.
 - The `resume_after` of a `truncated` frame may name an event that is not itself in the stream; resuming after it
   continues with the next one that is (P-B-4).
 
@@ -62,7 +68,9 @@ stored while UniCore did not run are not delivered (P-B-7).
 ## 5. What changes for operators
 
 - **Several instances:** every instance runs the workers of every enabled publisher, and a change made through one
-  instance takes effect on all without a restart (P-B-6). A webhook therefore receives each event once per running
+  instance takes effect on all without a restart (P-B-6). The instance that handles a command answers once its own
+  workers have followed it (P-B-14); the workers of the other instances follow shortly after, so a publisher
+  deactivated or deleted through one instance may still deliver an event from another one in between. A webhook therefore receives each event once per running
   instance, as it did with MongoDB. Run one instance, or make receivers idempotent on the CloudEvent `id`, which is the
   same on every instance.
 - **Size:** a publisher whose configuration does not fit into an event of 64 KiB (very long or very many header values)
