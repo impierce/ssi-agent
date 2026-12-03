@@ -866,3 +866,96 @@ async fn the_application_publishes_the_issuance_integration_events() {
         ]
     );
 }
+
+/// Event publishing on EventSourcingDB, through the application's router: a publisher is created, listed and deleted
+/// through its routes, and `GET /v0/events` serves the integration events of the other contexts from EventSourcingDB,
+/// with the IDs of their stored events, also those stored before the start of the instance. `/readyz` shows the stream,
+/// the read model of the publishers and their workers.
+#[tokio::test]
+#[serial]
+async fn the_application_publishes_from_eventsourcingdb() {
+    let database = Database::start().await;
+    config_mut().event_store = EventStoreConfig {
+        type_: EventStoreType::InMemory,
+        connection_string: None,
+    };
+    config_mut().eventsourcingdb = Some(EventSourcingDbConfig {
+        url: database.url().clone(),
+        api_token: database.api_token().to_string(),
+        source: Some(SOURCE.to_string()),
+        start_timeout_ms: None,
+    });
+    let start = || async {
+        let state =
+            state_with_holder_services(Arc::new(Subject::test_subject().await), HolderServices::default().await)
+                .await
+                .unwrap();
+        state.verify_persisted_events().await;
+        router(state)
+    };
+    let app = start().await;
+    let (status, template) = post(
+        &app,
+        "/v0/create-new-template",
+        json!({ "title": "Diploma", "status": "published", "dataModel": "w3c_vc_data_model_v2-0" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{template}");
+    let template_id = template["id"].as_str().unwrap().to_string();
+
+    let (status, publisher) = post(
+        &app,
+        "/v0/create-event-publisher",
+        json!({
+            "name": "Webhook",
+            "enabled": false,
+            "filter": { "types": ["com.impierce.unicore.template.*"] },
+            "config": { "publisherType": "http", "targetUrl": "https://webhook.example.org/unicore" }
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{publisher}");
+    let (status, list) = get(&app, "/v0/get-event-publisher-list").await;
+    assert_eq!((status, list.as_array().map(Vec::len)), (StatusCode::OK, Some(1)));
+    let (status, _) = get(&app, "/readyz").await;
+    assert_eq!(status, StatusCode::OK);
+    drop(app);
+
+    // A new start: the template of before is in the catch-up, read from EventSourcingDB; the publisher is kept.
+    let app = start().await;
+    let response = app
+        .clone()
+        .oneshot(
+            Request::get("/v0/events?sources=template&limit=10")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut body = response.into_body().into_data_stream();
+    let frame = tokio::time::timeout(Duration::from_secs(10), futures::StreamExt::next(&mut body))
+        .await
+        .expect("a frame within 10 seconds")
+        .unwrap()
+        .unwrap();
+    let frame = String::from_utf8(frame.to_vec()).unwrap();
+    let id = frame
+        .lines()
+        .find_map(|line| line.strip_prefix("id: "))
+        .unwrap_or_else(|| panic!("a frame with an ID: {frame}"));
+    position(id);
+    assert!(
+        frame.contains("event: com.impierce.unicore.template.created\n"),
+        "{frame}"
+    );
+    assert!(frame.contains(&template_id), "{frame}");
+
+    let publisher_id = publisher["id"].as_str().unwrap();
+    let (status, _) = get(&app, &format!("/v0/get-event-publisher-by-id/{publisher_id}")).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = post(&app, "/v0/delete-event-publisher", json!({ "id": publisher_id })).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = get(&app, &format!("/v0/get-event-publisher-by-id/{publisher_id}")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

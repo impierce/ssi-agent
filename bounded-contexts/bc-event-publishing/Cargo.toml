@@ -34,13 +34,9 @@ agent_shared = { path = "../../agent_shared", features = ["test_utils"] }
 bc-event-publishing = { path = "." }
 eventsourcingdb = { path = "../../infrastructure/stores/eventsourcingdb", features = ["test_utils"] }
 model-conformance = { path = "../../model-conformance" }
-shared-kernel = { workspace = true, features = ["test-utils"] }
 
 architecturekit = { version = "1.0.2", features = ["testing"] }
-axum.workspace = true
-rstest.workspace = true
 testcontainers-modules = { version = "0.15", features = ["nats"] }
-tower.workspace = true
 tracing-test.workspace = true
 wiremock.workspace = true
 
