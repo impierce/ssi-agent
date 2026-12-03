@@ -361,10 +361,10 @@ async fn reject_null_bytes(
     Ok(next.run(Request::from_parts(parts, Body::from(bytes))).await)
 }
 
-/// A `NUL` anywhere in a request eventually reaches the event store, which cannot hold one: Postgres
-/// rejects it in `text` (`invalid byte sequence for encoding "UTF8": 0x00`) and in `jsonb`
-/// (`unsupported Unicode escape sequence`). Both surface far downstream as a `500`, so requests
-/// carrying one are turned away here instead.
+/// A `NUL` anywhere in a request is turned away here. The previous event store could not hold one:
+/// Postgres rejected it in `text` (`invalid byte sequence for encoding "UTF8": 0x00`) and in `jsonb`
+/// (`unsupported Unicode escape sequence`), both surfacing far downstream as a `500`. The check
+/// stays with the removal of that store, so the API answers such requests as before.
 ///
 /// A URI spells a `NUL` as `%00`, and both path and query are still percent-encoded here, so they
 /// are matched in that form rather than decoded first. The query is included because

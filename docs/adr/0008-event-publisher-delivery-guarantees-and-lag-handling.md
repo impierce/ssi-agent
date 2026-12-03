@@ -1,6 +1,6 @@
 # ADR 0008: Event Publisher Delivery Guarantees and Lag Handling
 
-**Status**: Accepted  
+**Status**: Superseded by [ADR 0013](./0013-architecturekit-and-eventsourcingdb-as-foundation.md): the event bus is gone; the integration event stream keeps at most once delivery and the `lagged` handling of server-sent events  
 **Date**: 2026-10-06  
 **Context**: Outbound event publishers (`HttpEventPublisher`, `NatsEventPublisher`), in-process buffering, and delivery semantics under load.
 

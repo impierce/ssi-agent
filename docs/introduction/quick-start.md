@@ -35,20 +35,7 @@ Create a new `compose.yaml` file with the following content:
 name: ssi-agent
 
 services:
-  mongodb:
-    image: mongo:9
-    restart: always
-    ports:
-      - 27017:27017
-    command: "mongod --replSet rs0"
-    healthcheck:
-      test: |
-        mongosh --quiet --eval "try { rs.status().ok } catch (e) { rs.initiate({ _id: 'rs0', members: [{ _id: 0, host: 'localhost:27017' }] }).ok }"
-      interval: 5s
-      timeout: 5s
-      retries: 5
-
-  # The holder context of UniCore runs on EventSourcingDB, in evaluation mode without a licence. Its data is kept in
+  # UniCore runs on EventSourcingDB, in evaluation mode without a licence. Its data is kept in
   # the volume `eventsourcingdb`, which requires an API token of at least 32 characters; replace the placeholder.
   eventsourcingdb:
     image: thenativeweb/eventsourcingdb:1.3.0
@@ -65,7 +52,6 @@ services:
   ssi-agent:
     image: impiercetechnologies/ssi-agent:1.0.0-beta.13
     depends_on:
-      - mongodb
       - eventsourcingdb
     restart: on-failure
     ports:
@@ -73,8 +59,6 @@ services:
     environment:
       UNICORE__PROFILE: development
       UNICORE__APPLICATION_URL: ${UNICORE__APPLICATION_URL}
-      UNICORE__EVENT_STORE__TYPE: mongodb
-      UNICORE__EVENT_STORE__CONNECTION_STRING: mongodb://mongodb:27017/ssi-agent?directConnection=true&retryWrites=false&replicaSet=rs0
       UNICORE__EVENTSOURCINGDB__URL: http://eventsourcingdb:3000
       UNICORE__EVENTSOURCINGDB__API_TOKEN: local-dev-eventsourcingdb-api-token
       UNICORE__SECRET_MANAGER__STRONGHOLD_PASSWORD: "secure_password"
@@ -147,7 +131,7 @@ Run the following command:
 docker compose up
 ```
 
-This will start UniCore, together with a local Postgres database and a database admin tool _(pg-admin)_ to inspect the data.
+This will start UniCore, together with EventSourcingDB, in which UniCore stores its events.
 
 ## Issuing a Credential
 

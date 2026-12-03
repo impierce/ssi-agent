@@ -80,7 +80,8 @@ tracing-test.workspace = true
 url.workspace = true
 
 [features]
-# Enables the integration tests that start their dependencies (databases, collectors) in Docker containers.
+# Enables the integration tests that start their dependencies in Docker containers: the OpenTelemetry collector
+# `grafana/otel-lgtm`.
 docker-tests = []
 
 [[test]]

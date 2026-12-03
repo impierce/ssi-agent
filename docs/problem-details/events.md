@@ -2,9 +2,9 @@
 
 UniCore's event streaming subsystem broadcasts domain events conforming to the CNCF CloudEvents specification. The following errors may occur when consuming or subscribing to events:
 
-## Event Bus Lagged
+## Lagged
 
-This occurs when a subscriber of `GET /v0/events` falls behind the live stream and events were dropped from its buffer. The stream goes on and emits an SSE `lagged` event frame with the number of events dropped; a `Last-Event-ID` that is no position of the event store is reported by a `lagged` frame as well, followed by the latest events.
+This is not an error response but an SSE `lagged` event frame, emitted when a subscriber of `GET /v0/events` falls behind the live stream and events were dropped from its buffer. The stream goes on; the frame carries the number of events dropped. A `Last-Event-ID` that is no position of the event store is reported by a `lagged` frame as well, followed by the latest events.
 
 ### Resolution
 
@@ -17,14 +17,6 @@ This error occurs when the event store (EventSourcingDB) cannot be read for the 
 ### Resolution
 
 Verify that EventSourcingDB is healthy and reachable from UniCore. Check the application logs for the detail of the failure and retry the request.
-
-## Event Bus Closed
-
-This error occurs when the internal broadcast channel or event streaming bus has shut down, usually during application termination or reconfiguration. The system returns a `503 Service Unavailable` error.
-
-### Resolution
-
-Wait for the service to finish restarting and reconnect.
 
 ## Catch-Up Truncated
 
