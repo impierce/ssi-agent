@@ -19,8 +19,10 @@ by observing EventSourcingDB.
   `agent_api_http`, validates the scenario data against the model's schemas, and fails on an aggregate, read model,
   invariant, command, event or query that no test runs. The event handlers are prose that no test runs; the existing
   tests of the crate and of `agent_api_http` cover the workers and the server-sent events.
-- **Rule:** the model describes `bc-event-publishing` as it is. There is no second implementation yet, so there are no
-  known differences. A finding listed here is not fixed by changing the model.
+- **Rule:** the model describes `bc-event-publishing` as it is. Sections 1 to 8 were written for the implementation on
+  `cqrs-es`; the implementation on `ArchitectureKit` and EventSourcingDB and its cut-over are in sections 9 and 10, the
+  differences a client can observe in `BEHAVIOUR-CHANGES.md`. A finding listed here is not fixed by changing the
+  model.
 - **Size:** 1 aggregate, 5 commands, 5 events, 14 invariants, 42 aggregate scenarios, 1 read model, 2 queries, 9
   read-model scenarios, 6 event handlers, no policy.
 
@@ -246,3 +248,98 @@ aggregate like every other one; it provides nothing to the workers or the server
 updated by the queries of the framework after each commit, in process; at start, the workers of enabled publishers
 are started from the views, choosing per publisher the more recently changed of its entry by ID and its entry in the
 view of all.
+
+## 9. New implementation
+
+`bc-event-publishing` on `ArchitectureKit` 1.0.2 and EventSourcingDB 1.3.0, next to the aggregate on `cqrs-es` in the
+same crate until the cut-over: `publisher.rs` (events, state, commands, deciders, subjects), `facade.rs`, `access.rs`,
+`read_model.rs`, `stream.rs` (the integration event stream), `workers.rs`. Both passed the model at `01ddceff`.
+
+### How it is checked
+
+`src/conformance.rs` runs every aggregate scenario of both features against the deciders (`architecturekit::testing`),
+every read-model scenario against the projection `EventPublishers` with the answers turned into the DTOs of
+`agent_api_http`, checks the event types against the `cloudevents.type` annotations, the registered schemas against
+the model (`src/schemas.json`), the scenario data against both, and that every error variant that wraps none is named
+by one invariant (`TooLarge` by the description of the aggregate). `src/eventsourcingdb_tests.rs` runs the facade and
+the workers against a real database, `src/stream_tests.rs` the stream, `agent_api_http::v0::events::sse_tests` the
+server-sent events, `agent_application/tests/eventsourcingdb.rs` all of it through the router. Each database test
+passed ten runs alone (`--exact`).
+
+### Decisions
+
+| Question | Decision | Alternative not taken | Why |
+| --- | --- | --- | --- |
+| Subjects and event types | `/event-publishing/event-publisher/<ID>`; `com.impierce.unicore.event-publishing.event-publisher.<event>`. The ID is the UUID the facade generates (an `IdSource` of the settings; the route generated it before), used as it is. An ID a caller sends to the other routes that cannot be a segment names no publisher: `404`, as before for any unknown ID. | A hashed segment of the ID | Only the facade creates publishers, always with a UUID; no ID a caller chooses becomes a subject. |
+| Events | The five events of the model, unchanged, with `occurred_at` from the clock of the settings; `created` keeps the `id`, `updated` the `enabled` and `activated` the filter and configuration they repeat (section 5). | Drop the repeated values, take the time of the stored event | The model and the read model stay as they were; the repetitions cost a few hundred bytes per event. |
+| Clock | A `Clock` (`Arc<dyn Fn() -> DateTime<Utc>>`) in the settings, `Utc::now` in production; tests inject a fixed or counting one. | The time EventSourcingDB stores | The event's own time is set by the database after the decision; the deciders need it to decide the answer of `created`. |
+| E1: the lock of all commands | Removed. Every command declares "state as read" on its publisher's subject; the store decides a command again after a conflict, up to `CONFLICT_RETRIES` (3) times, so two commands on one publisher both take effect as under the lock (P-B-8). The workers need no serialisation: they follow the publisher events in the order stored, in one projection. | Keep a per-process lock; no retries and `503` for every conflict | A precondition gives the guarantee per publisher on every instance, which the lock gave per process only; retrying keeps the answers of before for concurrent updates. |
+| Size | Every event is checked with `EventSize` before it is written; too large is `EventPublisherError::TooLarge`, `413` `events#event-publisher-too-large`. Measured: a single header value of 64,561 bytes fits with the fields of the tests (`a_publisher_too_large_for_an_event_is_refused`). | Limits on each field | The 64 KiB limit of the event is what matters; the fields of section 5 share it. |
+| Answers | Creating answers from the `created` written; updating from `Store::load` after the command; the other commands with the ID. | The read model, as before | Rule of `model/MIGRATION.md`; an update without change writes nothing to answer from. |
+| Read model | `event-publishers`, in memory, every publisher that exists by ID, its header values included (redacted by the queries); a deletion takes it out. Bounded by the publishers API clients create and do not delete. The routes wait up to 5 seconds (`READ_YOUR_WRITES`) for it after a command. | Keep deleted publishers, as the views did | The views kept them only to hide them. |
+| Authorization | `Access` of the context, the operation names of before (`event_publishing.publishers.*`); a command asks for the ID, a query for the ID or none. | `ApplicationContext` of `shared-kernel` | As the other contexts. |
+| Member order | Header names are lowercased and kept in a `BTreeMap`, already in lexicographic order, as EventSourcingDB stores them: not observable. `filter.types` is an array: order kept. The integration events are built from typed structs: their payloads keep the order of their fields; values decoded from stored data (the `presentations` of `presentation.verified`) have lexicographic member order, as since the cut-over of verification. | An order field | Nothing new to record for the open decision of `model/MIGRATION.md`. |
+| Free tier | One event per publisher command; nothing per delivery, per server-sent event connection or per position. | | 25,000 events for all contexts. |
+
+## 10. Cut-over
+
+The routes of the publishers call `bc_event_publishing::facade::EventPublishing`; `GET /v0/events` and the workers read
+the integration event stream; the application starts the stream after every context that has integration events, then
+the context and its workers (`agent_application/src/event_publishing.rs`). Deleted: the aggregate, commands, events,
+views, supervisor, context builder and services of `cqrs-es` in `bc-event-publishing`, the bridges `TemplateBridge`,
+`ConnectionBridge`, `VerificationBridge` and the three of `IssuanceTasks`, `VerificationTasks` and `IssuanceTasks`
+themselves, `EventProjector::documented` in `agent_application::integration_projector`, the event bus of the
+application, its attachment of the MongoDB change stream and its history reader. The event type lists of the contexts
+replace the projectors for the filters (E7) and for `docs/integration-events.md`, which is generated unchanged.
+
+### Decisions
+
+| Question | Decision | Alternative not taken | Why |
+| --- | --- | --- | --- |
+| E2: what replaces the event bus | `IntegrationEventStream`: a resumable projection of `ArchitectureKit` on `/`, recursively, whose position lives in memory and starts at the last event stored when the instance starts, turning each stored event into zero or one CloudEvent with the pure function of each context (`ContextIntegrationEvents` of `shared-kernel`: the documentation, whose variants are the type list, and `fn(event type, data) -> Option<CloudEvent>`, exposed as `INTEGRATION_EVENTS` by `bc-issuance`, `bc-library`, `bc-identity` and `bc-verification`). It fans them out over a broadcast channel of 1,024 (`FanOut`); the workers and the server-sent events subscribe through the `EventBus` port; nothing publishes into it. It is supervised and part of `/readyz`. The holder, key management, authorization and event publishing contexts publish no integration events: they register none. | Keep the bus and feed it from EventSourcingDB | `model/MIGRATION.md`: patterns that only provide what EventSourcingDB offers are removed. |
+| E3: server-sent events | Subscribe to the stream first; read the catch-up from EventSourcingDB (`IntegrationEventStream::catch_up`, through the context's store, never a client of the database): after the `Last-Event-ID` position, oldest first, up to `limit`, or the latest `limit` newest first, filters applied to the integration events; then the live events, skipping one at or before the last stored event the catch-up read. Frames, limits, `lagged` and `truncated` unchanged. `gap_detected` becomes an unknown `Last-Event-ID`: not a decimal number, or after the last event (P-B-3). | A cache of recent events | No history in memory; the database is the history. |
+| E4: ID of an integration event | The stored event's ID, bare (`"1234"`): unique across contexts in the one database, a position usable as `Last-Event-ID`, comparable as a number. `time` is the stored event's time; `subject` is the real ID from the event data; the `sources` filter matches `source` as before (`/services/<name>` or the bare name). Breaking for stored `Last-Event-ID`s and for clients that parse IDs (P-B-1). | `<source>:<ID>` | The `source` is in the event already; a bare number needs no parsing to compare positions. |
+| E5: delivery guarantee | At most once (ADR 0008): a worker gets the events fanned out after it subscribed; events while it did not run are not sent (P-B-7). Not built: a position per publisher kept in EventSourcingDB (a resumable projection per worker whose checkpoint is an event), which would give at least once. Its cost: an event per stored position, against the free tier's 25,000 events for every context; one per delivered event would double the events of a deployment per publisher, one every N events or seconds would redeliver up to N events after a restart. | At least once | Decision of the brief; the free tier. |
+| E6: several instances | Every instance observes everything: the server-sent events of every instance are complete; a publisher enabled while two instances run delivers twice, as with MongoDB before; the workers follow the publisher events of any instance without a restart (`changes_through_another_instance_take_effect`, P-B-6). | One instance runs the workers | No leader election exists; the free tier has no room for a lease per instance. |
+| E7: filter validation | `KnownEventTypes::from_contexts` with the type lists of the stream; the registry is filled at start and not extended. | Projectors | They are removed. |
+| E8: sensitive payloads | Offer IDs, pre-authorized and transaction codes, credentials, claims and presentations are in the integration events as before; no new log line carries them: the stream and the workers log IDs (event IDs, publisher IDs), hosts and counts only. | | `docs/logging/README.md`. |
+| Workers | `PublisherWorkers`: at start, the publisher events are read and every enabled publisher gets a worker; a resumable projection of the publishers' subjects, from the last event read on, then starts, keeps, replaces and stops workers as the events come. The rules of the supervisor before are ported (`workers::tests`): a worker with an unchanged filter and configuration is kept, the old one stops before the new one starts, a worker that cannot be built is logged by its error category. | Start workers from the commands this instance handles | E6. |
+| Events of before | Not carried over (P-B-11): publishers are created again after the update; the aggregate type `event_publisher` is accepted unread by the verification of persisted events. | An import | As the other contexts, by decision of the team; an import was not asked for. |
+| The event store of `cqrs-es` | No context reads it at run time. The application still opens it, for PostgreSQL and MongoDB, only to verify the events left in it (`EventVerification`, `event_verification`), whose verifiers accept every aggregate type unread. | Remove it now | Deleting `event_verification`, `agent_store` and the `event_store` section is step 9. |
+
+### Section 8, row by row
+
+| What the bus and the stores provided | What provides it now |
+| --- | --- |
+| Feeding: queries of `cqrs-es`, the change stream, the bridges | The stream observes every stored event of every context; the contexts publish into nothing. |
+| Identity of an event: `aggregate_type:aggregate_id:sequence` | The stored event's ID (P-B-1); `time` the stored event's time; no caller (since the contexts' cut-overs). |
+| Delivery guarantee: at most once, broadcast of 1,024, `Lagged(n)` | The same: a broadcast of 1,024, `EventBusError::Lagged(n)`, a `lagged` frame with the number (`a_live_subscriber_that_falls_behind_gets_a_lagged_frame`). |
+| Ordering: publish order in the process | The order the events were stored, the same on every instance. |
+| Replay and resume: none for workers; catch-up from the history | The same for workers (E5); the catch-up reads the database (P-B-2). |
+| Deduplication: 10 minutes, 50,000 IDs | Not needed: one source; the live events the catch-up read are skipped by position (P-B-5). |
+| Filtering: by type for workers; types, sources, subject, `since`, `until` for server-sent events | Unchanged (`EventFilter`), applied to the integration events of the stream and the catch-up. |
+| History reader without MongoDB: last 500 events of the process | The database: every stored event, of every instance. |
+| History reader with MongoDB: stored events of the registered projectors, 10,000 documents per request, `gap_detected` | The database, all contexts, no cap below the database's size; an unknown ID (P-B-3). |
+| Change stream: events of other instances, resume token, three resumptions then live | Observing EventSourcingDB: every instance; after a failure that may pass, the projection reads again from its last event; the kit retries with growing delays and the supervision logs a run that stops. |
+| Streaming event store: loads the aggregate from MongoDB | `Store::execute` and `Store::load` of `ArchitectureKit`. |
+| Views updated in process; workers hydrated from the views at start | The read model is a projection; the workers are started from the stored publisher events. |
+
+### What `ArchitectureKit` and EventSourcingDB lack
+
+- **A position to start from "now":** the kit has no option to start a projection at the end of the stream; the
+  stream and the workers use a resumable projection whose in-memory checkpoint is the last event read at start.
+- **The last event ID:** read as the first event of a newest-first read of `/`; the database has no call for it.
+
+### Ported tests of the aggregate on `cqrs-es`
+
+| Tests deleted with the code | Now |
+| --- | --- |
+| The tests of the command handlers and of `apply` (`creating_an_http_publisher_succeeds`, `creating_with_invalid_url_or_unknown_event_is_rejected`, `updating_preserves_redacted_headers_and_skips_unchanged_writes`, `activating_a_paused_publisher_emits_activated_event_with_current_state`, `activating_an_already_enabled_publisher_is_idempotent`, `deactivating_an_active_publisher_emits_deactivated_event`, `deleting_a_publisher_emits_deleted_and_rejects_subsequent_commands`, `applying_activated_updates_enabled_filter_config_and_timestamp`) | Covered by the aggregate scenarios, which run against the deciders (`the_deciders_behave_as_modelled_*`), and by `a_publisher_is_updated_deactivated_activated_and_deleted` |
+| The supervisor's tests of starting, replacing, keeping and stopping workers (`activate_event_starts_and_replaces_worker_directly_from_committed_event`, `update_and_delete_events_replace_or_stop_workers_according_to_enabled_state`, `metadata_only_update_retains_running_worker_and_filter_or_config_change_replaces_it`, `finished_worker_is_not_counted_active_and_restarts_on_same_config`, `dispatch_update_with_invalid_headers_aborts_previous_worker_without_leaking_secrets`) | Ported to `workers::tests` (`a_change_of_name_keeps_the_worker_and_a_change_of_filter_or_configuration_replaces_it`, `a_configuration_that_cannot_run_stops_the_worker_before_without_logging_its_secrets`) and covered by `changes_through_another_instance_take_effect`; the restart of a finished worker by an unchanged configuration is kept in `Registry::start_or_replace`, by reading |
+| Hydration of workers from the views at start (`hydrate_from_views_*`, `startup_hydration_*`, `build_does_not_start_workers_before_command_handler_creation_succeeds`) | `the_enabled_publishers_have_workers_from_the_start`; the cross-checks between the two views are no longer applicable: there is one read model, and the workers start from the stored events |
+| The consistency of the two views and the list query's recovery (`event_publisher_list::*`, `non_created_events_do_not_mutate_uncreated_or_deleted_publisher_view`, `query_by_id_and_list_both_ignore_mismatched_id_views`, `list_projection_recovers_missed_create_from_per_publisher_view_on_update`) | No longer applicable: the read model is one projection of the stored events; the read-model scenarios run against it |
+| The lock and cancellation after commit (`caller_cancellation_after_commit_*`, `retry_reconciliation_stops_stale_worker_on_deactivate_ok_and_delete_not_found`, `delete_ok_reconciles_worker_even_without_supervisor_dispatch`, `failed_deactivate_or_delete_does_not_stop_active_worker`) | No longer applicable: there is no lock (E1), a write the kit has begun finishes on a task of its own, and the workers follow the stored events, not the commands; `two_updates_at_the_same_time_both_take_effect` covers concurrent commands |
+| `runtime_lifecycle_create_update_deactivate_activate_delete_and_redaction` of the context | `a_publisher_is_updated_deactivated_activated_and_deleted`, `a_created_publisher_is_answered_and_read_with_its_headers_redacted`, `test_event_publisher_http_routes_lifecycle_and_validation` |
+| `extend_from_projectors_keeps_variants_when_two_enums_share_the_same_name` | `known_event_types_are_those_of_every_context` |
+| `test_committed_create_and_update_return_500_when_view_projection_fails` (`agent_api_http`) | No longer applicable: no answer comes from the read model (P-B-10) |
+| The bus-based tests of `GET /v0/events` (`agent_api_http`) and the bridges' tests (`the_bridge_publishes_the_events_after_its_start_numbered_per_*`) | `agent_api_http::v0::events::sse_tests` (the assertions pinned at `9c92a94d`, but for the IDs), `stream_tests`, and the application tests that pin the payloads, types and subjects |
