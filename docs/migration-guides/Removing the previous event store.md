@@ -10,7 +10,7 @@ opens nor checks it, and the setting is gone.
 
 ## 1. Remove the `event_store` section
 
-UniCore refuses to start while the configuration file has an `event_store` section, or the environment sets
+UniCore refuses to start while the configuration file has an `event_store` section, even an empty one and in any letter case, or the environment sets
 `UNICORE__EVENT_STORE` or any `UNICORE__EVENT_STORE__*` variable, such as `UNICORE__EVENT_STORE__TYPE` or
 `UNICORE__EVENT_STORE__CONNECTION_STRING`. The error names this guide. Remove them, including from Helm values, Compose
 files and secrets that inject the connection string.

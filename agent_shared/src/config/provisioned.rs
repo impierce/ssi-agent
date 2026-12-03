@@ -148,6 +148,21 @@ mod tests {
         );
         assert!(!error.contains("secret"), "{error}");
 
+        // An empty or null section counts, and so does the key in any letter case, since `config` lowercases keys.
+        for yaml in [
+            "event_store: ~\n",
+            "event_store:\n",
+            "event_store: {}\n",
+            "Event_Store:\n  type: mongodb\n",
+            "EVENT_STORE:\n  type: mongodb\n",
+        ] {
+            let config = config::Config::builder()
+                .add_source(config::File::from_str(yaml, config::FileFormat::Yaml))
+                .build()
+                .unwrap();
+            assert!(refuse_removed_settings(&config).is_err(), "{yaml}");
+        }
+
         for (key, value) in [
             ("UNICORE__EVENT_STORE__TYPE", "mongodb"),
             (
