@@ -106,14 +106,15 @@ impl AwsKmsAmbientKeyProvider {
             .await?
             .ok_or_else(|| KeyStoreError::NotFound(key.clone()))?;
         let alg = signing_algorithm(&metadata).ok_or_else(|| {
-            KeyStoreError::invalid_key(
-                key.clone(),
-                format!(
+            let reason = match (metadata.key_spec(), metadata.key_usage()) {
+                (Some(key_spec), Some(key_usage)) => format!(
                     "AWS KMS key spec {} with usage {} does not sign with a supported algorithm",
-                    metadata.key_spec().map_or("none", AwsKeySpec::as_str),
-                    metadata.key_usage().map_or("none", KeyUsageType::as_str)
+                    key_spec.as_str(),
+                    key_usage.as_str()
                 ),
-            )
+                _ => "AWS KMS reports no key spec or key usage for it".to_string(),
+            };
+            KeyStoreError::invalid_key(key.clone(), reason)
         })?;
         if cacheable {
             self.algorithms
@@ -122,6 +123,22 @@ impl AwsKmsAmbientKeyProvider {
                 .insert(key.as_str().to_string(), alg);
         }
         Ok(alg)
+    }
+
+    /// The public key of `key` for signing: cached when a key ID or key ARN names it, as fetching it does (and so
+    /// creating or adopting the key), otherwise fetched from AWS KMS. An alias can be pointed at another key, so its
+    /// public key is fetched every time.
+    async fn signing_public_key(&self, key: &KeyId) -> Result<Jwk, KeyStoreError> {
+        let cached = self
+            .public_keys
+            .read()
+            .expect("lock poisoned")
+            .get(key.as_str())
+            .cloned();
+        match cached {
+            Some(public_key) => Ok(public_key),
+            None => self.public_jwk(key).await,
+        }
     }
 
     /// Maps an error of an operation on `key`: an unknown key, or one pending deletion, is `NotFound`.
@@ -219,7 +236,14 @@ impl KeyStore for AwsKmsAmbientKeyProvider {
                 reason: "the public key from AWS KMS does not decode".to_string(),
                 source: Some(Box::new(error)),
             })?;
-            Ok(jwk.with_alg(alg.as_str()).with_kid(key.as_str()))
+            let jwk = jwk.with_alg(alg.as_str()).with_kid(key.as_str());
+            if self.names_one_key(key) {
+                self.public_keys
+                    .write()
+                    .expect("lock poisoned")
+                    .insert(key.as_str().to_string(), jwk.clone());
+            }
+            Ok(jwk)
         })
         .await
     }
@@ -252,7 +276,7 @@ impl KeyStore for AwsKmsAmbientKeyProvider {
                 }
                 JwsAlgorithm::EdDSA => (data.to_vec(), MessageType::Raw, SigningAlgorithmSpec::Ed25519Sha512),
                 JwsAlgorithm::MlDsa44 | JwsAlgorithm::MlDsa65 | JwsAlgorithm::MlDsa87 => {
-                    let public_key = self.public_jwk(key).await?;
+                    let public_key = self.signing_public_key(key).await?;
                     let mu = ml_dsa_external_mu(&public_key, data).map_err(|error| KeyStoreError::InvalidKey {
                         key: key.clone(),
                         reason: "the public key from AWS KMS is no ML-DSA key".to_string(),
@@ -352,6 +376,7 @@ impl KeyStore for AwsKmsAmbientKeyProvider {
             }
 
             self.algorithms.write().expect("lock poisoned").remove(key.as_str());
+            self.public_keys.write().expect("lock poisoned").remove(key.as_str());
             Ok(())
         })
         .await
@@ -582,13 +607,26 @@ mod tests {
         let kms = FakeKms::start().await;
         let store = kms.provider();
         let key = store.generate(ml_dsa_65()).await.unwrap();
+        let message = [7; MAX_RAW_MESSAGE + 1];
 
-        let signature = store.sign(&key, JwsAlgorithm::MlDsa65, &[7; 10_000]).await.unwrap();
+        let signature = store.sign(&key, JwsAlgorithm::MlDsa65, &message).await.unwrap();
 
         let public_key = store.public_jwk(&key).await.unwrap();
         assert!(DefaultVerifier
-            .verify(JwsAlgorithm::MlDsa65, &[7; 10_000], &signature, &public_key)
+            .verify(JwsAlgorithm::MlDsa65, &message, &signature, &public_key)
             .is_ok());
+    }
+
+    #[tokio::test]
+    async fn ml_dsa_signs_with_the_public_key_fetched_before() {
+        let kms = FakeKms::start().await;
+        let store = kms.provider();
+        let key = store.generate(ml_dsa_65()).await.unwrap();
+        store.public_jwk(&key).await.unwrap(); // as creating or adopting the key does
+
+        store.sign(&key, JwsAlgorithm::MlDsa65, b"signing input").await.unwrap();
+
+        assert_eq!(kms.requests("GetPublicKey").await.len(), 1);
     }
 
     #[tokio::test]
