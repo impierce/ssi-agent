@@ -21,7 +21,6 @@ impl Offers for IssuanceOffers {
     }
 
     async fn public_offer(&self, offer_id: &str) -> anyhow::Result<Option<PublicOffer>> {
-        // TODO: This mirrors the `public_offer_aggregate_id()`. Aggregate IDs should be generated in a consistent way in a single place.
         Ok(self.0.public_offer(offer_id).await?.map(|offer| PublicOffer {
             active: offer.active,
             deleted: offer.deleted,
