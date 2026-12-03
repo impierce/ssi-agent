@@ -502,10 +502,10 @@ dev-dependency on `agent_shared` with `test_utils`, the `RwLock` of `KnownEventT
 | R3: `integration_projector` | Renamed to `integration_events`, items unchanged. | Delete it, move its items to `bc-event-publishing` | Still used: the type lists of the stream and the generator of `docs/integration-events.md` live there; only its name refers to the removed projectors. |
 | R4: the restart test on the previous stores | One restart test on EventSourcingDB in `agent_application/tests/restart.rs`, run in every test run, with every assertion of before but those on the previous store (B-38). | Delete it with the stores | It is the only test that restarts the whole application on the same database. |
 | R5: `QueryHandlerError` | Keeps its name and `Authorization`; `Persistence(PersistenceError)` becomes `Unexpected(Box<dyn Error + Send + Sync>)`, answered `500 unexpected#unexpected-error` as before. | Replace it with each context's own error | The port `Templates` of `bc-issuance` and `LibraryState` use it; the answer stays the same. |
-| R6: `EventBusError` | `Lagged` and `Closed` stay, the stream and its subscribers use them; `Source` and `UnsupportedPosition` and the problem mapping of the error go (B-37). | Keep the mapping | No route answered with it since the event publishing context moved. |
+| R6: `EventBusError` | `Lagged` and `Closed` stay; `Source` and `UnsupportedPosition` and the problem mapping of the error go (B-37). `Lagged` is produced by the integration event stream and handled by its subscribers. `Closed` is reserved for an implementation of `EventBus` whose stream can end: nothing produces it, the workers of `bc-event-publishing` (`http.rs`, `nats.rs`) and the catch-all arm of `GET /v0/events` (frame `{"error": "Event bus error"}`) match it as part of the port's contract. | Keep the mapping | No route answered with it since the event publishing context moved. |
 | R7: `service_registry` | Deleted with `application_service`, which it was built on. | Keep it | Nothing used it. |
 | R8: the `NUL` check of `agent_api_http` | Kept; its comment names the previous store as the reason it was added. | Remove it with PostgreSQL | Removing it would change what the API answers (`request#unsupported-character`). |
-| R9: the leftovers in the contexts (inventory, last paragraph) | Left as they are. | Remove them in this step | They are inside the contexts and work; removing them changes the contexts' code and conformance tests, which is each context's step 4. |
+| R9: the leftovers in the contexts (inventory, last paragraph), and the items of `shared-kernel/src/authorization.rs` this removal left without a user: `AuthorizationCheckerFor`, `AuthorizationConfigurationError`, `Actor::id`, `Actor::type_name`, `ActorSubject::id`, `ActorSubject::type_name`, `Actor::service_account`, `Actor::with_caller_id` | Left as they are. The `shared-kernel` items are kept for applications built on UniCore, unused in this workspace; the doc of `Actor::caller_id` no longer speaks of event provenance, and that of `QueryOperation` no longer describes the removed view lookup as current (its TODO is unchanged). | Remove them in this step | The contexts' leftovers are inside the contexts and work; removing them changes the contexts' code and conformance tests, which is each context's step 4. The `shared-kernel` items are public API of an application built on UniCore (the authorization of its own routes); their callers in the workspace wrote the caller metadata of `cqrs-es` and are gone with it. |
 
 ### What was removed
 
@@ -518,7 +518,8 @@ dev-dependency on `agent_shared` with `test_utils`, the `RwLock` of `KnownEventT
   `streaming_event_store`, `view_repository` and `test_utils`, the `cqrs_es` parts of `event_bus` and the projectors of
   `integration_event`; `agent_shared`'s `application_state`, `conformance`, `custom_queries`, `generic_query` and the
   handlers but the authorization helpers; `agent_api_http`'s handlers but `caller`, and the error impls of `cqrs_es`
-  and `EventBusError`.
+  and `EventBusError`; `newest_first` and `newest_first_ref` of `agent_api_http::utils`, which nothing called, and
+  with them the `indexmap` dependency of `agent_api_http`.
 - Configuration: `event_store` and its production checks. Tests: `agent_application/tests/mongodb.rs`, `postgres.rs`,
   `common/`. Docker: `cqrs-postgres-db`, `pg-admin`, `fuzz-postgres`, `agent_application/docker/db/`.
 - Documentation: ADR 0013 describes the new foundation; ADRs 0007, 0008 and 0011 are superseded by it, ADR 0004 is
@@ -531,3 +532,15 @@ dev-dependency on `agent_shared` with `test_utils`, the `RwLock` of `KnownEventT
 `sqlx`, and `Cargo.lock` has none of them. What remains of the previous foundation is in the documentation of the
 contexts, which compares their behaviour with the implementation on `cqrs-es`, in the model of the event publishing
 context (its glossary still describes the event bus), and in the leftovers of R9.
+
+Left outside the contexts, on purpose: the `shared-kernel` authorization items of R9, kept for applications built on
+UniCore and unused in this workspace; `EventBusError::Closed`, reserved and produced by nothing (R6); and
+`Extension::new` of `shared_kernel::event_bus`, which nothing calls (it was not called at `29560059` either).
+
+Found unused during the removal and not touched by it, since they were unused already at `29560059` and none of them
+was used by the removed crates:
+
+- the `[workspace.dependencies]` `derive_more`, `mockall`, `serde_json_path_to_error`, `strum_macros` and `temp-env`,
+  which no member uses (`agent_shared` declares its own `temp-env`);
+- `futures` as a normal dependency of `agent_application`, used only by its tests;
+- the feature `local_development` of `agent_shared`, which nothing enables or reads.
