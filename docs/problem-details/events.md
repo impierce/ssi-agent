@@ -44,6 +44,14 @@ The frame carries a `resume_after` cursor, both in its payload and as the frame'
 
 Reconnect using `resume_after` as the `Last-Event-ID` to continue from that point, repeating until no `truncated` frame is emitted. A browser `EventSource` does this automatically, since the cursor is the frame's `id`. Clients maintaining cached projections should instead refresh state against the primary REST API endpoints.
 
+## Delivery Undecided
+
+This is not an error response but an SSE `error` frame that ends the stream. Each event is delivered only if the caller may receive it at that moment, as the authorization checker decides. When that can't be decided, for example because the state the decision needs could not be read, the stream sends `{"error":"Authorization unavailable"}` and closes rather than skip the event.
+
+### Resolution
+
+Reconnect later with the last received event's `id` as `Last-Event-ID`, or with `since`. The event that could not be decided is sent again if the caller may receive it.
+
 ## Delivery guarantees
 
 `GET /v0/events` is a **live feed, not a source of truth.**

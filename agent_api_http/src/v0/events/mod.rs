@@ -24,7 +24,7 @@ use serde_json::json;
 use shared_kernel::{
     application_service::ApplicationContext as _,
     authorization::Caller,
-    event_bus::{EventBus, EventBusError, EventBusHandle, EventFilter},
+    event_bus::{CloudEvent, EventBus, EventBusError, EventBusHandle, EventFilter},
 };
 use std::time::Duration;
 
@@ -263,6 +263,9 @@ pub fn sse_router(state: Arc<EventsState>) -> Router {
 /// This is a **live feed, not a source of truth.** Catch-up is bounded, and a reconnecting subscriber could
 /// miss events. Gaps are signalled where detectable (`lagged`, `truncated`), not prevented.
 ///
+/// Each event is delivered only if the caller may receive it at that moment. When that can't be decided, an `error`
+/// frame ends the stream; reconnect with `Last-Event-ID` or `since`.
+///
 /// This endpoint is suitable for a UI activity feed and external subscribers. Projections, syncs and audit consumers must reconcile against
 /// the REST endpoints. Full detail in `problem-details/events`.
 #[utoipa::path(
@@ -293,7 +296,7 @@ pub async fn events_sse_handler(
 ) -> Result<Sse<impl Stream<Item = Result<sse::Event, axum::Error>>>, ApiError> {
     let caller = actor.map_or(Caller::Anonymous, Caller::Actor);
     let auth_request = AuthorizationRequest {
-        caller,
+        caller: caller.clone(),
         operation: AuthorizationOperation::Query {
             resource_id: None,
             operation_name: "events.stream",
@@ -360,31 +363,22 @@ pub async fn events_sse_handler(
     let catchup_events = catchup_result.events;
     let mut seen_ids = std::collections::HashSet::new();
 
-    let mut catchup_items = Vec::new();
+    let mut catchup_frames = Vec::new();
     // 3. If Last-Event-ID was requested but not found (evicted from memory/history), signal a gap
     // so clients are informed that intermediate events were dropped.
     if catchup_result.gap_detected {
-        catchup_items.push(Ok(sse::Event::default()
-            .event("lagged")
-            .data(json!({ "warning": "Last-Event-ID evicted from history" }).to_string())));
+        catchup_frames.push(Frame::Control(
+            sse::Event::default()
+                .event("lagged")
+                .data(json!({ "warning": "Last-Event-ID evicted from history" }).to_string()),
+        ));
     }
 
     // 4. Stream catch-up events in chronological order, tracking IDs in seen_ids to deduplicate against the live stream.
     for cloud_event in catchup_events {
-        if !seen_ids.insert(cloud_event.id.clone()) {
-            continue;
+        if seen_ids.insert(cloud_event.id.clone()) {
+            catchup_frames.push(Frame::Event(Box::new(cloud_event)));
         }
-        let event_type = cloud_event.event_type.clone();
-        let event_id = cloud_event.id.clone();
-        catchup_items.push(match serde_json::to_string(&cloud_event) {
-            Ok(json_data) => Ok(sse::Event::default()
-                .id(encode_event_id(&event_id))
-                .event(event_type)
-                .data(json_data)),
-            Err(err) => Ok(sse::Event::default()
-                .event("error")
-                .data(format!("Serialization error: {}", err))),
-        });
     }
 
     // 4a. Catch-up stopped on a limit, so events between the last one above and this
@@ -405,10 +399,10 @@ pub async fn events_sse_handler(
             frame = frame.id(encode_event_id(resume_after));
         }
 
-        catchup_items.push(Ok(frame));
+        catchup_frames.push(Frame::Control(frame));
     }
 
-    let catchup_stream = futures::stream::iter(catchup_items);
+    let catchup_stream = futures::stream::iter(catchup_frames);
 
     // 5. Seamlessly transition to live stream, deduplicating any events that arrived during catch-up.
     let live_stream = live_subscription
@@ -419,36 +413,89 @@ pub async fn events_sse_handler(
             };
             async move { !is_duplicate }
         })
-        .map(move |result| match result {
-            Ok(cloud_event) => {
-                let event_type = cloud_event.event_type.clone();
-                let event_id = cloud_event.id.clone();
-                match serde_json::to_string(&cloud_event) {
-                    Ok(json_data) => Ok(sse::Event::default()
-                        .id(encode_event_id(&event_id))
-                        .event(event_type)
-                        .data(json_data)),
-                    Err(err) => Ok(sse::Event::default()
-                        .event("error")
-                        .data(format!("Serialization error: {}", err))),
-                }
-            }
-            Err(EventBusError::Lagged(dropped_count)) => Ok(sse::Event::default()
-                .event("lagged")
-                .data(json!({ "dropped": dropped_count }).to_string())),
+        .map(|result| match result {
+            Ok(cloud_event) => Frame::Event(Box::new(cloud_event)),
+            Err(EventBusError::Lagged(dropped_count)) => Frame::Control(
+                sse::Event::default()
+                    .event("lagged")
+                    .data(json!({ "dropped": dropped_count }).to_string()),
+            ),
             Err(err) => {
                 // Driver errors carry hostnames, ports and auth detail.
                 tracing::error!(error = %err, "Event bus error on live SSE stream");
-                Ok(sse::Event::default()
-                    .event("error")
-                    .data(json!({ "error": "Event bus error" }).to_string()))
+                Frame::Control(
+                    sse::Event::default()
+                        .event("error")
+                        .data(json!({ "error": "Event bus error" }).to_string()),
+                )
             }
         });
 
-    // 6. Chain historical catch-up stream with real-time live stream.
-    let sse_stream = catchup_stream.chain(live_stream);
+    // 6. Chain historical catch-up stream with real-time live stream, delivering each event only if the caller may
+    // receive it at that moment.
+    let sse_stream = delivered(
+        catchup_stream.chain(live_stream),
+        state.authorization_checker.clone(),
+        caller,
+    );
 
     Ok(Sse::new(sse_stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))))
+}
+
+/// One frame of `GET /v0/events` before delivery.
+enum Frame {
+    /// An integration event, delivered only if the caller may receive it.
+    Event(Box<CloudEvent>),
+    /// A `lagged`, `truncated` or `error` frame, always delivered.
+    Control(sse::Event),
+}
+
+/// `frames` as `caller` receives them: each event is delivered only if the authorization checker lets the caller
+/// receive it when it is its turn. If that can't be decided, an `error` frame ends the stream rather than skip the
+/// event; the client reconnects with `since` or `Last-Event-ID`.
+fn delivered(
+    frames: impl Stream<Item = Frame> + Send + 'static,
+    authorization_checker: Arc<dyn AuthorizationChecker>,
+    caller: Caller,
+) -> impl Stream<Item = Result<sse::Event, axum::Error>> {
+    let frames = Box::pin(frames);
+    futures::stream::unfold(Some(frames), move |frames| {
+        let authorization_checker = authorization_checker.clone();
+        let caller = caller.clone();
+        async move {
+            let mut frames = frames?;
+            loop {
+                let cloud_event = match frames.next().await? {
+                    Frame::Control(frame) => return Some((Ok(frame), Some(frames))),
+                    Frame::Event(cloud_event) => cloud_event,
+                };
+                match authorization_checker.may_receive_event(&caller, &cloud_event).await {
+                    Ok(true) => return Some((Ok(event_frame(&cloud_event)), Some(frames))),
+                    Ok(false) => continue,
+                    Err(error) => {
+                        tracing::warn!(%error, event_id = %cloud_event.id, "Closing an event stream: delivery could not be decided");
+                        let frame = sse::Event::default()
+                            .event("error")
+                            .data(json!({ "error": error.to_string() }).to_string());
+                        return Some((Ok(frame), None));
+                    }
+                }
+            }
+        }
+    })
+}
+
+/// The SSE frame carrying `cloud_event`, or an `error` frame if it can't be serialized.
+fn event_frame(cloud_event: &CloudEvent) -> sse::Event {
+    match serde_json::to_string(cloud_event) {
+        Ok(json_data) => sse::Event::default()
+            .id(encode_event_id(&cloud_event.id))
+            .event(cloud_event.event_type.clone())
+            .data(json_data),
+        Err(err) => sse::Event::default()
+            .event("error")
+            .data(format!("Serialization error: {}", err)),
+    }
 }
 
 #[cfg(test)]
@@ -1476,5 +1523,121 @@ mod tests {
             let metadata_resp = tower::ServiceExt::oneshot(app, metadata_req).await.unwrap();
             assert_eq!(metadata_resp.status(), axum::http::StatusCode::UNPROCESSABLE_ENTITY);
         }
+    /// Lets every caller stream, and decides each event by its subject: `hidden` is withheld, `undecidable` can't be
+    /// decided.
+    struct SubjectChecker;
+
+    #[async_trait::async_trait]
+    impl AuthorizationChecker for SubjectChecker {
+        async fn is_authorized(
+            &self,
+            _request: &AuthorizationRequest,
+        ) -> Result<(), shared_kernel::authorization::AuthorizationError> {
+            Ok(())
+        }
+
+        async fn may_receive_event(
+            &self,
+            _caller: &Caller,
+            event: &CloudEvent,
+        ) -> Result<bool, shared_kernel::authorization::AuthorizationError> {
+            match event.subject.as_deref() {
+                Some("hidden") => Ok(false),
+                Some("undecidable") => Err(shared_kernel::authorization::AuthorizationError::Unavailable),
+                _ => Ok(true),
+            }
+        }
+    }
+
+    fn event_about(subject: &str) -> CloudEvent {
+        CloudEvent::new("com.impierce.unicore.test.changed", "/services/test")
+            .with_id(format!("test:{subject}:1"))
+            .with_subject(subject)
+            .with_data(serde_json::json!({}))
+    }
+
+    /// The body of an event stream, opened by a user after `published` were published.
+    async fn stream(
+        authorization_checker: Arc<dyn AuthorizationChecker>,
+        published: &[CloudEvent],
+    ) -> axum::body::Body {
+        let bus_handle = EventBusHandle::new(16);
+        for event in published {
+            bus_handle.publish(event.clone());
+        }
+        let app = router(Arc::new(EventsState::new(bus_handle, authorization_checker)));
+        let mut request = axum::http::Request::builder()
+            .uri("/v0/events?sources=test")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        request
+            .extensions_mut()
+            .insert(shared_kernel::authorization::Actor::user("test-user"));
+        tower::ServiceExt::oneshot(app, request).await.unwrap().into_body()
+    }
+
+    /// The frames `body` sends until it waits for the live stream.
+    async fn frames_until_quiet(mut body: axum::body::Body) -> String {
+        let mut frames = String::new();
+        while let Ok(Some(Ok(frame))) =
+            tokio::time::timeout(Duration::from_millis(200), http_body_util::BodyExt::frame(&mut body)).await
+        {
+            frames.push_str(std::str::from_utf8(&frame.into_data().unwrap()).unwrap());
+        }
+        frames
+    }
+
+    #[tokio::test]
+    async fn without_an_extension_the_event_stream_is_unchanged() {
+        struct RoleOnly;
+        #[async_trait::async_trait]
+        impl AuthorizationChecker for RoleOnly {
+            async fn is_authorized(
+                &self,
+                _request: &AuthorizationRequest,
+            ) -> Result<(), shared_kernel::authorization::AuthorizationError> {
+                Ok(())
+            }
+        }
+
+        let frames = frames_until_quiet(stream(Arc::new(RoleOnly), &[event_about("hidden")]).await).await;
+
+        assert!(frames.contains("id: test:hidden:1"), "unexpected frames: {frames}");
+    }
+
+    #[tokio::test]
+    async fn an_event_the_caller_may_not_receive_is_skipped() {
+        let body = stream(Arc::new(SubjectChecker), &[event_about("hidden"), event_about("shown")]).await;
+
+        let frames = frames_until_quiet(body).await;
+
+        assert_eq!(
+            (
+                frames.contains("id: test:hidden:1"),
+                frames.contains("id: test:shown:1")
+            ),
+            (false, true),
+            "unexpected frames: {frames}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_event_whose_delivery_cannot_be_decided_ends_the_stream() {
+        let body = stream(
+            Arc::new(SubjectChecker),
+            &[event_about("undecidable"), event_about("shown")],
+        )
+        .await;
+
+        // The whole body arrives: the stream ended instead of waiting for live events.
+        let frames = tokio::time::timeout(Duration::from_millis(200), axum::body::to_bytes(body, usize::MAX))
+            .await
+            .expect("the stream ended")
+            .unwrap();
+
+        assert_eq!(
+            String::from_utf8(frames.to_vec()).unwrap(),
+            "event: error\ndata: {\"error\":\"Authorization unavailable\"}\n\n"
+        );
     }
 }
