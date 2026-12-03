@@ -1,6 +1,8 @@
-//! The integration events of authorization requests, with the types, payloads and IDs `docs/integration-events.md`
-//! documents, from the stored events of this crate. The application publishes them to its event bus with a projection
-//! of the request events (`Verification::start_request_projection`), numbering them with [`IntegrationEvents`].
+//! The integration events of authorization requests, with the types and payloads `docs/integration-events.md`
+//! documents, from the stored events of this crate. The integration event stream of the application turns each stored
+//! request event into its integration event through [`INTEGRATION_EVENTS`], with the ID and time of the stored event.
+//! [`cloud_event`] and [`IntegrationEvents`], which number them per request as the event bus did, are no longer used by
+//! the application.
 
 use crate::generic_oid4vc::GenericAuthorizationRequest;
 use crate::request::AuthorizationRequestEvent;
@@ -155,7 +157,6 @@ impl IntegrationEvents {
     }
 }
 
-/// Ported from `agent_verification`: the integration events of the verified events, under the IDs of the context before.
 /// The integration events of the verification context, for the integration event stream of the application.
 pub const INTEGRATION_EVENTS: shared_kernel::ContextIntegrationEvents = shared_kernel::ContextIntegrationEvents {
     docs: <VerificationIntegrationEvent as shared_kernel::IntegrationEvent>::DOCS,

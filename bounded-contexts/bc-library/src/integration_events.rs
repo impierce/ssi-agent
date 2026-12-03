@@ -1,6 +1,7 @@
-//! The integration events of templates, `TemplateIntegrationEvent`, with the names and payloads the `cqrs-es` implementation before the cut-over
-//! published (`docs/integration-events.md`). The application publishes them to the event bus from the events it
-//! observes; this module turns a stored template event into one.
+//! The integration events of templates, `TemplateIntegrationEvent`, with the names and payloads the `cqrs-es`
+//! implementation before the cut-over published (`docs/integration-events.md`). The integration event stream of the
+//! application turns each stored template event into its integration event through [`INTEGRATION_EVENTS`], with the ID
+//! and time of the stored event.
 
 use crate::template::TemplateEvent;
 use crate::values::{DataModel, Status, Visibility};

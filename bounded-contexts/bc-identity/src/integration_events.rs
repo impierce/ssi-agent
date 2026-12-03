@@ -1,6 +1,8 @@
-//! The integration events of connections, with the types, payloads and IDs `docs/integration-events.md` documents,
-//! from the stored connection events of this crate. The application publishes them to its event bus with a projection
-//! of the connection events (`Identity::start_connection_projection`).
+//! The integration events of connections, with the types and payloads `docs/integration-events.md` documents, from
+//! the stored connection events of this crate. The integration event stream of the application turns each stored
+//! connection event into its integration event through [`INTEGRATION_EVENTS`], with the ID and time of the stored
+//! event. [`cloud_event`], which numbers them per connection as the event bus did, is no longer used by the
+//! application.
 
 use crate::connection::ConnectionEvent;
 use chrono::{DateTime, Utc};

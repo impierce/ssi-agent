@@ -1,7 +1,8 @@
-//! The integration events of offers, credentials and reissuances, with the types, payloads and IDs
-//! `docs/integration-events.md` documents, from the stored events of this crate. The application publishes them to its
-//! event bus with projections of the trees of the three aggregates ([`crate::facade::Issuance::start_projection_of`]),
-//! numbering them with [`IntegrationEvents`].
+//! The integration events of offers, credentials and reissuances, with the types and payloads
+//! `docs/integration-events.md` documents, from the stored events of this crate. The integration event stream of the
+//! application turns each stored event of the three aggregates into its integration event through
+//! [`INTEGRATION_EVENTS`], with the ID and time of the stored event. [`cloud_event`] and [`IntegrationEvents`], which
+//! number them per aggregate as the event bus did, are no longer used by the application.
 
 use crate::credential::{CredentialEvent, Status};
 use crate::offer::{DeliveryOptions, OfferEvent};
