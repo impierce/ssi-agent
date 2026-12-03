@@ -9,10 +9,14 @@ authors.workspace = true
 publish.workspace = true
 
 [dependencies]
+agent_shared = { path = "../../agent_shared" }
+eventsourcingdb = { path = "../../infrastructure/stores/eventsourcingdb" }
 shared-kernel.workspace = true
 
+architecturekit = "1.0.2"
 async-nats = "0.50"
 chrono.workspace = true
+futures.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -22,24 +26,24 @@ tokio-stream.workspace = true
 tracing.workspace = true
 url.workspace = true
 utoipa.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 agent_api_http = { path = "../../agent_api_http" }
 agent_shared = { path = "../../agent_shared", features = ["test_utils"] }
 bc-event-publishing = { path = "." }
+eventsourcingdb = { path = "../../infrastructure/stores/eventsourcingdb", features = ["test_utils"] }
 model-conformance = { path = "../../model-conformance" }
-shared-kernel = { workspace = true, features = ["test-utils"] }
 
-axum.workspace = true
-futures.workspace = true
-rstest.workspace = true
+architecturekit = { version = "1.0.2", features = ["testing"] }
 testcontainers-modules = { version = "0.15", features = ["nats"] }
-tower.workspace = true
+tracing-subscriber.workspace = true
 tracing-test.workspace = true
 wiremock.workspace = true
 
 [features]
-# Enables the integration tests that start a NATS server in a Docker container.
+# Enables the integration tests that start a NATS server in a Docker container. The database tests run in every test
+# run, on the binary that `EVENTSOURCINGDB_BINARY` names, or else in a container.
 docker-tests = []
 # Allows HTTP webhook targets on the local network (`localhost`, loopback, RFC 1918 / ULA)
 # for local development and E2E testing; link-local and other non-local reserved ranges remain blocked.

@@ -1,9 +1,9 @@
 use crate::{
+    error::IntoApiErrorExt,
     extractors::{JsonBody, RequestActor},
     v0::events::EventsState,
 };
 use axum::{extract::State, http::StatusCode};
-use bc_event_publishing::domain::event_publisher::command::EventPublisherCommand;
 use http_api_problem::ApiError;
 use serde::{Deserialize, Serialize};
 use shared_kernel::authorization::Caller;
@@ -49,8 +49,10 @@ pub async fn activate_event_publisher(
     let caller = actor.map_or(Caller::Anonymous, Caller::Actor);
 
     let id = state
-        .dispatch_command(caller, payload.id, EventPublisherCommand::ActivateEventPublisher.into())
-        .await?;
+        .event_publishing()?
+        .activate_event_publisher(&state.access(caller), &payload.id)
+        .await
+        .map_err(IntoApiErrorExt::into_api_error)?;
 
     Ok((StatusCode::OK, id))
 }

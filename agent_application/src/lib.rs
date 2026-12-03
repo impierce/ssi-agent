@@ -17,14 +17,10 @@ use agent_shared::{
     config::{config, EventStoreType},
     profile::ApplicationProfile,
 };
-use agent_store::{in_memory::InMemory, mongodb::MongoDB, postgres::Postgres};
+use agent_store::{mongodb::MongoDB, postgres::Postgres};
 use bc_authorization::signing::ConfiguredSigner;
-use bc_event_publishing::{
-    application::{
-        builder::EventPublishingContextBuilder, service::EventPublishingContext, views::EventPublisherViewRepositories,
-    },
-    domain::event_publisher::services::KnownEventTypes,
-};
+use bc_event_publishing::stream::IntegrationEventStream;
+use bc_event_publishing::workers::PublisherWorkers;
 use bc_holder::{access::Access, services::HolderServices};
 use bc_identity::key_source::{KeySource, NoKeys};
 use bc_identity::services::{IdentityServices, LinkedVerifiablePresentationSource};
@@ -43,11 +39,7 @@ use probes::{
     liveness::{healthz, livez},
     readiness::{readyz, ReadinessState},
 };
-use shared_kernel::{
-    authorization::{ActorExtractor, NoActorExtractor},
-    command_handler::CommandHandlerFactory,
-    view_repository::ViewRepositoryFactory,
-};
+use shared_kernel::authorization::{ActorExtractor, NoActorExtractor};
 use std::sync::Arc;
 use tokio::io;
 use tower_http::cors::CorsLayer;
@@ -63,35 +55,29 @@ pub use agent_api_http::v0::library::state::LibraryState;
 pub use agent_api_http::v0::verification::VerificationState;
 pub use bc_holder::state::HolderState;
 
+mod event_publishing;
 pub mod integration_projector;
 pub use identity::IdentityTasks;
 pub use integration_projector::{
-    core_event_projectors, core_integration_event_docs, EventProjector, IntegrationEventGroupDoc,
+    core_integration_event_docs, core_integration_events, integration_event_docs, ContextIntegrationEvents,
+    IntegrationEventGroupDoc,
 };
-pub use issuance::IssuanceTasks;
 pub use library::LibraryTasks;
-pub use verification::VerificationTasks;
 
 pub struct ApplicationState {
     pub api: ApiState,
-    pub event_bus: shared_kernel::event_bus::EventBusHandle,
-    mongo_event_source: Option<agent_store::MongoEventSource>,
-    known_event_types: KnownEventTypes,
+    /// The integration event stream, which the server-sent events and the workers of the event publishers read.
+    pub integration_events: Arc<IntegrationEventStream>,
+    /// The workers of the event publishers. The router keeps them running; they stop when it is dropped.
+    pub publisher_workers: Arc<PublisherWorkers>,
     pub event_verification: EventVerification,
     readiness: ReadinessState,
     /// The tasks that consume the template events of the library context. The router keeps them running; they stop
     /// when it is dropped, or with [`LibraryTasks::stop`].
     pub library_tasks: Arc<LibraryTasks>,
-    /// The tasks that run on the identity context: its maintenance, the retry of signing keys and the bridge of the
-    /// connection integration events. The router keeps them running; they stop when it is dropped, or with
-    /// [`IdentityTasks::stop`].
+    /// The tasks that run on the identity context: its maintenance and the retry of signing keys. The router keeps
+    /// them running; they stop when it is dropped, or with [`IdentityTasks::stop`].
     pub identity_tasks: Arc<IdentityTasks>,
-    /// The bridge of the integration events of the verification context. The router keeps it running; it stops when
-    /// it is dropped, or with [`VerificationTasks::stop`].
-    pub verification_tasks: Arc<VerificationTasks>,
-    /// The bridge of the integration events of the issuance context. The router keeps it running; it stops when it is
-    /// dropped, or with [`IssuanceTasks::stop`].
-    pub issuance_tasks: Arc<IssuanceTasks>,
 }
 
 /// Publishes the holder's own signed presentations as Linked Verifiable Presentations.
@@ -109,16 +95,10 @@ impl LinkedVerifiablePresentationSource for HolderPresentations {
 }
 
 impl ApplicationState {
+    /// The integration event stream, to subscribe to the integration events from now on.
     #[must_use]
-    pub fn event_bus(&self) -> shared_kernel::event_bus::EventBusHandle {
-        self.event_bus.clone()
-    }
-
-    pub fn register_event_projectors(&self, projectors: &[EventProjector]) {
-        self.known_event_types.extend_from_projectors(projectors);
-        if let Some(source) = &self.mongo_event_source {
-            source.register_projectors(projectors);
-        }
+    pub fn integration_events(&self) -> Arc<IntegrationEventStream> {
+        Arc::clone(&self.integration_events)
     }
 
     pub async fn verify_persisted_events(&self) {
@@ -176,8 +156,19 @@ pub async fn run() -> io::Result<()> {
 }
 
 pub async fn state(subject: Arc<Subject>) -> io::Result<ApplicationState> {
+    state_with_integration_events(subject, Vec::new()).await
+}
+
+/// [`state`], with the integration events of further contexts besides those of [`core_integration_events`]: the
+/// integration event stream turns their stored events into integration events, for the workers of the event publishers
+/// and `GET /v0/events`, and the filters of the publishers may name their types. Only events stored in the
+/// EventSourcingDB of the configuration reach the stream.
+pub async fn state_with_integration_events(
+    subject: Arc<Subject>,
+    integration_events: Vec<ContextIntegrationEvents>,
+) -> io::Result<ApplicationState> {
     let holder_services = Arc::new(HolderServices::new(subject.clone()));
-    state_with_holder_services(subject, holder_services).await
+    build_state(subject, holder_services, integration_events).await
 }
 
 /// [`state`], with the holder context on `holder_services`, for tests whose credential issuers run on `127.0.0.1` over
@@ -186,6 +177,14 @@ pub async fn state(subject: Arc<Subject>) -> io::Result<ApplicationState> {
 pub async fn state_with_holder_services(
     subject: Arc<Subject>,
     holder_services: Arc<HolderServices>,
+) -> io::Result<ApplicationState> {
+    build_state(subject, holder_services, Vec::new()).await
+}
+
+async fn build_state(
+    subject: Arc<Subject>,
+    holder_services: Arc<HolderServices>,
+    integration_events: Vec<ContextIntegrationEvents>,
 ) -> io::Result<ApplicationState> {
     agent_shared::config::warn_deprecated_settings();
     let identity_services = |holder_state: &Arc<HolderState>| {
@@ -196,55 +195,18 @@ pub async fn state_with_holder_services(
     };
     let verification_services = Arc::new(VerificationServices::new(subject.clone()));
 
-    let event_bus = shared_kernel::event_bus::EventBusHandle::default();
-    let known_event_types = KnownEventTypes::from_projectors(core_event_projectors());
-    let mut mongo_event_source = None;
-
     let event_store_type = config().event_store.type_.clone();
-    let event_verification;
     let readiness = ReadinessState::default();
 
     // TODO: Refactor this to reduce code duplication.
-    let (holder_state, event_publishing_context) = match event_store_type {
-        EventStoreType::Postgres => {
-            let builder = Postgres::new().await;
-
-            let holder_state = Arc::new(holder_state(holder_services).await?);
-            let event_publishing_context =
-                build_event_publishing_context(&builder, &event_bus, known_event_types.clone()).await?;
-
-            let states = (holder_state, event_publishing_context);
-            event_verification = EventVerification::Postgres(builder);
-            states
-        }
-        EventStoreType::MongoDb => {
-            let builder = MongoDB::new().await;
-            let mongo_source =
-                agent_store::MongoEventSource::new(builder.client.clone()).with_projectors(core_event_projectors());
-            // 1. Stream live database writes from MongoDB Change Stream into the local EventBus.
-            event_bus.attach_source(mongo_source.clone());
-            // 2. Register MongoDB as the persistent history reader for complete historical catch-up queries.
-            event_bus.set_history_reader(Arc::new(mongo_source.clone()));
-            mongo_event_source = Some(mongo_source);
-
-            let holder_state = Arc::new(holder_state(holder_services).await?);
-            let event_publishing_context =
-                build_event_publishing_context(&builder, &event_bus, known_event_types.clone()).await?;
-
-            let states = (holder_state, event_publishing_context);
-            event_verification = EventVerification::MongoDb(builder);
-            states
-        }
-        EventStoreType::InMemory => {
-            let holder_state = Arc::new(holder_state(holder_services).await?);
-            let event_publishing_context =
-                build_event_publishing_context(&InMemory, &event_bus, known_event_types.clone()).await?;
-
-            let states = (holder_state, event_publishing_context);
-            event_verification = EventVerification::InMemory;
-            states
-        }
+    // The event store of `cqrs-es` is no longer read by any context; it is opened only to verify the events left in it,
+    // which every context accepts unread (`event_verification`).
+    let event_verification = match event_store_type {
+        EventStoreType::Postgres => EventVerification::Postgres(Postgres::new().await),
+        EventStoreType::MongoDb => EventVerification::MongoDb(MongoDB::new().await),
+        EventStoreType::InMemory => EventVerification::InMemory,
     };
+    let holder_state = Arc::new(holder_state(holder_services).await?);
 
     info!(configuration = %config().redacted(), "Configuration");
     if agent_shared::config::log_sensitive_values() {
@@ -255,12 +217,10 @@ pub async fn state_with_holder_services(
     // authorization context, which asks it for OpenID4VP requests and their verification.
     let verification =
         verification::start_verification(Arc::new(ServicesRelyingParty(Arc::clone(&verification_services)))).await?;
-    let verification_tasks = VerificationTasks::start(Arc::clone(&verification), event_bus.clone()).await;
     // The issuance context starts on the same EventSourcingDB, before the authorization context, which reads its
     // offers; it reads the templates of the library context, which starts after it, through the facade of the library.
     let library = library::start_library().await?;
     let issuance = issuance::start_issuance(subject.clone(), Arc::new(LibraryState::new(Arc::clone(&library)))).await?;
-    let issuance_tasks = IssuanceTasks::start(Arc::clone(&issuance), event_bus.clone()).await;
     // The authorization context reads the offers of the issuance context, and asks the verification context for
     // OpenID4VP requests and their verification.
     let authorization = authorization::start_authorization(
@@ -281,22 +241,29 @@ pub async fn state_with_holder_services(
     let key_source = kms_keys.clone().unwrap_or_else(|| Arc::new(NoKeys));
     let configuration = config().clone();
     identity::ensure(&identity, key_source.as_ref(), &configuration).await?;
-    let identity_tasks = IdentityTasks::start(Arc::clone(&identity), key_source, event_bus.clone()).await;
+    let identity_tasks = IdentityTasks::start(Arc::clone(&identity), key_source);
     // Issuance reacts to template events from here on; it first advertises the templates published under an earlier
     // version as this version derives them.
-    let (library_tasks, template_reaction) =
-        LibraryTasks::start(Arc::clone(&library), Arc::clone(&issuance), event_bus.clone()).await;
+    let (library_tasks, template_reaction) = LibraryTasks::start(Arc::clone(&library), Arc::clone(&issuance)).await;
+    // The integration event stream starts after every context that publishes integration events, and the event
+    // publishing context, whose workers deliver them, after it.
+    let contexts = core_integration_events()
+        .iter()
+        .copied()
+        .chain(integration_events)
+        .collect();
+    let event_publishing = event_publishing::start_event_publishing(contexts).await?;
     let mut readiness = readiness
         .with_projections(holder_state.holder.supervision().clone())
         .with_projections(verification.supervision().clone())
-        .with_projections(verification_tasks.supervision().clone())
         .with_projections(authorization.supervision().clone())
         .with_projections(identity.supervision().clone())
-        .with_projections(identity_tasks.supervision().clone())
         .with_projections(library.supervision().clone())
         .with_projections(library_tasks.supervision().clone())
         .with_projections(issuance.supervision().clone())
-        .with_projections(issuance_tasks.supervision().clone());
+        .with_projections(event_publishing.stream.supervision().clone())
+        .with_projections(event_publishing.context.supervision().clone())
+        .with_projections(event_publishing.workers.supervision().clone());
     if let Some(key_management) = &key_management {
         readiness = readiness.with_projections(key_management.supervision().clone());
     }
@@ -313,21 +280,18 @@ pub async fn state_with_holder_services(
             holder_state: Some(holder_state),
             verification_state: Some(Arc::new(VerificationState::new(verification))),
             events_state: Some(Arc::new(
-                agent_api_http::v0::events::EventsState::from(event_bus.clone())
-                    .with_event_publishing(event_publishing_context),
+                agent_api_http::v0::events::EventsState::from(Arc::clone(&event_publishing.stream))
+                    .with_event_publishing(event_publishing.context),
             )),
             kms_state: key_management.map(|key_management| Arc::new(KmsState::new(key_management))),
             key_source: kms_keys,
         },
-        event_bus,
-        mongo_event_source,
-        known_event_types,
+        integration_events: event_publishing.stream,
+        publisher_workers: Arc::new(event_publishing.workers),
         event_verification,
         readiness,
         library_tasks: Arc::new(library_tasks),
         identity_tasks: Arc::new(identity_tasks),
-        verification_tasks: Arc::new(verification_tasks),
-        issuance_tasks: Arc::new(issuance_tasks),
     })
 }
 
@@ -373,25 +337,6 @@ async fn holder_state(services: Arc<HolderServices>) -> io::Result<HolderState> 
         ))
     })?;
     Ok(HolderState::new(Arc::new(holder)))
-}
-
-async fn build_event_publishing_context<F>(
-    store: &F,
-    event_bus: &shared_kernel::event_bus::EventBusHandle,
-    known_event_types: KnownEventTypes,
-) -> io::Result<Arc<EventPublishingContext>>
-where
-    F: ViewRepositoryFactory + CommandHandlerFactory,
-{
-    let views = EventPublisherViewRepositories::from_factory(store);
-    EventPublishingContextBuilder::new()
-        .with_views(views)
-        .with_event_bus(event_bus.clone())
-        .with_known_event_types(known_event_types)
-        .build(store)
-        .await
-        .map(Arc::new)
-        .map_err(|err| io::Error::other(format!("Failed to build EventPublishingContext: {err}")))
 }
 
 /// Starts the key management context on the EventSourcingDB of the configuration, which stays hidden unless the `kms`
@@ -487,15 +432,12 @@ where
 {
     let ApplicationState {
         api,
-        event_bus: _,
-        mongo_event_source: _,
-        known_event_types: _,
+        integration_events,
+        publisher_workers,
         event_verification: _,
         readiness,
         library_tasks,
         identity_tasks,
-        verification_tasks,
-        issuance_tasks,
     } = application_state;
     let actor_extractor = Arc::new(actor_extractor);
     let app = app(api, actor_extractor);
@@ -524,12 +466,12 @@ where
 
     // Record the OpenTelemetry HTTP request metrics (a no-op when OpenTelemetry is not enabled).
     app.route_layer(axum::middleware::from_fn(track_metrics))
-        // Keeps the tasks of the library, identity, verification and issuance contexts running as long as the router
-        // serves.
+        // Keeps the tasks of the library and identity contexts, the integration event stream and the workers of the event
+        // publishers running as long as the router serves.
         .layer(axum::Extension(library_tasks))
         .layer(axum::Extension(identity_tasks))
-        .layer(axum::Extension(verification_tasks))
-        .layer(axum::Extension(issuance_tasks))
+        .layer(axum::Extension(integration_events))
+        .layer(axum::Extension(publisher_workers))
 }
 
 /// Builds the application configuration router without the API version prefix.

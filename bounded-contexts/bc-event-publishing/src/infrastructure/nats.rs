@@ -1,6 +1,6 @@
 use crate::domain::event_publisher::config::{EventPublisherFilter, NatsPublisherConfig};
 use async_nats::Client;
-use shared_kernel::event_bus::{BusEventStream, EventBus, EventBusError, EventBusHandle};
+use shared_kernel::event_bus::{BusEventStream, EventBus, EventBusError};
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -11,7 +11,7 @@ use std::{
 use tokio_stream::StreamExt;
 use url::Url;
 
-/// Background worker that subscribes to the [`EventBusHandle`] for a single configured
+/// Background worker that subscribes to the integration events (an [`EventBus`]) for a single configured
 /// NATS event publisher and publishes matching [`CloudEvent`](shared_kernel::event_bus::CloudEvent)s
 /// to the configured NATS subject.
 pub struct NatsEventPublisherWorker {
@@ -31,7 +31,7 @@ impl NatsEventPublisherWorker {
         id: String,
         filter: &EventPublisherFilter,
         config: NatsPublisherConfig,
-        event_bus: &EventBusHandle,
+        event_bus: &dyn EventBus,
     ) -> tokio::task::JoinHandle<()> {
         Self::spawn_resilient_with_initial_backoff(id, filter, config, event_bus, Duration::from_secs(1))
     }
@@ -94,7 +94,7 @@ impl NatsEventPublisherWorker {
         id: String,
         filter: &EventPublisherFilter,
         config: NatsPublisherConfig,
-        event_bus: &EventBusHandle,
+        event_bus: &dyn EventBus,
         initial_backoff: Duration,
     ) -> tokio::task::JoinHandle<()> {
         let stream: BusEventStream = if filter.types.is_empty() {
@@ -240,6 +240,7 @@ impl NatsEventPublisherWorker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stream::FanOut;
     use shared_kernel::event_bus::CloudEvent;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -248,7 +249,7 @@ mod tests {
     #[tokio::test]
     #[traced_test]
     async fn nats_worker_unreachable_broker_logs_error_once_and_debug_on_subsequent_retries() {
-        let event_bus = EventBusHandle::new(100);
+        let event_bus = FanOut::new(100);
         let config = NatsPublisherConfig {
             nats_url: "127.0.0.1:1".to_string(),
             subject: "test.subject".to_string(),
@@ -328,7 +329,7 @@ mod tests {
             }
         });
 
-        let event_bus = EventBusHandle::new(100);
+        let event_bus = FanOut::new(100);
         let handle = NatsEventPublisherWorker::spawn_resilient(
             "nats-reconnect".to_string(),
             &EventPublisherFilter {
@@ -412,7 +413,7 @@ mod tests {
             subject: "unicore.events".to_string(),
         };
 
-        let event_bus = EventBusHandle::new(100);
+        let event_bus = FanOut::new(100);
         let handle = NatsEventPublisherWorker::spawn_resilient(
             "nats-1".to_string(),
             &EventPublisherFilter {
@@ -425,7 +426,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(150)).await;
 
         // 1. Non-matching event
-        event_bus.publish(CloudEvent::new("org.other.event", "https://example.test/other"));
+        event_bus.send(CloudEvent::new("org.other.event", "https://example.test/other"));
 
         // 2. Matching event
         let matching = CloudEvent::new("com.impierce.unicore.credential.issued", "https://example.test/issuer")
@@ -433,7 +434,7 @@ mod tests {
             .with_caller(Some("caller-nats".to_string()), Some("api_key".to_string()))
             .with_data(serde_json::json!({ "status": "issued" }));
         let matching_id = matching.id.clone();
-        event_bus.publish(matching);
+        event_bus.send(matching);
 
         let received = tokio::time::timeout(Duration::from_secs(3), received_receiver.recv())
             .await

@@ -865,14 +865,15 @@ mod tests {
     #[tokio::test]
     #[tracing_test::traced_test]
     async fn sse_response_body_chunks_are_not_logged_by_tracing_layer() {
-        let bus_handle = shared_kernel::event_bus::EventBusHandle::new(16);
-        let events_state = Arc::new(v0::events::EventsState::from(bus_handle.clone()));
-        bus_handle.publish(
-            shared_kernel::event_bus::CloudEvent::new("com.impierce.unicore.test.event", "/services/test")
-                .with_id("test:test-1:1")
-                .with_subject("test-1")
-                .with_data(serde_json::json!({"secret": "sensitive-data"})),
-        );
+        let test = v0::events::sse_tests::TestStream::start().await;
+        test.write(
+            "test.event",
+            "/services/test",
+            "test-1",
+            serde_json::json!({"secret": "sensitive-data"}),
+        )
+        .await;
+        let events_state = test.state();
 
         let app = app_with_base_path(
             ApiState {
@@ -910,24 +911,21 @@ mod tests {
     #[serial_test::serial]
     #[tracing_test::traced_test]
     async fn event_publisher_routes_are_logged_without_leaking_secrets() {
-        use bc_event_publishing::{
-            application::{builder::EventPublishingContextBuilder, views::EventPublisherViewRepositories},
-            domain::event_publisher::services::KnownEventTypes,
-        };
-        use shared_kernel::test_utils::in_memory::InMemoryStore;
+        let test = v0::events::sse_tests::TestStream::start().await;
+        let context = bc_event_publishing::facade::EventPublishing::start(
+            test.database.client(),
+            "https://unicore.test",
+            bc_event_publishing::facade::Settings::system(
+                bc_event_publishing::domain::event_publisher::services::KnownEventTypes::with_event_types([
+                    "com.impierce.unicore.issuance.credential.issued",
+                ]),
+            ),
+        )
+        .await
+        .unwrap();
 
-        let bus_handle = shared_kernel::event_bus::EventBusHandle::new(16);
-        let views = EventPublisherViewRepositories::from_factory(&InMemoryStore);
-        let known_events = KnownEventTypes::with_event_types(["com.impierce.unicore.issuance.credential.issued"]);
-        let context = EventPublishingContextBuilder::new()
-            .with_views(views)
-            .with_event_bus(bus_handle.clone())
-            .with_known_event_types(known_events)
-            .build(&InMemoryStore)
-            .await
-            .unwrap();
-
-        let events_state = Arc::new(v0::events::EventsState::from(bus_handle).with_event_publishing(Arc::new(context)));
+        let events_state =
+            Arc::new(v0::events::EventsState::from(Arc::clone(&test.stream)).with_event_publishing(Arc::new(context)));
 
         let app = app_with_base_path(
             ApiState {

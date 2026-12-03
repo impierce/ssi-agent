@@ -1,16 +1,17 @@
 use crate::{
+    error::IntoApiErrorExt,
     extractors::{JsonBody, RequestActor},
     v0::events::{config::EventPublisherConfigDto, queries::get_event_publisher_by_id::EventPublisherDto, EventsState},
 };
 use axum::{extract::State, http::StatusCode, Json};
-use bc_event_publishing::domain::event_publisher::{command::EventPublisherCommand, config::EventPublisherFilter};
+use bc_event_publishing::domain::event_publisher::config::EventPublisherFilter;
+use bc_event_publishing::facade::NewPublisher;
 use http_api_problem::ApiError;
 use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
 use shared_kernel::authorization::Caller;
 use std::sync::Arc;
 use utoipa::ToSchema;
-use uuid::Uuid;
 
 const fn default_enabled() -> bool {
     true
@@ -72,6 +73,7 @@ pub struct CreateEventPublisherRequest {
         (status = 400, description = "Malformed JSON request body"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
+        (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the event publisher is too large to be kept, such as with many or long header values: an event of it would exceed 64 KiB"),
         (status = 422, description = "Request body does not match the expected schema, or invalid event publisher configuration or event types")
     )
 )]
@@ -80,26 +82,21 @@ pub async fn create_event_publisher(
     RequestActor(actor): RequestActor,
     JsonBody(payload): JsonBody<CreateEventPublisherRequest>,
 ) -> Result<(StatusCode, Json<EventPublisherDto>), ApiError> {
-    let caller = actor.map_or(Caller::Anonymous, Caller::Actor);
-    let id = Uuid::new_v4().to_string();
-
-    let id = state
-        .dispatch_command(
-            caller,
-            id.clone(),
-            EventPublisherCommand::CreateEventPublisher {
-                id,
+    let access = state.access(actor.map_or(Caller::Anonymous, Caller::Actor));
+    let created = state
+        .event_publishing()?
+        .create_event_publisher(
+            &access,
+            NewPublisher {
                 name: payload.name,
                 description: payload.description,
                 enabled: payload.enabled,
                 filter: payload.filter,
                 config: payload.config.into(),
-            }
-            .into(),
+            },
         )
-        .await?;
+        .await
+        .map_err(IntoApiErrorExt::into_api_error)?;
 
-    let view = state.query_committed_publisher(id).await?;
-
-    Ok((StatusCode::OK, Json(EventPublisherDto::try_from(view)?)))
+    Ok((StatusCode::OK, Json(EventPublisherDto::try_from(created)?)))
 }

@@ -1,5 +1,5 @@
 use crate::domain::event_publisher::config::EventPublisherFilter;
-use shared_kernel::{event_bus::EventFilter, integration_event::EventProjector};
+use shared_kernel::event_bus::EventFilter;
 use std::{
     collections::HashSet,
     sync::{Arc, PoisonError, RwLock},
@@ -20,8 +20,8 @@ pub enum InvalidEventTypes {
 /// Thread-safe registry of known [`IntegrationEvent`](shared_kernel::IntegrationEvent) type strings
 /// supported by the running deployment.
 ///
-/// Initialized from the core integration event projectors at startup and extended when
-/// application extensions register additional event projectors.
+/// Initialized at startup from the integration event types of the contexts the integration event stream knows
+/// ([`KnownEventTypes::from_contexts`]).
 #[derive(Clone, Debug)]
 pub struct KnownEventTypes {
     inner: Arc<RwLock<HashSet<String>>>,
@@ -53,22 +53,14 @@ impl KnownEventTypes {
         }
     }
 
-    /// Creates a `KnownEventTypes` registry populated from a slice of [`EventProjector`]s.
+    /// Creates a `KnownEventTypes` registry populated with the integration event types of `contexts`.
     #[must_use]
-    pub fn from_projectors(projectors: &[EventProjector]) -> Self {
-        let registry = Self::empty();
-        registry.extend_from_projectors(projectors);
-        registry
-    }
-
-    /// Adds all integration event types documented by `projectors` into this registry.
-    pub fn extend_from_projectors(&self, projectors: &[EventProjector]) {
-        let mut guard = self.inner.write().unwrap_or_else(PoisonError::into_inner);
-        for projector in projectors {
-            for variant in projector.docs().variants {
-                guard.insert(variant.event_type.to_string());
-            }
-        }
+    pub fn from_contexts(contexts: &[shared_kernel::ContextIntegrationEvents]) -> Self {
+        Self::with_event_types(
+            contexts
+                .iter()
+                .flat_map(shared_kernel::ContextIntegrationEvents::event_types),
+        )
     }
 
     /// Validates and normalizes a list of event type patterns against the registered integration events.
@@ -131,44 +123,6 @@ impl KnownEventTypes {
     }
 }
 
-/// Domain services for the [`EventPublisher`](super::aggregate::EventPublisher) aggregate.
-#[derive(Clone, Debug)]
-pub struct EventPublisherDomainServices {
-    known_event_types: KnownEventTypes,
-    allow_local_network_targets: bool,
-}
-
-impl Default for EventPublisherDomainServices {
-    fn default() -> Self {
-        Self::new(KnownEventTypes::default())
-    }
-}
-
-impl EventPublisherDomainServices {
-    #[must_use]
-    pub fn new(known_event_types: KnownEventTypes) -> Self {
-        Self {
-            known_event_types,
-            allow_local_network_targets: cfg!(feature = "allow-localhost"),
-        }
-    }
-
-    pub(crate) fn with_allow_local_network_targets(mut self, allow: bool) -> Self {
-        self.allow_local_network_targets = allow;
-        self
-    }
-
-    #[must_use]
-    pub fn known_event_types(&self) -> &KnownEventTypes {
-        &self.known_event_types
-    }
-
-    #[must_use]
-    pub fn allow_local_network_targets(&self) -> bool {
-        self.allow_local_network_targets
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -209,171 +163,50 @@ mod tests {
                 .unwrap_err(),
             InvalidEventTypes::UnknownEventType("com.impierce.unicore.unknown.event".to_string())
         );
-
-        known.extend_from_projectors(&[]);
     }
 
-    mod duplicate_enum_name_fixtures {
-        use serde::{Deserialize, Serialize};
-        use shared_kernel::{
-            cqrs_es::{event_sink::EventSink, Aggregate, DomainEvent, EventEnvelope},
-            event_bus::CloudEvent,
-            integration_event::{
-                IntegrationEvent, IntegrationEventGroupDoc, IntegrationEventVariantDoc, ProjectIntegrationEvent,
-            },
-        };
-
-        #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-        pub struct DummyEvent;
-        impl DomainEvent for DummyEvent {
-            fn event_type(&self) -> String {
-                "DummyEvent".to_string()
-            }
-            fn event_version(&self) -> String {
-                "1.0".to_string()
-            }
-        }
-
-        #[derive(Debug, thiserror::Error)]
-        #[error("dummy")]
-        pub struct DummyError;
-
-        pub mod first {
-            use super::{
-                Aggregate, CloudEvent, Deserialize, DummyError, DummyEvent, EventEnvelope, EventSink, IntegrationEvent,
-                IntegrationEventGroupDoc, IntegrationEventVariantDoc, ProjectIntegrationEvent, Serialize,
-            };
-
-            #[derive(Serialize)]
-            pub enum SharedNameEvents {}
-
-            impl IntegrationEvent for SharedNameEvents {
-                const SOURCE: &'static str = "/services/first";
-                const DOCS: IntegrationEventGroupDoc = IntegrationEventGroupDoc {
-                    name: "SharedNameEvents",
-                    source: Self::SOURCE,
-                    description: "",
-                    variants: &[IntegrationEventVariantDoc {
-                        variant_name: "Alpha",
-                        event_type: "com.impierce.unicore.first.alpha",
-                        description: "",
-                        subject_field: None,
-                        fields: &[],
-                    }],
-                };
-                fn event_type(&self) -> &'static str {
-                    match *self {}
-                }
-                fn subject(&self) -> Option<String> {
-                    match *self {}
-                }
-            }
-
-            #[derive(Default, Serialize, Deserialize)]
-            pub struct FirstAggregate;
-            impl Aggregate for FirstAggregate {
-                const TYPE: &'static str = "first";
-                type Command = ();
-                type Event = DummyEvent;
-                type Error = DummyError;
-                type Services = ();
-                fn handle(
-                    &mut self,
-                    (): (),
-                    (): &(),
-                    _: &EventSink<Self>,
-                ) -> impl std::future::Future<Output = Result<(), DummyError>> {
-                    std::future::ready(Ok(()))
-                }
-                fn apply(&mut self, _: DummyEvent) {}
-            }
-            impl ProjectIntegrationEvent for FirstAggregate {
-                type IntegrationEvent = SharedNameEvents;
-                fn project_integration_event(_: &EventEnvelope<Self>) -> Option<CloudEvent> {
-                    None
-                }
-            }
-        }
-
-        pub mod second {
-            use super::{
-                Aggregate, CloudEvent, Deserialize, DummyError, DummyEvent, EventEnvelope, EventSink, IntegrationEvent,
-                IntegrationEventGroupDoc, IntegrationEventVariantDoc, ProjectIntegrationEvent, Serialize,
-            };
-
-            #[derive(Serialize)]
-            pub enum SharedNameEvents {}
-
-            impl IntegrationEvent for SharedNameEvents {
-                const SOURCE: &'static str = "/services/second";
-                const DOCS: IntegrationEventGroupDoc = IntegrationEventGroupDoc {
-                    name: "SharedNameEvents",
-                    source: Self::SOURCE,
-                    description: "",
-                    variants: &[IntegrationEventVariantDoc {
-                        variant_name: "Beta",
-                        event_type: "com.impierce.unicore.second.beta",
-                        description: "",
-                        subject_field: None,
-                        fields: &[],
-                    }],
-                };
-                fn event_type(&self) -> &'static str {
-                    match *self {}
-                }
-                fn subject(&self) -> Option<String> {
-                    match *self {}
-                }
-            }
-
-            #[derive(Default, Serialize, Deserialize)]
-            pub struct SecondAggregate;
-            impl Aggregate for SecondAggregate {
-                const TYPE: &'static str = "second";
-                type Command = ();
-                type Event = DummyEvent;
-                type Error = DummyError;
-                type Services = ();
-                fn handle(
-                    &mut self,
-                    (): (),
-                    (): &(),
-                    _: &EventSink<Self>,
-                ) -> impl std::future::Future<Output = Result<(), DummyError>> {
-                    std::future::ready(Ok(()))
-                }
-                fn apply(&mut self, _: DummyEvent) {}
-            }
-            impl ProjectIntegrationEvent for SecondAggregate {
-                type IntegrationEvent = SharedNameEvents;
-                fn project_integration_event(_: &EventEnvelope<Self>) -> Option<CloudEvent> {
-                    None
-                }
-            }
-        }
-    }
-
+    /// The known types are those of every context the stream knows, also of two whose enums share a name.
     #[test]
-    fn extend_from_projectors_keeps_variants_when_two_enums_share_the_same_name() {
-        use duplicate_enum_name_fixtures as fixtures;
-        use shared_kernel::integration_event::EventProjector;
+    fn known_event_types_are_those_of_every_context() {
+        use shared_kernel::{ContextIntegrationEvents, IntegrationEventGroupDoc, IntegrationEventVariantDoc};
 
-        let projectors = [
-            EventProjector::for_aggregate::<fixtures::first::FirstAggregate>(),
-            EventProjector::for_aggregate::<fixtures::second::SecondAggregate>(),
-        ];
-        let known = KnownEventTypes::from_projectors(&projectors);
+        const fn context(variants: &'static [IntegrationEventVariantDoc]) -> ContextIntegrationEvents {
+            ContextIntegrationEvents {
+                docs: IntegrationEventGroupDoc {
+                    name: "SharedNameEvents",
+                    source: "/services/test",
+                    description: "",
+                    variants,
+                },
+                stored_event_types: &[],
+                integration_event: |_, _| Ok(None),
+            }
+        }
+        const FIRST: &[IntegrationEventVariantDoc] = &[IntegrationEventVariantDoc {
+            variant_name: "Alpha",
+            event_type: "com.impierce.unicore.first.alpha",
+            description: "",
+            subject_field: None,
+            fields: &[],
+        }];
+        const SECOND: &[IntegrationEventVariantDoc] = &[IntegrationEventVariantDoc {
+            variant_name: "Beta",
+            event_type: "com.impierce.unicore.second.beta",
+            description: "",
+            subject_field: None,
+            fields: &[],
+        }];
+        let known = KnownEventTypes::from_contexts(&[context(FIRST), context(SECOND)]);
         assert_eq!(
             known
                 .validate_and_normalize(vec![
                     "com.impierce.unicore.first.alpha".to_string(),
-                    "com.impierce.unicore.second.beta".to_string(),
+                    "second.beta".to_string(),
                 ])
-                .unwrap(),
-            vec![
-                "com.impierce.unicore.first.alpha".to_string(),
-                "com.impierce.unicore.second.beta".to_string(),
-            ]
+                .unwrap()
+                .len(),
+            2
         );
+        assert!(known.validate_and_normalize(vec!["third.*".to_string()]).is_err());
     }
 }

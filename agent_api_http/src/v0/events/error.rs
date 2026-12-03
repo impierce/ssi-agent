@@ -1,20 +1,20 @@
 use crate::error::{type_url, IntoApiErrorExt};
 use bc_event_publishing::{
-    application::{command::EventPublishingCommandError, query::EventPublishingQueryError},
-    domain::event_publisher::{
-        command::handle::{
-            create_event_publisher::CreateEventPublisherError, update_event_publisher::UpdateEventPublisherError,
-        },
-        error::EventPublisherError,
-    },
+    domain::event_publisher::error::{CreateEventPublisherError, EventPublisherError, UpdateEventPublisherError},
+    facade::EventPublishingError,
 };
 use http_api_problem::ApiError;
 use hyper::StatusCode;
 
 impl IntoApiErrorExt for EventPublisherError {
     fn into_api_error(self) -> ApiError {
-        let message = self.to_string();
+        let message = self.message_with_detail();
         match self {
+            EventPublisherError::TooLarge => ApiError::builder(StatusCode::PAYLOAD_TOO_LARGE)
+                .title("Event Publisher Too Large")
+                .type_url(type_url("events#event-publisher-too-large"))
+                .message(message)
+                .finish(),
             EventPublisherError::EventPublisherNotFound => ApiError::builder(StatusCode::NOT_FOUND)
                 .title("Event Publisher Not Found")
                 .type_url(type_url("events#event-publisher-not-found"))
@@ -55,23 +55,12 @@ impl IntoApiErrorExt for EventPublisherError {
     }
 }
 
-impl IntoApiErrorExt for EventPublishingCommandError {
+impl IntoApiErrorExt for EventPublishingError {
     fn into_api_error(self) -> ApiError {
         match self {
-            EventPublishingCommandError::EventPublisherError(err) => err.into_api_error(),
-        }
-    }
-}
-
-impl IntoApiErrorExt for EventPublishingQueryError {
-    fn into_api_error(self) -> ApiError {
-        match self {
-            EventPublishingQueryError::PersistenceError(err) => err.into_api_error(),
-            EventPublishingQueryError::NotFound(id) => ApiError::builder(StatusCode::NOT_FOUND)
-                .title("Event Publisher Not Found")
-                .type_url(type_url("events#event-publisher-not-found"))
-                .message(format!("Event publisher `{id}` not found"))
-                .finish(),
+            EventPublishingError::Authorization(error) => error.into_api_error(),
+            EventPublishingError::Refused(refusal) => refusal.into_api_error(),
+            EventPublishingError::Store(failure) => failure.into_api_error(),
         }
     }
 }
@@ -85,6 +74,11 @@ mod tests {
     #[test]
     fn event_publisher_errors_map_to_expected_problem_details() {
         assert_problems([
+            (
+                EventPublisherError::TooLarge,
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Some("events#event-publisher-too-large"),
+            ),
             (
                 EventPublisherError::EventPublisherNotFound,
                 StatusCode::NOT_FOUND,
@@ -124,5 +118,39 @@ mod tests {
                 Some("events#invalid-event-publisher-configuration"),
             ),
         ]);
+    }
+
+    /// A refused configuration answers the URL or subject it names, as before; only the log leaves it out.
+    #[test]
+    fn a_refused_configuration_answers_its_url_or_subject() {
+        let reason = || "scheme must be `http` or `https`".to_string();
+        for (invalid, message) in [
+            (
+                InvalidPublisherConfig::InvalidTargetUrl {
+                    url: "ftp://hooks.example.org/<redacted>".to_string(),
+                    reason: reason(),
+                },
+                "Invalid HTTP target URL `ftp://hooks.example.org/<redacted>`: scheme must be `http` or `https`",
+            ),
+            (
+                InvalidPublisherConfig::InvalidNatsUrl {
+                    url: "<redacted>".to_string(),
+                    reason: reason(),
+                },
+                "Invalid NATS URL `<redacted>`: scheme must be `http` or `https`",
+            ),
+            (
+                InvalidPublisherConfig::InvalidNatsSubject {
+                    subject: "unicore.events.*".to_string(),
+                    reason: reason(),
+                },
+                "Invalid NATS subject `unicore.events.*`: scheme must be `http` or `https`",
+            ),
+        ] {
+            let refusal = EventPublisherError::from(CreateEventPublisherError::InvalidConfiguration(invalid));
+            let detail = refusal.detail().unwrap().to_string();
+            assert!(!refusal.to_string().contains(&detail), "{refusal}");
+            assert_eq!(refusal.into_api_error().message(), Some(message));
+        }
     }
 }

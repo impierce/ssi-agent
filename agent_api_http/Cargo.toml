@@ -73,6 +73,7 @@ bc-issuance = { path = "../bounded-contexts/bc-issuance", features = ["test_util
 bc-key-management = { path = "../bounded-contexts/bc-key-management", features = ["test_utils"] }
 bc-library = { path = "../bounded-contexts/bc-library", features = ["test_utils"] }
 bc-verification = { path = "../bounded-contexts/bc-verification", features = ["test_utils"] }
+eventsourcingdb = { path = "../infrastructure/stores/eventsourcingdb", features = ["test_utils"] }
 issuance-authorization = { path = "../infrastructure/adapters/issuance-authorization" }
 model-conformance = { path = "../model-conformance" }
 shared-kernel = { workspace = true, features = ["test-utils"] }
