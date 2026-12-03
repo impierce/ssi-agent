@@ -39,7 +39,7 @@ use crate::profile::{
     Profile, ProfileDecider, ProfileEvent, Source, UpdateCountry, UpdateDescription, UpdateDisplayName, UpdateLogo,
     UpdateSource,
 };
-use crate::projections::{self, ConnectionItem, DocumentItem, ProfileItem};
+use crate::projections::{self, DocumentItem, ProfileItem};
 use crate::queries;
 use crate::responses::ServiceDto;
 use crate::responses::{ConnectionDto, ProfileDto, SigningKeyDto};
@@ -62,8 +62,8 @@ use agent_shared::config::{Display, Logo};
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use architecturekit::{
     step_stored, wait_caught_up, CancellationToken, CaughtUpError, Command, EventSchema, Events, ExecuteError,
-    InMemoryView, Permanent, Projection, ProjectionOptions, ProjectionRun, ReadError, ReadOptions, Reconnect,
-    RegisterSchemasError, Revisioned, State, Store, Subject, Subjects,
+    InMemoryView, Permanent, ProjectionOptions, ProjectionRun, ReadError, ReadOptions, Reconnect, RegisterSchemasError,
+    Revisioned, State, Store, Subject, Subjects,
 };
 use chrono::{DateTime, Utc};
 use eventsourcingdb::read_your_writes::written_event;
@@ -670,33 +670,8 @@ impl Identity {
         &self.inner.service_items.view
     }
 
-    /// The view of `connections`, to read with the functions of [`crate::queries`].
-    #[must_use]
-    pub fn connections_view(&self) -> &InMemoryView<String, ConnectionItem> {
-        &self.inner.connections.view
-    }
-
-    /// Starts `projection` on the connection events of the context, from the first one on, as a projection of the
-    /// store of the context named `name`: the kit verifies every event, reconnects after a failure that may pass, from
-    /// the last event applied, and ends the run after one that will not. It stops when `token` is cancelled; take it
-    /// from [`Identity::child_token`] to stop it with the context too. The bridge of the connection integration events
-    /// to the event bus was such a projection, until the integration event stream replaced the event bus.
-    pub fn start_connection_projection<P: Projection>(
-        &self,
-        projection: Arc<P>,
-        name: &str,
-        token: CancellationToken,
-    ) -> ProjectionRun {
-        self.inner.store.start_projection(
-            Subjects::tree(CONNECTIONS.root()),
-            projection,
-            token,
-            ProjectionOptions::named(name),
-        )
-    }
-
-    /// A token that is cancelled when the context stops, for what runs on the context, such as the projections of
-    /// [`Identity::start_connection_projection`] and the tasks of the application.
+    /// A token that is cancelled when the context stops, for what runs on the context, such as the tasks of the
+    /// application.
     #[must_use]
     pub fn child_token(&self) -> CancellationToken {
         self.token.child_token()
