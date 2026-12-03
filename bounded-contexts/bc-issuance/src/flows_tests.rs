@@ -940,7 +940,7 @@ async fn a_vc_sd_jwt_credential_is_reissued_with_relation_credential_and_offer()
     assert_eq!(new_credential.status, Status::Issued);
     assert!(reissued.credential_offer.is_some());
     let offer = issuance.offer(&access, &reissued.offer_id).await.unwrap().unwrap();
-    assert_eq!(offer.credential_ids, [reissued.new_credential_id.clone()]);
+    assert_eq!(offer.credential_ids, std::slice::from_ref(&reissued.new_credential_id));
 }
 
 /// Ported from `agent_issuance` (`reissuance/service.rs`, the `create_reissuance_rejects_*` tests): a reissuance is
