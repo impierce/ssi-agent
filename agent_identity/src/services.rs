@@ -20,7 +20,7 @@ use identity_kit::{
             decode_credential, extract_holder, extract_issuer, CredentialValidationOptions, FailFast, StatusPolicy,
             SubjectHolderRelationship,
         },
-        CredentialV2, EnvelopedVc, Jwt,
+        CredentialV2, EnvelopedVc, Jwt, Timestamp,
     },
 };
 use oid4vc_core::utils::jwt::get_unverified_jwt_claims;
@@ -159,7 +159,8 @@ pub(crate) async fn validate_linked_verifiable_presentation(
 pub struct IdentityServices {
     pub subject: Arc<Subject>,
     pub public_url: Url,
-    pub linkage_clock: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>,
+    /// The time Domain Linkage Credentials are issued at and checked for renewal against.
+    pub linkage_clock: Arc<dyn Fn() -> Timestamp + Send + Sync>,
     /// Resolves a linked domain's `CNAME` chain when verifying that it points at this deployment.
     pub cname_resolver: Arc<dyn CnameResolver>,
     pub client: Client,
@@ -175,7 +176,7 @@ impl IdentityServices {
         Self {
             subject,
             public_url,
-            linkage_clock: Arc::new(Utc::now),
+            linkage_clock: Arc::new(Timestamp::now),
             cname_resolver: crate::dns::system_resolver(),
             // Credential issuer metadata is only read from the issuer's own `.well-known` URL.
             client: Client::builder()

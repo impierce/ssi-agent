@@ -132,7 +132,7 @@ mod tests {
     use identity_kit::{
         did::{Did, DidDocument, DidUrl, Uri},
         domain_linkage::{DomainLinkageConfiguration, DomainLinkageValidator},
-        jose::{DefaultVerifier, Jwk},
+        jose::{DefaultVerifier, Jwk, JwsAlgorithm},
         linked_vp::LinkedPresentationBuilder,
         resolver::{KeyReference, KeyResolutionError, KeyResolver, KeyRole},
         vc::{
@@ -296,7 +296,7 @@ mod tests {
             services.linked_verifiable_presentations = presentations.clone();
             services.linkage_clock = {
                 let clock = clock.clone();
-                Arc::new(move || chrono::DateTime::from_timestamp(clock.load(Ordering::SeqCst), 0).unwrap())
+                Arc::new(move || identity_kit::vc::Timestamp::from_unix_seconds(clock.load(Ordering::SeqCst)).unwrap())
             };
             let event_bus = shared_kernel::EventBusHandle::default();
             let mut state =
@@ -349,7 +349,7 @@ mod tests {
             for credential_subject in credential_subjects {
                 let credential = Credential::new(
                     holder.clone(),
-                    chrono::Utc::now(),
+                    identity_kit::vc::Timestamp::now(),
                     CredentialSubject::new(credential_subject.parse::<Uri>().unwrap()),
                 );
                 let claims = serde_json::to_vec(&credential.to_jwt_claims().unwrap()).unwrap();
@@ -359,7 +359,7 @@ mod tests {
             }
             let kid: DidUrl = subject.key_id(&method, algorithm).await.unwrap().parse().unwrap();
             let signed_presentation = presentation
-                .sign(&kid, &subject.issuer_signer(algorithm).await.unwrap())
+                .sign(&kid, &subject.issuer_signer(JwsAlgorithm::EdDSA).await.unwrap())
                 .await
                 .unwrap();
             self.presentations
@@ -473,7 +473,7 @@ mod tests {
         async fn validate(&self, origins: &[&str]) {
             let document: DidDocument = serde_json::from_slice(&self.did().await).unwrap();
             let configuration: DomainLinkageConfiguration = serde_json::from_slice(&self.linkage().await).unwrap();
-            let now = chrono::DateTime::from_timestamp(self.clock.load(Ordering::SeqCst), 0).unwrap();
+            let now = identity_kit::vc::Timestamp::from_unix_seconds(self.clock.load(Ordering::SeqCst)).unwrap();
             let options = CredentialValidationOptions::new().with_time(TimeOptions::at(now));
             let did = document.id.clone();
             let validator = DomainLinkageValidator::new(DocumentKeys(document), DefaultVerifier);
@@ -564,7 +564,7 @@ mod tests {
             .state
             .services
             .subject
-            .get_verification_method_id(StorageKey::new(SupportedDidMethod::Web, jsonwebtoken::Algorithm::EdDSA))
+            .get_verification_method_id(StorageKey::new(SupportedDidMethod::Web, JwsAlgorithm::EdDSA))
             .await
             .is_some());
 

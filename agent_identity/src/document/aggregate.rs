@@ -4,11 +4,12 @@ use crate::services::IdentityServices;
 use agent_secret_manager::subject::StorageKey;
 use agent_shared::config::SupportedDidMethod;
 use agent_shared::config::{config, get_all_enabled_signing_algorithms_supported};
+use agent_shared::signing_algorithms::CREDENTIAL_SIGNING_ALGORITHMS;
 use cqrs_es::{event_sink::EventSink, Aggregate};
 use identity_kit::did::{
     Context, Did, DidDocument, DidUrl, MethodType, VerificationMaterial, VerificationMethod, VerificationRelationship,
 };
-use identity_kit::jose::Jwk;
+use identity_kit::jose::{Jwk, JwsAlgorithm};
 use identity_kit::methods::{jwk::DidJwk, key::DidKey};
 use indexmap::IndexMap;
 use jsonwebtoken::Algorithm;
@@ -49,7 +50,7 @@ pub struct Document {
     /// configured issuer key.
     #[serde(default)]
     #[schema(value_type = std::collections::HashMap<String, String>)]
-    pub signing_methods: IndexMap<Algorithm, DidUrl>,
+    pub signing_methods: IndexMap<JwsAlgorithm, DidUrl>,
 }
 
 impl Aggregate for Document {
@@ -155,9 +156,9 @@ impl Aggregate for Document {
                     .map(|signing_algorithm| vec![signing_algorithm])
                     .unwrap_or_else(get_all_enabled_signing_algorithms_supported)
                 {
-                    let key_id = match signing_algorithm {
-                        Algorithm::EdDSA => config().secret_manager.issuer_eddsa_key_id.clone(),
-                        Algorithm::ES256 => config().secret_manager.issuer_es256_key_id.clone(),
+                    let (key_id, alg) = match signing_algorithm {
+                        Algorithm::EdDSA => (config().secret_manager.issuer_eddsa_key_id.clone(), JwsAlgorithm::EdDSA),
+                        Algorithm::ES256 => (config().secret_manager.issuer_es256_key_id.clone(), JwsAlgorithm::ES256),
                         algorithm => return Err(UnsupportedSigningAlgorithmError(algorithm)),
                     };
 
@@ -169,10 +170,7 @@ impl Aggregate for Document {
                     let verification_method = verification_method(&did, did_method, &public_key_jwk)?;
 
                     subject
-                        .insert_verification_method_id(
-                            StorageKey::new(did_method, signing_algorithm),
-                            verification_method.id.clone(),
-                        )
+                        .insert_verification_method_id(StorageKey::new(did_method, alg), verification_method.id.clone())
                         .await
                         .map_err(|err| VerificationMethodInsertionError(err.to_string()))?;
 
@@ -427,12 +425,10 @@ impl Aggregate for Document {
     }
 }
 
-/// The algorithm the key of `method` names, when UniCore signs with it.
-pub(crate) fn key_algorithm(method: &VerificationMethod) -> Option<Algorithm> {
-    match method.public_key_jwk()?.alg()?.parse().ok()? {
-        algorithm @ (Algorithm::ES256 | Algorithm::EdDSA) => Some(algorithm),
-        _ => None,
-    }
+/// The algorithm the key of `method` names, when UniCore signs with it (see [`CREDENTIAL_SIGNING_ALGORITHMS`]).
+pub(crate) fn key_algorithm(method: &VerificationMethod) -> Option<JwsAlgorithm> {
+    let alg = method.public_key_jwk()?.alg()?.parse().ok()?;
+    CREDENTIAL_SIGNING_ALGORITHMS.contains(&alg).then_some(alg)
 }
 
 impl Document {
@@ -799,7 +795,7 @@ pub mod document_tests {
     fn kms_key_selected() -> DocumentEvent {
         DocumentEvent::SigningKeySelected {
             document_id: document_id::default(),
-            algorithm: Algorithm::ES256,
+            algorithm: JwsAlgorithm::ES256,
             verification_method_id: kms_method(),
         }
     }
@@ -879,6 +875,74 @@ pub mod document_tests {
             })
             .await
             .then_expect_error_message("Only `did:web` documents add public keys");
+    }
+
+    /// The public key of an ML-DSA-65 key, which names its algorithm as an `AKP` key must.
+    async fn ml_dsa_public_key() -> Jwk {
+        use identity_kit::jose::KeyType;
+        use identity_kit::keys::{InMemoryKeyStore, KeySpec, KeyStore as _};
+
+        let store = InMemoryKeyStore::new();
+        let key = store
+            .generate(KeySpec::new(KeyType::Akp, JwsAlgorithm::MlDsa65))
+            .await
+            .unwrap();
+        store.public_jwk(&key).await.unwrap()
+    }
+
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn an_ml_dsa_key_is_refused_in_a_did_key_document() {
+        DocumentTestFramework::with(IdentityServices::default())
+            .given(vec![DocumentEvent::DocumentCreated {
+                document_id: document_id::default(),
+                did_method: SupportedDidMethod::Key,
+                document: DidDocument::new(
+                    "did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz"
+                        .parse()
+                        .unwrap(),
+                ),
+                status: Status::SignAndValidate,
+                with_fixed_algorithm: Some(Algorithm::ES256),
+            }])
+            .when_async(DocumentCommand::AddPublicKey {
+                public_key: Box::new(ml_dsa_public_key().await),
+                key_id: "key-id".to_string(),
+            })
+            .await
+            .then_expect_error_message("Only `did:web` documents add public keys");
+    }
+
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn did_web_document_carries_an_ml_dsa_key() {
+        let public_key = ml_dsa_public_key().await;
+
+        let events = DocumentTestFramework::with(IdentityServices::default())
+            .given(did_web_document())
+            .when_async(DocumentCommand::AddPublicKey {
+                public_key: Box::new(public_key.clone()),
+                key_id: "key-id".to_string(),
+            })
+            .await
+            .inspect_result()
+            .unwrap();
+
+        let [DocumentEvent::PublicKeyAdded {
+            verification_method_id,
+            document,
+            ..
+        }] = events.as_slice()
+        else {
+            panic!("unexpected events: {events:?}");
+        };
+        let thumbprint = public_key.thumbprint_sha256().unwrap();
+        assert_eq!(
+            document
+                .verification_method(verification_method_id)
+                .and_then(VerificationMethod::public_key_jwk),
+            Some(&public_key.with_kid(thumbprint))
+        );
     }
 
     #[serial_test::serial]
@@ -1019,12 +1083,12 @@ pub mod document_tests {
         DocumentTestFramework::with(IdentityServices::default())
             .given([did_web_document(), vec![kms_key_added(), kms_key_selected()]].concat())
             .when_async(DocumentCommand::DeselectSigningKey {
-                algorithm: Algorithm::ES256,
+                algorithm: JwsAlgorithm::ES256,
             })
             .await
             .then_expect_events(vec![DocumentEvent::SigningKeyDeselected {
                 document_id: document_id::default(),
-                algorithm: Algorithm::ES256,
+                algorithm: JwsAlgorithm::ES256,
             }]);
     }
 
@@ -1034,7 +1098,7 @@ pub mod document_tests {
         DocumentTestFramework::with(IdentityServices::default())
             .given([did_web_document(), vec![kms_key_added()]].concat())
             .when_async(DocumentCommand::DeselectSigningKey {
-                algorithm: Algorithm::ES256,
+                algorithm: JwsAlgorithm::ES256,
             })
             .await
             .then_expect_events(vec![]);
@@ -1066,6 +1130,29 @@ pub mod document_tests {
                 aggregate.signing_methods.values().cloned().collect::<Vec<_>>(),
             ),
             (vec![moved.clone()], vec![moved.clone()], vec![moved])
+        );
+    }
+
+    /// Selections stored before the algorithm was IdentityKit's `JwsAlgorithm` name it as `jsonwebtoken` did.
+    #[test]
+    fn stored_signing_key_selection_events_still_load() {
+        let stored = serde_json::json!({
+            "SigningKeySelected": {
+                "document_id": "document-id",
+                "algorithm": "ES256",
+                "verification_method_id": "did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U"
+            }
+        });
+
+        let event: DocumentEvent = serde_json::from_value(stored).unwrap();
+
+        assert_eq!(
+            event,
+            DocumentEvent::SigningKeySelected {
+                document_id: "document-id".to_string(),
+                algorithm: JwsAlgorithm::ES256,
+                verification_method_id: kms_method(),
+            }
         );
     }
 }

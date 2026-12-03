@@ -4,16 +4,15 @@ use crate::{
     state::LINKED_VERIFIABLE_PRESENTATION_SERVICE_ID,
 };
 use agent_secret_manager::signer::SubjectSigner;
-use chrono::{DateTime, TimeDelta, Utc};
 use cqrs_es::{event_sink::EventSink, Aggregate};
 use identity_kit::{
     did::{DidUrl, Service as DocumentService, VerificationMethod},
     domain_linkage::{self, DomainLinkageConfiguration, DomainLinkageCredentialBuilder},
     linked_vp,
+    vc::Timestamp,
 };
-use jsonwebtoken::Algorithm;
 use serde::{Deserialize, Serialize};
-use std::{str::FromStr as _, sync::Arc};
+use std::{sync::Arc, time::Duration};
 use tracing::debug;
 use url::Url;
 
@@ -53,14 +52,16 @@ impl Service {
         !self.is_deleted && (self.service.is_some() || !self.presentations.is_empty())
     }
 
-    pub fn needs_renewal(&self, now: DateTime<Utc>) -> bool {
+    /// Whether this active Linked Domains service links no DID, or has a credential without an expiration or expiring
+    /// within the renewal window from `now`.
+    pub fn needs_renewal(&self, now: Timestamp) -> bool {
         if !self.is_active() {
             return false;
         }
         let Some(ServiceResource::LinkedDomains(configuration)) = &self.resource else {
             return false;
         };
-        let threshold = now + TimeDelta::days(LINKED_DOMAINS_RENEWAL_WINDOW_DAYS);
+        let threshold = now.saturating_add(days(LINKED_DOMAINS_RENEWAL_WINDOW_DAYS.unsigned_abs()));
         configuration.linked_dids.is_empty()
             || configuration.entries().any(|(_, linkage)| {
                 linkage
@@ -170,6 +171,10 @@ fn linked_domains_service(service_id: &str, origins: &[Url]) -> Result<DocumentS
         .map_err(|err| ServiceError::ServiceBuilderError(err.to_string()))
 }
 
+fn days(count: u64) -> Duration {
+    Duration::from_secs(count * 24 * 60 * 60)
+}
+
 /// Issues one Domain Linkage Credential per (origin, verification method) pair — each credential
 /// claims exactly one origin, so linking N domains with M signing keys publishes N×M credentials —
 /// and pairs them with the `LinkedDomains` service entry naming every origin.
@@ -181,14 +186,14 @@ async fn issue_linked_domains(
     service_id: &str,
     verification_methods: Vec<VerificationMethod>,
     origins: &[Url],
-    issuance_date: DateTime<Utc>,
+    issuance_date: Timestamp,
 ) -> Result<(DocumentService, ServiceResource), ServiceError> {
     use ServiceError::*;
 
     let subject = &services.subject;
     let expiration_date = issuance_date
         // TODO: make this configurable
-        .checked_add_signed(TimeDelta::days(LINKED_DOMAINS_VALIDITY_DAYS.into()))
+        .checked_add(days(LINKED_DOMAINS_VALIDITY_DAYS.into()))
         .ok_or(InvalidTimestampError)?;
 
     let mut configuration = DomainLinkageConfiguration::new();
@@ -200,11 +205,11 @@ async fn issue_linked_domains(
                 .public_key_jwk()
                 .and_then(|jwk| jwk.alg())
                 .ok_or_else(|| MissingVerificationMethodAlgorithm(verification_method_id.to_string()))?;
-            let algorithm =
-                Algorithm::from_str(alg).map_err(|_| UnsupportedVerificationMethodAlgorithm(alg.to_string()))?;
+            let alg = alg
+                .parse()
+                .map_err(|_| UnsupportedVerificationMethodAlgorithm(alg.to_string()))?;
 
-            let signer = SubjectSigner::for_method(subject.clone(), verification_method_id.clone(), algorithm)
-                .ok_or_else(|| UnsupportedVerificationMethodAlgorithm(alg.to_string()))?;
+            let signer = SubjectSigner::for_method(subject.clone(), verification_method_id.clone(), alg);
             let credential = DomainLinkageCredentialBuilder::new(
                 verification_method_id.did().clone(),
                 origin,
@@ -647,6 +652,58 @@ pub mod service_tests {
             .find(|jws| jws.kid() == Some("did:web:my-domain.example.org#kms-key"))
             .unwrap();
         assert!(kms_credential.verify(&DefaultVerifier, kms_key.public_jwk()).is_ok());
+    }
+
+    #[rstest]
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn domain_linkage_signs_with_an_ml_dsa_method(linked_domains_service_id: String) {
+        use identity_kit::did::{MethodType, VerificationMaterial};
+        use identity_kit::jose::{CompactJws, DefaultVerifier, JwsAlgorithm, KeyType};
+        use identity_kit::keys::{InMemoryKeyStore, KeySigner, KeySpec, KeyStore};
+
+        web_did_method();
+        let services = IdentityServices::default();
+        let store: Arc<dyn KeyStore> = Arc::new(InMemoryKeyStore::new());
+        let key = store
+            .generate(KeySpec::new(KeyType::Akp, JwsAlgorithm::MlDsa65))
+            .await
+            .unwrap();
+        let kms_key = KeySigner::new(store, key, JwsAlgorithm::MlDsa65).await.unwrap();
+        let ml_dsa_method = VerificationMethod::new(
+            "did:web:my-domain.example.org#ml-dsa-key".parse().unwrap(),
+            MethodType::JSON_WEB_KEY_2020,
+            "did:web:my-domain.example.org".parse().unwrap(),
+            VerificationMaterial::jwk(kms_key.public_jwk()),
+        );
+        services
+            .subject
+            .set_method_key(
+                ml_dsa_method.id.clone(),
+                agent_secret_manager::subject::MethodKey::Available(Box::new(kms_key.clone())),
+            )
+            .await;
+
+        let events = ServiceTestFramework::with(services)
+            .given_no_previous_events()
+            .when_async(ServiceCommand::AddLinkedDomains {
+                service_id: linked_domains_service_id,
+                verification_methods: vec![ml_dsa_method],
+                origins: vec![url("https://my-domain.example.org")],
+            })
+            .await
+            .inspect_result()
+            .unwrap();
+
+        let [ServiceEvent::LinkedDomainsAdded { resource, .. }] = events.as_slice() else {
+            panic!("unexpected events: {events:?}");
+        };
+        let credentials = linked_dids(resource);
+        let [credential] = credentials.as_slice() else {
+            panic!("unexpected credentials in {resource:?}");
+        };
+        let jws = CompactJws::decode(credential.as_str()).unwrap();
+        assert!(jws.verify(&DefaultVerifier, kms_key.public_jwk()).is_ok());
     }
 
     #[rstest]
@@ -1132,11 +1189,11 @@ pub mod test_utils {
         ServiceResource::LinkedDomains(configuration)
     }
 
-    pub fn issuance_date() -> DateTime<Utc> {
-        DateTime::UNIX_EPOCH
+    pub fn issuance_date() -> Timestamp {
+        Timestamp::UNIX_EPOCH
     }
 
-    pub fn expiration_date() -> DateTime<Utc> {
-        issuance_date() + TimeDelta::days(365)
+    pub fn expiration_date() -> Timestamp {
+        issuance_date() + super::days(365)
     }
 }

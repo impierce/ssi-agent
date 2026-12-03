@@ -390,7 +390,7 @@ mod tests {
     use agent_secret_manager::subject::Subject;
     use agent_shared::config::{config, SupportedDidMethod, ToggleOptions};
     use agent_store::in_memory::InMemory;
-    use chrono::{DateTime, TimeDelta};
+    use chrono::TimeDelta;
     use shared_kernel::event_bus::EventBusHandle;
     use std::sync::atomic::{AtomicI64, Ordering};
 
@@ -401,7 +401,7 @@ mod tests {
         let services = IdentityServices {
             linkage_clock: {
                 let now = now.clone();
-                Arc::new(move || DateTime::from_timestamp(now.load(Ordering::SeqCst), 0).unwrap())
+                Arc::new(move || identity_kit::vc::Timestamp::from_unix_seconds(now.load(Ordering::SeqCst)).unwrap())
             },
             ..IdentityServices::new(
                 Arc::new(Subject::new().await),

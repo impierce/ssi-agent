@@ -13,21 +13,16 @@ use crate::state::{added_provider, all_keys, AddedProvider, KeyProviderAccessErr
 use agent_shared::handlers::{
     authorize_command, command_handler, public_query_handler, query_handler, CommandHandlerError, QueryHandlerError,
 };
+use agent_shared::signing_algorithms::CREDENTIAL_SIGNING_ALGORITHMS;
 use cqrs_es::persist::PersistenceError;
 use identity_kit::{
-    jose::{JwsAlgorithm, KeyType},
+    jose::{Jwk, JwsAlgorithm, KeyType},
     keys::{KeyId, KeySigner, KeySpec, KeyStore, KeyStoreError},
 };
 use shared_kernel::authorization::{AuthorizationError, Caller};
 use std::sync::Arc;
 use thiserror::Error;
 use uuid::Uuid;
-
-/// The algorithms keys are created for, with the type and JWK curve of their keys.
-const ALGORITHMS: [(JwsAlgorithm, KeyType, &str); 2] = [
-    (JwsAlgorithm::ES256, KeyType::P256, "P-256"),
-    (JwsAlgorithm::EdDSA, KeyType::Ed25519, "Ed25519"),
-];
 
 /// A key this instance recorded: its own id for the key, and what names the key in its provider.
 #[derive(Debug, Clone, PartialEq)]
@@ -47,7 +42,8 @@ pub enum RecordKeyError {
     Persistence(#[from] PersistenceError),
     #[error("Keys can't be created for {0}")]
     UnsupportedAlgorithm(JwsAlgorithm),
-    #[error("The key labelled `{0}` is neither a P-256 nor an Ed25519 key")]
+    /// The key is of no algorithm in [`CREDENTIAL_SIGNING_ALGORITHMS`].
+    #[error("The key labelled `{0}` is not an ES256, EdDSA, ML-DSA-44, ML-DSA-65 or ML-DSA-87 key")]
     UnsupportedKey(String),
     #[error(transparent)]
     Refused(#[from] KeyRefusal),
@@ -95,7 +91,7 @@ pub async fn create_key(
     .map_err(RecordKeyError::Authorization)?;
 
     let AddedProvider { settings, adapter } = added_provider(state, caller.clone(), provider_type).await?;
-    let Some((_, key_type, _)) = ALGORITHMS.into_iter().find(|(candidate, ..)| *candidate == algorithm) else {
+    let Some(key_type) = key_type(algorithm) else {
         return Err(RecordKeyError::UnsupportedAlgorithm(algorithm));
     };
     let spec = match label.clone() {
@@ -187,10 +183,10 @@ pub async fn adopt_key(
     }
 
     let public_key = adapter.public_jwk(&key).await?;
-    let Some((algorithm, key_type, _)) = ALGORITHMS
-        .into_iter()
-        .find(|(.., curve)| public_key.crv() == Some(curve))
-    else {
+    let Some(algorithm) = key_algorithm(&public_key) else {
+        return Err(RecordKeyError::UnsupportedKey(label));
+    };
+    let Some(key_type) = key_type(algorithm) else {
         return Err(RecordKeyError::UnsupportedKey(label));
     };
     adapter.check_spec(&KeySpec::new(key_type, algorithm).with_label(label.clone()))?;
@@ -214,6 +210,24 @@ pub async fn adopt_key(
     )
     .await?;
     Ok(RecordedKey { id, reference })
+}
+
+/// The type of the keys created for `algorithm`, or `None` when keys aren't created for it: only for
+/// [`CREDENTIAL_SIGNING_ALGORITHMS`].
+fn key_type(algorithm: JwsAlgorithm) -> Option<KeyType> {
+    if !CREDENTIAL_SIGNING_ALGORITHMS.contains(&algorithm) {
+        return None;
+    }
+    KeyType::for_algorithm(algorithm)
+}
+
+/// The algorithm of [`CREDENTIAL_SIGNING_ALGORITHMS`] `public_key` signs with: by its `kty` and `crv`, and for an `AKP`
+/// key by its `alg`, which names its parameter set.
+fn key_algorithm(public_key: &Jwk) -> Option<JwsAlgorithm> {
+    CREDENTIAL_SIGNING_ALGORITHMS
+        .into_iter()
+        .filter(|algorithm| (public_key.kty(), public_key.crv()) == algorithm.jwk_type())
+        .find(|algorithm| public_key.kty() != "AKP" || public_key.alg() == Some(algorithm.as_str()))
 }
 
 /// Why a key could not be deleted.
@@ -722,6 +736,42 @@ mod tests {
             (key.reference.provider_key_id, key.reference.algorithm),
             (KeyId::new("issuer"), JwsAlgorithm::EdDSA)
         );
+    }
+
+    #[tokio::test]
+    async fn ml_dsa_key_is_created_in_the_in_memory_provider() {
+        let provider = Arc::new(TestProvider::default());
+        let state = state(&provider).await;
+
+        let key = create_key(
+            &state,
+            Caller::Internal,
+            KeyProviderType::InMemory,
+            JwsAlgorithm::MlDsa65,
+            None,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            (key.reference.algorithm, key.reference.public_key.kty()),
+            (JwsAlgorithm::MlDsa65, "AKP")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_akp_key_is_adopted_by_its_alg() {
+        let provider = Arc::new(TestProvider::default());
+        let state = state(&provider).await;
+        provider
+            .store
+            .generate(KeySpec::new(KeyType::Akp, JwsAlgorithm::MlDsa87).with_label("issuer"))
+            .await
+            .unwrap();
+
+        let key = adopt(&state, "issuer").await.unwrap();
+
+        assert_eq!(key.reference.algorithm, JwsAlgorithm::MlDsa87);
     }
 
     #[tokio::test]

@@ -6,6 +6,7 @@ use identity_kit::{
     resolver::{KeyReference, KeyResolver, KeyRole},
     status_list::{Status, StatusListToken, StatusType},
     vc::validation::{CredentialStatus, StatusCheck, StatusError, TimeOptions},
+    vc::Timestamp,
 };
 use jsonwebtoken::{decode, decode_header, DecodingKey, Validation};
 use reqwest::{header, redirect::Policy, Client};
@@ -19,7 +20,7 @@ const MAX_STATUS_LIST_TOKEN_SIZE: usize = 1 << 20;
 
 /// The clock skew tolerated between the status list issuer and this verifier for `iat` and `exp`, the default leeway of
 /// the `jsonwebtoken` crate.
-const CLOCK_SKEW_LEEWAY: chrono::TimeDelta = chrono::TimeDelta::seconds(60);
+const CLOCK_SKEW_LEEWAY: Duration = Duration::from_secs(60);
 
 #[derive(Error, Debug)]
 pub enum CredentialStatusCheckerError {
@@ -45,14 +46,14 @@ impl CredentialStatusChecker {
         &self,
         status_claim: serde_json::Value,
     ) -> Result<(), CredentialStatusCheckerError> {
-        self.check_credential_status_at(status_claim, chrono::Utc::now()).await
+        self.check_credential_status_at(status_claim, Timestamp::now()).await
     }
 
     /// [`CredentialStatusChecker::check_credential_status`], checking the status list token against `now` instead.
     pub async fn check_credential_status_at(
         &self,
         status_claim: serde_json::Value,
-        now: chrono::DateTime<chrono::Utc>,
+        now: Timestamp,
     ) -> Result<(), CredentialStatusCheckerError> {
         match self.status_at(status_claim, now).await {
             Ok(None) => Ok(()),
@@ -80,7 +81,7 @@ impl CredentialStatusChecker {
     pub async fn status_at(
         &self,
         status_claim: serde_json::Value,
-        now: chrono::DateTime<chrono::Utc>,
+        now: Timestamp,
     ) -> Result<Option<StatusType>, CredentialStatusCheckerError> {
         if let Some(status_list_ref) = serde_json::from_value::<Status>(status_claim)
             .ok()
@@ -162,11 +163,7 @@ impl CredentialStatusChecker {
             // Checks that `sub` is the referenced URI, that the token was issued by `now` and hasn't expired, each with
             // the leeway, and that the index is in range.
             let status = status_list_token
-                .status_of(
-                    &status_list_ref,
-                    TimeOptions::at(now)
-                        .with_leeway(CLOCK_SKEW_LEEWAY.to_std().expect("the clock skew leeway is positive")),
-                )
+                .status_of(&status_list_ref, TimeOptions::at(now).with_leeway(CLOCK_SKEW_LEEWAY))
                 .map_err(|e| CredentialStatusCheckerError::FailedToGetCredentialStatus(e.to_string()))?;
 
             Ok(Some(status))
@@ -215,7 +212,7 @@ pub fn decompress_gzip(data: &[u8]) -> std::io::Result<String> {
 pub fn decode_status_list_token(
     status_list_jwt: &str,
     decoding_key: &DecodingKey,
-    now: chrono::DateTime<chrono::Utc>,
+    now: Timestamp,
 ) -> anyhow::Result<StatusListToken> {
     let header = decode_header(status_list_jwt)?;
     if header.typ.as_deref() != Some(StatusListToken::TYP) {
@@ -229,7 +226,7 @@ pub fn decode_status_list_token(
 
     let status_list_token = decode::<StatusListToken>(status_list_jwt, decoding_key, &validation)?.claims;
 
-    if status_list_token.iat > (now + CLOCK_SKEW_LEEWAY).timestamp() {
+    if status_list_token.iat > (now + CLOCK_SKEW_LEEWAY).unix_seconds() {
         bail!(
             "The status list token is issued in the future: `iat` is {}",
             status_list_token.iat
@@ -284,7 +281,7 @@ mod tests {
         }
     }
 
-    fn status_list_token(sub: &str, iat: chrono::DateTime<chrono::Utc>) -> StatusListToken {
+    fn status_list_token(sub: &str, iat: Timestamp) -> StatusListToken {
         let mut status_list = StatusList::new(2, 1024).unwrap();
         status_list.set(INVALID_INDEX, StatusType::INVALID).unwrap();
         status_list.set(SUSPENDED_INDEX, StatusType::SUSPENDED).unwrap();
@@ -352,7 +349,7 @@ mod tests {
 
         let mock_server = MockServer::start().await;
         let uri = format!("{}/status_list", mock_server.uri());
-        let jwt = sign(&status_list_token(&uri, chrono::Utc::now()));
+        let jwt = sign(&status_list_token(&uri, Timestamp::now()));
         Mock::given(method("GET"))
             .and(path("/status_list"))
             .respond_with(
@@ -376,7 +373,7 @@ mod tests {
     async fn test_status_check_rejects_an_invalid_status_claim() {
         let mock_server = MockServer::start().await;
         let uri = format!("{}/status_list", mock_server.uri());
-        let jwt = sign(&status_list_token(&uri, chrono::Utc::now()));
+        let jwt = sign(&status_list_token(&uri, Timestamp::now()));
         Mock::given(method("GET"))
             .and(path("/status_list"))
             .respond_with(
@@ -391,7 +388,7 @@ mod tests {
         let result = checker()
             .check(
                 CredentialStatus::StatusClaim(&status(INVALID_INDEX)),
-                TimeOptions::at(chrono::Utc::now()),
+                TimeOptions::at(Timestamp::now()),
             )
             .await;
 
@@ -400,7 +397,7 @@ mod tests {
         let result = checker()
             .check(
                 CredentialStatus::StatusClaim(&status(2)),
-                TimeOptions::at(chrono::Utc::now()),
+                TimeOptions::at(Timestamp::now()),
             )
             .await;
 
@@ -409,14 +406,14 @@ mod tests {
 
     #[tokio::test]
     async fn test_status_check_checks_the_status_list_token_against_the_validation_time() {
-        let now = chrono::Utc::now();
-        let validation_time = now - chrono::TimeDelta::seconds(600);
+        let now = Timestamp::now();
+        let validation_time = now - Duration::from_secs(600);
         let mock_server = MockServer::start().await;
         let uri = format!("{}/status_list", mock_server.uri());
 
         // Valid at the validation time, but expired beyond the leeway by now.
-        let mut token = status_list_token(&uri, validation_time - chrono::TimeDelta::seconds(600));
-        token.exp = Some((now - chrono::TimeDelta::seconds(300)).timestamp());
+        let mut token = status_list_token(&uri, validation_time - Duration::from_secs(600));
+        token.exp = Some((now - Duration::from_secs(300)).unix_seconds());
         Mock::given(method("GET"))
             .and(path("/status_list"))
             .respond_with(ResponseTemplate::new(200).set_body_raw(sign(&token), StatusListToken::MEDIA_TYPE))
@@ -438,7 +435,7 @@ mod tests {
         Mock::given(method("GET"))
             .and(path("/status_list"))
             .respond_with(ResponseTemplate::new(200).set_body_raw(
-                sign(&status_list_token(&uri, chrono::Utc::now())),
+                sign(&status_list_token(&uri, Timestamp::now())),
                 StatusListToken::MEDIA_TYPE,
             ))
             .mount(&mock_server)
@@ -450,14 +447,14 @@ mod tests {
             (1, StatusType::VALID),
         ] {
             let status = checker()
-                .status_at(status_claim(&uri, index), chrono::Utc::now())
+                .status_at(status_claim(&uri, index), Timestamp::now())
                 .await
                 .unwrap();
             assert_eq!(status, Some(expected), "index {index}");
         }
 
         let status = checker()
-            .status_at(serde_json::json!({ "other": "mechanism" }), chrono::Utc::now())
+            .status_at(serde_json::json!({ "other": "mechanism" }), Timestamp::now())
             .await
             .unwrap();
         assert_eq!(status, None, "a claim naming no status list has no status");
@@ -467,12 +464,12 @@ mod tests {
     async fn test_status_list_token_for_another_uri_is_not_used() {
         let jwt = sign(&status_list_token(
             "https://example.org/other_status_list",
-            chrono::Utc::now(),
+            Timestamp::now(),
         ));
         let (_mock_server, uri) = serve(gzip(jwt.as_bytes()), true).await;
 
         let result = checker()
-            .status_at(status_claim(&uri, INVALID_INDEX), chrono::Utc::now())
+            .status_at(status_claim(&uri, INVALID_INDEX), Timestamp::now())
             .await;
 
         assert!(
@@ -489,7 +486,7 @@ mod tests {
         let (_mock_server, uri) = serve(vec![b'a'; MAX_STATUS_LIST_TOKEN_SIZE + 1], false).await;
 
         let result = checker()
-            .status_at(status_claim(&uri, INVALID_INDEX), chrono::Utc::now())
+            .status_at(status_claim(&uri, INVALID_INDEX), Timestamp::now())
             .await;
 
         assert!(
@@ -513,17 +510,17 @@ mod tests {
     #[test]
     fn test_decode_status_list_token_tolerates_clock_skew_for_iat() {
         let decoding_key = DecodingKey::from_ed_der(&TEST_PUBLIC_KEY);
-        let now = chrono::Utc::now();
+        let now = Timestamp::now();
 
         let jwt = sign(&status_list_token(
             "https://example.org/status_list",
-            now + chrono::TimeDelta::seconds(30),
+            now + Duration::from_secs(30),
         ));
         assert!(decode_status_list_token(&jwt, &decoding_key, now).is_ok());
 
         let jwt = sign(&status_list_token(
             "https://example.org/status_list",
-            now + chrono::TimeDelta::seconds(120),
+            now + Duration::from_secs(120),
         ));
         assert!(decode_status_list_token(&jwt, &decoding_key, now).is_err());
     }
@@ -531,24 +528,24 @@ mod tests {
     #[test]
     fn test_decode_status_list_token_checks_iat_against_the_given_time() {
         let decoding_key = DecodingKey::from_ed_der(&TEST_PUBLIC_KEY);
-        let validation_time = chrono::Utc::now() - chrono::TimeDelta::seconds(600);
+        let validation_time = Timestamp::now() - Duration::from_secs(600);
 
         // Issued after the validation time beyond the leeway, but before the wall clock.
         let jwt = sign(&status_list_token(
             "https://example.org/status_list",
-            validation_time + chrono::TimeDelta::seconds(120),
+            validation_time + Duration::from_secs(120),
         ));
         assert!(decode_status_list_token(&jwt, &decoding_key, validation_time).is_err());
     }
 
     #[tokio::test]
     async fn test_status_list_token_tolerates_clock_skew_for_exp() {
-        let now = chrono::Utc::now();
+        let now = Timestamp::now();
         let mock_server = MockServer::start().await;
         let uri = format!("{}/status_list", mock_server.uri());
 
-        let mut just_expired = status_list_token(&uri, now - chrono::TimeDelta::seconds(600));
-        just_expired.exp = Some((now - chrono::TimeDelta::seconds(30)).timestamp());
+        let mut just_expired = status_list_token(&uri, now - Duration::from_secs(600));
+        just_expired.exp = Some((now - Duration::from_secs(30)).unix_seconds());
         Mock::given(method("GET"))
             .and(path("/status_list"))
             .respond_with(ResponseTemplate::new(200).set_body_raw(sign(&just_expired), StatusListToken::MEDIA_TYPE))
@@ -556,7 +553,7 @@ mod tests {
             .await;
 
         let result = checker()
-            .status_at(status_claim(&uri, INVALID_INDEX), chrono::Utc::now())
+            .status_at(status_claim(&uri, INVALID_INDEX), Timestamp::now())
             .await;
 
         assert!(
@@ -565,7 +562,7 @@ mod tests {
         );
 
         let mut expired = just_expired;
-        expired.exp = Some((now - chrono::TimeDelta::seconds(120)).timestamp());
+        expired.exp = Some((now - Duration::from_secs(120)).unix_seconds());
         mock_server.reset().await;
         Mock::given(method("GET"))
             .and(path("/status_list"))
@@ -574,7 +571,7 @@ mod tests {
             .await;
 
         let result = checker()
-            .status_at(status_claim(&uri, INVALID_INDEX), chrono::Utc::now())
+            .status_at(status_claim(&uri, INVALID_INDEX), Timestamp::now())
             .await;
 
         assert!(

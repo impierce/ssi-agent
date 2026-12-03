@@ -12,6 +12,8 @@ publish.workspace = true
 agent_shared = { path = "../agent_shared" }
 shared-kernel.workspace = true
 
+identity-kit.workspace = true
+
 async-trait.workspace = true
 chrono.workspace = true
 cqrs-es.workspace = true
