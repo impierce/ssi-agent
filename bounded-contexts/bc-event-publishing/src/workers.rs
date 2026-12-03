@@ -283,6 +283,17 @@ impl PublisherWorkers {
         self.registry.active_count()
     }
 
+    /// The ID of the task of the worker of the publisher `id`, if one runs: the same as long as the worker is kept.
+    #[cfg(test)]
+    pub(crate) fn task_of(&self, id: &str) -> Option<tokio::task::Id> {
+        self.registry
+            .workers
+            .lock()
+            .unwrap()
+            .get(id)
+            .map(|worker| worker.handle.id())
+    }
+
     /// The ID of the last publisher event the workers have followed, for those who wait until a change took effect.
     #[must_use]
     pub fn progress(&self) -> &eventsourcingdb::Progress {

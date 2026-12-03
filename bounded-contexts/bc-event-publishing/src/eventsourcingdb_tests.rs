@@ -597,7 +597,59 @@ mod workers {
             .await
             .unwrap();
         followed(&database, &workers).await;
-        assert!(workers.is_active(&created.id));
+        let kept = workers.task_of(&created.id).unwrap();
+
+        other
+            .update_event_publisher(
+                &access,
+                &created.id,
+                PublisherChanges {
+                    name: Some("Renamed again".to_string()),
+                    ..PublisherChanges::default()
+                },
+            )
+            .await
+            .unwrap();
+        followed(&database, &workers).await;
+        assert_eq!(workers.task_of(&created.id), Some(kept), "a rename keeps the worker");
+
+        other
+            .update_event_publisher(
+                &access,
+                &created.id,
+                PublisherChanges {
+                    filter: Some(EventPublisherFilter {
+                        types: vec!["com.impierce.unicore.issuance.*".to_string()],
+                    }),
+                    ..PublisherChanges::default()
+                },
+            )
+            .await
+            .unwrap();
+        followed(&database, &workers).await;
+        let after_filter = workers.task_of(&created.id).unwrap();
+        assert_ne!(after_filter, kept, "a change of filter replaces the worker");
+
+        other
+            .update_event_publisher(
+                &access,
+                &created.id,
+                PublisherChanges {
+                    config: Some(EventPublisherConfig::Http(HttpPublisherConfig {
+                        target_url: format!("{}/b", server.uri()),
+                        headers: None,
+                    })),
+                    ..PublisherChanges::default()
+                },
+            )
+            .await
+            .unwrap();
+        followed(&database, &workers).await;
+        let after_config = workers.task_of(&created.id).unwrap();
+        assert_ne!(
+            after_config, after_filter,
+            "a change of configuration replaces the worker"
+        );
 
         other.delete_event_publisher(&access, &created.id).await.unwrap();
         followed(&database, &workers).await;
