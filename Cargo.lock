@@ -3462,6 +3462,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "shake",
+ "spki 0.8.1",
  "thiserror 2.0.21",
  "time",
  "tokio",
@@ -3906,6 +3907,7 @@ dependencies = [
  "ed25519-dalek 3.0.0",
  "futures",
  "identity-kit",
+ "ml-dsa",
  "p256",
  "serde_json",
  "sha2 0.11.1",
@@ -4209,6 +4211,7 @@ version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6f6d49c3f3f0e10e18ca975ffda66f8da0ec36521c1d911adcbc521bf0743f5c"
 dependencies = [
+ "const-oid 0.10.2",
  "crypto-common 0.2.2",
  "ctutils",
  "hybrid-array",
