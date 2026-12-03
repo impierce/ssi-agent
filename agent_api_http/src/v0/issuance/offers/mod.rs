@@ -62,6 +62,7 @@ pub struct OffersEndpointRequest {
             content_type = "application/x-www-form-urlencoded"
         ),
         (status = 400, description = "Template IDs are missing or invalid"),
+        (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the offer is too large to be kept: an event of it would exceed 64 KiB (`issuance#offer-too-large`)"),
         (status = 422, description = "A template was not found or is not published"),
     )
 )]

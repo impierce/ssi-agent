@@ -39,6 +39,7 @@ use std::sync::Arc;
             example = json!({"error": "invalid_token"}),
         ),
         (status = 415, description = "The request body is not `application/json`"),
+        (status = 503, description = "A write of the request conflicted with another one recorded at the same time (`persistence#aggregate-conflict`); ask again with a new nonce"),
     )
 )]
 #[axum_macros::debug_handler]

@@ -139,8 +139,8 @@ impl IntoApiErrorExt for ServerConfigError {
                 .type_url(type_url("issuance#unsupported-credential-format-identifier-error"))
                 .source(self)
                 .finish(),
-            AlreadyInitialized => unexpected(self),
-            TooLarge => too_large("server-config-too-large", "Server Config Too Large", self),
+            // No route changes the server config: the start and the reaction to template events log their failures.
+            AlreadyInitialized | TooLarge => unexpected(self),
         }
     }
 }
@@ -685,11 +685,23 @@ pub mod tests {
 
     #[test]
     fn server_config_status_list_and_public_offer_errors_successfully_convert_to_problem_details() {
-        assert_problems([(
-            ServerConfigError::UnsupportedCredentialFormatIdentifierError("ldp_vc".to_string()),
-            StatusCode::BAD_REQUEST,
-            Some("issuance#unsupported-credential-format-identifier-error"),
-        )]);
+        assert_problems([
+            (
+                ServerConfigError::UnsupportedCredentialFormatIdentifierError("ldp_vc".to_string()),
+                StatusCode::BAD_REQUEST,
+                Some("issuance#unsupported-credential-format-identifier-error"),
+            ),
+            (
+                ServerConfigError::AlreadyInitialized,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                UNEXPECTED,
+            ),
+            (
+                ServerConfigError::TooLarge,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                UNEXPECTED,
+            ),
+        ]);
 
         assert_problems(
             [

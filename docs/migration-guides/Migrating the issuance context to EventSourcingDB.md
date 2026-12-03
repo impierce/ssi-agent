@@ -60,7 +60,7 @@ entries in `model/issuance/BEHAVIOUR-CHANGES.md`:
   credential without entry or never created is refused before anything is written (S-B-13).
 - **Sizes:** a request whose event would exceed the 64 KiB of an EventSourcingDB event is refused with `413` and the
   problem types `issuance#credential-too-large`, `issuance#offer-too-large`, `issuance#public-offer-too-large` or
-  `issuance#reissuance-too-large`; a notification with a description of more than about 64 KiB is `400`
+  `issuance#reissuance-too-large` (`docs/problem-details/issuance.md`); a notification with a description of more than about 64 KiB is `400`
   `invalid_notification_request` (S-B-18, S-B-28, S-B-29). **Claims of more than about 48 KiB** are created with `201`,
   but the credential signed from them does not fit an event, so the credential endpoint answers `500` when a wallet asks
   for it; the size of a signed credential is not known before it is signed, so the creation cannot refuse them. A

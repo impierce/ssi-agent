@@ -49,6 +49,7 @@ pub struct EmailOfferEndpointRequest {
     responses(
         (status = 200, description = "Offer sent successfully"),
         (status = 404, description = "The credential offer does not exist"),
+        (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the record of the email request is too large to be kept: an event of it would exceed 64 KiB (`issuance#offer-too-large`)"),
         (status = 422, description = "Request body does not match the expected schema"),
     )
 )]
@@ -84,6 +85,7 @@ pub struct TargetUrlOfferEndpointRequest {
     responses(
         (status = 200, description = "Offer sent successfully"),
         (status = 404, description = "The credential offer does not exist"),
+        (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the record of the delivery is too large to be kept: an event of it would exceed 64 KiB (`issuance#offer-too-large`); the offer was sent"),
         (status = 422, description = "Request body does not match the expected schema"),
         (status = 502, description = "The target URL could not be reached or did not accept the offer"),
     )
