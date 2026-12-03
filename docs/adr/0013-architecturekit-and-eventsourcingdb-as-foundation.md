@@ -97,6 +97,10 @@ per instance, for which the free tier has no room.
   means for a deployment.
 - Read models in memory grow with what a context records, on every instance.
 - The free tier's 25,000 events bound a deployment; each context's findings say how many events its commands write.
+- Tests that need EventSourcingDB run in every test run, against the binary `EVENTSOURCINGDB_BINARY` names or else a
+  container, not behind a feature. For this database, that departs from section 3 of
+  [ADR 0003](./0003-hermetic-test-architecture-and-config-decoupling.md), which puts database tests in feature-gated
+  test targets.
 - What each context does differently from its implementation on `cqrs-es` is recorded in `model/BEHAVIOUR-CHANGES.md`
   and `model/<context>/BEHAVIOUR-CHANGES.md`; the decisions are in the `FINDINGS.md` next to them.
 
