@@ -738,7 +738,16 @@ impl Issuance {
         access: &Access,
         reissuance: NewReissuance,
     ) -> Result<ReissuanceItem, Failure<ReissuanceError>> {
-        let deadline = deadline();
+        self.create_reissuance_until(access, reissuance, deadline()).await
+    }
+
+    /// [`Self::create_reissuance`] within a use case: waits for the read model until `deadline`, that of the use case.
+    pub(crate) async fn create_reissuance_until(
+        &self,
+        access: &Access,
+        reissuance: NewReissuance,
+        deadline: tokio::time::Instant,
+    ) -> Result<ReissuanceItem, Failure<ReissuanceError>> {
         let reissuance_id = ReissuanceId::new(self.inner.services.new_id().to_string())
             .map_err(|error| Failure::Store(StoreFailure::Unexpected(Box::new(error))))?;
         access
@@ -809,10 +818,20 @@ impl Issuance {
     ///
     /// If the caller may not, the last attempt is refused or conflicts, or the store fails.
     pub async fn allocate_index(&self, access: &Access) -> Result<StatusListEntry, Failure<StatusListError>> {
+        self.allocate_index_until(access, deadline()).await
+    }
+
+    /// [`Self::allocate_index`] within a use case: a list it creates is waited for in the read model until `deadline`,
+    /// that of the use case.
+    pub(crate) async fn allocate_index_until(
+        &self,
+        access: &Access,
+        deadline: tokio::time::Instant,
+    ) -> Result<StatusListEntry, Failure<StatusListError>> {
         let mut full: HashSet<String> = HashSet::new();
         let mut attempt = 1;
         loop {
-            let status_list_id = self.status_list_with_room(access, &full).await?;
+            let status_list_id = self.status_list_with_room(access, &full, deadline).await?;
             let state: StatusListState = self.inner.load(&subjects::status_list(&status_list_id)).await?;
             let outcome = match state.unused_index(self.inner.services.randomness()) {
                 None => Err(Failure::Refused(StatusListError::NoRoom)),
@@ -854,6 +873,7 @@ impl Issuance {
         &self,
         access: &Access,
         full: &HashSet<String>,
+        deadline: tokio::time::Instant,
     ) -> Result<StatusListId, Failure<StatusListError>> {
         let lists = queries::list_status_lists(&self.inner.status_lists.view).await;
         if let Some(list) = lists
@@ -881,7 +901,7 @@ impl Issuance {
             &self.inner.status_lists.view,
             &self.inner.status_lists_run,
             &written,
-            deadline(),
+            deadline,
             "status-lists",
         )
         .await;
@@ -937,12 +957,13 @@ impl Issuance {
         .map(Some)
     }
 
-    /// Executes `command` on the server config, waits for the `server-configs` read model to show what it wrote, and
-    /// answers whether it wrote anything.
+    /// Executes `command` on the server config, waits for the `server-configs` read model to show what it wrote, until
+    /// `deadline`, that of the use case, and answers whether it wrote anything.
     async fn change_server_config(
         &self,
         access: &Access,
         command: ServerConfigCommand,
+        deadline: tokio::time::Instant,
     ) -> Result<bool, Failure<ServerConfigError>> {
         access
             .authorize_command(crate::server_config::AGGREGATE_ID, command.operation_name())
@@ -954,7 +975,7 @@ impl Issuance {
             &self.inner.server_configs.view,
             &self.inner.server_configs_run,
             &written,
-            deadline(),
+            deadline,
             "server-configs",
         )
         .await;
@@ -964,7 +985,8 @@ impl Issuance {
     /// The start: initializes the metadata of the server config from the configuration if they were not initialized,
     /// or else moves them to the configured public URL and sets the first display entry of the configuration; then
     /// sets the enabled DID methods, sorted, as binding methods and the enabled signing algorithms. It decides from the
-    /// state of the server config, and each decider writes nothing for a command that changes nothing.
+    /// state of the server config, and each decider writes nothing for a command that changes nothing. Its commands
+    /// wait for the read model with one deadline together.
     ///
     /// # Errors
     ///
@@ -987,6 +1009,7 @@ impl Issuance {
         cryptographic_binding_methods_supported.sort();
         let signing_algorithms_supported = get_all_enabled_signing_algorithms_supported();
 
+        let deadline = deadline();
         let state: ServerConfig = self.inner.load(&subjects::server_config()).await?;
         if state.initialized {
             self.change_server_config(
@@ -994,9 +1017,10 @@ impl Issuance {
                 ServerConfigCommand::UpdateIssuerUrl {
                     url: public_url.clone(),
                 },
+                deadline,
             )
             .await?;
-            self.change_server_config(access, ServerConfigCommand::UpdateIssuerDisplay { display })
+            self.change_server_config(access, ServerConfigCommand::UpdateIssuerDisplay { display }, deadline)
                 .await?;
         } else {
             // If `enable_interactive_authorization_flow` is enabled, then the `require_pushed_authorization_requests`
@@ -1040,6 +1064,7 @@ impl Issuance {
             self.change_server_config(
                 access,
                 ServerConfigCommand::InitializeServerMetadata(Box::new(initialized)),
+                deadline,
             )
             .await?;
         }
@@ -1048,6 +1073,7 @@ impl Issuance {
             ServerConfigCommand::UpdateCryptographicBindingMethods {
                 cryptographic_binding_methods_supported,
             },
+            deadline,
         )
         .await?;
         self.change_server_config(
@@ -1056,6 +1082,7 @@ impl Issuance {
                 signing_algorithms_supported,
                 preferred_signing_algorithm: get_preferred_signing_algorithm(),
             },
+            deadline,
         )
         .await?;
         Ok(())
@@ -1082,6 +1109,7 @@ impl Issuance {
                 public_url,
                 preferred_signing_algorithm: agent_shared::config::get_preferred_signing_algorithm(),
             },
+            deadline(),
         )
         .await
     }
@@ -1104,6 +1132,7 @@ impl Issuance {
                 credential_configuration_id: credential_configuration_id.to_string(),
                 provisioned,
             },
+            deadline(),
         )
         .await
     }

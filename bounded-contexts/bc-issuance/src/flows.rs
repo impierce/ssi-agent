@@ -610,12 +610,16 @@ impl Issuance {
         &self,
         access: &Access,
         credential_id: &CredentialId,
+        deadline: tokio::time::Instant,
     ) -> Result<Vec<StoredEvent>, IssueError> {
         let internal = access.as_internal();
-        let entry = self.allocate_index(&internal).await.map_err(|failure| match failure {
-            Failure::Unauthorized(error) => IssueError::IndexAllocationRefused(error),
-            failure => failure.into(),
-        })?;
+        let entry = self
+            .allocate_index_until(&internal, deadline)
+            .await
+            .map_err(|failure| match failure {
+                Failure::Unauthorized(error) => IssueError::IndexAllocationRefused(error),
+                failure => failure.into(),
+            })?;
         self.sign(&internal, credential_id, None, false, None, &entry).await
     }
 
@@ -742,7 +746,7 @@ impl Issuance {
         all_written.extend(created);
 
         if !is_signed && resolved.signs_at_creation {
-            all_written.extend(self.sign_at_creation(access, &credential_id).await?);
+            all_written.extend(self.sign_at_creation(access, &credential_id, deadline).await?);
         }
         if !self.offer_exists(access, offer_id).await? {
             all_written.extend(
@@ -896,7 +900,7 @@ impl Issuance {
         for (index, row) in validated {
             let mut issued = Issued::default();
             let result = self
-                .execute_row(access, &resolved, row, &mut issued, &mut all_written)
+                .execute_row(access, &resolved, row, &mut issued, &mut all_written, deadline)
                 .await;
             outcomes.push(BatchOutcome {
                 index,
@@ -916,6 +920,7 @@ impl Issuance {
         row: ValidatedRow,
         issued: &mut Issued,
         all_written: &mut Vec<StoredEvent>,
+        deadline: tokio::time::Instant,
     ) -> Result<(), IssueError> {
         let ValidatedRow {
             credential_id,
@@ -927,7 +932,7 @@ impl Issuance {
         all_written.extend(self.create_unsigned(access, create_credential).await?);
         issued.credential_id = Some(credential_id.to_string());
         if resolved.signs_at_creation {
-            all_written.extend(self.sign_at_creation(access, &credential_id).await?);
+            all_written.extend(self.sign_at_creation(access, &credential_id, deadline).await?);
         }
         let mut offer_written = self
             .create_offer_of(
@@ -1164,7 +1169,7 @@ impl Issuance {
         // Persist the audit relation before exposing a replacement through an offer.
         // These aggregates are not transactional: later failures may leave an incomplete relation.
         let reissuance = self
-            .create_reissuance(
+            .create_reissuance_until(
                 access,
                 NewReissuance {
                     original_credential_id: original.credential_id.clone(),
@@ -1175,6 +1180,7 @@ impl Issuance {
                     trigger_type: request.trigger_type,
                     triggered_by: request.triggered_by,
                 },
+                deadline,
             )
             .await?;
         let create_credential = CreateUnsignedCredential {
@@ -1194,7 +1200,7 @@ impl Issuance {
             .signs_at_creation(&request.credential_configuration_id)
             .await
         {
-            all_written.extend(self.sign_at_creation(access, &new_credential_id).await?);
+            all_written.extend(self.sign_at_creation(access, &new_credential_id, deadline).await?);
         }
         let mut offer_written = self
             .create_offer_of(
@@ -1350,7 +1356,6 @@ impl Issuance {
         access_token: &str,
         credential_request: CredentialRequest,
     ) -> Result<CredentialResponse, CredentialEndpointError> {
-        let deadline = deadline();
         let public = Access::public();
         let claims = access_token::validate(&self.inner.issuer, access_token).await?;
         // The Access Token must contain the `issuer_state` claim, which is used to identify the `offer_id`.
@@ -1410,6 +1415,8 @@ impl Issuance {
         let timeout = Duration::from_millis(config().external_server_response_timeout_ms);
         // TODO: replace this polling solution with a call to the `TxChannelRegistry` as described here: https://github.com/impierce/ssi-agent/issues/75
         let offer = self.offer_with_credentials(&offer_id, timeout).await?;
+        // The wait for the credentials may take longer than the read-your-writes deadline: that starts after it.
+        let deadline = deadline();
 
         // A Credential signed at creation is signed again for the holder, keeping its status-list entry. The credentials of a
         // Public Offer are shared by all its holders: each one gets them signed for itself, with an index of its own. A
@@ -1441,7 +1448,7 @@ impl Issuance {
                     // Find a status list which is not full
                     // TODO: this contains quite some domain logic and should actually be moved there.
                     Some(
-                        self.allocate_index(&access.as_internal())
+                        self.allocate_index_until(&access.as_internal(), deadline)
                             .await
                             .map_err(|failure| match failure {
                                 Failure::Unauthorized(error) => CredentialEndpointError::Unauthorized(error),
