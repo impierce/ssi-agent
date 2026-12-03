@@ -6,23 +6,27 @@ scope:
   boundedContext: issuance
 description: >-
   A Token Status List of 8192 entries of two bits (2048 bytes), whose entries the instance gives the credentials it
-  signs. Its ID is a UUID v4 the index allocation generates when no list has room (`"0"` under the feature
-  `test_utils`); it is the last path segment of the status list URL. Entries not in use hold random values, `VALID` or
-  `INVALID`, drawn again on every change.
+  signs. Its ID is a UUID v4 of the ID source of the context, which the index allocation takes when no list has room;
+  it names the subject and is the last path segment of the status list URL. Entries not in use hold random values,
+  `VALID` or `INVALID`, drawn from the randomness of the context again on every change. Every event carries the whole
+  list, and `index-added` every index in use, so the state is read from the latest `index-added` on. Every command is
+  refused with `StatusListError::TooLarge` if its event would exceed the size limit of an event of 64 KiB, which a list
+  cannot reach (37 KB at most with every index in use).
 identifiedBy:
   source: generated
   generator: uuid
 state:
   type: object
   description: >-
-    The ID, which `created` sets and the other commands require, the list and the indices in use. `created` replaces
-    all three.
+    The ID, which `created` sets and the other commands require, the list and the indices in use.
   properties:
-    id: { type: string, default: "" }
+    id: { type: [string, "null"], default: null }
     list: { type: object, description: The list as `bits` and `lst`. }
     used_indices: { type: array, items: { type: integer }, default: [] }
   required: [id, list, used_indices]
 invariants:
+  - name: created-once
+    rule: A status list is created only if it was never created (`StatusListError::AlreadyCreated`).
   - name: status-list-created
     rule: >-
       An index is added or updated only on a status list that was created
@@ -32,11 +36,18 @@ invariants:
       An index is added only below 8192, the number of entries of the list (`StatusListError::IndexOutOfRange`).
   - name: index-unused
     rule: An index is added only if it is not in use (`StatusListError::IndexAlreadyUsed`).
+  - name: room-left
+    rule: >-
+      An index is added only while fewer than 70% of the entries, 5734, are in use (`StatusListError::NoRoom`); the
+      rest keeps random values. Checked after `index-unused`.
+  - name: index-in-use
+    rule: >-
+      An index is updated only if it is in use (`StatusListError::IndexNotInUse`). Checked after `status-settable`.
   - name: status-settable
     rule: >-
       An index is updated only below 8192, and a status is set only if it fits two bits, 0 to 3
       (`StatusListError::FailedToSetIndex`).
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::status_list::aggregate::StatusListAggregate
+    unicore.rust-type: bc_issuance::status_list::StatusListState
     unicore.aggregate-type: status_list

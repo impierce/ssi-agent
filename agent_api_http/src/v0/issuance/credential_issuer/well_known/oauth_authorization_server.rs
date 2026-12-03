@@ -1,7 +1,3 @@
-use agent_issuance::{
-    server_config::views::ServerConfigView,
-    state::{IssuanceState, SERVER_CONFIG_ID},
-};
 use axum::{
     extract::{Json, State},
     http::StatusCode,
@@ -11,7 +7,8 @@ use http_api_problem::ApiError;
 use oid4vci::credential_issuer::authorization_server_metadata::AuthorizationServerMetadata;
 use std::sync::Arc;
 
-use crate::handlers::public_query_handler;
+use crate::error::IntoApiErrorExt;
+use crate::v0::issuance::state::IssuanceState;
 use crate::v0::openapi::PROTOCOL_TAG;
 
 // TODO: move this to `authorization/authorization_server/well_known.rs`!
@@ -31,26 +28,28 @@ use crate::v0::openapi::PROTOCOL_TAG;
 )]
 #[axum_macros::debug_handler]
 pub(crate) async fn oauth_authorization_server(State(state): State<Arc<IssuanceState>>) -> Result<Response, ApiError> {
-    match public_query_handler(SERVER_CONFIG_ID, &state.query.server_config).await? {
-        Some(ServerConfigView {
-            authorization_server_metadata,
-            ..
-        }) => Ok((StatusCode::OK, Json(authorization_server_metadata)).into_response()),
-        _ => Err(ApiError::new(StatusCode::NOT_FOUND)),
+    match state
+        .issuance
+        .authorization_server_metadata()
+        .await
+        .map_err(IntoApiErrorExt::into_api_error)?
+    {
+        Some(authorization_server_metadata) => {
+            Ok((StatusCode::OK, Json(authorization_server_metadata)).into_response())
+        }
+        None => Err(ApiError::new(StatusCode::NOT_FOUND)),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::v0::issuance::test_utils::{initialize, issuance_state};
     use crate::v0::issuance::{
         credentials::tests::{create_test_template, setup_library_state},
         router,
     };
-    use agent_issuance::issuance_state;
-    use agent_issuance::{services::IssuanceServices, state::initialize};
-    use agent_secret_manager::service::Service;
-    use agent_store::in_memory::InMemory;
+
     use axum::{
         body::Body,
         http::{self, Request},
@@ -95,14 +94,13 @@ mod tests {
 
     #[tokio::test]
     async fn test_oauth_authorization_server_endpoint() {
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
-        initialize(&issuance_state).await.unwrap();
+        let issuance_state = issuance_state().await;
+        initialize(&issuance_state).await;
 
         let library_state = setup_library_state(&issuance_state).await;
         create_test_template(&library_state).await;
 
-        let mut app = router((issuance_state.clone(), library_state.state()));
+        let mut app = router(issuance_state.clone());
 
         let _authorization_server_metadata = oauth_authorization_server(&mut app).await;
     }

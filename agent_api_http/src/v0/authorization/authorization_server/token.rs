@@ -48,6 +48,7 @@ pub mod tests {
     use crate::tests::TEMPLATE_ID;
     use crate::v0::authorization::tests::{authorization_app, code_verifier};
     use crate::v0::issuance::router;
+    use crate::v0::issuance::test_utils::{initialize, issuance_state};
     use crate::v0::{
         authorization::authorization_server::{
             authorize::tests::{authorize_after_consent, authorize_before_consent},
@@ -60,12 +61,9 @@ pub mod tests {
             offers::tests::offers,
         },
     };
-    use agent_issuance::issuance_state;
-    use agent_issuance::public_offer::command::PublicOfferCommand;
-    use agent_issuance::services::IssuanceServices;
-    use agent_secret_manager::service::Service;
-    use agent_shared::handlers::public_command_handler as command_handler;
-    use agent_store::in_memory::InMemory;
+    use bc_issuance::access::Access;
+    use bc_issuance::public_offer::Change;
+
     use axum::{
         body::Body,
         http::{self, Request},
@@ -166,15 +164,14 @@ pub mod tests {
     #[serial_test::serial]
     #[tokio::test]
     async fn test_token_endpoint(#[case] is_pre_authorized: bool) {
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
+        let issuance_state = issuance_state().await;
 
-        agent_issuance::state::initialize(&issuance_state).await.unwrap();
+        initialize(&issuance_state).await;
 
         let library_state = setup_library_state(&issuance_state).await;
         create_test_template_with_auth(&library_state, is_pre_authorized).await;
 
-        let mut app = router((issuance_state.clone(), library_state.state()));
+        let mut app = router(issuance_state.clone());
 
         credentials(&mut app).await;
         let grants = offers(&mut app, TEMPLATE_ID).await.unwrap();
@@ -187,41 +184,29 @@ pub mod tests {
     #[serial_test::serial]
     #[tokio::test]
     async fn test_pre_authorized_token_redemption_fails_when_public_offer_is_offline() {
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
+        let issuance_state = issuance_state().await;
 
-        agent_issuance::state::initialize(&issuance_state).await.unwrap();
+        initialize(&issuance_state).await;
 
         let library_state = setup_library_state(&issuance_state).await;
         create_test_template_with_auth(&library_state, true).await;
 
-        let mut issuance_app = router((issuance_state.clone(), library_state.state()));
+        let mut issuance_app = router(issuance_state.clone());
         credentials(&mut issuance_app).await;
         let (_authorization_code, pre_authorized_code) = offers(&mut issuance_app, TEMPLATE_ID).await.unwrap();
 
         let offer_id = crate::tests::OFFER_ID;
-        let aggregate_id = format!("public_offer:{offer_id}");
-
-        command_handler(
-            &aggregate_id,
-            &issuance_state.command.public_offer,
-            PublicOfferCommand::Create {
-                offer_id: offer_id.to_string(),
-                template_id: TEMPLATE_ID.to_string(),
-            },
-        )
-        .await
-        .unwrap();
-
-        command_handler(
-            &aggregate_id,
-            &issuance_state.command.public_offer,
-            PublicOfferCommand::TakeOffline {
-                offer_id: offer_id.to_string(),
-            },
-        )
-        .await
-        .unwrap();
+        // The template has claims that are no constants, which `POST /v0/create-public-offer` refuses.
+        issuance_state
+            .issuance()
+            .record_public_offer_unchecked(&Access::internal(), offer_id, TEMPLATE_ID)
+            .await
+            .unwrap();
+        issuance_state
+            .issuance()
+            .change_public_offer(&Access::internal(), offer_id, Change::TakeOffline)
+            .await
+            .unwrap();
 
         let (mut app, _database) = authorization_app(&issuance_state).await;
 
@@ -260,41 +245,29 @@ pub mod tests {
     #[serial_test::serial]
     #[tokio::test]
     async fn test_pre_authorized_token_redemption_fails_when_public_offer_is_deleted() {
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
+        let issuance_state = issuance_state().await;
 
-        agent_issuance::state::initialize(&issuance_state).await.unwrap();
+        initialize(&issuance_state).await;
 
         let library_state = setup_library_state(&issuance_state).await;
         create_test_template_with_auth(&library_state, true).await;
 
-        let mut issuance_app = issuance::router((issuance_state.clone(), library_state.clone()));
+        let mut issuance_app = issuance::router(issuance_state.clone());
         credentials(&mut issuance_app).await;
         let (_authorization_code, pre_authorized_code) = offers(&mut issuance_app, TEMPLATE_ID).await.unwrap();
 
         let offer_id = crate::tests::OFFER_ID;
-        let aggregate_id = format!("public_offer:{offer_id}");
-
-        command_handler(
-            &aggregate_id,
-            &issuance_state.command.public_offer,
-            PublicOfferCommand::Create {
-                offer_id: offer_id.to_string(),
-                template_id: TEMPLATE_ID.to_string(),
-            },
-        )
-        .await
-        .unwrap();
-
-        command_handler(
-            &aggregate_id,
-            &issuance_state.command.public_offer,
-            PublicOfferCommand::Delete {
-                offer_id: offer_id.to_string(),
-            },
-        )
-        .await
-        .unwrap();
+        // The template has claims that are no constants, which `POST /v0/create-public-offer` refuses.
+        issuance_state
+            .issuance()
+            .record_public_offer_unchecked(&Access::internal(), offer_id, TEMPLATE_ID)
+            .await
+            .unwrap();
+        issuance_state
+            .issuance()
+            .change_public_offer(&Access::internal(), offer_id, Change::Delete)
+            .await
+            .unwrap();
 
         let (mut app, _database) = authorization_app(&issuance_state).await;
 

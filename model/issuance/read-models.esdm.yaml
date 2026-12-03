@@ -5,8 +5,9 @@ scope:
   domain: unicore
   boundedContext: issuance
 description: >-
-  Every nonce, by its ID, with whether it was redeemed. Nonces are never taken out. The code registers a second view
-  of the same type that nothing reads.
+  Every nonce, by its ID, with whether it was redeemed, as the state of the nonce's subject gives it: no projection
+  keeps it, and nothing in production reads it, since the decider of `redeem-nonce` refuses an unknown or redeemed
+  nonce itself. `agent_issuance` keeps a view per nonce and a second view of the same type that nothing reads.
 paradigm: document
 schema:
   type: object
@@ -26,7 +27,7 @@ projections:
     rule: Set `is_redeemed` `true`; the nonce stays that of `generated`.
 metadata:
   annotations:
-    unicore.rust-views: agent_issuance::nonce::views::NonceView
+    unicore.rust-views: bc_issuance::queries::nonce
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: read-model
@@ -35,8 +36,9 @@ scope:
   domain: unicore
   boundedContext: issuance
 description: >-
-  Every status list, by its ID, with its entries and the indices in use. The view of all status lists holds the same
-  per ID, in the order of their first event.
+  Every status list, by its ID, with its entries and the indices in use, in the order of their first event, for the
+  index allocation to find a list with room. `get-status-list` and `get-status-list-token` are answered from the state
+  of the list's subject instead. `agent_issuance` keeps a view per list and a view of all.
 paradigm: document
 schema:
   type: object
@@ -61,9 +63,7 @@ projections:
     rule: Set the ID and the list.
 metadata:
   annotations:
-    unicore.rust-views: >-
-      agent_issuance::status_list::views::StatusListView,
-      agent_issuance::status_list::views::all_status_lists::AllStatusListsView
+    unicore.rust-views: bc_issuance::projections::StatusLists, bc_issuance::queries::status_list
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: read-model
@@ -72,9 +72,10 @@ scope:
   domain: unicore
   boundedContext: issuance
 description: >-
-  Every public offer, by the ID of its aggregate, with its template and whether it is online and deleted. The view of
-  all public offers holds the same per ID, in the order of their first event, without deleted ones: `deleted` takes a
-  public offer out of it, and a later event puts an entry back that has only what that event sets.
+  Every public offer, by the ID of its offer, with its template and whether it is online and deleted, in the order of
+  their first event; the list leaves out deleted ones. `get-public-offer` is answered from the state of the public
+  offer's subject instead. `agent_issuance` keeps a view per public offer and a view of all without deleted ones,
+  into which a later event puts an entry back that has only what that event sets.
 paradigm: document
 schema:
   type: object
@@ -102,11 +103,10 @@ projections:
   - boundedContext: issuance
     aggregate: public-offer
     event: deleted
-    rule: Set deleted; take it out of the view of all.
+    rule: Set deleted.
 metadata:
   annotations:
-    unicore.rust-views: >-
-      agent_issuance::public_offer::views::PublicOfferView, agent_issuance::public_offer::views::AllPublicOffersView
+    unicore.rust-views: bc_issuance::projections::PublicOffers, bc_issuance::queries::public_offer
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: read-model
@@ -115,8 +115,9 @@ scope:
   domain: unicore
   boundedContext: issuance
 description: >-
-  Every reissuance, by its ID, with the fields of its event. The view of all reissuances holds the same per ID in a map
-  without order.
+  Every reissuance, by its ID, with the fields of its event, in the order of their creation; `get-credential-reissuance`
+  is answered from the state of the reissuance's subject instead. `agent_issuance` keeps a view per reissuance and a
+  view of all in a map without order.
 paradigm: document
 schema:
   type: object
@@ -139,9 +140,7 @@ projections:
     rule: Set every field of the event; the reissuance ID as `id`.
 metadata:
   annotations:
-    unicore.rust-views: >-
-      agent_issuance::reissuance::views::ReissuanceView,
-      agent_issuance::reissuance::views::all_reissuances::AllReissuancesView
+    unicore.rust-views: bc_issuance::projections::Reissuances, bc_issuance::queries::reissuance
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: read-model
@@ -150,7 +149,10 @@ scope:
   domain: unicore
   boundedContext: issuance
 description: >-
-  The server config under `SERVER-CONFIG-001`, with the fields of the aggregate. The code discards the view of all.
+  The server config under `SERVER-CONFIG-001`, with the fields of its state, in memory for the public metadata routes,
+  which are frequent: `get-credential-issuer-metadata`, `get-authorization-server-metadata` and
+  `get-sd-jwt-vc-type-metadata`. `get-server-config` and every decision read the state the store loads instead.
+  `agent_issuance` keeps a view, and discards the view of all.
 paradigm: document
 schema:
   type: object
@@ -166,34 +168,34 @@ projections:
   - boundedContext: issuance
     aggregate: server-config
     event: server-metadata-initialized
-    rule: Set both metadata documents, the binding methods and the signing algorithms.
+    rule: Set both metadata documents, the binding methods and the signing algorithms; advertise every configuration.
   - boundedContext: issuance
     aggregate: server-config
     event: issuer-url-updated
-    rule: Set both metadata documents.
+    rule: Move the issuer and the endpoints of both metadata documents to the URL.
   - boundedContext: issuance
     aggregate: server-config
     event: issuer-display-updated
-    rule: Set the credential issuer metadata.
+    rule: Set the display of the credential issuer metadata.
   - boundedContext: issuance
     aggregate: server-config
     event: cryptographic-binding-methods-updated
-    rule: Set the binding methods, the credential issuer metadata and the configurations.
+    rule: Set the binding methods, in every configuration too.
   - boundedContext: issuance
     aggregate: server-config
     event: signing-algorithms-updated
-    rule: Set the signing algorithms, the credential issuer metadata and the configurations.
+    rule: Set the signing algorithms; every configuration gets their proof signing algorithms and the credential signing algorithms of the event.
   - boundedContext: issuance
     aggregate: server-config
     event: credential-configuration-updated
-    rule: Set the credential issuer metadata and the configurations.
+    rule: Set the configuration; advertise it.
   - boundedContext: issuance
     aggregate: server-config
     event: credential-configuration-removed
-    rule: Set the credential issuer metadata and the configurations.
+    rule: Remove the configuration and its advertisement.
 metadata:
   annotations:
-    unicore.rust-views: agent_issuance::server_config::views::ServerConfigView
+    unicore.rust-views: bc_issuance::projections::ServerConfigs, bc_issuance::queries::server_config
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: read-model
@@ -202,9 +204,11 @@ scope:
   domain: unicore
   boundedContext: issuance
 description: >-
-  Every credential, by its ID, with the fields of the aggregate: template, notification ID, data, credential
+  Every credential, by its ID, with the fields of its state: template, notification ID, data, credential
   configuration, signed credential, status (`Pending` or `Issued`), the holder's notifications, the status list entry
-  and the times. The view of all credentials holds the same per ID, in the order of their first event.
+  and the times, in the order of their first event, for `list-credentials` and the notification endpoint, which finds
+  a credential by its notification ID. `get-credential` is answered from the state of the credential's subject
+  instead. `agent_issuance` keeps a view per credential and a view of all.
 paradigm: document
 schema:
   type: object
@@ -245,9 +249,7 @@ projections:
     rule: Set the entry.
 metadata:
   annotations:
-    unicore.rust-views: >-
-      agent_issuance::credential::views::CredentialView,
-      agent_issuance::credential::views::all_credentials::AllCredentialsView
+    unicore.rust-views: bc_issuance::projections::Credentials, bc_issuance::queries::credential
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: read-model
@@ -259,7 +261,10 @@ description: >-
   Every credential offer, by its ID, with its grant types, the offer by value and its `credential_offer_uri`, the
   holder, the credentials, the credential offer string, the pre-authorized and transaction codes, the delivery
   options, the last credential response, the status (`Created`, `Pending`, `Issued`) and the number of credential
-  responses. The view of all offers holds the same per ID, in the order of their first event.
+  responses, in the order of their first event, for `list-offers`, the token endpoint of the authorization context
+  (by pre-authorized code) and `amountIssued` of the list of public offers. `get-offer` and `get-credential-offer`
+  are answered from the state of the offer's subject instead. `agent_issuance` keeps a view per offer and a view of
+  all.
 paradigm: document
 schema:
   type: object
@@ -315,4 +320,4 @@ projections:
     rule: Set the transaction code and the delivery options.
 metadata:
   annotations:
-    unicore.rust-views: agent_issuance::offer::views::OfferView, agent_issuance::offer::views::all_offers::AllOffersView
+    unicore.rust-views: bc_issuance::projections::Offers, bc_issuance::queries::offer

@@ -27,7 +27,7 @@ constraints:
       success is `201` without body, `created-once-unless-deleted` a `409`.
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::public_offer::command::PublicOfferCommand::Create
+    unicore.rust-type: bc_issuance::public_offer::CreatePublicOffer
     unicore.operation: issuance.public_offers.create
     unicore.openapi-operation-id: create_public_offer
 ---
@@ -56,7 +56,7 @@ constraints:
       `204`, also when nothing happened, `public-offer-created` a `404`.
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::public_offer::command::PublicOfferCommand::TakeOffline
+    unicore.rust-type: bc_issuance::public_offer::Change::TakeOffline
     unicore.operation: issuance.public_offers.take_offline
     unicore.openapi-operation-id: take_public_offer_offline
 ---
@@ -85,7 +85,7 @@ constraints:
       `204`, also when nothing happened, `public-offer-created` a `404`.
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::public_offer::command::PublicOfferCommand::TakeOnline
+    unicore.rust-type: bc_issuance::public_offer::Change::TakeOnline
     unicore.operation: issuance.public_offers.take_online
     unicore.openapi-operation-id: take_public_offer_online
 ---
@@ -114,6 +114,6 @@ constraints:
       `public-offer-created` a `404`. A deleted public offer is deleted again on every call.
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::public_offer::command::PublicOfferCommand::Delete
+    unicore.rust-type: bc_issuance::public_offer::Change::Delete
     unicore.operation: issuance.public_offers.delete
     unicore.openapi-operation-id: delete_public_offer

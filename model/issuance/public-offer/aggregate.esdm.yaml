@@ -6,30 +6,34 @@ scope:
   boundedContext: issuance
 description: >-
   Marks a credential offer as a public offer, redeemable by any number of wallets, for a template, and whether it is
-  online. Its ID is `public_offer:` and the ID of the offer, which the API client chooses; every route builds it so.
+  online. It is identified by the ID of the offer, which the API client chooses; its subject is named by a segment
+  derived from it, and the questions to the checker name it `public_offer:<offer ID>`, as before. Every command is
+  refused with `PublicOfferError::TooLarge` if its event would exceed the size limit of an event of 64 KiB, which an
+  offer or template ID of that size can cause.
 identifiedBy:
   source: generated
   generator: public-offer-prefix-and-offer-id
 state:
   type: object
   description: >-
-    The offer's ID (empty before `created`), the template's ID, whether it is online and whether it was deleted.
-    `created` sets it online and not deleted; a deleted public offer can still be taken offline or online.
+    The offer's ID (none before `created`), the template's ID, whether it is online and whether it was deleted.
+    `created` sets it online and not deleted; a deleted public offer is changed by nothing but a new `created`.
   properties:
-    id: { type: string, default: "" }
+    offer_id: { type: [string, "null"], default: null }
     template_id: { type: string, default: "" }
     active: { type: boolean, default: false }
     deleted: { type: boolean, default: false }
     created_at: { type: [string, "null"], default: null }
-  required: [id, template_id, active, deleted, created_at]
+  required: [offer_id, template_id, active, deleted, created_at]
 invariants:
   - name: created-once-unless-deleted
     rule: >-
       A public offer is created only if it was never created or was deleted (`PublicOfferError::AlreadyExists`).
   - name: public-offer-created
     rule: >-
-      A public offer is taken offline, online or deleted only if it was created (`PublicOfferError::NotFound`).
+      A public offer is taken offline, online or deleted only if it was created, for the offer of the command, and is
+      not deleted (`PublicOfferError::NotFound`).
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::public_offer::aggregate::PublicOffer
+    unicore.rust-type: bc_issuance::public_offer::PublicOffer
     unicore.aggregate-type: public_offer

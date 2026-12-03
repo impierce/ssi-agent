@@ -1,10 +1,7 @@
-use crate::handlers::{public_command_handler, public_query_handler};
 use crate::v0::issuance::credential_issuer::protocol_request;
-use crate::v0::issuance::error::{internal_server_error, PublicError};
+use crate::v0::issuance::error::PublicError;
+use crate::v0::issuance::state::IssuanceState;
 use crate::v0::openapi::PROTOCOL_TAG;
-use agent_issuance::application::access_token_validation_service::AccessTokenValidationService;
-use agent_issuance::{credential::command::CredentialCommand, state::IssuanceState};
-use agent_shared::sensitive_logging::sensitive_debug;
 use axum::response::{IntoResponse, Response};
 use axum::{
     extract::{rejection::JsonRejection, Json, State},
@@ -15,7 +12,6 @@ use oid4vci::errors::NotificationErrorResponse;
 use oid4vci::errors::OID4VCError;
 use oid4vci::notification_request::NotificationRequest;
 use std::sync::Arc;
-use tracing::debug;
 
 /// Notify the credential issuer
 ///
@@ -46,6 +42,7 @@ use tracing::debug;
             example = json!({"error": "invalid_token"}),
         ),
         (status = 415, description = "The request body is not `application/json`"),
+        (status = 503, description = "The notification conflicted with another change of the credential recorded at the same time (`persistence#aggregate-conflict`); send it again"),
     )
 )]
 #[axum_macros::debug_handler]
@@ -57,44 +54,7 @@ pub async fn notification(
     let (access_token, raw_value) = protocol_request(bearer, raw_value, || {
         NotificationErrorResponse::InvalidNotificationRequest.into()
     })?;
-
-    let _claims = AccessTokenValidationService::validate(&state, &access_token).await?;
-
-    let notification_request: NotificationRequest = serde_json::from_value::<NotificationRequest>(raw_value)
-        .map_err(|_| PublicError::from(NotificationErrorResponse::InvalidNotificationRequest))?;
-
-    debug!(
-        notification_id = %notification_request.notification_id,
-        event = ?notification_request.event,
-        request = sensitive_debug(&notification_request),
-        "Received notification"
-    );
-
-    let credentials = match public_query_handler("all_credentials", &state.query.all_credentials).await? {
-        Some(all_credentials) => all_credentials.credentials,
-        _ => return Err(internal_server_error()),
-    };
-
-    let credential_id = credentials.iter().find_map(|(credential_id, credential)| {
-        let is_matching_notification =
-            credential.notification_id.as_ref() == Some(&notification_request.notification_id);
-        is_matching_notification.then_some(credential_id.clone())
-    });
-
-    let credential_id = match credential_id {
-        Some(id) => id,
-        None => {
-            return Err(PublicError::from(NotificationErrorResponse::InvalidNotificationId));
-        }
-    };
-
-    let command = CredentialCommand::AddNotification {
-        credential_id: credential_id.clone(),
-        notification: notification_request,
-    };
-
-    public_command_handler(&credential_id, &state.command.credential, command).await?;
-
+    state.issuance.notify(&access_token, raw_value).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -106,11 +66,9 @@ mod tests {
     use crate::v0::issuance::credential_issuer::credential::tests::credential;
     use crate::v0::issuance::credentials::tests::{create_test_template, credentials, setup_library_state};
     use crate::v0::issuance::offers::tests::offers;
+    use crate::v0::issuance::test_utils::{initialize, issuance_state};
     use crate::v0::{authorization, issuance};
-    use agent_issuance::issuance_state;
-    use agent_issuance::services::IssuanceServices;
-    use agent_secret_manager::service::Service;
-    use agent_store::in_memory::InMemory;
+
     use axum::{body::Body, http::Request};
     use oid4vci::errors::ErrorStatusCode;
     use oid4vci::notification_request::NotificationEvent;
@@ -120,14 +78,13 @@ mod tests {
     #[serial_test::serial]
     #[tokio::test]
     async fn test_valid_notification_request() {
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
-        agent_issuance::state::initialize(&issuance_state).await.unwrap();
+        let issuance_state = issuance_state().await;
+        initialize(&issuance_state).await;
 
         let library_state = setup_library_state(&issuance_state).await;
         create_test_template(&library_state).await;
 
-        let mut issuance_app = issuance::router((issuance_state.clone(), library_state.state()));
+        let mut issuance_app = issuance::router(issuance_state.clone());
 
         credentials(&mut issuance_app).await;
         let grants = offers(&mut issuance_app, TEMPLATE_ID).await.unwrap();
@@ -161,14 +118,13 @@ mod tests {
 
     #[tokio::test]
     async fn test_invalid_notification_request() {
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
-        agent_issuance::state::initialize(&issuance_state).await.unwrap();
+        let issuance_state = issuance_state().await;
+        initialize(&issuance_state).await;
 
         let library_state = setup_library_state(&issuance_state).await;
         create_test_template(&library_state).await;
 
-        let mut issuance_app = issuance::router((issuance_state.clone(), library_state.state()));
+        let mut issuance_app = issuance::router(issuance_state.clone());
 
         credentials(&mut issuance_app).await;
         let grants = offers(&mut issuance_app, TEMPLATE_ID).await.unwrap();

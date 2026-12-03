@@ -40,7 +40,11 @@ hash of each ID, and `agent_authorization` is removed (`model/authorization/FIND
 `verification` followed: `bc-verification` offers a facade with one method per use case of its routes and of the
 authorization context, asks the instance through a port of its own (`RelyingParty`), names its subjects by a hash of
 the `state`, starts a request over when it is created again, the application runs a bridge of its integration events,
-and `agent_verification` is removed (`model/verification/FINDINGS.md`, sections 8 and 9).
+and `agent_verification` is removed (`model/verification/FINDINGS.md`, sections 8 and 9). `issuance` followed:
+`bc-issuance` offers a facade with one method per use case of its routes, the start and the authorization context,
+names the subjects of IDs a caller chooses by a hash, runs the reaction to template events and decides every
+existence on the events of a subject, the application runs a bridge of its integration events, and `agent_issuance`
+is removed (`model/issuance/FINDINGS.md`, sections 8 and 9).
 
 ## Rules
 
@@ -86,7 +90,7 @@ and `agent_verification` is removed (`model/verification/FINDINGS.md`, sections 
 | 4 | identity | `bc-identity` (was `agent_identity`) | 4 | 25 | cut over: `bc-identity` only, `agent_identity` removed (`model/identity/FINDINGS.md`, section 9); step 4: review of the cut-over worked off (`model/identity/BEHAVIOUR-CHANGES.md`, section "Review of the cut-over") |
 | 5 | authorization | `bc-authorization` (was `agent_authorization`) | 4 | 8 | cut over: `bc-authorization` only, `agent_authorization` removed (`model/authorization/FINDINGS.md`, section 9); both passed at `cb1b85b8`; step 4: review of the cut-over worked off (`model/authorization/BEHAVIOUR-CHANGES.md`, section "Review of the cut-over") |
 | 6 | verification | `bc-verification` (was `agent_verification`) | 1 | 3 | cut over: `bc-verification` only, `agent_verification` removed (`model/verification/FINDINGS.md`, section 9); both passed at `5386bdda`, the last commit with both is `883cd9fd`; step 4: review of the cut-over worked off (`model/verification/BEHAVIOUR-CHANGES.md`, section "Review of the cut-over") |
-| 7 | issuance | `agent_issuance` | 7 | 27 | step 1 done |
+| 7 | issuance | `bc-issuance` (was `agent_issuance`) | 7 | 27 | cut over: `bc-issuance` only, `agent_issuance` removed (`model/issuance/FINDINGS.md`, section 9); both passed at `a9adeb9b`, the last commit with both is `cc231e69`; step 4: review of the cut-over worked off (`model/issuance/BEHAVIOUR-CHANGES.md`, section "Review of the cut-over") |
 | 8 | event publishing | `bc-event-publishing` | 1 | 2 | step 1 done |
 | 9 | removal of what is left: `agent_store`, the `cqrs-es` parts of `shared-kernel`, the event bus, the `event_store` configuration, the dependencies | | | | not started |
 
@@ -101,38 +105,44 @@ event publishing shares.
 ## Open across contexts
 
 - The application requires EventSourcingDB since the cut-over of `holder`: it does not start without the
-  `eventsourcingdb` section. The other contexts stay on `event_store` until theirs, so a deployment runs both. The
+  `eventsourcingdb` section. Since the cut-over of issuance, only event publishing (its event publishers) stays on
+  `event_store`, so a deployment still runs both until step 8. The
   free tier is an evaluation licence of at most 25,000 events (`model/BEHAVIOUR-CHANGES.md`, B-32), which every context
-  moved there shares.
+  moved there shares; issuance writes about ten events per credential issued through an offer.
 - The pieces every context on EventSourcingDB needs are in the crate `eventsourcingdb`
   (`infrastructure/stores/eventsourcingdb`): connecting from the configuration, subject IDs, the size check, executing
   a command with the log lines of `cqrs-es` (with the detail of a refusal as a sensitive value,
   `execute_with_detail`), telling store failures apart, reading one's own writes, and the test
   database. The authorization helper of the holder context (`bc_holder::access::Access`) answers with `HolderError`;
   each context has its own as long as their errors differ.
-- Server-sent events and integration events are served from the event bus, which reads the existing event stores. The
-  template and connection integration events reach it through bridges in the application (`TemplateBridge` in
-  `agent_application/src/library.rs`, `ConnectionBridge` in `agent_application/src/identity.rs`, projections of
-  ArchitectureKit), which observe EventSourcingDB and go away with the event bus. Each keeps its position in memory and
-  publishes only the events after its start, so an event committed but not yet bridged when a process stops is
-  published by no instance. With MongoDB, the catch-up of server-sent events holds no template events since the
-  library's cut-over and no connection events since the identity's (`model/library/BEHAVIOUR-CHANGES.md`, L-B-22;
-  `model/identity/BEHAVIOUR-CHANGES.md`, I-B-31). To revisit when event publishing (step 8) is migrated: serve the bus,
-  its catch-up and the event publishers from EventSourcingDB, and remove the bridges and `EventProjector::documented`.
-- The issuance context reacts to template events in a projection of ArchitectureKit (`TemplateReaction`, started by
-  `LibraryTasks`), which folds every template event at each start and converges the credential configurations to the
-  templates, and template routes wait for it (`LibraryState::wait_for_template_reactions`). Every instance reacts to every event and issues the same commands of
-  the server configuration. To revisit when issuance (step 7) is migrated: a reaction with a position kept in
-  EventSourcingDB, once per event, and the port `agent_issuance::application::templates::Templates` against the
-  facade.
+- Server-sent events and integration events are served from the event bus, which reads the event store of event
+  publishing. The template, connection, verification and issuance integration events reach it through bridges in the
+  application (`TemplateBridge` in `agent_application/src/library.rs`, `ConnectionBridge` in
+  `agent_application/src/identity.rs`, `VerificationBridge`, `IssuanceTasks` in `agent_application/src/issuance.rs`,
+  projections of ArchitectureKit), which observe EventSourcingDB and go away with the event bus. Each keeps its position
+  in memory and publishes only the events after its start, so an event committed but not yet bridged when a process
+  stops is published by no instance. With MongoDB, the catch-up of server-sent events holds no template, connection,
+  verification or issuance events since their cut-overs (`model/library/BEHAVIOUR-CHANGES.md`, L-B-22;
+  `model/identity/BEHAVIOUR-CHANGES.md`, I-B-31; `model/issuance/BEHAVIOUR-CHANGES.md`, S-B-26). No context writes
+  integration events into an event store of `cqrs-es` any more. To revisit when event publishing (step 8) is migrated:
+  serve the bus, its catch-up and the event publishers from EventSourcingDB, and remove the bridges and
+  `EventProjector::documented`.
+- The issuance context reacts to template events in a projection of ArchitectureKit (`bc_issuance::template_reaction`,
+  started by `LibraryTasks`), which folds every template event at each start and converges the credential
+  configurations to the templates, and template routes wait for it (`LibraryState::wait_for_template_reactions`).
+  Every instance reacts to every event and sends the same commands of the server config, whose deciders write nothing
+  for no change, so it needs no position (`model/issuance/FINDINGS.md`, section 9, D7). A reaction with effects beyond
+  the server config would need one kept in EventSourcingDB.
 - The tests that need EventSourcingDB run in every test run, on the binary `EVENTSOURCINGDB_BINARY` names or else in a
   container; CI downloads a pinned binary. `docker-tests` of a context on EventSourcingDB keeps only the tests of the
   container path.
 - EventSourcingDB stores the members of JSON objects in lexicographic order, at every depth of an event's data, so
   data whose member order matters must carry the order explicitly (an order list next to it, or an array instead of
   an object) or be stored in a form that keeps it (JSON as text). The library context loses the order of a template
-  schema's `properties` (`model/library/BEHAVIOUR-CHANGES.md`, L-B-20). Undecided: a decision of the team is open,
-  for this context and the later ones; each context to come checks its events for such data before its cut-over.
+  schema's `properties` (`model/library/BEHAVIOUR-CHANGES.md`, L-B-20); the issuance context loses the order of the
+  claims of a credential, so the members of a signed payload and the order of the disclosures and digests of an SD-JWT
+  credential are lexicographic (`model/issuance/BEHAVIOUR-CHANGES.md`, S-B-20). Undecided: a decision of the team is
+  open, for both; event publishing checks its events for such data before its cut-over.
 - The aggregate unit tests of a context are ported with its cut-over, not dropped: each is covered by a scenario or a
   test of the new crate, ported to the deciders, rules and value types, or recorded as no longer applicable, and a
   ported test that fails is a defect or a behaviour change to record. The library context deleted them at its
@@ -143,9 +153,13 @@ event publishing shares.
 - The authorization context's events of before its cut-over are not carried over either: requests and codes in
   progress at the update are unknown afterwards, and the wallet starts its flow again; access tokens handed out stay
   valid until they expire (`model/authorization/BEHAVIOUR-CHANGES.md`, A-B-19). It reads the offers of the issuance
-  context through its port `Offers` over issuance's views (`issuance-authorization`); to revisit when issuance (step 7)
-  is migrated. Issuance checks the access tokens with a claims type of its own, of the same form as the authorization
-  context's.
+  context through its port `Offers` over the facade of issuance (`issuance-authorization`). Issuance checks the access
+  tokens with a claims type of its own, of the same form as the authorization context's.
+- The issuance context's events of before its cut-over are not carried over either: offers, credentials, status lists,
+  nonces, public offers and reissuances of before are unknown afterwards, and the server config is built again at
+  start. Credentials already issued name status lists the instance no longer has: their status list URLs answer `404`,
+  so verifiers cannot read their status, and it cannot be changed (`model/issuance/BEHAVIOUR-CHANGES.md`, S-B-25; the
+  migration guide of the context, which also says what an operator who relies on revocations of before plans for).
 - A context whose aggregate IDs are chosen by callers or are values a caller presents names its subjects by a segment
   derived from the ID (`eventsourcingdb::hashed_segment`, a name-based UUID of SHA-256, as key management's key ID),
   under a namespace of its own: the authorization context and the verification context, whose aggregate ID is a
@@ -160,8 +174,7 @@ event publishing shares.
   update are unknown afterwards, and a client waiting for a response creates the request again
   (`model/verification/BEHAVIOUR-CHANGES.md`, V-B-15). Its integration events reach the event bus through a bridge, as
   those of the identity and library contexts, with the same gap: an event not yet bridged when a process stops is
-  published by no instance (V-B-17). Issuance is the last context whose integration events come from an event store of
-  `cqrs-es`.
+  published by no instance (V-B-17).
 - A schema registered with EventSourcingDB cannot change, and the start refuses a schema that differs from the one
   registered (ArchitectureKit asks for a new event type and an upcaster instead). The review of the verification
   context's cut-over added the member `presentation_request_state` to the authorization context's `created`
@@ -169,20 +182,20 @@ event publishing shares.
   database written by an earlier commit of these branches refuses the start and is set up again. Once a release has
   written events, such a change needs a new event type.
 - A state a single event type resets completely is read from its latest event of that type on (`State::from_latest`):
-  so far the verification context's request (`created`). In the other contexts, the events that set a state
+  so far the verification context's request (`created`) and the issuance context's status list (`index-added`, which carries the whole list and every index in use; `model/issuance/FINDINGS.md`, section 8). In the other contexts, the events that set a state
   completely are the first or only events of their subjects (a client's registration, a token's issue), or, as every
   event of a key in key management, of subjects with a few events at most, so reading from the first event costs
   little more.
 - Checks that span two subjects stay races: deleting a key asks the identity context's `documents` read model whether
   a verification method uses it, and no precondition spans the key and the document
   (`model/key-management/FINDINGS.md`, section 8).
-- `/readyz` shows the projections of the holder, verification, authorization, library, identity and (with the `kms`
-  feature flag) key management contexts, and the bridges and reactions of the application, through `eventsourcingdb::Supervision`
+- `/readyz` shows the projections of the holder, verification, authorization, library, identity, issuance and (with the
+  `kms` feature flag) key management contexts, and the bridges and reactions of the application, through `eventsourcingdb::Supervision`
   (`model/BEHAVIOUR-CHANGES.md`, B-34; `model/library/BEHAVIOUR-CHANGES.md`; `model/key-management/BEHAVIOUR-CHANGES.md`,
-  K-B-17; `model/identity/BEHAVIOUR-CHANGES.md`, I-B-25; `model/verification/BEHAVIOUR-CHANGES.md`, V-B-16); every context on EventSourcingDB adds its own to
+  K-B-17; `model/identity/BEHAVIOUR-CHANGES.md`, I-B-25; `model/verification/BEHAVIOUR-CHANGES.md`, V-B-16; `model/issuance/BEHAVIOUR-CHANGES.md`, S-B-31); every context on EventSourcingDB adds its own to
   `ReadinessState`. The application does not stop the projections on shutdown, since it has no graceful shutdown
-  (`model/FINDINGS.md`, section 7); `LibraryTasks::stop`, `IdentityTasks::stop` and `VerificationTasks::stop` exist, but nothing
-  calls them.
+  (`model/FINDINGS.md`, section 7); `LibraryTasks::stop`, `IdentityTasks::stop`, `VerificationTasks::stop` and
+  `IssuanceTasks::stop` exist, but nothing calls them.
 - The open question of the identity context: how the start should treat a provisioned profile
   (`model/identity/FINDINGS.md`, section 9). Whether a `did:key` or `did:jwk` document gets a new DID when the
   configured issuer key changes is decided: it does (`model/identity/BEHAVIOUR-CHANGES.md`, I-B-17).
@@ -192,3 +205,8 @@ event publishing shares.
   cut-over").
 - The design questions of section 3 of `model/library/FINDINGS.md` (two ways to delete a template, the lifecycle
   against the glossary, public drafts, duplicate IDs in a catalog, events published for no change) are open.
+- Opened by the issuance context: claims of more than about 48 KiB are created, but the credential signed from them does
+  not fit an event, so the credential endpoint fails for them (`model/issuance/BEHAVIOUR-CHANGES.md`, S-B-18, S-B-28);
+  the size of a signed credential is not known before signing, so the creation does not refuse them. Its read models
+  in memory hold every credential with its claims and signed credential and every offer with its codes, none taken out
+  (`model/issuance/FINDINGS.md`, section 8); the lists of credentials and offers answer them all.

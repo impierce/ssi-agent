@@ -15,7 +15,7 @@ data:
       type: object
       description: The credential offer by value, under `credential_offer`.
     credential_offer_uri: { type: object, description: "The `credential_offer_uri` of the offer, as an object." }
-    pre_authorized_code: { type: string, description: 64 random hexadecimal characters; a placeholder in scenarios. }
+    pre_authorized_code: { type: string, description: 64 hexadecimal characters of 32 random bytes; a placeholder in scenarios. }
     status: { const: Created }
     tx_code: { type: [string, "null"], description: A random transaction code; a placeholder in scenarios. }
     delivery_options: { type: [object, "null"], properties: { recipient_email: { type: [string, "null"] } } }
@@ -23,9 +23,8 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::offer::event::OfferEvent::CredentialOfferCreated
-    unicore.event-type: CredentialOfferCreated
-    unicore.event-version: "1"
+    unicore.rust-type: bc_issuance::offer::CredentialOfferCreated
+    cloudevents.type: com.impierce.unicore.issuance.offer.credential-offer-created
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -47,9 +46,8 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::offer::event::OfferEvent::CredentialsAdded
-    unicore.event-type: CredentialsAdded
-    unicore.event-version: "1"
+    unicore.rust-type: bc_issuance::offer::CredentialsAdded
+    cloudevents.type: com.impierce.unicore.issuance.offer.credentials-added
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -69,9 +67,8 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::offer::event::OfferEvent::FormUrlEncodedCredentialOfferCreated
-    unicore.event-type: FormUrlEncodedCredentialOfferCreated
-    unicore.event-version: "1"
+    unicore.rust-type: bc_issuance::offer::FormUrlEncodedCredentialOfferCreated
+    cloudevents.type: com.impierce.unicore.issuance.offer.form-url-encoded-credential-offer-created
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -91,9 +88,8 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::offer::event::OfferEvent::CredentialOfferSent
-    unicore.event-type: CredentialOfferSent
-    unicore.event-version: "1"
+    unicore.rust-type: bc_issuance::offer::CredentialOfferSent
+    cloudevents.type: com.impierce.unicore.issuance.offer.credential-offer-sent
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -115,9 +111,8 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::offer::event::OfferEvent::CredentialOfferEmailSent
-    unicore.event-type: CredentialOfferEmailSent
-    unicore.event-version: "1"
+    unicore.rust-type: bc_issuance::offer::CredentialOfferEmailSent
+    cloudevents.type: com.impierce.unicore.issuance.offer.credential-offer-email-sent
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -136,9 +131,8 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::offer::event::OfferEvent::CredentialRequestVerified
-    unicore.event-type: CredentialRequestVerified
-    unicore.event-version: "1"
+    unicore.rust-type: bc_issuance::offer::CredentialRequestVerified
+    cloudevents.type: com.impierce.unicore.issuance.offer.credential-request-verified
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -163,9 +157,8 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::offer::event::OfferEvent::CredentialResponseCreated
-    unicore.event-type: CredentialResponseCreated
-    unicore.event-version: "1"
+    unicore.rust-type: bc_issuance::offer::CredentialResponseCreated
+    cloudevents.type: com.impierce.unicore.issuance.offer.credential-response-created
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -185,6 +178,5 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::offer::event::OfferEvent::TxCodeGenerated
-    unicore.event-type: TxCodeGenerated
-    unicore.event-version: "1"
+    unicore.rust-type: bc_issuance::offer::TxCodeGenerated
+    cloudevents.type: com.impierce.unicore.issuance.offer.tx-code-generated

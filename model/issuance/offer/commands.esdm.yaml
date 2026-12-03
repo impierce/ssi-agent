@@ -30,18 +30,21 @@ constraints:
       `POST /v0/offers` takes `offerId`, `templateIds` and `deliveryOptions`. Empty or missing template IDs are a
       `400`; each template must be in the library (`422`) and published (`422`). The grant and the transaction code
       constraints come from the holder authorization of the first template: pre-authorized, with its constraints, or
-      the authorization code flow. The route sends the command only if the `offers` read model holds no offer of the
-      ID, and answers `200` with the credential offer string of the read model either way.
+      the authorization code flow. The route sends the command so that it writes nothing for an offer of the ID that
+      exists, and answers `200` with the credential offer string it wrote, or else that of the state of the offer
+      (`agent_issuance` read the `offers` read model before and after).
   - name: by-credential-creation
     rule: >-
-      `POST /v0/credentials` sends it when the read model holds no offer of the given ID; the batch and the
+      `POST /v0/credentials` sends it so that it writes nothing for an offer of the given ID that exists; the batch and the
       reissuance service always send it, with a new UUID, the batch with the row's email as delivery option (policy
       `offer-credential-after-creation`).
   - name: random-values
     rule: >-
-      The pre-authorized code is 64 random hexadecimal characters, also for an offer of the authorization code flow,
-      which does not offer it. The transaction code has the length (default 6) and input mode (default numeric) of
-      the constraints. Under the feature `test_utils` the pre-authorized code is one random value per process.
+      The pre-authorized code is 64 hexadecimal characters of 32 random bytes of the services, also for an offer of
+      the authorization code flow, which does not offer it. The transaction code has the length (default 6) and input
+      mode (default numeric) of the constraints, drawn from the same randomness. The credential issuer, the base of the
+      `credential_offer_uri` and whether offers go by value are read from the configuration by the facade.
+      `agent_issuance`, under its feature `test_utils`, draws the pre-authorized code once per process.
   - name: by-value-or-by-reference
     rule: >-
       With `credential_offer_by_value_enabled`, the credential offer string carries the offer; otherwise its
@@ -49,10 +52,11 @@ constraints:
   - name: not-checked-to-be-new
     rule: >-
       The command is not checked to be new; for an existing ID, the offer, the pre-authorized code and the credential
-      offer string are replaced, and its credentials and holder are kept.
+      offer string are replaced, and its credentials and holder are kept. The routes that create an offer only if none
+      exists ask the decider to write nothing then, on the state it reads.
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::offer::command::OfferCommand::CreateCredentialOffer
+    unicore.rust-type: bc_issuance::offer::CreateCredentialOffer
     unicore.operation: issuance.offers.create
     unicore.openapi-operation-id: create_offer
 ---
@@ -82,17 +86,17 @@ constraints:
     rule: >-
       The routes that create credentials and the reissuance service send it after the credential is created, with the
       credential and its template (policy `offer-credential-after-creation`).
-  - name: unordered-templates
+  - name: ordered-templates
     rule: >-
-      The templates of the offer and of the command are merged through a set; with more than one, their order in the
-      offer is not defined.
+      The templates of the command not offered yet are offered after those of the offer, in their order;
+      `agent_issuance` merged them through a set, in no defined order.
   - name: by-value
     rule: >-
       With `credential_offer_by_value_enabled`, the credential offer string is written again; otherwise it does not
       change.
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::offer::command::OfferCommand::AddCredentials
+    unicore.rust-type: bc_issuance::offer::AddCredentials
     unicore.operation: issuance.offers.credentials.add
     unicore.openapi-operation-id: create_credential
 ---
@@ -133,15 +137,15 @@ constraints:
   - name: to-a-wallet
     rule: >-
       The credential offer string, with `openid-credential-offer://` replaced by the target URL joined with
-      `credential_offer`, is fetched with `GET`, following redirects; the `credential_offer_endpoint` of the wallet's
-      metadata is not looked up (a TODO).
+      `credential_offer`, is fetched with `GET`, following redirects, inside the decision after the offer was found;
+      the `credential_offer_endpoint` of the wallet's metadata is not looked up (a TODO).
   - name: by-email
     rule: >-
       Nothing is sent: the event records the email address, the credential offer string and the link
       `<public URL>public/offers/<offer ID>`, and its integration event asks a subscriber to send the email.
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::offer::command::OfferCommand::SendCredentialOffer
+    unicore.rust-type: bc_issuance::offer::SendCredentialOffer
     unicore.operation: issuance.offers.send
     unicore.openapi-operation-id: send_offer_to_organization
 ---
@@ -176,14 +180,14 @@ constraints:
   - name: by-the-credential-endpoint
     rule: >-
       `POST /openid4vci/credential` takes an access token whose `issuer_state` names the offer, redeems the nonce of
-      the key proofs (`redeem-nonce`), reads the metadata from the `server-configs` read model (`500` without) and
-      whether the offer is a public offer, deleted and offline ones included, from the `public-offers` read model, and
+      the key proofs (`redeem-nonce`), reads the metadata from the state of the server config (`500` without) and
+      whether the offer is a public offer, deleted and offline ones included, from the state of the public offer, and
       sends the command as `Caller::Anonymous`. A refusal is a `400` (`invalid_proof`, `invalid_credential_request`,
       `unknown_credential_configuration` and the like). Then it signs the credentials and creates the response
       (policy `sign-credentials-after-credential-request`).
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::offer::command::OfferCommand::VerifyCredentialRequest
+    unicore.rust-type: bc_issuance::offer::VerifyCredentialRequest
     unicore.operation: issuance.offers.credential_request.verify
     unicore.openapi-operation-id: openid4vci_credential
 ---
@@ -212,13 +216,13 @@ actors:
 constraints:
   - name: by-the-credential-endpoint
     rule: >-
-      The credential endpoint sends it after signing every credential of the offer, with the signed credential and
-      notification ID of each from the `credentials` read model, then answers `200` with the response it reads back
-      from the `offers` read model.
+      The credential endpoint sends it after signing every credential of the offer, with the signed credential of each
+      from the event it wrote (or the state of a credential handed out as it is) and its notification ID, then answers
+      `200` with the response it wrote.
   - name: last-credential-only
     rule: The response holds the last credential of the command only, with its notification ID.
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::offer::command::OfferCommand::CreateCredentialResponse
+    unicore.rust-type: bc_issuance::offer::CreateCredentialResponse
     unicore.operation: issuance.offers.credential_response.create
     unicore.openapi-operation-id: openid4vci_credential

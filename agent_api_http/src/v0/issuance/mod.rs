@@ -7,8 +7,13 @@ pub mod offers;
 pub mod openapi;
 pub mod public_offers;
 pub mod reissuance;
+pub mod state;
+#[cfg(test)]
+pub(crate) mod test_utils;
 
 pub mod error;
+#[cfg(test)]
+mod protocol_responses;
 
 use crate::v0::issuance::{
     credential_issuer::{
@@ -32,15 +37,14 @@ use crate::v0::issuance::{
     },
     reissuance::{all_credential_reissuances, credential_reissuance, credential_reissuances},
 };
-use crate::v0::library::state::LibraryState;
 use crate::API_VERSION;
-use agent_issuance::state::IssuanceState;
 use axum::routing::get;
 use axum::{routing::post, Router};
+pub use state::IssuanceState;
 use std::sync::Arc;
 use tower_http::compression::CompressionLayer;
 
-pub fn router((issuance_state, library_state): (Arc<IssuanceState>, Arc<LibraryState>)) -> Router {
+pub fn router(issuance_state: Arc<IssuanceState>) -> Router {
     Router::new()
         .nest(
             API_VERSION,
@@ -65,8 +69,7 @@ pub fn router((issuance_state, library_state): (Arc<IssuanceState>, Arc<LibraryS
                 .route("/take-public-offer-offline", post(take_public_offer_offline))
                 .route("/take-public-offer-online", post(take_public_offer_online))
                 .route("/delete-public-offer", post(delete_public_offer))
-                .with_state(issuance_state.clone())
-                .layer(axum::Extension(library_state.clone())),
+                .with_state(issuance_state.clone()),
         )
         .route(
             "/.well-known/oauth-authorization-server",

@@ -9,16 +9,17 @@
 //! resyncs at `start` (see [`TemplateReaction`]); the bridge publishes nothing older, as the event bus of a new process
 //! held nothing older.
 
-use agent_issuance::application::template_reaction::{TemplateReaction, PROJECTION_NAME as REACTION_NAME};
-use agent_issuance::state::IssuanceState;
+use agent_api_http::v0::library::state::TemplateReactionRun;
 use architecturekit::{
     wait_caught_up, CancellationToken, Envelope, Projection, ProjectionRun, Revision, Revisioned as _,
 };
+use bc_issuance::facade::Issuance;
+use bc_issuance::template_reaction::{TemplateReaction, PROJECTION_NAME as REACTION_NAME};
 use bc_library::facade::Library;
 use bc_library::integration_events::cloud_event;
 use bc_library::subjects::TEMPLATES;
 use bc_library::template::TemplateEvent;
-use eventsourcingdb::{error_chain, Connection, Progress, Supervision};
+use eventsourcingdb::{error_chain, Connection, Supervision};
 use shared_kernel::event_bus::EventBusHandle;
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -83,19 +84,19 @@ pub struct LibraryTasks {
 }
 
 impl LibraryTasks {
-    /// Starts the reaction of issuance against `issuance_state` and the bridge to `event_bus`, each acting on the
+    /// Starts the reaction of issuance against `issuance` and the bridge to `event_bus`, each acting on the
     /// template events after the last one the library context had read when it started. Waits, up to
     /// [`CONSUMERS_START_TIMEOUT`], until both have caught up, so that the issuer metadata is served with the
     /// configurations converged; one that takes longer, or stops before, is logged and the start goes on.
-    /// Returns the tasks and the progress of the reaction, which the template routes wait for.
+    /// Returns the tasks and the progress and run of the reaction, which the template routes wait for.
     pub(crate) async fn start(
         library: Arc<Library>,
-        issuance_state: Arc<IssuanceState>,
+        issuance: Arc<Issuance>,
         event_bus: EventBusHandle,
-    ) -> (Self, Progress) {
+    ) -> (Self, TemplateReactionRun) {
         let Ok(start) = library.templates_view().revision().await;
         let token = library.child_token();
-        let reaction = Arc::new(TemplateReaction::new(issuance_state, start));
+        let reaction = Arc::new(TemplateReaction::new(issuance, start));
         reaction.begin().await;
         let progress = reaction.progress();
         let reaction_run = library.start_template_projection(reaction, REACTION_NAME, token.clone());
@@ -105,12 +106,16 @@ impl LibraryTasks {
             token.clone(),
         );
         wait_for_the_consumers(&[&reaction_run, &bridge_run], CONSUMERS_START_TIMEOUT).await;
+        let reaction = TemplateReactionRun {
+            progress,
+            run: Some(reaction_run.clone()),
+        };
         let tasks = Self {
             library,
             token,
             supervision: Supervision::start("library-consumers", vec![reaction_run, bridge_run]),
         };
-        (tasks, progress)
+        (tasks, reaction)
     }
 
     /// The projections of the reaction and the bridge, watched since the start, for the readiness probe.

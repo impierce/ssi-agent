@@ -296,6 +296,57 @@ request read is no longer the credential's. The request leaves the credential un
 Update the status once UniCore has issued the credential, or repeat the request if the credential was just signed.
 The status of a credential signed outside UniCore is managed by its signer.
 
+## Unsupported Credential Status
+
+This error occurs when a status update (`PATCH /v0/credentials/{credential_id}`) asks for a status the status list
+cannot hold: an entry of the list has two bits, so it holds the statuses 0 to 3 (422). Nothing is changed.
+
+### Resolution
+
+Send a status from 0 to 3.
+
+## Credential Too Large
+
+This error occurs when a credential would be too large to be kept (413): each change of a credential is stored as an
+event, and an event takes at most 64 KiB. Large claims, such as an image embedded as a `data:` URI, are the usual cause.
+The credential is not written; at `POST /v0/reissue-credential`, the reissuance recorded before it stays, as after any
+later failure of a reissuance. A credential whose claims fit but whose signed form does not is created, and the credential
+endpoint then fails when a wallet asks for it, so keep the claims of a credential well below the limit.
+
+### Resolution
+
+Refer to large content by its URL instead of embedding it, or split the claims across several credentials.
+
+## Offer Too Large
+
+This error occurs when an offer would be too large to be kept (413): each change of an offer is stored as an event, and
+an event takes at most 64 KiB. A very long offer ID, or a very long email address or target URL of a delivery, is the
+usual cause. The change of the offer is not written; a credential that `POST /v0/credentials` or
+`POST /v0/reissue-credential` created before it stays, and an offer sent to a target URL was sent before its record was
+refused.
+
+### Resolution
+
+Use short offer IDs, such as a UUID, and email addresses and URLs of usual length.
+
+## Public Offer Too Large
+
+This error occurs when a public offer would be too large to be kept (413): it is stored as an event with the IDs of its
+offer and template, and an event takes at most 64 KiB. Nothing is written.
+
+### Resolution
+
+Create the public offer for an offer with a short ID, such as a UUID.
+
+## Reissuance Too Large
+
+This error occurs when a reissuance would be too large to be kept (413): it is stored as an event with its reason and
+trigger, and an event takes at most 64 KiB. Nothing is written.
+
+### Resolution
+
+Shorten the reason and the trigger of the reissuance.
+
 ## Original Credential Not Found
 
 The original credential referenced by a reissuance request does not exist (404).
@@ -321,11 +372,6 @@ and the request's trigger metadata before retrying.
 
 A reissuance relation with the supplied identifier already exists (409). Application
 callers must use a new identifier for a distinct relation; the HTTP endpoint generates it.
-
-## Credential Reissuance Failed
-
-The server could not construct the reissuance relation (500). Inspect server logs.
-Persistence and authorization failures use their existing problem types and status codes.
 
 ## Invalid Template Expiration
 

@@ -797,7 +797,12 @@ mod tests {
         let test_library = crate::tests::TestLibrary::start().await;
         create_source_template(&test_library, "template-to-delete", Visibility::Private).await;
         let mut state = (**test_library).clone();
-        state.template_reactions.push(eventsourcingdb::Progress::default());
+        state
+            .template_reactions
+            .push(crate::v0::library::state::TemplateReactionRun {
+                progress: eventsourcingdb::Progress::default(),
+                run: None,
+            });
         state.library.stop().await;
 
         let started = std::time::Instant::now();

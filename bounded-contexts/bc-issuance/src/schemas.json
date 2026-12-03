@@ -1,0 +1,873 @@
+{
+  "com.impierce.unicore.issuance.credential.notification-received": {
+    "additionalProperties": false,
+    "properties": {
+      "credential_id": {
+        "type": "string"
+      },
+      "notification": {
+        "description": "An OpenID4VCI notification request.",
+        "properties": {
+          "event": {
+            "enum": [
+              "credential_accepted",
+              "credential_failure",
+              "credential_deleted"
+            ]
+          },
+          "event_description": {
+            "type": "string"
+          },
+          "notification_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "notification_id",
+          "event"
+        ],
+        "type": "object"
+      }
+    },
+    "required": [
+      "credential_id",
+      "notification"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.credential.signed": {
+    "additionalProperties": false,
+    "properties": {
+      "credential_id": {
+        "type": "string"
+      },
+      "credential_status": {
+        "properties": {
+          "index": {
+            "type": "integer"
+          },
+          "status": {
+            "type": [
+              "string",
+              "integer"
+            ]
+          },
+          "status_list_url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "index",
+          "status",
+          "status_list_url"
+        ],
+        "type": "object"
+      },
+      "signed_credential": {
+        "description": "A JWT or an SD-JWT; a placeholder in scenarios.",
+        "type": "string"
+      },
+      "status": {
+        "const": "Issued"
+      }
+    },
+    "required": [
+      "credential_id",
+      "signed_credential",
+      "credential_status",
+      "status"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.credential.signed-credential-created": {
+    "additionalProperties": false,
+    "properties": {
+      "credential_id": {
+        "type": "string"
+      },
+      "notification_id": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "signed_credential": {
+        "description": "The signed credential as the API client gave it; a placeholder in scenarios.",
+        "type": "string"
+      },
+      "template_id": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "credential_id",
+      "template_id",
+      "signed_credential",
+      "notification_id"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.credential.status-updated": {
+    "additionalProperties": false,
+    "properties": {
+      "credential_id": {
+        "type": "string"
+      },
+      "credential_status": {
+        "properties": {
+          "index": {
+            "type": "integer"
+          },
+          "status": {
+            "type": [
+              "string",
+              "integer"
+            ]
+          },
+          "status_list_url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "index",
+          "status",
+          "status_list_url"
+        ],
+        "type": "object"
+      }
+    },
+    "required": [
+      "credential_id",
+      "credential_status"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.credential.unsigned-credential-created": {
+    "additionalProperties": false,
+    "properties": {
+      "created_at": {
+        "description": "RFC 3339; a placeholder in scenarios.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "credential_configuration": {
+        "description": "The `credential_configurations_supported` object of the template's configuration.",
+        "properties": {
+          "format": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "format"
+        ],
+        "type": "object"
+      },
+      "credential_id": {
+        "type": "string"
+      },
+      "data": {
+        "description": "The credential as it will be signed, under `raw`.",
+        "properties": {
+          "raw": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "raw"
+        ],
+        "type": "object"
+      },
+      "expires_at": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "notification_id": {
+        "description": "64 hexadecimal characters of 32 random bytes; a placeholder in scenarios.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "template_id": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "credential_id",
+      "template_id",
+      "data",
+      "notification_id",
+      "credential_configuration",
+      "created_at",
+      "expires_at"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.nonce.generated": {
+    "additionalProperties": false,
+    "properties": {
+      "c_nonce": {
+        "type": "string"
+      },
+      "is_redeemed": {
+        "const": false,
+        "description": "Always `false`."
+      }
+    },
+    "required": [
+      "c_nonce",
+      "is_redeemed"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.nonce.redeemed": {
+    "additionalProperties": false,
+    "properties": {
+      "c_nonce": {
+        "description": "The nonce, as generated.",
+        "type": "string"
+      },
+      "is_redeemed": {
+        "const": true,
+        "description": "Always `true`."
+      }
+    },
+    "required": [
+      "c_nonce",
+      "is_redeemed"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.offer.credential-offer-created": {
+    "additionalProperties": false,
+    "properties": {
+      "credential_offer": {
+        "description": "The credential offer by value, under `credential_offer`.",
+        "type": "object"
+      },
+      "credential_offer_uri": {
+        "description": "The `credential_offer_uri` of the offer, as an object.",
+        "type": "object"
+      },
+      "delivery_options": {
+        "properties": {
+          "recipient_email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": [
+          "object",
+          "null"
+        ]
+      },
+      "grant_types": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "offer_id": {
+        "type": "string"
+      },
+      "pre_authorized_code": {
+        "description": "64 hexadecimal characters of 32 random bytes; a placeholder in scenarios.",
+        "type": "string"
+      },
+      "status": {
+        "const": "Created"
+      },
+      "tx_code": {
+        "description": "A random transaction code; a placeholder in scenarios.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "offer_id",
+      "grant_types",
+      "credential_offer",
+      "credential_offer_uri",
+      "pre_authorized_code",
+      "status",
+      "tx_code",
+      "delivery_options"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.offer.credential-offer-email-sent": {
+    "additionalProperties": false,
+    "properties": {
+      "form_url_encoded_credential_offer": {
+        "type": "string"
+      },
+      "offer_id": {
+        "type": "string"
+      },
+      "offer_link": {
+        "type": "string"
+      },
+      "recipient_email": {
+        "type": "string"
+      },
+      "status": {
+        "const": "Pending"
+      }
+    },
+    "required": [
+      "offer_id",
+      "recipient_email",
+      "form_url_encoded_credential_offer",
+      "offer_link",
+      "status"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.offer.credential-offer-sent": {
+    "additionalProperties": false,
+    "properties": {
+      "offer_id": {
+        "type": "string"
+      },
+      "status": {
+        "const": "Pending"
+      },
+      "target_url": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "offer_id",
+      "target_url",
+      "status"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.offer.credential-request-verified": {
+    "additionalProperties": false,
+    "properties": {
+      "offer_id": {
+        "type": "string"
+      },
+      "subject_id": {
+        "description": "The holder's DID; a placeholder in scenarios.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "offer_id",
+      "subject_id"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.offer.credential-response-created": {
+    "additionalProperties": false,
+    "properties": {
+      "credential_response": {
+        "properties": {
+          "credentials": {
+            "items": {
+              "properties": {
+                "credential": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "notification_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "credentials"
+        ],
+        "type": "object"
+      },
+      "offer_id": {
+        "type": "string"
+      },
+      "status": {
+        "const": "Issued"
+      }
+    },
+    "required": [
+      "offer_id",
+      "credential_response",
+      "status"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.offer.credentials-added": {
+    "additionalProperties": false,
+    "properties": {
+      "credential_ids": {
+        "description": "The credentials of the command only.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "credential_offer": {
+        "description": "The credential offer by value, under `credential_offer`.",
+        "type": "object"
+      },
+      "offer_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "offer_id",
+      "credential_ids",
+      "credential_offer"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.offer.form-url-encoded-credential-offer-created": {
+    "additionalProperties": false,
+    "properties": {
+      "form_url_encoded_credential_offer": {
+        "type": "string"
+      },
+      "offer_id": {
+        "type": "string"
+      },
+      "status": {
+        "const": "Pending"
+      }
+    },
+    "required": [
+      "offer_id",
+      "form_url_encoded_credential_offer",
+      "status"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.offer.tx-code-generated": {
+    "additionalProperties": false,
+    "properties": {
+      "delivery_options": {
+        "type": [
+          "object",
+          "null"
+        ]
+      },
+      "offer_id": {
+        "type": "string"
+      },
+      "tx_code": {
+        "description": "A placeholder in scenarios.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "offer_id",
+      "tx_code",
+      "delivery_options"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.public-offer.created": {
+    "additionalProperties": false,
+    "properties": {
+      "created_at": {
+        "description": "RFC 3339, the time of the command; a placeholder in scenarios.",
+        "type": "string"
+      },
+      "offer_id": {
+        "description": "The ID of the offer, which names the subject.",
+        "type": "string"
+      },
+      "template_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "offer_id",
+      "template_id",
+      "created_at"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.public-offer.deleted": {
+    "additionalProperties": false,
+    "properties": {
+      "offer_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "offer_id"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.public-offer.taken-offline": {
+    "additionalProperties": false,
+    "properties": {
+      "offer_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "offer_id"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.public-offer.taken-online": {
+    "additionalProperties": false,
+    "properties": {
+      "offer_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "offer_id"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.reissuance.created": {
+    "additionalProperties": false,
+    "properties": {
+      "created_at": {
+        "description": "RFC 3339, the time of the command, by the clock of the context (`agent_issuance` records `2010-01-01T00:00:00Z` under its feature `test_utils`). A placeholder in scenarios.",
+        "type": "string"
+      },
+      "credential_configuration_id": {
+        "description": "The ID of the template of the new credential.",
+        "type": "string"
+      },
+      "new_credential_id": {
+        "type": "string"
+      },
+      "offer_id": {
+        "type": "string"
+      },
+      "original_credential_id": {
+        "type": "string"
+      },
+      "reason": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "reissuance_id": {
+        "type": "string"
+      },
+      "trigger_type": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "triggered_by": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "reissuance_id",
+      "original_credential_id",
+      "new_credential_id",
+      "offer_id",
+      "credential_configuration_id",
+      "reason",
+      "trigger_type",
+      "triggered_by",
+      "created_at"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.server-config.credential-configuration-removed": {
+    "additionalProperties": false,
+    "properties": {
+      "credential_configuration_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "credential_configuration_id"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.server-config.credential-configuration-updated": {
+    "additionalProperties": false,
+    "properties": {
+      "authorization": {
+        "properties": {
+          "pre_authorized": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "pre_authorized"
+        ],
+        "type": "object"
+      },
+      "credential_configuration": {
+        "description": "The `credential_configurations_supported` object of the configuration; fields without value are left out.",
+        "type": "object"
+      },
+      "credential_configuration_id": {
+        "type": "string"
+      },
+      "provisioned": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "credential_configuration_id",
+      "provisioned",
+      "credential_configuration",
+      "authorization"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.server-config.cryptographic-binding-methods-updated": {
+    "additionalProperties": false,
+    "properties": {
+      "cryptographic_binding_methods_supported": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "cryptographic_binding_methods_supported"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.server-config.issuer-display-updated": {
+    "additionalProperties": false,
+    "properties": {
+      "display": {
+        "items": {
+          "type": "object"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "display"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.server-config.issuer-url-updated": {
+    "additionalProperties": false,
+    "properties": {
+      "url": {
+        "description": "The URL.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "url"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.server-config.server-metadata-initialized": {
+    "additionalProperties": false,
+    "properties": {
+      "authorization_server_metadata": {
+        "description": "RFC 8414 authorization server metadata; fields without value are left out.",
+        "properties": {
+          "issuer": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "issuer"
+        ],
+        "type": "object"
+      },
+      "credential_issuer_metadata": {
+        "description": "OpenID4VCI credential issuer metadata, with `credential_configurations_supported`; fields without value are left out.",
+        "properties": {
+          "credential_configurations_supported": {
+            "type": "object"
+          },
+          "credential_endpoint": {
+            "type": "string"
+          },
+          "credential_issuer": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "credential_issuer",
+          "credential_endpoint",
+          "credential_configurations_supported"
+        ],
+        "type": "object"
+      },
+      "cryptographic_binding_methods_supported": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "signing_algorithms_supported": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "authorization_server_metadata",
+      "credential_issuer_metadata",
+      "cryptographic_binding_methods_supported",
+      "signing_algorithms_supported"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.server-config.signing-algorithms-updated": {
+    "additionalProperties": false,
+    "properties": {
+      "credential_signing_alg_values_supported": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "signing_algorithms_supported": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "signing_algorithms_supported",
+      "credential_signing_alg_values_supported"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.status-list.created": {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "status_list": {
+        "description": "The whole list: `bits` and the ZLIB-compressed entries, base64url-encoded, as `lst`; a placeholder in scenarios.",
+        "properties": {
+          "bits": {
+            "const": 2
+          },
+          "lst": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "bits",
+          "lst"
+        ],
+        "type": "object"
+      },
+      "used_indices": {
+        "items": {
+          "type": "integer"
+        },
+        "maxItems": 0,
+        "type": "array"
+      }
+    },
+    "required": [
+      "id",
+      "status_list",
+      "used_indices"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.status-list.index-added": {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "index": {
+        "type": "integer"
+      },
+      "status": {
+        "description": "`VALID`, `INVALID` or `SUSPENDED`, or the number of the status otherwise.",
+        "type": [
+          "string",
+          "integer"
+        ]
+      },
+      "status_list": {
+        "description": "The whole list after the change; a placeholder in scenarios.",
+        "type": "object"
+      },
+      "used_indices": {
+        "description": "Every index in use, in the order they were added, this one last; a placeholder in scenarios.",
+        "items": {
+          "type": "integer"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "id",
+      "status_list",
+      "used_indices",
+      "index",
+      "status"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.status-list.index-updated": {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "index": {
+        "type": "integer"
+      },
+      "status": {
+        "description": "`VALID`, `INVALID` or `SUSPENDED`, or the number of the status otherwise.",
+        "type": [
+          "string",
+          "integer"
+        ]
+      },
+      "status_list": {
+        "description": "The whole list after the change; a placeholder in scenarios.",
+        "type": "object"
+      }
+    },
+    "required": [
+      "id",
+      "status_list",
+      "index",
+      "status"
+    ],
+    "type": "object"
+  }
+}

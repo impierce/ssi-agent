@@ -1,8 +1,5 @@
 use std::sync::Arc;
 
-use agent_issuance::{
-    state::IssuanceState, status_list::application::token_status_list_service::TokenStatusListService,
-};
 use axum::{
     extract::{Path, State},
     response::{IntoResponse, Response},
@@ -12,6 +9,7 @@ use hyper::header;
 use identity_kit::status_list::StatusListToken;
 
 use crate::v0::issuance::error::PublicError;
+use crate::v0::issuance::state::IssuanceState;
 use crate::v0::openapi::PROTOCOL_TAG;
 
 /// Get a status list token
@@ -42,12 +40,11 @@ pub async fn token_status_list(
     State(state): State<Arc<IssuanceState>>,
     Path(status_list_id): Path<String>,
 ) -> Result<Response, PublicError> {
-    let token_status_list_service = TokenStatusListService {};
-
-    let jwt_token = token_status_list_service
-        .create_status_list_jwt_token(status_list_id, &state)
-        .await?;
-
+    let jwt_token = state
+        .issuance
+        .status_list_token(&status_list_id)
+        .await?
+        .ok_or(PublicError::NotFoundError)?;
     Ok((
         StatusCode::OK,
         [(header::CONTENT_TYPE, StatusListToken::MEDIA_TYPE)],
@@ -58,17 +55,10 @@ pub async fn token_status_list(
 
 #[cfg(test)]
 pub mod tests {
-    use std::sync::Arc;
-
-    use agent_issuance::issuance_state;
-    use agent_issuance::{
-        services::IssuanceServices,
-        state::{initialize, IssuanceState},
-    };
-    use agent_secret_manager::{service::Service, subject::Subject};
+    use crate::v0::issuance::test_utils::{generate_nonce, initialize, issuance_state, TestIssuance};
+    use agent_secret_manager::subject::Subject;
     use agent_shared::config::{config, BITS_PER_STATUS, STATUS_LIST_BYTES_AMOUNT};
     use agent_shared::credential_status_checker::{decode_status_list_token, decompress_gzip};
-    use agent_store::in_memory::InMemory;
     use axum::{
         body::{self, Body},
         Router,
@@ -77,14 +67,12 @@ pub mod tests {
     use identity_kit::status_list::StatusListToken;
     use jsonwebtoken::{decode_header, Algorithm, DecodingKey};
     use oid4vc_core::authentication::verify::Verify;
-    use shared_kernel::authorization::Caller;
 
     use crate::tests::{holder_did, key_proof, TEMPLATE_ID};
     use crate::v0::{
         authorization::{self, authorization_server::token::tests::token},
         issuance::{
             self,
-            credential_issuer::credential::tests::TEST_NONCE,
             credentials::tests::{create_test_template, credentials, setup_library_state},
             offers::tests::offers,
         },
@@ -96,24 +84,24 @@ pub mod tests {
     /// The remainder of the test breaks down the Token Status List response in various steps and checks these steps one by one.
     #[tokio::test]
     pub async fn test_token_status_list() {
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
-        initialize(&issuance_state).await.unwrap();
+        let issuance_state = issuance_state().await;
+        initialize(&issuance_state).await;
 
         let library_state = setup_library_state(&issuance_state).await;
         create_test_template(&library_state).await;
 
-        let mut app = issuance::router((issuance_state.clone(), library_state.state()));
+        let mut app = issuance::router(issuance_state.clone());
 
         // We must create a signed credential first to initiate the status list creation. There is no other way we expose Status List creation through the endpoints.
-        create_test_signed_credential(&mut app, &issuance_state, TEMPLATE_ID).await;
+        let credential_endpoint = create_test_signed_credential(&mut app, &issuance_state, TEMPLATE_ID).await;
+        let (status_list_id, _) = status_list_entry(&app, &credential_endpoint).await;
 
         // Fetch the Status List Token
         let token_status_list_response = app
             .oneshot(
                 Request::builder()
                     .method(http::Method::GET)
-                    .uri("/ietf-oauth-token-status-list/0")
+                    .uri(format!("/ietf-oauth-token-status-list/{status_list_id}"))
                     .header(http::header::ACCEPT, StatusListToken::MEDIA_TYPE)
                     .header(http::header::ACCEPT_ENCODING, "gzip")
                     .body(Body::empty())
@@ -161,7 +149,7 @@ pub mod tests {
         assert_eq!(jwt_header.typ.unwrap(), StatusListToken::TYP);
         assert_eq!(
             status_list_token.sub,
-            config().public_url.as_str().to_owned() + "ietf-oauth-token-status-list/0"
+            config().public_url.as_str().to_owned() + "ietf-oauth-token-status-list/" + &status_list_id
         );
         assert_eq!(status_list_token.status_list.bits(), BITS_PER_STATUS);
         assert_eq!(status_list_token.status_list.as_bytes().len(), STATUS_LIST_BYTES_AMOUNT);
@@ -170,22 +158,22 @@ pub mod tests {
     /// Without `Accept-Encoding: gzip`, the Status List Token is returned uncompressed.
     #[tokio::test]
     pub async fn test_token_status_list_without_gzip() {
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
-        initialize(&issuance_state).await.unwrap();
+        let issuance_state = issuance_state().await;
+        initialize(&issuance_state).await;
 
         let library_state = setup_library_state(&issuance_state).await;
         create_test_template(&library_state).await;
 
-        let mut app = issuance::router((issuance_state.clone(), library_state.state()));
+        let mut app = issuance::router(issuance_state.clone());
 
-        create_test_signed_credential(&mut app, &issuance_state, TEMPLATE_ID).await;
+        let credential_endpoint = create_test_signed_credential(&mut app, &issuance_state, TEMPLATE_ID).await;
+        let (status_list_id, _) = status_list_entry(&app, &credential_endpoint).await;
 
         let token_status_list_response = app
             .oneshot(
                 Request::builder()
                     .method(http::Method::GET)
-                    .uri("/ietf-oauth-token-status-list/0")
+                    .uri(format!("/ietf-oauth-token-status-list/{status_list_id}"))
                     .header(http::header::ACCEPT, StatusListToken::MEDIA_TYPE)
                     .body(Body::empty())
                     .unwrap(),
@@ -217,23 +205,12 @@ pub mod tests {
     /// - with_anonymous_access: false
     /// - with_external_server: false
     /// - is_self_signed: false
-    pub async fn create_test_signed_credential(
+    pub(crate) async fn create_test_signed_credential(
         app: &mut Router,
-        issuance_state: &Arc<IssuanceState>,
+        issuance_state: &TestIssuance,
         template_id: &str,
     ) -> String {
-        let command = agent_issuance::nonce::command::NonceCommand::GenerateNonce {
-            c_nonce: TEST_NONCE.to_string(),
-        };
-        agent_shared::handlers::command_handler(
-            issuance_state.authorization_checker.clone(),
-            Caller::Internal,
-            TEST_NONCE,
-            &issuance_state.command.nonce,
-            command,
-        )
-        .await
-        .unwrap();
+        let nonce = generate_nonce(issuance_state).await;
 
         let credential_endpoint = credentials(app).await;
 
@@ -243,7 +220,7 @@ pub mod tests {
             authorization::tests::authorization_app(issuance_state).await;
 
         let access_token: String = token(&mut authorization_app, true, grants).await;
-        let jwt = key_proof("did:key", Some(holder_did("did:key").await), TEST_NONCE).await;
+        let jwt = key_proof("did:key", Some(holder_did("did:key").await), &nonce).await;
 
         let response = app
             .clone()
@@ -270,5 +247,27 @@ pub mod tests {
         assert_eq!(response.status(), StatusCode::OK);
 
         credential_endpoint
+    }
+
+    /// The ID of the status list of the credential at `credential_endpoint`, and its index there.
+    pub(crate) async fn status_list_entry(app: &Router, credential_endpoint: &str) -> (String, u64) {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(http::Method::GET)
+                    .uri(credential_endpoint)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let credential: serde_json::Value =
+            serde_json::from_slice(&body::to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+        let status_list_url = credential["credential_status"]["status_list_url"].as_str().unwrap();
+        (
+            status_list_url.rsplit('/').next().unwrap().to_string(),
+            credential["credential_status"]["index"].as_u64().unwrap(),
+        )
     }
 }

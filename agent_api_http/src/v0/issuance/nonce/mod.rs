@@ -1,7 +1,5 @@
-use crate::handlers::public_command_handler;
+use crate::v0::issuance::state::IssuanceState;
 use crate::v0::openapi::PROTOCOL_TAG;
-use agent_issuance::{nonce::command::NonceCommand, state::IssuanceState};
-use agent_shared::generate_random_string;
 use axum::{
     extract::State,
     http::{header::CACHE_CONTROL, HeaderMap, StatusCode},
@@ -9,6 +7,7 @@ use axum::{
 };
 
 use axum::Json;
+use bc_issuance::access::Access;
 use http_api_problem::ApiError;
 use oid4vci::nonce_response::NonceResponse;
 use std::sync::Arc;
@@ -33,12 +32,9 @@ use std::sync::Arc;
 )]
 #[axum_macros::debug_handler]
 pub(crate) async fn nonce(State(state): State<Arc<IssuanceState>>) -> Result<Response, ApiError> {
-    let fresh_c_nonce = generate_random_string();
-    let command = NonceCommand::GenerateNonce {
-        c_nonce: fresh_c_nonce.clone(),
-    };
-
-    public_command_handler(&fresh_c_nonce, &state.command.nonce, command)
+    let fresh_c_nonce = state
+        .issuance
+        .generate_nonce(&Access::public())
         .await
         .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR))?;
 
@@ -50,30 +46,26 @@ pub(crate) async fn nonce(State(state): State<Arc<IssuanceState>>) -> Result<Res
 
 #[cfg(test)]
 pub mod tests {
+    use crate::v0::issuance::test_utils::{initialize, issuance_state};
     use crate::v0::issuance::{
         credentials::tests::{create_test_template, setup_library_state},
         router,
     };
 
     use super::*;
-    use agent_issuance::services::IssuanceServices;
-    use agent_secret_manager::service::Service;
+
     use axum::{body::Body, http::Request};
     use tower::ServiceExt;
 
     #[tokio::test]
     async fn test_nonce_endpoint() {
-        use agent_issuance::issuance_state;
-        use agent_store::in_memory::InMemory;
-
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
-        agent_issuance::state::initialize(&issuance_state).await.unwrap();
+        let issuance_state = issuance_state().await;
+        initialize(&issuance_state).await;
 
         let library_state = setup_library_state(&issuance_state).await;
         create_test_template(&library_state).await;
 
-        let issuance_app = router((issuance_state.clone(), library_state.state()));
+        let issuance_app = router(issuance_state.clone());
 
         let request = Request::builder()
             .uri("/openid4vci/nonce")

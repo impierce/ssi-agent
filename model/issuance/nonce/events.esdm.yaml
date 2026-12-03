@@ -15,9 +15,8 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::nonce::event::NonceEvent::NonceGenerated
-    unicore.event-type: NonceGenerated
-    unicore.event-version: "1"
+    unicore.rust-type: bc_issuance::nonce::NonceGenerated
+    cloudevents.type: com.impierce.unicore.issuance.nonce.generated
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -30,12 +29,11 @@ description: A nonce was redeemed by a credential request.
 data:
   type: object
   properties:
-    c_nonce: { type: string, description: "The nonce of the command, which need not be the aggregate's." }
+    c_nonce: { type: string, description: "The nonce, as generated." }
     is_redeemed: { const: true, description: Always `true`. }
   required: [c_nonce, is_redeemed]
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::nonce::event::NonceEvent::NonceRedeemed
-    unicore.event-type: NonceRedeemed
-    unicore.event-version: "1"
+    unicore.rust-type: bc_issuance::nonce::NonceRedeemed
+    cloudevents.type: com.impierce.unicore.issuance.nonce.redeemed
