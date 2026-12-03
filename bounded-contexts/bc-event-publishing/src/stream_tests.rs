@@ -274,3 +274,19 @@ async fn a_stored_event_that_does_not_decode_is_skipped_and_the_stream_goes_on()
     let caught_up = stream.catch_up(&EventFilter::default(), None, 100).await.unwrap();
     assert_eq!(ids(&caught_up), [next_id.as_str()]);
 }
+
+/// Dropping the stream stops its projection, also when the token it was started with is never cancelled.
+#[tokio::test]
+async fn the_stream_stops_when_it_is_dropped() {
+    let database = Database::start().await;
+    let token = CancellationToken::new();
+    let stream = IntegrationEventStream::start(database.client(), SOURCE, vec![TEST_CONTEXT], token.clone())
+        .await
+        .unwrap();
+    let run = stream.run().clone();
+    drop(stream);
+    tokio::time::timeout(Duration::from_secs(10), run.done())
+        .await
+        .expect("the projection stops within 10 seconds");
+    assert!(!token.is_cancelled());
+}

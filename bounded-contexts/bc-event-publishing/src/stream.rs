@@ -154,9 +154,12 @@ impl ResumableProjection for Follower {
     }
 }
 
-/// The integration event stream, running.
+/// The integration event stream, running. It stops when it is dropped, or when the token it was started with is
+/// cancelled.
 pub struct IntegrationEventStream {
     store: Store,
+    /// Cancels the projection of the stream.
+    token: CancellationToken,
     shared: Arc<Shared>,
     supervision: Supervision,
     progress: Progress,
@@ -176,7 +179,7 @@ fn everything() -> Subjects {
 impl IntegrationEventStream {
     /// Starts the stream on the database of `client`, with the integration events of `contexts`, from the last event
     /// stored now on, and returns once it follows the events. It writes nothing; the source is that of the store. It
-    /// stops when `token` is cancelled.
+    /// stops when `token` is cancelled, or when it is dropped.
     ///
     /// # Errors
     ///
@@ -206,6 +209,7 @@ impl IntegrationEventStream {
             fan_out: FanOut::new(capacity),
         });
         let progress = Progress::default();
+        let token = token.child_token();
         let run = store.start_resumable_projection(
             everything(),
             Arc::new(Follower {
@@ -213,12 +217,15 @@ impl IntegrationEventStream {
                 position: Mutex::new(last),
                 progress: progress.clone(),
             }),
-            token,
+            token.clone(),
             ProjectionOptions::named(PROJECTION_NAME),
         );
+        let stop_on_failure = token.clone().drop_guard();
         wait_caught_up(&[&run]).await.map_err(StartError::CaughtUp)?;
+        stop_on_failure.disarm();
         Ok(Self {
             store,
+            token,
             shared,
             supervision: Supervision::start("integration-event-stream", vec![run]),
             progress,
@@ -408,6 +415,12 @@ impl IntegrationEventStream {
         }
         catch_up.events.reverse();
         Ok(catch_up)
+    }
+}
+
+impl Drop for IntegrationEventStream {
+    fn drop(&mut self) {
+        self.token.cancel();
     }
 }
 
