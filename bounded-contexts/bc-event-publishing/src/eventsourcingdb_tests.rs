@@ -490,6 +490,69 @@ mod workers {
         assert_eq!(requests_to(&server, "off").await, 0);
     }
 
+    /// Waits until `server` has received a request to `hook`.
+    async fn delivered_to(server: &MockServer, hook: &str, count: usize) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while requests_to(server, hook).await < count {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the publisher delivers");
+    }
+
+    /// A command answers after the workers of this instance have followed it: a publisher created or activated has a
+    /// worker, and one deactivated or deleted delivers nothing of what is fanned out right after the answer, while a
+    /// publisher that stays enabled delivers it.
+    #[tokio::test]
+    async fn a_command_answers_after_the_workers_of_this_instance_followed_it() {
+        let database = Database::start().await;
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        let context = EventPublishing::start(database.client(), SOURCE, local_settings())
+            .await
+            .unwrap();
+        let fan_out = FanOut::new(16);
+        let workers = PublisherWorkers::start(
+            context.store(),
+            Arc::new(fan_out.clone()),
+            true,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        context.wait_for_workers(&workers);
+        let access = Access::internal();
+
+        let stays = context
+            .create_event_publisher(&access, to(&server, "stays", true))
+            .await
+            .unwrap();
+        assert!(workers.is_active(&stays.id));
+        let created = context
+            .create_event_publisher(&access, to(&server, "stops", true))
+            .await
+            .unwrap();
+        assert!(workers.is_active(&created.id));
+
+        context.deactivate_event_publisher(&access, &created.id).await.unwrap();
+        assert!(!workers.is_active(&created.id));
+        fan_out.send(CloudEvent::new(ISSUED, "/services/issuance").with_id("1"));
+        delivered_to(&server, "stays", 1).await;
+        assert_eq!(requests_to(&server, "stops").await, 0);
+
+        context.activate_event_publisher(&access, &created.id).await.unwrap();
+        assert!(workers.is_active(&created.id));
+        context.delete_event_publisher(&access, &created.id).await.unwrap();
+        assert!(!workers.is_active(&created.id));
+        fan_out.send(CloudEvent::new(ISSUED, "/services/issuance").with_id("2"));
+        delivered_to(&server, "stays", 2).await;
+        assert_eq!(requests_to(&server, "stops").await, 0);
+    }
+
     /// Changes made through another instance on the same database start, keep, replace and stop the workers of this
     /// one, without a restart.
     #[tokio::test]

@@ -29,7 +29,7 @@ use tokio::task::AbortHandle;
 use tracing::{debug, error, info};
 
 /// The name of the projection of the workers, as `/readyz` and the log name it.
-const PROJECTION_NAME: &str = "event-publishing-workers";
+pub(crate) const PROJECTION_NAME: &str = "event-publishing-workers";
 
 /// Why the workers did not start.
 #[derive(Debug, thiserror::Error)]

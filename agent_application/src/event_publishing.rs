@@ -64,6 +64,8 @@ pub(crate) async fn start_event_publishing(contexts: Vec<ContextIntegrationEvent
         )
         .await
         .map_err(|error| error_chain(&error))?;
+        // A command of this instance answers after its workers have followed it.
+        context.wait_for_workers(&workers);
         Ok::<_, String>(Running {
             stream,
             context: Arc::new(context),

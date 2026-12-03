@@ -322,6 +322,7 @@ replace the projectors for the filters (E7) and for `docs/integration-events.md`
 | History reader with MongoDB: stored events of the registered projectors, 10,000 documents per request, `gap_detected` | The database, all contexts, no cap below the database's size; an unknown ID (P-B-3). |
 | Change stream: events of other instances, resume token, three resumptions then live | Observing EventSourcingDB: every instance; after a failure that may pass, the projection reads again from its last event; the kit retries with growing delays and the supervision logs a run that stops. |
 | Streaming event store: loads the aggregate from MongoDB | `Store::execute` and `Store::load` of `ArchitectureKit`. |
+| Supervisor driven from the command path: the worker of the process that handled a command started or stopped before the route answered | The workers of every instance follow the stored publisher events; the facade of the instance that handles a command waits, within the deadline it shares with the read model, until its workers have followed the events written (`EventPublishing::wait_for_workers`, P-B-14). |
 | Views updated in process; workers hydrated from the views at start | The read model is a projection; the workers are started from the stored publisher events. |
 
 ### What `ArchitectureKit` and EventSourcingDB lack

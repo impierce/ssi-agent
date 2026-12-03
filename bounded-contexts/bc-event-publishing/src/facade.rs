@@ -6,9 +6,12 @@
 //! - **Answers:** creating answers from the event written; the other commands answer with the ID, and updating with the
 //!   state of the publisher read with [`Store::load`] after the command, which an update that changes nothing writes
 //!   no event for. No answer comes from the read model.
-//! - **Read your writes:** a use case then waits until the read model shows the events it wrote, up to
-//!   [`READ_YOUR_WRITES`], so that a query after it sees them. A read model that does not catch up in time is logged,
-//!   and the use case answers as carried out, which it was.
+//! - **Read your writes:** a use case then waits until the read model shows the events it wrote, and, once
+//!   [`EventPublishing::wait_for_workers`] named them, until the workers of this instance have followed them, both
+//!   within one deadline of [`READ_YOUR_WRITES`]: a query after it sees the change, and the worker of the publisher on
+//!   this instance has started, been replaced or stopped. A read model or workers that do not catch up in time are
+//!   logged, and the use case answers as carried out, which it was. The workers of other instances follow the events
+//!   by themselves, later.
 //! - **Conflicts:** two commands at the same time on one publisher meet a conflict; the store decides the later one
 //!   again on the state the earlier one left, up to [`CONFLICT_RETRIES`] times, as the lock of the implementation on
 //!   `cqrs-es` serialized them.
@@ -23,16 +26,18 @@ use crate::publisher::{
     DeleteEventPublisher, Publisher, PublisherDecider, PublisherEvent, PublisherId, Rules, UpdateEventPublisher,
 };
 use crate::read_model::{self, EventPublishers, PublisherItem};
+use crate::workers::PublisherWorkers;
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use architecturekit::{
     wait_caught_up, CancellationToken, CaughtUpError, Command, EventSchema, Events, ExecuteError, Phase,
-    ProjectionOptions, ProjectionRun, Reconnect, RegisterSchemasError, Store, Subjects,
+    ProjectionOptions, ProjectionRun, Reconnect, RegisterSchemasError, Revision, Revisioned, Store, Subjects,
 };
 use eventsourcingdb::read_your_writes::written_event;
-use eventsourcingdb::{classify, error_chain, EventSize, StoreFailure, Supervision};
+use eventsourcingdb::{classify, error_chain, EventSize, Progress, StoreFailure, Supervision};
 use shared_kernel::authorization::{AuthorizationError, CommandOperation};
+use std::convert::Infallible;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use tracing::warn;
 
 /// The client of the database the context runs on.
@@ -153,6 +158,12 @@ struct Deciders {
     delete: PublisherDecider<DeleteEventPublisher>,
 }
 
+/// How far the workers of this instance have followed the publisher events, and the run of their projection.
+struct Workers {
+    progress: Progress,
+    run: ProjectionRun,
+}
+
 /// What the use cases share.
 struct Inner {
     store: Store,
@@ -160,6 +171,8 @@ struct Inner {
     publishers: Arc<EventPublishers>,
     /// The run of the projection of `publishers`.
     projection: ProjectionRun,
+    /// The workers a command waits for, once named.
+    workers: OnceLock<Workers>,
     ids: IdSource,
 }
 
@@ -177,24 +190,54 @@ impl Inner {
         Ok(written)
     }
 
-    /// Waits until the read model shows `written`, up to [`READ_YOUR_WRITES`], and not at all, or no longer, once the
-    /// projection has stopped, which its supervision logs.
+    /// Waits until the read model shows `written`, and then until the workers have followed it, both within one
+    /// deadline of [`READ_YOUR_WRITES`]; not at all, or no longer, for one whose projection has stopped, which its
+    /// supervision logs.
     async fn read_your_writes(&self, written: &[StoredEvent]) {
-        if self.projection.status().phase == Phase::Stopped {
+        let Some(revision) = architecturekit::revision_of(written) else {
             return;
+        };
+        let deadline = tokio::time::Instant::now() + READ_YOUR_WRITES;
+        wait_until(
+            &self.publishers.view,
+            &self.projection,
+            revision,
+            deadline,
+            PROJECTION_NAME,
+        )
+        .await;
+        if let Some(workers) = self.workers.get() {
+            wait_until(
+                &workers.progress,
+                &workers.run,
+                revision,
+                deadline,
+                crate::workers::PROJECTION_NAME,
+            )
+            .await;
         }
-        tokio::select! {
-            waited = eventsourcingdb::read_your_writes::wait_for(&self.publishers.view, written) => {
-                if let Err(error) = waited {
-                    warn!(
-                        read_model = "event-publishers",
-                        error = %error,
-                        "Event publishing read model behind a command"
-                    );
-                }
+    }
+}
+
+/// Waits until `followed` has handled `revision`, until `deadline` at the latest, and not at all, or no longer, once
+/// `run`, its projection, named `projection`, has stopped. Not in time is logged.
+async fn wait_until<V: Revisioned<Error = Infallible>>(
+    followed: &V,
+    run: &ProjectionRun,
+    revision: Revision,
+    deadline: tokio::time::Instant,
+    projection: &'static str,
+) {
+    if run.status().phase == Phase::Stopped {
+        return;
+    }
+    tokio::select! {
+        waited = eventsourcingdb::read_your_writes::wait_until(followed, Some(revision), deadline) => {
+            if let Err(error) = waited {
+                warn!(projection, error = %error, "Event publishing projection behind a command");
             }
-            () = self.projection.done() => {}
         }
+        () = run.done() => {}
     }
 }
 
@@ -273,6 +316,7 @@ impl EventPublishing {
                 },
                 publishers,
                 projection,
+                workers: OnceLock::new(),
                 ids: settings.ids,
             }),
             token,
@@ -290,6 +334,16 @@ impl EventPublishing {
     #[must_use]
     pub fn child_token(&self) -> CancellationToken {
         self.token.child_token()
+    }
+
+    /// Makes every command that writes wait, within its deadline, until `workers`, the workers of the publishers on
+    /// this instance, have followed what it wrote, so that it answers after their worker of the publisher has started,
+    /// been replaced or stopped. Only the first workers named are waited for.
+    pub fn wait_for_workers(&self, workers: &PublisherWorkers) {
+        let _ = self.inner.workers.set(Workers {
+            progress: workers.progress().clone(),
+            run: workers.supervision().runs()[0].clone(),
+        });
     }
 
     /// The store of the context, for the tasks that observe its events.

@@ -48,8 +48,7 @@ constraints:
       `POST /v0/create-event-publisher` takes the name, an optional description, `enabled` (default `true`), the filter
       and the configuration with `publisherType` for its type; it generates the ID, a UUID, and rejects a body with an
       `id`. A refusal for a name, filter or configuration is a `422`, for an existing ID a `409`. The route answers
-      `200` with the publisher read back from the `event-publishers` read model, header values redacted, or `500`
-      if it is not there.
+      `200` with the publisher as the event written says, header values redacted; the read model is not read for it.
   - name: normalized
     rule: >-
       The target URL, the NATS subject, the name, the description and each filter pattern are trimmed; repeated
@@ -61,9 +60,11 @@ constraints:
       does not choose it at run time.
   - name: worker-started
     rule: >-
-      In the process that handles the command, an enabled publisher's worker starts right after the event is
-      committed (event handler `supervise-event-publisher-workers`). Commands of all publishers are handled one at a
-      time in a process.
+      The workers of every instance follow the event (event handler `supervise-event-publisher-workers`); the
+      instance that handles the command answers once its workers have followed it, within the deadline of five seconds
+      it shares with the read model, so that an enabled publisher's worker has subscribed by then. Commands on
+      different publishers run at the same time; two on one publisher meet a conflict and the later one is decided
+      again (P-B-8).
 metadata:
   annotations:
     unicore.rust-type: bc_event_publishing::publisher::CreateEventPublisher
@@ -121,14 +122,16 @@ constraints:
   - name: updated-by-the-route
     rule: >-
       `POST /v0/update-event-publisher` takes the ID, which must not be empty or contain NUL, and the members to change.
-      The route answers as for creation, and `404` for a publisher that does not exist. The command enum itself cannot
-      be deserialized with a description to remove: `null` reads as left out; the route builds the command instead.
+      The route answers `200` with the publisher as it is after this command, header values redacted (P-B-10), and
+      `404` for a publisher that does not exist. The command enum itself cannot be deserialized with a description to
+      remove: `null` reads as left out; the route builds the command instead.
   - name: enabled-kept
     rule: The event carries the publisher's `enabled` as it is; an update neither enables nor disables.
   - name: worker-replaced
     rule: >-
-      In the process that handles the command, the worker of an enabled publisher is replaced if its filter or
-      configuration changed, and kept otherwise.
+      The workers of every instance follow the event: the worker of an enabled publisher is replaced if its filter or
+      configuration changed, and kept otherwise. The instance that handles the command answers once its workers have
+      followed it (as for creation).
 metadata:
   annotations:
     unicore.rust-type: bc_event_publishing::publisher::UpdateEventPublisher
@@ -157,8 +160,8 @@ constraints:
       does not exist.
   - name: worker-started
     rule: >-
-      In the process that handles the command, the publisher's worker is started from the filter and configuration of
-      the event.
+      The workers of every instance start the publisher's worker from the filter and configuration of the event; the
+      instance that handles the command answers once its workers have followed it (as for creation).
 metadata:
   annotations:
     unicore.rust-type: bc_event_publishing::publisher::ActivateEventPublisher
@@ -187,8 +190,9 @@ constraints:
       does not exist.
   - name: worker-stopped
     rule: >-
-      In the process that handles the command, the publisher's worker is stopped after the command succeeded, also
-      when nothing was published.
+      The workers of every instance stop the publisher's worker when they follow the event; the instance that handles
+      the command answers once its own worker has stopped (as for creation). A disabled publisher has no worker, so a
+      command that publishes nothing has none to stop.
 metadata:
   annotations:
     unicore.rust-type: bc_event_publishing::publisher::DeactivateEventPublisher
@@ -217,8 +221,9 @@ constraints:
       not exist.
   - name: worker-stopped
     rule: >-
-      In the process that handles the command, the publisher's worker is stopped, also when the command is refused
-      because the publisher does not exist.
+      The workers of every instance stop the publisher's worker when they follow the event; the instance that handles
+      the command answers once its own worker has stopped (as for creation). A publisher that does not exist has no
+      worker.
 metadata:
   annotations:
     unicore.rust-type: bc_event_publishing::publisher::DeleteEventPublisher
