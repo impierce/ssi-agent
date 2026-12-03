@@ -122,7 +122,8 @@ constraints:
   - name: updated-by-the-route
     rule: >-
       `POST /v0/update-event-publisher` takes the ID, which must not be empty or contain NUL, and the members to change.
-      The route answers `200` with the publisher as it is after this command, header values redacted (P-B-10), and
+      The route answers `200` with the publisher as it is after this command (the state the command was decided on,
+      with the event it wrote; for an update without change, the state read), header values redacted (P-B-10), and
       `404` for a publisher that does not exist. The command enum itself cannot be deserialized with a description to
       remove: `null` reads as left out; the route builds the command instead.
   - name: enabled-kept

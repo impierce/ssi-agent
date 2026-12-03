@@ -3,9 +3,9 @@
 //! method per use case of the routes.
 //!
 //! - **Order:** a use case asks the checker first, then executes its command.
-//! - **Answers:** creating answers from the event written; the other commands answer with the ID, and updating with the
-//!   state of the publisher read with [`Store::load`] after the command, which an update that changes nothing writes
-//!   no event for. No answer comes from the read model.
+//! - **Answers:** creating answers from the event written; updating with the state the command was decided on, with
+//!   the events it wrote, if any; the other commands answer with the ID. No answer comes from the read model, and none
+//!   needs a second read.
 //! - **Read your writes:** a use case then waits until the read model shows the events it wrote, and, once
 //!   [`EventPublishing::wait_for_workers`] named them, until the workers of this instance have followed them, both
 //!   within one deadline of [`READ_YOUR_WRITES`]: a query after it sees the change, and the worker of the publisher on
@@ -30,14 +30,14 @@ use crate::workers::PublisherWorkers;
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use architecturekit::{
     wait_caught_up, CancellationToken, CaughtUpError, Command, EventSchema, Events, ExecuteError, Phase,
-    ProjectionOptions, ProjectionRun, Reconnect, RegisterSchemasError, Revision, Revisioned, Store, Subjects,
+    ProjectionOptions, ProjectionRun, Reconnect, RegisterSchemasError, Revision, Revisioned, State, Store, Subjects,
 };
 use eventsourcingdb::read_your_writes::written_event;
 use eventsourcingdb::{classify, error_chain, EventSize, Progress, StoreFailure, Supervision};
 use shared_kernel::authorization::{AuthorizationError, CommandOperation};
 use std::convert::Infallible;
 use std::fmt;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use tracing::warn;
 
 /// The client of the database the context runs on.
@@ -420,10 +420,28 @@ impl EventPublishing {
             .await
             .map_err(EventPublishingError::Authorization)?;
         let id = publisher_id(id)?;
-        let subject = id.subject();
+        // The state after this command: the state the decider decided on, with the events it decided, of its last
+        // attempt, which is the one written.
+        let after = Arc::new(Mutex::new(Publisher::default()));
+        let decider = {
+            let inner = Arc::clone(&self.inner);
+            let after = Arc::clone(&after);
+            PublisherDecider::new(move |command: UpdateEventPublisher, publisher: Publisher| {
+                let inner = Arc::clone(&inner);
+                let after = Arc::clone(&after);
+                async move {
+                    let decided = inner.deciders.update.decide(command, publisher.clone()).await;
+                    if let Ok(events) = &decided {
+                        *after.lock().unwrap_or_else(PoisonError::into_inner) =
+                            events.iter().fold(publisher, State::evolve);
+                    }
+                    decided
+                }
+            })
+        };
         self.inner
             .execute(
-                &self.inner.deciders.update,
+                &decider,
                 UpdateEventPublisher {
                     id,
                     name: changes.name,
@@ -433,12 +451,7 @@ impl EventPublishing {
                 },
             )
             .await?;
-        let Publisher(publisher) = self
-            .inner
-            .store
-            .load::<Publisher>(&subject)
-            .await
-            .map_err(|error| EventPublishingError::Store(StoreFailure::Unexpected(Box::new(error))))?;
+        let Publisher(publisher) = std::mem::take(&mut *after.lock().unwrap_or_else(PoisonError::into_inner));
         let publisher = publisher.ok_or(EventPublishingError::Refused(
             EventPublisherError::EventPublisherNotFound,
         ))?;
