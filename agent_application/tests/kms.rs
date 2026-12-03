@@ -29,11 +29,10 @@ async fn post(app: &Router, uri: &str, body: Value) -> Value {
 }
 
 /// Configures this test binary for the KMS with its in-memory provider and the `did:web` document only. Each file in
-/// `tests/` runs in its own process, so this only configures this test binary. The in-memory provider and event store
-/// need the `development` profile.
+/// `tests/` runs in its own process, so this only configures this test binary. The in-memory provider needs the
+/// `development` profile.
 fn configure() {
     std::env::set_var("UNICORE__PROFILE", "development");
-    std::env::set_var("UNICORE__EVENT_STORE__TYPE", "in_memory");
     config_mut().feature.kms = true;
     config_mut().did_methods = [(
         SupportedDidMethod::Web,

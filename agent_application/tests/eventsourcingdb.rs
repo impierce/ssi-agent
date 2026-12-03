@@ -1,9 +1,9 @@
-//! End to end: the application's real router, with the holder context on a real EventSourcingDB
-//! (`bc_holder::test_database`) and every other context on the in-memory event store, drives a holder flow over HTTP.
+//! End to end: the application's real router, with every context on a real EventSourcingDB
+//! (`bc_holder::test_database`), drives the flows of the contexts over HTTP.
 
 use agent_application::{router, state_with_holder_services};
 use agent_secret_manager::{service::Service as _, subject::Subject};
-use agent_shared::config::{config_mut, EventSourcingDbConfig, EventStoreConfig, EventStoreType};
+use agent_shared::config::{config_mut, EventSourcingDbConfig};
 use architecturekit::eventsourcingdb::event::EventCandidate;
 use axum::{body::Body, extract::Request, http::StatusCode, Router};
 use bc_holder::facade::Holder;
@@ -52,10 +52,6 @@ async fn post(app: &Router, uri: &str, body: Value) -> (StatusCode, Value) {
 async fn the_application_runs_the_holder_context_on_eventsourcingdb() {
     let database = Database::start().await;
     // Each file in `tests/` runs in its own process, so this only affects the configuration of this test binary.
-    config_mut().event_store = EventStoreConfig {
-        type_: EventStoreType::InMemory,
-        connection_string: None,
-    };
     config_mut().eventsourcingdb = Some(EventSourcingDbConfig {
         url: database.url().clone(),
         api_token: database.api_token().to_string(),
@@ -137,7 +133,7 @@ async fn the_application_runs_the_holder_context_on_eventsourcingdb() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
 
-    // The other contexts run on the in-memory event store as before.
+    // The other contexts run on the same EventSourcingDB.
     let (status, profile) = get(&app, "/v0/profile").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(profile["source"], "Provisioned");
@@ -160,10 +156,6 @@ async fn the_application_runs_the_holder_context_on_eventsourcingdb() {
 #[tokio::test]
 #[serial]
 async fn the_application_does_not_start_without_its_eventsourcingdb() {
-    config_mut().event_store = EventStoreConfig {
-        type_: EventStoreType::InMemory,
-        connection_string: None,
-    };
     let unreachable = bc_holder::test_utils::unreachable_url().await;
     config_mut().eventsourcingdb = Some(EventSourcingDbConfig {
         url: unreachable,
@@ -191,10 +183,6 @@ async fn the_application_does_not_start_without_its_eventsourcingdb() {
 #[tokio::test]
 #[serial]
 async fn the_application_does_not_start_without_an_eventsourcingdb_section() {
-    config_mut().event_store = EventStoreConfig {
-        type_: EventStoreType::InMemory,
-        connection_string: None,
-    };
     config_mut().eventsourcingdb = None;
 
     let services = HolderServices::default().await;
@@ -220,10 +208,6 @@ async fn the_application_runs_the_library_context_on_eventsourcingdb() {
     use shared_kernel::event_bus::{EventBus as _, EventFilter};
 
     let database = Database::start().await;
-    config_mut().event_store = EventStoreConfig {
-        type_: EventStoreType::InMemory,
-        connection_string: None,
-    };
     config_mut().eventsourcingdb = Some(EventSourcingDbConfig {
         url: database.url().clone(),
         api_token: database.api_token().to_string(),
@@ -267,8 +251,8 @@ async fn the_application_runs_the_library_context_on_eventsourcingdb() {
     assert_eq!(created.subject.as_deref(), Some(template_id.as_str()));
     drop(app);
 
-    // A new start: the issuance context on the in-memory event store starts empty, and derives the configuration of
-    // the published template from its events.
+    // A new start on the same EventSourcingDB: the issuance context derives the configuration of the published template
+    // from the events.
     let state = state_with_holder_services(Arc::new(Subject::test_subject().await), HolderServices::default().await)
         .await
         .unwrap();
@@ -326,10 +310,6 @@ async fn the_application_runs_the_library_context_on_eventsourcingdb() {
 #[tokio::test]
 #[serial]
 async fn the_application_does_not_start_without_an_api_token() {
-    config_mut().event_store = EventStoreConfig {
-        type_: EventStoreType::InMemory,
-        connection_string: None,
-    };
     config_mut().eventsourcingdb = Some(EventSourcingDbConfig {
         url: "http://localhost:3000".parse().unwrap(),
         api_token: String::new(),
@@ -356,10 +336,6 @@ async fn the_application_bridges_the_connection_events_after_its_start() {
     use shared_kernel::event_bus::{EventBus as _, EventFilter};
 
     let database = Database::start().await;
-    config_mut().event_store = EventStoreConfig {
-        type_: EventStoreType::InMemory,
-        connection_string: None,
-    };
     config_mut().eventsourcingdb = Some(EventSourcingDbConfig {
         url: database.url().clone(),
         api_token: database.api_token().to_string(),
@@ -447,10 +423,6 @@ async fn the_application_bridges_the_verification_events_after_its_start() {
     use shared_kernel::event_bus::{EventBus as _, EventFilter};
 
     let database = Database::start().await;
-    config_mut().event_store = EventStoreConfig {
-        type_: EventStoreType::InMemory,
-        connection_string: None,
-    };
     config_mut().eventsourcingdb = Some(EventSourcingDbConfig {
         url: database.url().clone(),
         api_token: database.api_token().to_string(),
@@ -587,10 +559,6 @@ async fn the_application_publishes_the_issuance_integration_events() {
     use shared_kernel::event_bus::{EventBus as _, EventFilter};
 
     let database = Database::start().await;
-    config_mut().event_store = EventStoreConfig {
-        type_: EventStoreType::InMemory,
-        connection_string: None,
-    };
     config_mut().eventsourcingdb = Some(EventSourcingDbConfig {
         url: database.url().clone(),
         api_token: database.api_token().to_string(),
@@ -894,10 +862,6 @@ async fn the_application_publishes_the_issuance_integration_events() {
 #[serial]
 async fn the_application_publishes_from_eventsourcingdb() {
     let database = Database::start().await;
-    config_mut().event_store = EventStoreConfig {
-        type_: EventStoreType::InMemory,
-        connection_string: None,
-    };
     config_mut().eventsourcingdb = Some(EventSourcingDbConfig {
         url: database.url().clone(),
         api_token: database.api_token().to_string(),
@@ -1038,10 +1002,6 @@ const MADE_UP_CONTEXT: agent_application::ContextIntegrationEvents = agent_appli
 #[serial]
 async fn an_application_adds_the_integration_events_of_its_own_contexts() {
     let database = Database::start().await;
-    config_mut().event_store = EventStoreConfig {
-        type_: EventStoreType::InMemory,
-        connection_string: None,
-    };
     config_mut().eventsourcingdb = Some(EventSourcingDbConfig {
         url: database.url().clone(),
         api_token: database.api_token().to_string(),

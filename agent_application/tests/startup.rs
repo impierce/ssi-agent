@@ -1,4 +1,4 @@
-//! Smoke tests: the complete application state and router start up against the in-memory event store and serve
+//! Smoke tests: the complete application state and router start up on an EventSourcingDB of their own and serve
 //! requests on every surface (probes, metadata, configuration, API and protocol endpoints).
 
 use agent_application::{router, state, ApplicationState};
@@ -11,20 +11,18 @@ use serial_test::serial;
 use std::sync::{Arc, Once};
 use tower::ServiceExt;
 
-/// Each file in `tests/` runs in its own process, so this only affects the configuration of this test binary. The
-/// `production` profile refuses the in-memory event store, since its events would be lost on restart.
-fn use_in_memory_event_store() {
-    static IN_MEMORY: Once = Once::new();
-    IN_MEMORY.call_once(|| {
+/// Each file in `tests/` runs in its own process, so this only affects the configuration of this test binary.
+fn use_development_profile() {
+    static DEVELOPMENT: Once = Once::new();
+    DEVELOPMENT.call_once(|| {
         std::env::set_var("UNICORE__PROFILE", "development");
-        std::env::set_var("UNICORE__EVENT_STORE__TYPE", "in_memory");
     });
 }
 
 /// The application state, on an EventSourcingDB of the test's own, which the caller keeps until the test ends. The
 /// tests run one at a time, since each names its database in the configuration of this test binary.
 async fn application_state() -> (ApplicationState, Database) {
-    use_in_memory_event_store();
+    use_development_profile();
     let database = configure_test_database().await;
     (state(Arc::new(Subject::test_subject().await)).await.unwrap(), database)
 }

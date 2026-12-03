@@ -23,6 +23,33 @@ fn has_legacy_event_publishers_setting(config: &config::Config) -> bool {
         })
 }
 
+/// The migration guide an operator follows to remove the `event_store` section.
+const EVENT_STORE_MIGRATION_GUIDE: &str = "docs/migration-guides/Removing the previous event store.md";
+
+/// Whether the configuration file or the environment sets the removed `event_store` section, or any of its settings.
+fn has_removed_event_store_setting(config: &config::Config) -> bool {
+    config.get::<config::Value>("event_store").is_ok()
+        || std::env::vars_os().any(|(key, _)| {
+            key.to_str().is_some_and(|key| {
+                let upper = key.to_ascii_uppercase();
+                upper == "UNICORE__EVENT_STORE" || upper.starts_with("UNICORE__EVENT_STORE__")
+            })
+        })
+}
+
+/// Refuses a configuration that still sets the `event_store` section: every context runs on EventSourcingDB, the
+/// previous event store is no longer opened, and a deployment that names it has not been through the migration guide.
+fn refuse_removed_settings(config: &config::Config) -> Result<(), config::ConfigError> {
+    if has_removed_event_store_setting(config) {
+        return Err(config::ConfigError::Message(format!(
+            "The `event_store` section (`UNICORE__EVENT_STORE__*`) is no longer supported: every context runs on \
+             EventSourcingDB (`eventsourcingdb`), and the previous event store is not opened any more. Remove the \
+             section from the configuration file and the environment; see `{EVENT_STORE_MIGRATION_GUIDE}`"
+        )));
+    }
+    Ok(())
+}
+
 fn record_deprecated_settings(config: &config::Config) {
     if config.get::<config::Value>("domain_linkage_enabled").is_ok() {
         LEGACY_DOMAIN_LINKAGE_SETTING.store(true, Ordering::Relaxed);
@@ -61,13 +88,10 @@ pub fn load_provisioned_config() -> Result<config::Config, config::ConfigError> 
     #[cfg(feature = "test_utils")]
     {
         let config = temp_env::with_vars(
-            [
-                (
-                    "UNICORE__SECRET_MANAGER__STRONGHOLD_PASSWORD",
-                    Some("VNvRtH4tKyWwvJDpL6Vuc2aoLiKAecGQ"),
-                ),
-                ("UNICORE__EVENT_STORE__CONNECTION_STRING", Some("postgresql://:test:")),
-            ],
+            [(
+                "UNICORE__SECRET_MANAGER__STRONGHOLD_PASSWORD",
+                Some("VNvRtH4tKyWwvJDpL6Vuc2aoLiKAecGQ"),
+            )],
             || {
                 builder
                     .add_source(config::Environment::with_prefix("UNICORE").separator("__"))
@@ -75,6 +99,7 @@ pub fn load_provisioned_config() -> Result<config::Config, config::ConfigError> 
             },
         )?;
 
+        refuse_removed_settings(&config)?;
         record_deprecated_settings(&config);
         Ok(config)
     }
@@ -87,6 +112,7 @@ pub fn load_provisioned_config() -> Result<config::Config, config::ConfigError> 
             .add_source(config::Environment::with_prefix("UNICORE").separator("__"))
             .build()?;
 
+        refuse_removed_settings(&config)?;
         record_deprecated_settings(&config);
         Ok(config)
     }
@@ -96,6 +122,48 @@ pub fn load_provisioned_config() -> Result<config::Config, config::ConfigError> 
 mod tests {
     use super::*;
     use serial_test::serial;
+
+    #[test]
+    #[serial]
+    fn refuses_the_removed_event_store_section_from_yaml_and_env() {
+        let empty = config::Config::builder().build().unwrap();
+        assert!(refuse_removed_settings(&empty).is_ok());
+
+        let yaml_with_event_store = config::Config::builder()
+            .add_source(config::File::from_str(
+                "event_store:\n  type: postgres\n  connection_string: postgresql://user:secret@db/unicore\n",
+                config::FileFormat::Yaml,
+            ))
+            .build()
+            .unwrap();
+        let error = refuse_removed_settings(&yaml_with_event_store).unwrap_err().to_string();
+        assert!(error.contains(EVENT_STORE_MIGRATION_GUIDE), "{error}");
+        assert!(!error.contains("secret"), "{error}");
+
+        for (key, value) in [
+            ("UNICORE__EVENT_STORE__TYPE", "mongodb"),
+            (
+                "UNICORE__EVENT_STORE__CONNECTION_STRING",
+                "mongodb://user:secret@db/unicore",
+            ),
+            ("unicore__event_store__type", "in_memory"),
+        ] {
+            temp_env::with_var(key, Some(value), || {
+                assert!(refuse_removed_settings(&empty).is_err(), "{key}");
+            });
+        }
+
+        // Unrelated keys sharing the prefix without the `__` hierarchy separator are not the section.
+        temp_env::with_var("UNICORE__EVENT_STORE_TYPE", Some("mongodb"), || {
+            assert!(refuse_removed_settings(&empty).is_ok());
+        });
+
+        // Loading the provisioned configuration refuses it.
+        temp_env::with_var("UNICORE__EVENT_STORE__TYPE", Some("postgres"), || {
+            let error = load_provisioned_config().unwrap_err().to_string();
+            assert!(error.contains(EVENT_STORE_MIGRATION_GUIDE), "{error}");
+        });
+    }
 
     #[test]
     #[serial]

@@ -14,7 +14,6 @@ async fn run_serves_the_http_api_on_the_configured_port() {
 
     // Each file in `tests/` runs in its own process, so this only affects the configuration of this test binary.
     std::env::set_var("UNICORE__PROFILE", "development");
-    std::env::set_var("UNICORE__EVENT_STORE__TYPE", "in_memory");
     std::env::set_var("UNICORE__APPLICATION_URL", format!("http://localhost:{port}"));
     // Keep OpenTelemetry export disabled, regardless of the environment this test runs in.
     std::env::set_var("OTEL_SDK_DISABLED", "true");
