@@ -93,7 +93,9 @@ entries in `model/issuance/BEHAVIOUR-CHANGES.md`:
   offer, nonce or public offer by the hashed segment of its subject, never by its ID; a refused command is logged once,
   on `Command rejected`, its detail only with `dev.log_sensitive_values` (S-B-17).
 - The start prepares the server config before the authorization context starts, and fails with an error naming the
-  cause instead of a panic (S-B-31).
+  cause instead of a panic (S-B-31). Instances that start at the same time on one database, also with a configuration
+  that differs, as in a rolling update, all start: an instance whose change of the server config conflicts with
+  another's prepares it again on the state the other wrote, up to three times (S-B-34).
 - Each instance keeps the read models in memory, until it stops: every credential with its claims and signed credential,
   every offer with its codes, every public offer, reissuance and status list, and the server config. They are rebuilt
   from all events at start, so the start takes longer the more credentials were issued; the bridge reads the events of

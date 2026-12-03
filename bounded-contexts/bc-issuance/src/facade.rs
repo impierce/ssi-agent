@@ -10,7 +10,9 @@
 //!   [`READ_YOUR_WRITES`] for all its commands together, and not at all, or no longer, while a projection has stopped.
 //!   A read model that does not catch up in time is logged, and the use case answers as carried out, which it was.
 //! - **Conflicts:** no command is decided again after a conflict, but for the index allocation, which chooses another
-//!   index, as before. The store has no conflict retries.
+//!   index, as before, and, since the review of the cut-over, `add-credentials` and the start, which decide again on
+//!   the state as it is then. A conflicting creation of an offer is an offer that existed. The store has no conflict
+//!   retries.
 //! - **Log:** the commands are logged by the last segment of their subject: the hashed segment for nonces and public
 //!   offers, never the nonce or the offer ID.
 
@@ -134,6 +136,9 @@ pub struct Settings {
 /// How often the index allocation tries again after another index was added to the list it chose at the same time,
 /// as before.
 pub const ALLOCATION_ATTEMPTS: usize = 5;
+
+/// How often the start prepares the server config when another instance changed it at the same time.
+pub const PREPARE_ATTEMPTS: usize = 3;
 
 /// An entry of a status list given to a credential.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -985,13 +990,29 @@ impl Issuance {
     /// The start: initializes the metadata of the server config from the configuration if they were not initialized,
     /// or else moves them to the configured public URL and sets the first display entry of the configuration; then
     /// sets the enabled DID methods, sorted, as binding methods and the enabled signing algorithms. It decides from the
-    /// state of the server config, and each decider writes nothing for a command that changes nothing. Its commands
-    /// wait for the read model with one deadline together.
+    /// state of the server config, and each decider writes nothing for a command that changes nothing. When another
+    /// instance changed the server config at the same time (a conflict), it loads the state again and prepares once
+    /// more, at most [`PREPARE_ATTEMPTS`] times. Its commands wait for the read model with one deadline together.
     ///
     /// # Errors
     ///
-    /// If the caller may not, a command is refused, or the store fails.
+    /// If the caller may not, a command is refused, the last attempt conflicts, or the store fails.
     pub async fn prepare_server_config(&self, access: &Access) -> Result<(), Failure<ServerConfigError>> {
+        let deadline = deadline();
+        let mut attempt = 1;
+        loop {
+            match self.prepare_server_config_once(access, deadline).await {
+                Err(Failure::Store(StoreFailure::Conflict)) if attempt < PREPARE_ATTEMPTS => attempt += 1,
+                prepared => return prepared,
+            }
+        }
+    }
+
+    async fn prepare_server_config_once(
+        &self,
+        access: &Access,
+        deadline: tokio::time::Instant,
+    ) -> Result<(), Failure<ServerConfigError>> {
         use agent_shared::config::{
             config, get_all_enabled_did_methods, get_all_enabled_signing_algorithms_supported,
             get_preferred_signing_algorithm,
@@ -1009,7 +1030,6 @@ impl Issuance {
         cryptographic_binding_methods_supported.sort();
         let signing_algorithms_supported = get_all_enabled_signing_algorithms_supported();
 
-        let deadline = deadline();
         let state: ServerConfig = self.inner.load(&subjects::server_config()).await?;
         if state.initialized {
             self.change_server_config(

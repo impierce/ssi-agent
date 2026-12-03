@@ -708,6 +708,36 @@ mod server_config {
         );
     }
 
+    /// Two instances start at once on an empty database: both read the server config before either initializes it
+    /// (held at the decision point), one initialization conflicts, and its instance prepares again on the server config
+    /// as the other wrote it.
+    #[tokio::test]
+    async fn two_instances_starting_at_once_both_start() {
+        let database = Database::start().await;
+        let hold = Arc::new(Hold::new(2));
+        let services = || {
+            let mut services = fixed_services(&ManualClock::default());
+            services.hold = Some(Arc::clone(&hold));
+            services
+        };
+        let first = start_with(&database, services()).await;
+        let second = start_with(&database, services()).await;
+
+        let access = Access::internal();
+        let (first_prepared, second_prepared) = tokio::join!(
+            first.prepare_server_config(&access),
+            second.prepare_server_config(&access)
+        );
+
+        assert!(hold.all_came());
+        first_prepared.unwrap();
+        second_prepared.unwrap();
+        assert_eq!(
+            stored_types(&database).await,
+            ["server-config.server-metadata-initialized"]
+        );
+    }
+
     #[tokio::test]
     async fn nothing_is_answered_before_the_first_event() {
         let database = Database::start().await;
