@@ -97,7 +97,7 @@ sections 9 and 10).
 | 6 | verification | `bc-verification` (was `agent_verification`) | 1 | 3 | cut over: `bc-verification` only, `agent_verification` removed (`model/verification/FINDINGS.md`, section 9); both passed at `5386bdda`, the last commit with both is `883cd9fd`; step 4: review of the cut-over worked off (`model/verification/BEHAVIOUR-CHANGES.md`, section "Review of the cut-over") |
 | 7 | issuance | `bc-issuance` (was `agent_issuance`) | 7 | 27 | cut over: `bc-issuance` only, `agent_issuance` removed (`model/issuance/FINDINGS.md`, section 9); both passed at `a9adeb9b`, the last commit with both is `cc231e69`; step 4: review of the cut-over worked off (`model/issuance/BEHAVIOUR-CHANGES.md`, section "Review of the cut-over") |
 | 8 | event publishing | `bc-event-publishing` | 1 | 5 | cut over: the facade, the integration event stream and the workers of `bc-event-publishing`, the aggregate on `cqrs-es` and the event bus of the application removed (`model/event-publishing/FINDINGS.md`, section 10); both passed at `01ddceff`, the last commit with both is `2b192d3f`; step 4 open |
-| 9 | removal of what is left: `agent_store`, the `cqrs-es` parts of `shared-kernel`, the event bus, the `event_store` configuration, the dependencies | | | | not started |
+| 9 | removal of what is left: `agent_store`, the `cqrs-es` parts of `shared-kernel`, the event bus, the `event_store` configuration, the dependencies | | | | in progress on `claude/foundation-removal`: inventory in `model/FINDINGS.md`, section 8 |
 
 The as-is models of all eight contexts exist and are checked by the conformance tests of their crates; the entry
 point is [`README.md`](README.md).
