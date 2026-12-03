@@ -23,7 +23,19 @@ pub fn core_integration_events() -> &'static [ContextIntegrationEvents] {
 /// The documentation of the integration events of the core contexts, one group per context.
 #[must_use]
 pub fn core_integration_event_docs() -> Vec<IntegrationEventGroupDoc> {
-    core_integration_events().iter().map(|context| context.docs).collect()
+    integration_event_docs(&[])
+}
+
+/// The documentation of the integration events of the core contexts and of `further` contexts, one group per context,
+/// in the order the integration event stream takes them from [`crate::state_with_integration_events`]: for the
+/// documentation of an application that adds contexts.
+#[must_use]
+pub fn integration_event_docs(further: &[ContextIntegrationEvents]) -> Vec<IntegrationEventGroupDoc> {
+    core_integration_events()
+        .iter()
+        .chain(further)
+        .map(|context| context.docs)
+        .collect()
 }
 
 #[cfg(test)]

@@ -978,3 +978,122 @@ async fn the_application_publishes_from_eventsourcingdb() {
     let (status, _) = get(&app, &format!("/v0/get-event-publisher-by-id/{publisher_id}")).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+/// The stored event type of a context of this test, which `agent_application` does not know.
+const MADE_UP_STORED: &str = "com.impierce.unicore.made-up.thing.happened";
+/// Its integration event type.
+const MADE_UP: &str = "com.impierce.unicore.made_up.thing.happened";
+
+fn made_up_integration_event(event_type: &str, data: &Value) -> Option<shared_kernel::event_bus::CloudEvent> {
+    (event_type == MADE_UP_STORED).then(|| {
+        shared_kernel::event_bus::CloudEvent::new(MADE_UP, "/services/made-up")
+            .with_subject(data["id"].as_str().unwrap_or_default())
+            .with_data(data.clone())
+    })
+}
+
+const MADE_UP_CONTEXT: agent_application::ContextIntegrationEvents = agent_application::ContextIntegrationEvents {
+    docs: agent_application::IntegrationEventGroupDoc {
+        name: "MadeUpIntegrationEvent",
+        source: "/services/made-up",
+        description: "",
+        variants: &[shared_kernel::IntegrationEventVariantDoc {
+            variant_name: "Happened",
+            event_type: MADE_UP,
+            description: "",
+            subject_field: Some("id"),
+            fields: &[],
+        }],
+    },
+    stored_event_types: &[&[MADE_UP_STORED]],
+    integration_event: made_up_integration_event,
+};
+
+/// An application built on `agent_application` adds the integration events of a context of its own: a stored event
+/// of that context is an integration event on `GET /v0/events`, with the ID of the stored event, a publisher's filter
+/// may name its type, and its documentation follows that of the core contexts.
+#[tokio::test]
+#[serial]
+async fn an_application_adds_the_integration_events_of_its_own_contexts() {
+    let database = Database::start().await;
+    config_mut().event_store = EventStoreConfig {
+        type_: EventStoreType::InMemory,
+        connection_string: None,
+    };
+    config_mut().eventsourcingdb = Some(EventSourcingDbConfig {
+        url: database.url().clone(),
+        api_token: database.api_token().to_string(),
+        source: Some(SOURCE.to_string()),
+        start_timeout_ms: None,
+    });
+    let state = agent_application::state_with_integration_events(
+        Arc::new(Subject::test_subject().await),
+        vec![MADE_UP_CONTEXT],
+    )
+    .await
+    .unwrap();
+    state.verify_persisted_events().await;
+    let app = router(state);
+
+    let (status, publisher) = post(
+        &app,
+        "/v0/create-event-publisher",
+        json!({
+            "name": "Webhook",
+            "enabled": false,
+            "filter": { "types": [MADE_UP] },
+            "config": { "publisherType": "http", "targetUrl": "https://webhook.example.org/unicore" }
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{publisher}");
+    assert_eq!(publisher["filter"]["types"], json!([MADE_UP]));
+
+    let written = database
+        .client()
+        .write_events(
+            vec![EventCandidate::builder()
+                .source(SOURCE.to_string())
+                .subject("/made-up/thing/t-1".to_string())
+                .ty(MADE_UP_STORED.to_string())
+                .data(json!({ "id": "t-1" }))
+                .build()],
+            vec![],
+        )
+        .await
+        .unwrap();
+    let response = app
+        .clone()
+        .oneshot(
+            Request::get(format!("/v0/events?types={MADE_UP}&limit=10"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut body = response.into_body().into_data_stream();
+    let frame = tokio::time::timeout(Duration::from_secs(10), futures::StreamExt::next(&mut body))
+        .await
+        .expect("a frame within 10 seconds")
+        .unwrap()
+        .unwrap();
+    let frame = String::from_utf8(frame.to_vec()).unwrap();
+    assert!(
+        frame.starts_with(&format!("id: {}\nevent: {MADE_UP}\n", written[0].id())),
+        "{frame}"
+    );
+    assert!(frame.contains(r#""subject":"t-1""#), "{frame}");
+
+    let docs = agent_application::integration_event_docs(&[MADE_UP_CONTEXT]);
+    assert_eq!(
+        docs.iter().map(|group| group.source).collect::<Vec<_>>(),
+        [
+            "/services/issuance",
+            "/services/verification",
+            "/services/connection",
+            "/services/template",
+            "/services/made-up"
+        ]
+    );
+}

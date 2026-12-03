@@ -59,7 +59,8 @@ mod event_publishing;
 pub mod integration_projector;
 pub use identity::IdentityTasks;
 pub use integration_projector::{
-    core_integration_event_docs, core_integration_events, ContextIntegrationEvents, IntegrationEventGroupDoc,
+    core_integration_event_docs, core_integration_events, integration_event_docs, ContextIntegrationEvents,
+    IntegrationEventGroupDoc,
 };
 pub use library::LibraryTasks;
 
@@ -155,8 +156,19 @@ pub async fn run() -> io::Result<()> {
 }
 
 pub async fn state(subject: Arc<Subject>) -> io::Result<ApplicationState> {
+    state_with_integration_events(subject, Vec::new()).await
+}
+
+/// [`state`], with the integration events of further contexts besides those of [`core_integration_events`]: the
+/// integration event stream turns their stored events into integration events, for the workers of the event publishers
+/// and `GET /v0/events`, and the filters of the publishers may name their types. Only events stored in the
+/// EventSourcingDB of the configuration reach the stream.
+pub async fn state_with_integration_events(
+    subject: Arc<Subject>,
+    integration_events: Vec<ContextIntegrationEvents>,
+) -> io::Result<ApplicationState> {
     let holder_services = Arc::new(HolderServices::new(subject.clone()));
-    state_with_holder_services(subject, holder_services).await
+    build_state(subject, holder_services, integration_events).await
 }
 
 /// [`state`], with the holder context on `holder_services`, for tests whose credential issuers run on `127.0.0.1` over
@@ -165,6 +177,14 @@ pub async fn state(subject: Arc<Subject>) -> io::Result<ApplicationState> {
 pub async fn state_with_holder_services(
     subject: Arc<Subject>,
     holder_services: Arc<HolderServices>,
+) -> io::Result<ApplicationState> {
+    build_state(subject, holder_services, Vec::new()).await
+}
+
+async fn build_state(
+    subject: Arc<Subject>,
+    holder_services: Arc<HolderServices>,
+    integration_events: Vec<ContextIntegrationEvents>,
 ) -> io::Result<ApplicationState> {
     agent_shared::config::warn_deprecated_settings();
     let identity_services = |holder_state: &Arc<HolderState>| {
@@ -227,7 +247,12 @@ pub async fn state_with_holder_services(
     let (library_tasks, template_reaction) = LibraryTasks::start(Arc::clone(&library), Arc::clone(&issuance)).await;
     // The integration event stream starts after every context that publishes integration events, and the event
     // publishing context, whose workers deliver them, after it.
-    let event_publishing = event_publishing::start_event_publishing(core_integration_events().to_vec()).await?;
+    let contexts = core_integration_events()
+        .iter()
+        .copied()
+        .chain(integration_events)
+        .collect();
+    let event_publishing = event_publishing::start_event_publishing(contexts).await?;
     let mut readiness = readiness
         .with_projections(holder_state.holder.supervision().clone())
         .with_projections(verification.supervision().clone())

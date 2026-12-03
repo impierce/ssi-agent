@@ -74,7 +74,22 @@ stored while UniCore did not run are not delivered (P-B-7).
 
 ## 6. What changes for applications built on `agent_application`
 
-`ApplicationState::register_event_projectors` and `ApplicationState::event_bus` are removed; subscribe to the
-integration events with `ApplicationState::integration_events`. The integration events of a context are its
-`INTEGRATION_EVENTS` (`shared_kernel::ContextIntegrationEvents`), and those of the core contexts are
-`agent_application::core_integration_events()`. `VerificationTasks` and `IssuanceTasks` are removed (P-B-13).
+`ApplicationState::register_event_projectors` and `ApplicationState::event_bus` are removed (P-B-13), and so are
+`VerificationTasks` and `IssuanceTasks`. Instead:
+
+- **Adding integration events:** describe the integration events of each further context as a
+  `shared_kernel::ContextIntegrationEvents`: the documentation of its integration event enum, whose variants list its
+  types; the types of the stored domain events it reads, one list per aggregate; and the pure function from a stored
+  event's type and data to its integration event, as the `INTEGRATION_EVENTS` of the core contexts do. Build the
+  application state with `agent_application::state_with_integration_events(subject, contexts)` in place of
+  `state(subject)` and `register_event_projectors`. The integration event stream then turns the stored events of
+  these contexts into integration events for the workers and `GET /v0/events`, and the filters of the publishers may
+  name their types (P-B-17).
+- **Documenting them:** `agent_application::integration_event_docs(&contexts)` gives the documentation of the core
+  contexts followed by those contexts, in place of the projectors' documentation; `core_integration_event_docs()` and
+  `core_integration_events()` give those of the core contexts alone.
+- **Subscribing:** in place of `event_bus()`, subscribe to the integration events with
+  `ApplicationState::integration_events`, which implements `EventBus::subscribe` with the same filter.
+- **Contexts outside EventSourcingDB:** the stream observes the EventSourcingDB of the configuration only. A context
+  that keeps its events elsewhere, for example in an event store of `cqrs-es`, cannot bring its events into the stream,
+  whatever it registers; nothing publishes into the stream.
