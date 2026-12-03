@@ -4,19 +4,8 @@ use axum::{
     RequestExt as _,
 };
 use http::{request::Parts, StatusCode};
-use indexmap::IndexMap;
 use oid4vc_core::utils::form_urlencoded::from_form_urlencoded_string;
 use serde::de::DeserializeOwned;
-
-/// Iterates over the values of an insertion-ordered map from newest to oldest.
-pub fn newest_first<K, V>(values: IndexMap<K, V>) -> impl Iterator<Item = V> {
-    values.into_values().rev()
-}
-
-/// Borrows an insertion-ordered map from newest to oldest.
-pub fn newest_first_ref<K, V>(values: &IndexMap<K, V>) -> impl Iterator<Item = &V> {
-    values.values().rev()
-}
 
 /// An Axum extractor for `application/x-www-form-urlencoded` data with a special deserialization strategy.
 ///
@@ -269,12 +258,5 @@ mod tests {
         assert_eq!(result_with_value.key, Some(Some("value".to_string())));
         assert_eq!(result_with_null.key, Some(None));
         assert_eq!(result_without_key.key, None);
-    }
-
-    #[test]
-    fn newest_first_reverses_insertion_order() {
-        let values = IndexMap::from([("oldest", 1), ("middle", 2), ("newest", 3)]);
-
-        assert_eq!(newest_first(values).collect::<Vec<_>>(), vec![3, 2, 1]);
     }
 }
