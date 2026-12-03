@@ -97,7 +97,7 @@ sections 9 and 10).
 | 6 | verification | `bc-verification` (was `agent_verification`) | 1 | 3 | cut over: `bc-verification` only, `agent_verification` removed (`model/verification/FINDINGS.md`, section 9); both passed at `5386bdda`, the last commit with both is `883cd9fd`; step 4: review of the cut-over worked off (`model/verification/BEHAVIOUR-CHANGES.md`, section "Review of the cut-over") |
 | 7 | issuance | `bc-issuance` (was `agent_issuance`) | 7 | 27 | cut over: `bc-issuance` only, `agent_issuance` removed (`model/issuance/FINDINGS.md`, section 9); both passed at `a9adeb9b`, the last commit with both is `cc231e69`; step 4: review of the cut-over worked off (`model/issuance/BEHAVIOUR-CHANGES.md`, section "Review of the cut-over") |
 | 8 | event publishing | `bc-event-publishing` | 1 | 5 | cut over: the facade, the integration event stream and the workers of `bc-event-publishing`, the aggregate on `cqrs-es` and the event bus of the application removed (`model/event-publishing/FINDINGS.md`, section 10); both passed at `01ddceff`, the last commit with both is `2b192d3f`; step 4 open |
-| 9 | removal of what is left: `agent_store`, the `cqrs-es` parts of `shared-kernel`, the event bus, the `event_store` configuration, the dependencies | | | | not started |
+| 9 | removal of what is left: `agent_store`, the `cqrs-es` parts of `shared-kernel`, the event bus, the `event_store` configuration, the dependencies | | | | done on `claude/foundation-removal`: `agent_store`, `infrastructure/stores/mongodb`, `cqrs-es`, `mongo-es`, `postgres-es` (and with them `mongodb`, `bson`, `sqlx`), the `cqrs-es` parts of `shared-kernel` and `agent_shared`, `agent_application::event_verification` and `event_store` removed; `event_store` is refused at start; an application built on `agent_application` calls `ApplicationState::mark_ready` instead of `verify_persisted_events`, and `integration_projector` is `integration_events` (`model/FINDINGS.md`, section 8; `model/BEHAVIOUR-CHANGES.md`, B-35 to B-38; ADR 0013). Left: the leftovers of the cut-over of event publishing in the contexts (section 8, R9) and the glossary of the model of event publishing, for the step 4 of each context; the authorization items of `shared-kernel` (`AuthorizationCheckerFor`, `AuthorizationConfigurationError`, `Actor::id`, `Actor::type_name`, `ActorSubject::id`, `ActorSubject::type_name`, `Actor::service_account`, `Actor::with_caller_id`), kept for applications built on UniCore, unused in this workspace (R9); `EventBusError::Closed`, reserved and produced by nothing (R6); `Extension::new`, which nothing calls; and the items unused already before the removal (section 8, "End state": unused workspace dependencies, `futures` of `agent_application`, the feature `local_development`) |
 
 The as-is models of all eight contexts exist and are checked by the conformance tests of their crates; the entry
 point is [`README.md`](README.md).
@@ -110,13 +110,13 @@ event publishing shares.
 ## Open across contexts
 
 - The application requires EventSourcingDB since the cut-over of `holder`: it does not start without the
-  `eventsourcingdb` section. Since the cut-over of event publishing, no context reads `event_store`; the application
-  opens it only to verify the events left in it, which every context accepts unread, until step 9 removes it. The
+  `eventsourcingdb` section. Step 9 removed `event_store`: the application refuses a configuration that sets it and
+  no longer opens the previous database (`model/BEHAVIOUR-CHANGES.md`, B-35, B-36). The
   free tier is an evaluation licence of at most 25,000 events (`model/BEHAVIOUR-CHANGES.md`, B-32), which every context
   moved there shares; issuance writes about ten events per credential issued through an offer.
 - The pieces every context on EventSourcingDB needs are in the crate `eventsourcingdb`
   (`infrastructure/stores/eventsourcingdb`): connecting from the configuration, subject IDs, the size check, executing
-  a command with the log lines of `cqrs-es` (with the detail of a refusal as a sensitive value,
+  a command with the log lines `cqrs-es` wrote (with the detail of a refusal as a sensitive value,
   `execute_with_detail`), telling store failures apart, reading one's own writes, and the test
   database. The authorization helper of the holder context (`bc_holder::access::Access`) answers with `HolderError`;
   each context has its own as long as their errors differ.
@@ -127,8 +127,9 @@ event publishing shares.
   EventSourcingDB. The ID of an integration event is the ID of its stored event
   (`model/event-publishing/BEHAVIOUR-CHANGES.md`, P-B-1). Delivery stays at most once: an event stored while no
   instance ran reaches no worker, and every instance delivers every event to its enabled publishers (P-B-6, P-B-7). The
-  bridges, the event bus and `EventProjector::documented` are gone from the paths of the application; what of them is
-  left unused in `shared-kernel`, `agent_store` and the contexts is for step 9.
+  bridges, the event bus and `EventProjector::documented` are gone; step 9 removed what of them was left in
+  `shared-kernel` and `agent_store`. What is left unused in the contexts is listed in `model/FINDINGS.md`, section 8
+  (R9).
 - The issuance context reacts to template events in a projection of ArchitectureKit (`bc_issuance::template_reaction`,
   started by `LibraryTasks`), which folds every template event at each start and converges the credential
   configurations to the templates, and template routes wait for it (`LibraryState::wait_for_template_reactions`).
@@ -174,9 +175,9 @@ event publishing shares.
   deleted and adopted again keeps its ID (K-B-1, K-B-2).
 - The verification context's events of before its cut-over are not carried over either: requests created before the
   update are unknown afterwards, and a client waiting for a response creates the request again
-  (`model/verification/BEHAVIOUR-CHANGES.md`, V-B-15). Its integration events reach the event bus through a bridge, as
-  those of the identity and library contexts, with the same gap: an event not yet bridged when a process stops is
-  published by no instance (V-B-17).
+  (`model/verification/BEHAVIOUR-CHANGES.md`, V-B-15). Its integration events reached the event bus through a bridge
+  until the cut-over of event publishing, with a gap (V-B-17); they come from the integration event stream now,
+  which reaches no worker with an event stored while no instance ran (P-B-7).
 - A schema registered with EventSourcingDB cannot change, and the start refuses a schema that differs from the one
   registered (ArchitectureKit asks for a new event type and an upcaster instead). The review of the verification
   context's cut-over added the member `presentation_request_state` to the authorization context's `created`

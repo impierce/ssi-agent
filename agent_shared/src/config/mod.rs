@@ -44,10 +44,13 @@ static ES256_KEY_ID: &str = "es256-0";
 
 // Static configuration instance
 pub static CONFIG: Lazy<RwLock<ApplicationConfiguration>> = Lazy::new(|| {
-    let application_configuration =
-        ApplicationConfiguration::load(load_provisioned_config().unwrap(), ApplicationProfile::load())
-            // Fail fast when the configuration is not suitable for the current application profile.
-            .unwrap_or_else(|e| panic!("{e}"));
+    let application_configuration = ApplicationConfiguration::load(
+        // A configuration that cannot be loaded, or that sets a removed section, stops the start with its message.
+        load_provisioned_config().unwrap_or_else(|e| panic!("{e}")),
+        ApplicationProfile::load(),
+    )
+    // Fail fast when the configuration is not suitable for the current application profile.
+    .unwrap_or_else(|e| panic!("{e}"));
 
     RwLock::new(application_configuration)
 });
@@ -109,13 +112,8 @@ pub struct ApplicationConfiguration {
     pub feature: FeatureFlags,
     #[config(default)]
     pub log_format: LogFormat,
-    #[config(development_default = "EventStoreConfig {
-            type_: EventStoreType::InMemory,
-            connection_string: None
-        }")]
-    pub event_store: EventStoreConfig,
-    /// The EventSourcingDB the holder context runs on. Required: the application does not start without it. It is
-    /// optional here so that the configuration loads, and the start can name what is missing.
+    /// The EventSourcingDB every context runs on. Required: the application does not start without it. It is optional
+    /// here so that the configuration loads, and the start can name what is missing.
     #[config(default)]
     pub eventsourcingdb: Option<EventSourcingDbConfig>,
     #[config(
@@ -370,18 +368,6 @@ impl ApplicationConfiguration {
             ));
         }
 
-        if self.event_store.type_ == EventStoreType::InMemory {
-            return Err(SharedError::ConfigurationNotSuitableForProduction(
-                "Events persisted in-memory would be lost on restart".to_string(),
-            ));
-        }
-
-        if self.event_store.connection_string.is_none() {
-            return Err(SharedError::ConfigurationNotSuitableForProduction(
-                "Event store connection string must be provided".to_string(),
-            ));
-        }
-
         Ok(())
     }
 
@@ -514,16 +500,7 @@ pub enum LogFormat {
     Text,
 }
 
-#[skip_serializing_none]
-#[derive(Debug, Deserialize, Clone, Default, Serialize)]
-pub struct EventStoreConfig {
-    #[serde(rename = "type", default)]
-    pub type_: EventStoreType,
-    #[serde(serialize_with = "redact")]
-    pub connection_string: Option<String>,
-}
-
-/// The EventSourcingDB the holder context runs on; the other contexts run on the event store.
+/// The EventSourcingDB every context runs on.
 #[skip_serializing_none]
 #[derive(Deserialize, Clone, Serialize)]
 pub struct EventSourcingDbConfig {
@@ -553,22 +530,6 @@ impl std::fmt::Debug for EventSourcingDbConfig {
             .field("start_timeout_ms", &self.start_timeout_ms)
             .finish()
     }
-}
-
-#[derive(Debug, Deserialize, Clone, Eq, PartialEq, Default, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EventStoreType {
-    InMemory,
-    #[default]
-    #[serde(rename = "mongodb")]
-    MongoDb,
-    // Postgres(EventStorePostgresConfig), // <== TODO: "config-rs" panics with "unreachable code", other solution?
-    Postgres,
-}
-
-#[derive(Debug, Deserialize, Clone)]
-pub struct EventStorePostgresConfig {
-    pub connection_string: String,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
@@ -869,25 +830,29 @@ mod tests {
     #[test]
     #[serial]
     fn test_redact_custom_serializer_overwrites_value() {
-        let value = EventStoreConfig {
-            type_: EventStoreType::Postgres,
-            connection_string: Some("postgres://localhost:5432".to_string()),
+        let value = WithSecret {
+            secret: Some("postgres://localhost:5432".to_string()),
         };
 
         let json = serde_json::to_value(&value).unwrap();
-        assert_eq!(json, json!({"type": "postgres", "connection_string": "<REDACTED>"}));
+        assert_eq!(json, json!({"secret": "<REDACTED>"}));
     }
 
     #[test]
     #[serial]
     fn test_redact_custom_serializer_ignores_none() {
-        let value = EventStoreConfig {
-            type_: EventStoreType::InMemory,
-            connection_string: None,
-        };
+        let value = WithSecret { secret: None };
 
         let json = serde_json::to_value(&value).unwrap();
-        assert_eq!(json, json!({"type": "in_memory"}));
+        assert_eq!(json, json!({}));
+    }
+
+    /// A configuration section with a secret.
+    #[skip_serializing_none]
+    #[derive(Serialize)]
+    struct WithSecret {
+        #[serde(serialize_with = "redact")]
+        secret: Option<String>,
     }
 
     #[test]
@@ -897,8 +862,6 @@ mod tests {
             .add_source(config::File::from_str(
                 r#"
                     log_format: "text"
-                    event_store:
-                        type: "in_memory"
                     cors_enabled: true
                     secret_manager:
                         stronghold_password: "sup3rSecr3t"
@@ -914,9 +877,6 @@ mod tests {
             json!(config),
             json!({
               "log_format": "text",
-              "event_store": {
-                "type": "in_memory"
-              },
               "application_url": "http://localhost:3033/",
               "public_url": "http://localhost:3033/",
               "stackit_federated_token_file": "/var/run/secrets/stackit.cloud/serviceaccount/token",
@@ -986,9 +946,6 @@ mod tests {
             config.get_provisioned_config(),
             json!({
                 "log_format": "text",
-                "event_store": {
-                    "type": "in_memory"
-                },
                 "cors_enabled": true,
                 "secret_manager": {
                     "stronghold_password": "<REDACTED>"
@@ -1021,11 +978,8 @@ mod tests {
                 r#"
                     dev:
                         api_key: "dev-api-key"
-                    event_store:
-                        type: "mongodb"
-                        connection_string: "mongodb://user:db-password@localhost:27017"
                     eventsourcingdb:
-                        url: "http://localhost:3000"
+                        url: "http://user:db-password@localhost:3000"
                         api_token: "eventsourcingdb-token"
                     secret_manager:
                         stronghold_password: "stronghold-password"
@@ -1051,7 +1005,7 @@ mod tests {
         assert_eq!(redacted["public_url"], json!(config.public_url.as_str()));
         assert_eq!(
             redacted["eventsourcingdb"],
-            json!({ "url": "http://localhost:3000/", "api_token": "<REDACTED>" })
+            json!({ "url": "http://REDACTED:REDACTED@localhost:3000/", "api_token": "<REDACTED>" })
         );
     }
 
@@ -1101,9 +1055,6 @@ mod tests {
                             dev:
                                 api_key: "yaml-development-key"
                             application_url: "http://localhost"
-                            event_store:
-                                type: "postgres"
-                                connection_string: "postgresql://:test:"
                             display:
                                 - name: "UniCore"
                         "#,
@@ -1138,8 +1089,6 @@ mod tests {
                     .add_source(config::File::from_str(
                         r#"
                             application_url: "http://localhost"
-                            event_store:
-                                type: "in_memory"
                             display:
                                 - name: "UniCore"
                         "#,
@@ -1174,9 +1123,6 @@ mod tests {
                         .add_source(config::File::from_str(
                             r#"
                                 application_url: "http://localhost"
-                                event_store:
-                                    type: "postgres"
-                                    connection_string: "postgresql://:test:"
                                 display:
                                     - name: "UniCore"
                             "#,
@@ -1206,8 +1152,6 @@ mod tests {
                 .add_source(config::File::from_str(
                     r#"
                         application_url: "http://localhost"
-                        event_store:
-                            type: "in_memory"
                         display:
                             - name: "UniCore"
                     "#,
@@ -1236,8 +1180,6 @@ mod tests {
                     .add_source(config::File::from_str(
                         r#"
                             application_url: "http://localhost"
-                            event_store:
-                                type: "in_memory"
                             display:
                                 - name: "UniCore"
                         "#,
@@ -1259,74 +1201,9 @@ mod tests {
 
     #[test]
     #[serial]
-    fn test_validate_production_config_disallows_in_memory_persistence() {
-        temp_env::with_vars(
-            [
-                ("UNICORE__EVENT_STORE__TYPE", Some("in_memory")),
-                ("UNICORE__SECRET_MANAGER__STRONGHOLD_PASSWORD", Some("unsafe-password")),
-            ],
-            || {
-                let provisioned_config = config::Config::builder()
-                    .add_source(config::File::from_str(
-                        r#"
-                            application_url: "http://localhost"
-                            display:
-                                - name: "UniCore"
-                        "#,
-                        config::FileFormat::Yaml,
-                    ))
-                    .add_source(config::Environment::with_prefix("UNICORE").separator("__"))
-                    .build()
-                    .unwrap();
-
-                let config = ApplicationConfiguration::load(provisioned_config, ApplicationProfile::Production);
-
-                assert_eq!(
-                    config.unwrap_err().to_string(),
-                    "Configuration is not suitable for production: Events persisted in-memory would be lost on restart"
-                );
-            },
-        );
-    }
-
-    #[test]
-    #[serial]
-    fn test_validate_production_config_requires_database_connection_string() {
-        temp_env::with_var(
-            "UNICORE__SECRET_MANAGER__STRONGHOLD_PASSWORD",
-            Some("unsafe-password"),
-            || {
-                let provisioned_config = config::Config::builder()
-                    .add_source(config::File::from_str(
-                        r#"
-                            application_url: "http://localhost"
-                            event_store:
-                                type: "postgres"
-                            display:
-                                - name: "UniCore"
-                        "#,
-                        config::FileFormat::Yaml,
-                    ))
-                    .add_source(config::Environment::with_prefix("UNICORE").separator("__"))
-                    .build()
-                    .unwrap();
-
-                let config = ApplicationConfiguration::load(provisioned_config, ApplicationProfile::Production);
-
-                assert_eq!(
-                    config.unwrap_err().to_string(),
-                    "Configuration is not suitable for production: Event store connection string must be provided"
-                );
-            },
-        );
-    }
-
-    #[test]
-    #[serial]
     fn test_validate_production_config_requires_explicit_application_url() {
         temp_env::with_vars(
             [
-                ("UNICORE__EVENT_STORE__CONNECTION_STRING", Some("postgresql://:test:")),
                 ("UNICORE__SECRET_MANAGER__STRONGHOLD_PASSWORD", Some("unsafe-password")),
                 ("UNICORE__APPLICATION_URL", None::<&str>),
             ],
@@ -1334,8 +1211,6 @@ mod tests {
                 let provisioned_config = config::Config::builder()
                     .add_source(config::File::from_str(
                         r#"
-                            event_store:
-                                type: "postgres"
                         "#,
                         config::FileFormat::Yaml,
                     ))
@@ -1359,7 +1234,6 @@ mod tests {
         temp_env::with_vars(
             [
                 ("UNICORE__CONFIG_FILE", Some("./does-not-exist.yaml")),
-                ("UNICORE__EVENT_STORE__CONNECTION_STRING", Some("postgresql://:test:")),
                 ("UNICORE__SECRET_MANAGER__STRONGHOLD_PASSWORD", Some("unsafe-password")),
                 ("UNICORE__APPLICATION_URL", Some("http://localhost")),
             ],
@@ -1383,9 +1257,6 @@ mod tests {
                     config.get_provisioned_config(),
                     json!({
                       "application_url": "http://localhost/",
-                      "event_store": {
-                        "connection_string": "<REDACTED>"
-                      },
                       "secret_manager": {
                         "stronghold_password": "<REDACTED>"
                       },
@@ -1511,9 +1382,6 @@ mod tests {
 
         let config = ApplicationConfiguration::load(provisioned_config, ApplicationProfile::Development).unwrap();
 
-        // Use in-memory event store (no dependency on a database)
-        assert_eq!(config.event_store.type_, EventStoreType::InMemory);
-
         // Stronghold file is in the default directory
         assert_eq!(config.secret_manager.stronghold_path, "./stronghold.dat");
 
@@ -1561,7 +1429,6 @@ mod tests {
         // In production mode we need to set some required environment variables.
         temp_env::with_vars(
             [
-                ("UNICORE__EVENT_STORE__CONNECTION_STRING", Some("postgresql://:test:")),
                 ("UNICORE__SECRET_MANAGER__STRONGHOLD_PASSWORD", Some("unsafe-password")),
                 ("UNICORE__APPLICATION_URL", Some("http://localhost")),
             ],
@@ -1683,8 +1550,6 @@ mod tests {
             let provisioned_config = config::Config::builder()
                 .add_source(config::File::from_str(
                     r#"
-                        event_store:
-                            type: "in_memory"
                     "#,
                     config::FileFormat::Yaml,
                 ))
@@ -1702,8 +1567,6 @@ mod tests {
             let provisioned_config = config::Config::builder()
                 .add_source(config::File::from_str(
                     r#"
-                        event_store:
-                            type: "in_memory"
                     "#,
                     config::FileFormat::Yaml,
                 ))

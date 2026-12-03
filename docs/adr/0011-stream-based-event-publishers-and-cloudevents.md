@@ -1,7 +1,7 @@
 # ADR 0010: Stream-Based Event Publishers, Direct Integration Event Projection, and CloudEvents Standard
 
 ## Status
-Accepted
+Superseded by [ADR 0013](./0013-architecturekit-and-eventsourcingdb-as-foundation.md): `agent_store`, the event bus fed by a `cqrs_es::Query`, `MongoEventSource` and `EventProjector` are removed; integration events come from the integration event stream, with the ID of their stored event. The CloudEvents envelope and the integration events of each context stay.
 
 ## Context
 To support standardized event streaming with caller provenance metadata on `CloudEvent`s, this refactoring addresses architectural debt and circular dependencies in event publishing:

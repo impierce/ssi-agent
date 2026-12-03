@@ -7,7 +7,7 @@
 - **Language**: Rust 1.94.0+ (enforced in Cargo.toml `rust-version`)
 - **Build System**: Cargo workspace with 18 crates
 - **HTTP Framework**: Axum 0.8 with Tokio async runtime
-- **Persistence**: PostgreSQL with CQRS-ES event sourcing pattern
+- **Persistence**: EventSourcingDB through ArchitectureKit, with read models in memory (`docs/adr/0013-architecturekit-and-eventsourcingdb-as-foundation.md`)
 - **Code Size**: ~15K LOC across distributed domain-driven crates
 - **Architecture**: Domain-driven design with bounded contexts (issuance, holder, verification, authorization, identity)
 
@@ -96,11 +96,11 @@ cargo llvm-cov --all-features --workspace --lcov --output-path lcov.info
 ### Root Directory Structure
 
 - **agent\_\*** crates: 14 bounded contexts (api_http, application, holder, issuance, verification, etc.)
-- **shared-kernel/**: Core DDD abstractions (ApplicationService, CommandHandlerFactory, ViewRepository)
-- **infrastructure/**: Persistence adapters (MongoDB, PostgreSQL) and authorization adapters
+- **shared-kernel/**: Authorization primitives, integration events, the `EventBus` port
+- **infrastructure/**: What every context shares on EventSourcingDB (`stores/eventsourcingdb`), key provider and authorization adapters
 - **.github/workflows/**: CI/CD pipelines (format-lint-test, audit, coverage, docker, release)
 - **agent_application/**: Entry point (main.rs runs the Tokio async runtime)
-- **agent_application/docker/**: Docker Compose setup with PostgreSQL + pgAdmin + optional Prometheus/Grafana
+- **agent_application/docker/**: Docker Compose setup with EventSourcingDB + optional Prometheus/Grafana
 
 ### Key Configuration Files
 
@@ -111,7 +111,7 @@ cargo llvm-cov --all-features --workspace --lcov --output-path lcov.info
 | `deny.toml`                             | Dependency graph and license checks                                                                            |
 | `.releaserc.yaml`                       | Semantic-release config (squash-merge PRs, conventional commits)                                               |
 | `commitlint.config.mjs`                 | PR title validation enforces conventional commit style                                                         |
-| `agent_application/docker/compose.yaml` | PostgreSQL 15, pgAdmin, Prometheus/Grafana (optional)                                                          |
+| `agent_application/docker/compose.yaml` | EventSourcingDB, Prometheus/Grafana (optional)                                                                 |
 
 ### Critical Workflow Files
 
@@ -131,7 +131,8 @@ cargo llvm-cov --all-features --workspace --lcov --output-path lcov.info
 - **bc-authorization** (`bounded-contexts/bc-authorization`): OAuth 2.0 authorization flows, on ArchitectureKit and EventSourcingDB
 - **bc-identity** (`bounded-contexts/bc-identity`): DID document management and resolution, on ArchitectureKit and EventSourcingDB
 - **agent_api_http**: Axum HTTP API handlers (all endpoints routed through this crate)
-- **shared-kernel**: Command/Query service, CQRS patterns, dependency injection
+- **bc-library**, **bc-key-management**, **bc-event-publishing** (`bounded-contexts/`): templates and catalogs, keys and key providers, event publishers and the integration event stream, on ArchitectureKit and EventSourcingDB
+- **shared-kernel**: Authorization primitives, integration events, the `EventBus` port
 
 ### Testing Patterns
 
@@ -150,7 +151,7 @@ identity_* crates → https://github.com/iotaledger/identity (v1.9.6-beta.1)
 
 - **Config file**: `agent_application/example.config.yaml` (copied to required locations)
 - **Environment vars**: Prefixed with `UNICORE__` (e.g., `UNICORE__APPLICATION_URL`, `UNICORE__LOG_FORMAT`)
-- **Required for testing**: `.env` file optional; Docker Compose auto-manages Postgres credentials (demo_user/demo_pass)
+- **Required for testing**: `.env` file optional; EventSourcingDB 1.3.0 from `EVENTSOURCINGDB_BINARY` or Docker
 - **Stronghold secret manager**: Generates `stronghold.dat` at runtime; controlled via `UNICORE__SECRET_MANAGER__STRONGHOLD_PATH`
 
 ## Pre-commit Validation (Always Trust CI, Validate Locally First)

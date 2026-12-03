@@ -680,7 +680,7 @@ impl Identity {
     /// store of the context named `name`: the kit verifies every event, reconnects after a failure that may pass, from
     /// the last event applied, and ends the run after one that will not. It stops when `token` is cancelled; take it
     /// from [`Identity::child_token`] to stop it with the context too. The bridge of the connection integration events
-    /// to the event bus is such a projection.
+    /// to the event bus was such a projection, until the integration event stream replaced the event bus.
     pub fn start_connection_projection<P: Projection>(
         &self,
         projection: Arc<P>,

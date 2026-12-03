@@ -34,7 +34,7 @@ report the intended design. Everything else is in scope:
 ./scripts/fuzz-openapi.sh
 ```
 
-The script builds the agent image, starts it against a throwaway Postgres and EventSourcingDB via
+The script builds the agent image, starts it against a throwaway EventSourcingDB via
 `agent_application/docker/compose.fuzz.yaml`, seeds it with resources (see below), runs Schemathesis
 inside the same compose network, and tears everything down. It needs Docker and nothing else — no
 local Python or Schemathesis installation.
@@ -101,7 +101,7 @@ need a remote issuer, wallet or agent.
 
 - The dictionaries above.
 - No `NUL` characters: the API rejects them in front of every handler on purpose
-  (`request#unsupported-character`), because the event stores cannot hold them.
+  (`request#unsupported-character`), which the previous event stores could not hold.
 - No output sanitization: the fuzz instance only holds throwaway data and secrets.
 - `422` counts as an accepted answer to a schema-valid request (`positive_data_acceptance`): a request
   can match the schema and still refer to a template that is not published or a resource that does

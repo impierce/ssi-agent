@@ -1,4 +1,4 @@
-//! Executing a command through a [`Store`], logged as the command handler of `cqrs-es` logs it, and the failures of
+//! Executing a command through a [`Store`], logged as the command handler of `cqrs-es` logged it, and the failures of
 //! the store, told apart for the error types of the bounded contexts.
 
 use crate::{aggregate_id, error_chain};
@@ -8,7 +8,7 @@ use architecturekit::{Command, Decider, ExecuteError, Permanent, State, Store, T
 use shared_kernel::authorization::CommandOperation;
 use tracing::{debug, error};
 
-/// Executes `command` with `decider` on `store`, and logs it as the command handler of `cqrs-es` does: the command at
+/// Executes `command` with `decider` on `store`, and logs it as the command handler of `cqrs-es` did: the command at
 /// `debug` by its aggregate ID and operation name, a refusal at `debug`, a failure at `error` with its causes, and
 /// every event written at `debug` by its aggregate ID, event ID and type.
 ///

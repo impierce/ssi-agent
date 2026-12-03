@@ -6,7 +6,6 @@ members = [
     "agent_macros",
     "agent_secret_manager",
     "agent_shared",
-    "agent_store",
 
     "shared-kernel",
 
@@ -22,7 +21,6 @@ members = [
     "bounded-contexts/bc-verification",
 
     "infrastructure/stores/eventsourcingdb",
-    "infrastructure/stores/mongodb",
     "infrastructure/adapters/kms-aws",
     "infrastructure/adapters/kms-stackit",
     "infrastructure/adapters/issuance-authorization",
@@ -70,7 +68,6 @@ async-trait = "0.1"
 axum = "0.8"
 base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
-cqrs-es = "0.5.0"
 derive_more = { version = "2.1", features = ["eq"] }
 flate2 = "1.1"
 futures = "0.3"
@@ -82,7 +79,6 @@ jsonschema = { version = "0.46", default-features = false }
 jsonwebtoken = { version = "11.1", default-features = false, features = ["aws_lc_rs"] }
 lazy_static = "1.4"
 mime = { version = "0.3" }
-mongo-es = "0.4.2"
 once_cell = { version = "1.19" }
 opentelemetry = "0.33"
 percent-encoding = "2.3"

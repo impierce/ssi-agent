@@ -30,14 +30,12 @@ axum-auth = "0.8"
 axum-macros = "0.5"
 base64.workspace = true
 chrono.workspace = true
-cqrs-es.workspace = true
 futures.workspace = true
 http = "1.3"
 http-api-problem = { version = "0.60", features = ["axum", "api-error"] }
 http-body-util = "0.1"
 hyper = { version = "1.2" }
 identity-kit.workspace = true
-indexmap.workspace = true
 jsonwebtoken.workspace = true
 oid4vc-core.workspace = true
 oid4vci.workspace = true
@@ -64,7 +62,6 @@ agent_secret_manager = { path = "../agent_secret_manager", features = [
     "test_utils",
 ] }
 agent_shared = { path = "../agent_shared", features = ["test_utils"] }
-agent_store = { path = "../agent_store" }
 bc-authorization = { path = "../bounded-contexts/bc-authorization", features = ["test_utils"] }
 bc-event-publishing = { workspace = true, features = ["test-utils"] }
 bc-holder = { path = "../bounded-contexts/bc-holder", features = ["test_utils"] }
@@ -76,7 +73,6 @@ bc-verification = { path = "../bounded-contexts/bc-verification", features = ["t
 eventsourcingdb = { path = "../infrastructure/stores/eventsourcingdb", features = ["test_utils"] }
 issuance-authorization = { path = "../infrastructure/adapters/issuance-authorization" }
 model-conformance = { path = "../model-conformance" }
-shared-kernel = { workspace = true, features = ["test-utils"] }
 verification-authorization = { path = "../infrastructure/adapters/verification-authorization", features = [
     "test_utils",
 ] }

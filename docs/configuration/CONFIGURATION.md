@@ -277,45 +277,16 @@ When traces are exported via OpenTelemetry, `json` log lines written within a sp
 log_format: text
 ```
 
-### Event store
+### Event store _(removed)_
 
-The event store is used to persist events and serves as UniCore's persistence layer for every context but the holder,
-library, key management and identity contexts, which run on [EventSourcingDB](#eventsourcingdb). UniCore needs both.
-
-| Environment variable                      | `config.yaml`                   |
-| ----------------------------------------- | ------------------------------- |
-| `UNICORE__EVENT_STORE__TYPE`              | `event_store.type`              |
-| `UNICORE__EVENT_STORE__CONNECTION_STRING` | `event_store.connection_string` |
-
-#### Values
-
-##### `type`
-
-- `mongodb` _(default)_
-- `postgres`
-- `in_memory`: only with the `development` [profile](./profiles.md), where it is the default; the `production` profile
-  refuses to start with it. Events are lost on restart, and concurrent commands on the same aggregate are not detected
-  as conflicts, unlike with `mongodb` and `postgres`: both commit, and the later one can drop the events of the
-  earlier one.
-
-##### `connection_string`
-
-Only required when `type` is `postgres`.
-
-#### Example
-
-```yaml
-event_store:
-  type: postgres
-  connection_string: postgresql://user:password@database:5432/demo
-```
+The `event_store` section (`UNICORE__EVENT_STORE__*`) is removed: every context runs on [EventSourcingDB](#eventsourcingdb).
+UniCore refuses to start while the configuration file or the environment still sets it; see
+[Removing the previous event store](../migration-guides/Removing%20the%20previous%20event%20store.md).
 
 ### EventSourcingDB
 
-The holder context, the credentials and presentations your organisation holds itself, the library context, the
-identity context (the profile, the DID documents, their services and the connections) and, with the `kms` feature flag,
-the key management context run on [EventSourcingDB](https://www.eventsourcingdb.io); every other context stays on the
-[event store](#event-store) for now. This section is required: without it, UniCore does not start, and its error names the settings it needs. Neither
+Every context runs on [EventSourcingDB](https://www.eventsourcingdb.io)
+([ADR 0013](../adr/0013-architecturekit-and-eventsourcingdb-as-foundation.md)). This section is required: without it, UniCore does not start, and its error names the settings it needs. Neither
 profile sets it.
 
 UniCore is tested against EventSourcingDB 1.3.0 (image `thenativeweb/eventsourcingdb:1.3.0`). It runs on
@@ -364,7 +335,7 @@ How long startup waits, in milliseconds, for the holder's read models to catch u
   up to a minute, logging each attempt; every command then waits the full 5 seconds. `/readyz` does not show this.
 - The holder's events written by earlier versions, which kept the holder context in the event store, are not carried
   over to EventSourcingDB: offers, credentials and presentations received before the update are no longer listed.
-  They stay in the event store, unread; the verification of persisted events accepts them.
+  UniCore no longer opens the event store they stay in.
 - Likewise the identity context's events of earlier versions: the profile, the documents, the services and the
   connections are created anew from the configuration at the first start after the update, and what was changed at
   runtime is gone; see
@@ -372,8 +343,8 @@ How long startup waits, in milliseconds, for the holder's read models to catch u
 - At start, the identity context brings the profile in line with the first `display`, the documents with `did_methods`
   and `signing_algorithms_supported`, and maintains the services, deciding from its events: a start that finds nothing
   to change writes nothing. It also starts the hourly maintenance, the retry of signing keys that cannot be had and
-  the bridge that publishes the connection integration events of new events to the event bus.
-- The holder routes answer as they did on the event store, with the exceptions listed in `model/BEHAVIOUR-CHANGES.md`
+  its projections; its integration events reach the publishers through the integration event stream.
+- The holder routes answer as they did on the previous event store, with the exceptions listed in `model/BEHAVIOUR-CHANGES.md`
   of the repository: a few new problem types ([holder](../problem-details/holder.md),
   [persistence](../problem-details/persistence.md)); refusals of accepting an offer that has been rejected or
   completed, that offers several credential configurations, or one the issuer does not list; and refusals of a
@@ -446,7 +417,7 @@ Connects UniCore to external key providers, so that keys can be generated in, an
 UniCore loads the KMS keys of the `did:web` document once, at startup, and doesn't ask their provider about them again while they sign. A key deleted or disabled in its provider still shows as available in `get-signing-keys` until the next signature with it fails. From then on, the configured key of its algorithm signs instead, and UniCore asks the provider for the key again in the background, after 1 second and then twice as long each time, up to every 5 minutes, until the key signs again or turns out to be deleted. A key that couldn't be loaded at startup is retried the same way. Keys that sign are never asked about. This assumes a single UniCore instance per deployment: keys added, selected or removed through another instance aren't picked up.
 
 The KMS records its key providers and keys in [EventSourcingDB](#eventsourcingdb), so the feature needs the
-`eventsourcingdb` section, and none of the event store's tables. Updating from a release that kept them in the event
+`eventsourcingdb` section. Updating from a release that kept them in the previous event
 store: see [Migrating the key management context to EventSourcingDB](../migration-guides/Migrating%20the%20key%20management%20context%20to%20EventSourcingDB.md).
 
 Progress:

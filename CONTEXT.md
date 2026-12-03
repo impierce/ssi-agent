@@ -22,8 +22,11 @@ Find where domain concepts live in code:
 | `bc-verification`     | Verification, relying party         | `AuthorizationRequest`                | `src/request.rs`, `src/facade.rs` (on ArchitectureKit and EventSourcingDB) |
 | `bc-authorization`    | OAuth 2.0 authorization server      | `Client`, `OAuth2AuthorizationRequest`, `AuthorizationCode`, `AccessToken` | `src/request.rs`, `src/code.rs`, `src/facade.rs` (on ArchitectureKit and EventSourcingDB) |
 | `bc-identity`         | DID, Profile, Service, Connection   | `Profile`, `Document`, `Service`, `Connection` | `src/document.rs`, `src/profile.rs`, `src/facade.rs` (on ArchitectureKit and EventSourcingDB) |
-| `agent_api_http`      | HTTP API, Handlers, Routing         | N/A (presentation layer)              | `src/handlers.rs`, `src/v0/`                            |
-| `shared-kernel`       | CQRS Patterns, Dependency Injection | N/A (infrastructure)                  | `src/application_service.rs`, `src/command_handler.rs`  |
+| `agent_api_http`      | HTTP API, Handlers, Routing         | N/A (presentation layer)              | `src/lib.rs`, `src/v0/`                                 |
+| `bc-library`          | Templates, Catalogs                 | `Template`, `Catalog`                 | `src/template.rs`, `src/catalog.rs`, `src/facade.rs` (on ArchitectureKit and EventSourcingDB) |
+| `bc-key-management`   | Key providers, Keys                 | `KeyProvider`, `Key`                  | `src/key.rs`, `src/key_providers.rs`, `src/facade.rs` (on ArchitectureKit and EventSourcingDB) |
+| `bc-event-publishing` | Event publishers, integration event stream | `EventPublisher`              | `src/publisher.rs`, `src/stream.rs`, `src/facade.rs` (on ArchitectureKit and EventSourcingDB) |
+| `shared-kernel`       | Authorization, integration events   | N/A (infrastructure)                  | `src/authorization.rs`, `src/integration_event.rs`, `src/event_bus.rs` |
 
 ## Key Architectural Patterns
 
@@ -53,16 +56,18 @@ Aggregates group related entities under a root entity. The root enforces busines
 
 ## Persistence Layer
 
-- **Write Model**: Event store (PostgreSQL via `cqrs-es` crate)
-- **Read Model**: Projections that materialize events into queryable views
-- Both live in `infrastructure/stores/` (Postgres adapter)
+- **Write Model**: Events in EventSourcingDB, written by the deciders of each context through ArchitectureKit, with a
+  precondition on the subject they read
+- **Read Model**: Projections of each context that observe EventSourcingDB and keep their read models in memory
+- What every context shares lives in `infrastructure/stores/eventsourcingdb`; see
+  [ADR 0013](docs/adr/0013-architecturekit-and-eventsourcingdb-as-foundation.md)
 
 ## Cross-Context Integration
 
 Contexts communicate via:
 
 1. **HTTP (API boundary)** — External consumers call REST endpoints
-2. **Events** — Published via event publisher (HTTP or NATS)
+2. **Events** — Integration events from the integration event stream of `bc-event-publishing`, delivered by event publishers (HTTP or NATS) and `GET /v0/events`
 3. **Queries** — Read-only access to specific data
 
 No direct database access between contexts; all coupling is intentional and explicit.

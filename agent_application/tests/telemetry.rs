@@ -76,7 +76,6 @@ async fn traces_logs_and_metrics_are_exported_via_otlp() {
         std::env::remove_var(variable);
     }
     std::env::set_var("UNICORE__PROFILE", "development");
-    std::env::set_var("UNICORE__EVENT_STORE__TYPE", "in_memory");
     std::env::set_var("OTEL_SERVICE_NAME", &service_name);
     std::env::set_var("OTEL_EXPORTER_OTLP_ENDPOINT", &otlp_grpc);
     std::env::set_var("OTEL_EXPORTER_OTLP_LOGS_PROTOCOL", "http/protobuf");
