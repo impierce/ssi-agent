@@ -492,3 +492,42 @@ checked with a grep before it goes: `bc-issuance` (`IntegrationEvents`, `cloud_e
 `AGGREGATE_TYPE`, `Verification::start_request_projection`, `revision()`), `bc-library`
 (`integration_events::cloud_event`, `AGGREGATE_TYPE`), `bc-event-publishing` (the `test-utils` feature, the
 dev-dependency on `agent_shared` with `test_utils`, the `RwLock` of `KnownEventTypes`).
+
+### Decisions
+
+| Question | Decision | Alternative | Why |
+| --- | --- | --- | --- |
+| R1: what a configuration with `event_store` does | Refused at load, with a message that names `docs/migration-guides/Removing the previous event store.md` (B-35); the YAML key and `UNICORE__EVENT_STORE` / `UNICORE__EVENT_STORE__*` in any letter case count. | Ignore it with a warning, as `event_publishers` is | A deployment that updates would otherwise start without a sign that its previous database is no longer read; the refusal costs one edit of the configuration. |
+| R2: what marks the application ready | `ApplicationState::mark_ready`, which `run` calls right after the start; an application built on `agent_application` calls it where it called `verify_persisted_events` (B-36). The projections still gate `/readyz`. | Mark ready inside `ApplicationState::new`; keep a no-op `verify_persisted_events` | An embedding application decides when everything of its own has started, as before; a no-op under the old name would hide that nothing is verified any more. |
+| R3: `integration_projector` | Renamed to `integration_events`, items unchanged. | Delete it, move its items to `bc-event-publishing` | Still used: the type lists of the stream and the generator of `docs/integration-events.md` live there; only its name refers to the removed projectors. |
+| R4: the restart test on the previous stores | One restart test on EventSourcingDB in `agent_application/tests/restart.rs`, run in every test run, with every assertion of before but those on the previous store (B-38). | Delete it with the stores | It is the only test that restarts the whole application on the same database. |
+| R5: `QueryHandlerError` | Keeps its name and `Authorization`; `Persistence(PersistenceError)` becomes `Unexpected(Box<dyn Error + Send + Sync>)`, answered `500 unexpected#unexpected-error` as before. | Replace it with each context's own error | The port `Templates` of `bc-issuance` and `LibraryState` use it; the answer stays the same. |
+| R6: `EventBusError` | `Lagged` and `Closed` stay, the stream and its subscribers use them; `Source` and `UnsupportedPosition` and the problem mapping of the error go (B-37). | Keep the mapping | No route answered with it since the event publishing context moved. |
+| R7: `service_registry` | Deleted with `application_service`, which it was built on. | Keep it | Nothing used it. |
+| R8: the `NUL` check of `agent_api_http` | Kept; its comment names the previous store as the reason it was added. | Remove it with PostgreSQL | Removing it would change what the API answers (`request#unsupported-character`). |
+| R9: the leftovers in the contexts (inventory, last paragraph) | Left as they are. | Remove them in this step | They are inside the contexts and work; removing them changes the contexts' code and conformance tests, which is each context's step 4. |
+
+### What was removed
+
+- Crates: `agent_store`, `infrastructure/stores/mongodb`. Dependencies: `cqrs-es`, `mongo-es`, `postgres-es` and with
+  them `mongodb`, `bson`, `sqlx` and `libsqlite3-sys`; from `shared-kernel` also `tokio`, `tokio-stream`, `tracing`,
+  `url` and the feature `test-utils`; from `agent_shared` `model-conformance`, `indexmap` and `time`; the `postgres`
+  feature of `testcontainers-modules`; the advisory ignore `RUSTSEC-2026-0459`.
+- Modules: `agent_application::event_verification`, `EventVerification` and `verify_persisted_events(_with)`;
+  `shared-kernel`'s `application_service`, `command_handler`, `custom_queries`, `service_registry`,
+  `streaming_event_store`, `view_repository` and `test_utils`, the `cqrs_es` parts of `event_bus` and the projectors of
+  `integration_event`; `agent_shared`'s `application_state`, `conformance`, `custom_queries`, `generic_query` and the
+  handlers but the authorization helpers; `agent_api_http`'s handlers but `caller`, and the error impls of `cqrs_es`
+  and `EventBusError`.
+- Configuration: `event_store` and its production checks. Tests: `agent_application/tests/mongodb.rs`, `postgres.rs`,
+  `common/`. Docker: `cqrs-postgres-db`, `pg-admin`, `fuzz-postgres`, `agent_application/docker/db/`.
+- Documentation: ADR 0013 describes the new foundation; ADRs 0007, 0008 and 0011 are superseded by it, ADR 0004 is
+  annotated; the event store is gone from the configuration, quick start, memory, problem details, `CONTEXT.md`,
+  `AGENTS.md`, the copilot instructions and the READMEs of `shared-kernel` and `infrastructure/stores`.
+
+### End state
+
+`cargo tree -i <crate> --workspace` matches no package for `cqrs-es`, `mongo-es`, `postgres-es`, `mongodb`, `bson` and
+`sqlx`, and `Cargo.lock` has none of them. What remains of the previous foundation is in the documentation of the
+contexts, which compares their behaviour with the implementation on `cqrs-es`, in the model of the event publishing
+context (its glossary still describes the event bus), and in the leftovers of R9.
