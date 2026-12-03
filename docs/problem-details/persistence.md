@@ -29,3 +29,13 @@ schema mismatch—often resulting from changes in the event format without suppo
 ### Resolution
 
 Because data migration is currently not supported in UniCore, the only resolution is to reset the event store by wiping the existing data.
+
+## Created Resource Unavailable
+
+This error is raised with `500 Internal Server Error` when a request that creates a resource succeeded, but the new
+resource could not be read back for the response. The resource exists: the extension member `resourceId` holds its ID.
+
+### Resolution
+
+Don't retry the request, because a retry creates another resource. Read the resource by its `resourceId` once the
+underlying problem is solved, and consult the system logs, which record the ID and the cause.

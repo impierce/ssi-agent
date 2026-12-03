@@ -1,6 +1,6 @@
 pub mod openapi;
 pub mod queries;
-use crate::error::IntoApiErrorExt;
+use crate::error::{created_resource, IntoApiErrorExt};
 use crate::extractors::{JsonBody, RequestActor};
 use crate::handlers::{authorize_command, caller, command_handler};
 use crate::API_VERSION;
@@ -78,6 +78,7 @@ pub struct CreateCatalogRequest {
         (status = 201, description = "Catalog created successfully", body = CatalogDto),
         (status = 400, description = "Malformed JSON request body, or an empty catalog name"),
         (status = 422, description = "Request body does not match the expected schema"),
+        (status = 500, description = "The catalog was created, but could not be read back: `Created Resource Unavailable`, with its ID in `resourceId`. Don't retry"),
     )
     )]
 #[axum_macros::debug_handler]
@@ -104,21 +105,20 @@ pub(crate) async fn create_catalog(
     .await?;
 
     // Return the created catalog
-    get_changed_catalog(&state, caller(actor), &catalog_id)
-        .await
-        .map_err(IntoApiErrorExt::into_api_error)?
-        .map(|catalog_view| {
-            (
-                StatusCode::CREATED,
-                [(
-                    header::LOCATION,
-                    format!("{API_VERSION}/get-catalog-by-id/{catalog_id}"),
-                )],
-                Json(CatalogDto::from(catalog_view)),
-            )
-                .into_response()
-        })
-        .ok_or_else(|| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR))
+    let catalog_view = created_resource(
+        &catalog_id,
+        get_changed_catalog(&state, caller(actor), &catalog_id).await,
+    )
+    .map_err(IntoApiErrorExt::into_api_error)?;
+    Ok((
+        StatusCode::CREATED,
+        [(
+            header::LOCATION,
+            format!("{API_VERSION}/get-catalog-by-id/{catalog_id}"),
+        )],
+        Json(CatalogDto::from(catalog_view)),
+    )
+        .into_response())
 }
 
 #[derive(Deserialize, Serialize, Default, utoipa::ToSchema)]

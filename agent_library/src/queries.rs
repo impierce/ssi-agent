@@ -8,7 +8,6 @@ use crate::catalog::views::{view_all_catalogs::AllCatalogsView, CatalogView};
 use crate::state::LibraryState;
 use crate::template::views::{all_templates::AllTemplatesView, TemplateView};
 use agent_shared::handlers::{query_handler, QueryHandlerError};
-use indexmap::IndexMap;
 use shared_kernel::authorization::{Caller, CallerAccess, FilteredRead, QueryOperation, ReadDecision, ReadRequest};
 use shared_kernel::view_repository::load_by_id;
 use std::collections::HashSet;
@@ -147,12 +146,12 @@ pub async fn list_templates(
         .collect())
 }
 
-/// Returns the catalogs the caller may read, by ID, in the order they were created, oldest first. Their
+/// Returns the catalogs the caller may read, in the order they were created, oldest first. Their
 /// `template_ids` hold only the templates the authorization checker doesn't hide from the caller.
 pub async fn list_catalogs(
     state: &LibraryState,
     caller: Caller,
-) -> Result<IndexMap<String, Viewed<CatalogView>>, QueryHandlerError> {
+) -> Result<Vec<Viewed<CatalogView>>, QueryHandlerError> {
     let Some(all_catalogs) = query_handler::<_, AllCatalogsView>(
         state.authorization_checker.clone(),
         caller.clone(),
@@ -162,7 +161,7 @@ pub async fn list_catalogs(
     )
     .await?
     else {
-        return Ok(IndexMap::new());
+        return Ok(Vec::new());
     };
 
     let mut catalogs: Vec<CatalogView> = all_catalogs.catalogs.into_values().collect();
@@ -171,7 +170,6 @@ pub async fn list_catalogs(
         .into_iter()
         .zip(decisions)
         .filter_map(|(view, decision)| Viewed::if_allowed(view, decision))
-        .map(|catalog| (catalog.view.catalog_id.clone(), catalog))
         .collect())
 }
 
