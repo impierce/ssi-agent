@@ -16,7 +16,7 @@ use aws_sdk_kms::{
 };
 use futures::{stream, StreamExt as _, TryStreamExt as _};
 use identity_kit::{
-    jose::JwsAlgorithm,
+    jose::{Jwk, JwsAlgorithm},
     keys::{KeyId, KeySpec, KeyStoreError},
 };
 use std::{collections::HashMap, sync::RwLock, time::Duration};
@@ -52,6 +52,9 @@ pub struct AwsKmsAmbientKeyProvider {
     /// The algorithm of every key looked up so far by key ID or key ARN, which always name the same key. A key's spec
     /// never changes in AWS KMS.
     algorithms: RwLock<HashMap<String, JwsAlgorithm>>,
+    /// The public key of every key fetched so far by key ID or key ARN, which never changes in AWS KMS. Only signing
+    /// reads it, so that an ML-DSA signature doesn't ask AWS KMS for the key its external μ is computed from.
+    public_keys: RwLock<HashMap<String, Jwk>>,
     /// The deployment this instance belongs to, which names and tags its keys, if any.
     deployment_alias: Option<String>,
 }
@@ -77,6 +80,7 @@ impl AwsKmsAmbientKeyProvider {
             client,
             deadline: REQUEST_DEADLINE,
             algorithms: RwLock::default(),
+            public_keys: RwLock::default(),
             deployment_alias: None,
         }
     }
