@@ -23,8 +23,10 @@ fn has_legacy_event_publishers_setting(config: &config::Config) -> bool {
         })
 }
 
-/// The migration guide an operator follows to remove the `event_store` section.
-const EVENT_STORE_MIGRATION_GUIDE: &str = "docs/migration-guides/Removing the previous event store.md";
+/// The migration guide an operator follows to remove the `event_store` section, by its title and where it is, since a
+/// deployment has no checkout of the repository.
+const EVENT_STORE_MIGRATION_GUIDE: &str =
+    "the migration guide 'Removing the previous event store' (`docs/migration-guides` of the UniCore repository)";
 
 /// Whether the configuration file or the environment sets the removed `event_store` section, or any of its settings.
 fn has_removed_event_store_setting(config: &config::Config) -> bool {
@@ -44,7 +46,7 @@ fn refuse_removed_settings(config: &config::Config) -> Result<(), config::Config
         return Err(config::ConfigError::Message(format!(
             "The `event_store` section (`UNICORE__EVENT_STORE__*`) is no longer supported: every context runs on \
              EventSourcingDB (`eventsourcingdb`), and the previous event store is not opened any more. Remove the \
-             section from the configuration file and the environment; see `{EVENT_STORE_MIGRATION_GUIDE}`"
+             section from the configuration file and the environment; see {EVENT_STORE_MIGRATION_GUIDE}"
         )));
     }
     Ok(())
@@ -137,7 +139,13 @@ mod tests {
             .build()
             .unwrap();
         let error = refuse_removed_settings(&yaml_with_event_store).unwrap_err().to_string();
-        assert!(error.contains(EVENT_STORE_MIGRATION_GUIDE), "{error}");
+        assert!(
+            error.ends_with(
+                "see the migration guide 'Removing the previous event store' (`docs/migration-guides` of the UniCore \
+                 repository)"
+            ),
+            "{error}"
+        );
         assert!(!error.contains("secret"), "{error}");
 
         for (key, value) in [
