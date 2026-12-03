@@ -8,7 +8,7 @@ use hyper::StatusCode;
 
 impl IntoApiErrorExt for EventPublisherError {
     fn into_api_error(self) -> ApiError {
-        let message = self.to_string();
+        let message = self.message_with_detail();
         match self {
             EventPublisherError::TooLarge => ApiError::builder(StatusCode::PAYLOAD_TOO_LARGE)
                 .title("Event Publisher Too Large")
@@ -118,5 +118,39 @@ mod tests {
                 Some("events#invalid-event-publisher-configuration"),
             ),
         ]);
+    }
+
+    /// A refused configuration answers the URL or subject it names, as before; only the log leaves it out.
+    #[test]
+    fn a_refused_configuration_answers_its_url_or_subject() {
+        let reason = || "scheme must be `http` or `https`".to_string();
+        for (invalid, message) in [
+            (
+                InvalidPublisherConfig::InvalidTargetUrl {
+                    url: "ftp://hooks.example.org/<redacted>".to_string(),
+                    reason: reason(),
+                },
+                "Invalid HTTP target URL `ftp://hooks.example.org/<redacted>`: scheme must be `http` or `https`",
+            ),
+            (
+                InvalidPublisherConfig::InvalidNatsUrl {
+                    url: "<redacted>".to_string(),
+                    reason: reason(),
+                },
+                "Invalid NATS URL `<redacted>`: scheme must be `http` or `https`",
+            ),
+            (
+                InvalidPublisherConfig::InvalidNatsSubject {
+                    subject: "unicore.events.*".to_string(),
+                    reason: reason(),
+                },
+                "Invalid NATS subject `unicore.events.*`: scheme must be `http` or `https`",
+            ),
+        ] {
+            let refusal = EventPublisherError::from(CreateEventPublisherError::InvalidConfiguration(invalid));
+            let detail = refusal.detail().unwrap().to_string();
+            assert!(!refusal.to_string().contains(&detail), "{refusal}");
+            assert_eq!(refusal.into_api_error().message(), Some(message));
+        }
     }
 }

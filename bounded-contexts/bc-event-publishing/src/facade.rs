@@ -185,7 +185,8 @@ impl Inner {
     where
         C: Command + CommandOperation + Clone,
     {
-        let written = eventsourcingdb::execute(&self.store, decider, command).await?;
+        let written =
+            eventsourcingdb::execute_with_detail(&self.store, decider, command, EventPublisherError::detail).await?;
         self.read_your_writes(&written).await;
         Ok(written)
     }

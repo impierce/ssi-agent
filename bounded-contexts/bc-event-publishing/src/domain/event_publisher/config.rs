@@ -333,11 +333,14 @@ pub enum EventPublisherConfig {
     Nats(NatsPublisherConfig),
 }
 
-/// Why a transport configuration was rejected.
+/// Why a transport configuration was rejected. The URL or the subject sent is no part of the message (the log line
+/// `Command rejected` carries the message): [`InvalidPublisherConfig::detail`] gives it, its URL already redacted, and
+/// [`InvalidPublisherConfig::message_with_detail`] the message with it, as the routes answer it.
 #[derive(Debug, thiserror::Error, PartialEq, Eq, Clone, shared_kernel::strum::VariantNames)]
 #[strum(crate = "shared_kernel::strum")]
 pub enum InvalidPublisherConfig {
-    #[error("Invalid HTTP target URL `{url}`: {reason}")]
+    /// The URL is not part of the message.
+    #[error("Invalid HTTP target URL: {reason}")]
     InvalidTargetUrl { url: String, reason: String },
     #[error("Invalid HTTP header name `{name}`: {reason}")]
     InvalidHeaderName { name: String, reason: String },
@@ -349,12 +352,38 @@ pub enum InvalidPublisherConfig {
         "Cannot preserve existing HTTP headers when changing target URL origin; provide explicit `headers` or `{{}}` to clear them"
     )]
     CrossOriginHeaderPreservationNotAllowed,
-    #[error("Invalid NATS URL `{url}`: {reason}")]
+    /// The URL is not part of the message.
+    #[error("Invalid NATS URL: {reason}")]
     InvalidNatsUrl { url: String, reason: String },
     #[error("NATS subject must not be empty")]
     EmptyNatsSubject,
-    #[error("Invalid NATS subject `{subject}`: {reason}")]
+    /// The subject is not part of the message.
+    #[error("Invalid NATS subject: {reason}")]
     InvalidNatsSubject { subject: String, reason: String },
+}
+
+impl InvalidPublisherConfig {
+    /// The target URL, already redacted for logging, the NATS URL, likewise, or the NATS subject that was refused;
+    /// `None` for the other refusals. It is logged only as a sensitive value.
+    #[must_use]
+    pub fn detail(&self) -> Option<&str> {
+        match self {
+            Self::InvalidTargetUrl { url, .. } | Self::InvalidNatsUrl { url, .. } => Some(url),
+            Self::InvalidNatsSubject { subject, .. } => Some(subject),
+            _ => None,
+        }
+    }
+
+    /// The message with the URL or subject refused, as the routes answer it.
+    #[must_use]
+    pub fn message_with_detail(&self) -> String {
+        match self {
+            Self::InvalidTargetUrl { url, reason } => format!("Invalid HTTP target URL `{url}`: {reason}"),
+            Self::InvalidNatsUrl { url, reason } => format!("Invalid NATS URL `{url}`: {reason}"),
+            Self::InvalidNatsSubject { subject, reason } => format!("Invalid NATS subject `{subject}`: {reason}"),
+            _ => self.to_string(),
+        }
+    }
 }
 
 impl HttpPublisherConfig {

@@ -37,6 +37,7 @@ model-conformance = { path = "../../model-conformance" }
 
 architecturekit = { version = "1.0.2", features = ["testing"] }
 testcontainers-modules = { version = "0.15", features = ["nats"] }
+tracing-subscriber.workspace = true
 tracing-test.workspace = true
 wiremock.workspace = true
 

@@ -39,3 +39,30 @@ pub enum EventPublisherError {
     #[error("The event publisher does not fit into an event of 64 KiB")]
     TooLarge,
 }
+
+impl EventPublisherError {
+    /// The configuration refused, if it is the reason.
+    fn invalid_configuration(&self) -> Option<&InvalidPublisherConfig> {
+        match self {
+            Self::CreateEventPublisherError(CreateEventPublisherError::InvalidConfiguration(invalid))
+            | Self::UpdateEventPublisherError(UpdateEventPublisherError::InvalidConfiguration(invalid)) => {
+                Some(invalid)
+            }
+            _ => None,
+        }
+    }
+
+    /// The URL or NATS subject of a refused configuration ([`InvalidPublisherConfig::detail`]); `None` for the other
+    /// refusals. It is logged only as a sensitive value.
+    #[must_use]
+    pub fn detail(&self) -> Option<&str> {
+        self.invalid_configuration().and_then(InvalidPublisherConfig::detail)
+    }
+
+    /// The message with the URL or NATS subject of a refused configuration, as the routes answer it.
+    #[must_use]
+    pub fn message_with_detail(&self) -> String {
+        self.invalid_configuration()
+            .map_or_else(|| self.to_string(), InvalidPublisherConfig::message_with_detail)
+    }
+}
