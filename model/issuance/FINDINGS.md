@@ -700,7 +700,9 @@ and allocate the index; the TODO on the display of the credential issuer metadat
 (`facade.rs`); the three TODOs "provide full type" to the fields of `Offer` (`offer.rs`); the TODO of the problem types
 of `error.rs` and the TODO "stronger types" of the reissuance request stay in `agent_api_http`. The TODOs of
 `agent_issuance` that `bc-issuance` had copied in run 2 (section 8) are the only ones left of them. Made outdated by
-this work, not removed: the TODO on polling (D2 waits on the subject, no polling is left), the TODO "Clearly indicate
+this work, and removed after the migration with the reason in [`../RESOLVED-TODOS.md`](../RESOLVED-TODOS.md): the TODO
+on polling (D2 waits on the subject, no polling is left), the TODO on the domain logic of the index allocation, and
+"add proper errors within NonceError". Not solved: the TODO "Clearly indicate
 which errors can occur in the API endpoints (ApiError) and which in the Public endpoints (PublicError)" stands where it
 stood. None names a deleted file. Four TODOs the cut-over had left behind are back since the review of the cut-over,
 unchanged, next to the code that took their place: "rename to `DataCredentialCreated`?" of the event of an unsigned

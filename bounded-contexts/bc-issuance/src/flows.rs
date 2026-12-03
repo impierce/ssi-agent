@@ -1422,7 +1422,6 @@ impl Issuance {
         let subject_id = written::<CredentialRequestVerified>(&all_written, "verified credential request")?.subject_id;
 
         let timeout = Duration::from_millis(config().external_server_response_timeout_ms);
-        // TODO: replace this polling solution with a call to the `TxChannelRegistry` as described here: https://github.com/impierce/ssi-agent/issues/75
         let offer = self.offer_with_credentials(&offer_id, timeout).await?;
         // The wait for the credentials may take longer than the read-your-writes deadline: that starts after it.
         let deadline = deadline();
@@ -1455,7 +1454,6 @@ impl Issuance {
                 Signing::ExistingIndex(status_list_id, index) => Some(StatusListEntry { status_list_id, index }),
                 Signing::NewIndex => {
                     // Find a status list which is not full
-                    // TODO: this contains quite some domain logic and should actually be moved there.
                     Some(
                         self.allocate_index_until(&access.as_internal(), deadline)
                             .await

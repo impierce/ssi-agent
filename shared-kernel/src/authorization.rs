@@ -152,12 +152,6 @@ pub trait CommandOperation {
 ///
 /// Operation names are compatibility-sensitive authorization identifiers. They describe the
 /// attempted operation rather than a permission and must not be renamed casually once published.
-///
-/// TODO: Replace this view-based contract with typed query values when the direct repository
-/// query API is redesigned, or when multiple authorized operations need to return the same view
-/// type. The current handler receives no query value, so the view type is temporarily the only
-/// compile-time place to associate a stable operation identity. This assumes one operation per
-/// view; resource identity is supplied separately at dispatch and remains untyped.
 pub trait QueryOperation {
     const OPERATION_NAME: &'static str;
 }

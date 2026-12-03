@@ -20,6 +20,7 @@ state are in [`MIGRATION.md`](MIGRATION.md).
 | `FINDINGS.md` | findings and decisions of `holder`, and the conventions of the whole model (sections 1, 4 and 6) |
 | `BEHAVIOUR-CHANGES.md` | where `bc-holder` differs from the removed `agent_holder` |
 | `MIGRATION.md` | plan and state of the migration |
+| `RESOLVED-TODOS.md` | TODO comments removed from the code as solved by the migration, each with the reason |
 | `EVENTS.md` | one table over all events, for the review of which belong in the history |
 
 ## Contexts
