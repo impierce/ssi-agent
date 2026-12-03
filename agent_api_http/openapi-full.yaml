@@ -553,7 +553,7 @@ paths:
     get:
       tags:
       - Probes
-      summary: A readiness probe that reports whether persisted events are compatible and projections run.
+      summary: A readiness probe that reports whether the application was marked ready and its projections run.
       operationId: readyz
       responses:
         '200':
