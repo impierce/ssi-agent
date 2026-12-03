@@ -483,44 +483,10 @@ impl Issuance {
         &self.supervision
     }
 
-    /// A token that is cancelled when the context stops, for what runs on the context, such as the projections of
-    /// [`Issuance::start_projection_of`].
+    /// A token that is cancelled when the context stops, for what runs on the context.
     #[must_use]
     pub fn child_token(&self) -> CancellationToken {
         self.token.child_token()
-    }
-
-    /// Starts `projection` on the events of every instance of `aggregate`, from the first one on, named `name`, until
-    /// `token` is cancelled: for the bridge of the integration events and the like.
-    pub fn start_projection_of<P: architecturekit::Projection>(
-        &self,
-        aggregate: Aggregate,
-        projection: Arc<P>,
-        name: &str,
-        token: CancellationToken,
-    ) -> ProjectionRun {
-        self.inner.store.start_projection(
-            Subjects::tree(aggregate.root()),
-            projection,
-            token,
-            ProjectionOptions::named(name),
-        )
-    }
-
-    /// The ID of the last event of `aggregate` the read model of its instances has seen, `None` before the first, or
-    /// for an aggregate without such a read model: where a consumer of offers, credentials or reissuances that
-    /// starts now begins to act.
-    pub async fn revision_of(&self, aggregate: Aggregate) -> Option<architecturekit::Revision> {
-        let Ok(revision) = match aggregate {
-            Aggregate::Offer => self.inner.offers.view.revision().await,
-            Aggregate::Credential => self.inner.credentials.view.revision().await,
-            Aggregate::Reissuance => self.inner.reissuances.view.revision().await,
-            Aggregate::PublicOffer => self.inner.public_offers.view.revision().await,
-            Aggregate::StatusList => self.inner.status_lists.view.revision().await,
-            Aggregate::ServerConfig => self.inner.server_configs.view.revision().await,
-            Aggregate::Nonce => Ok(None),
-        };
-        revision
     }
 
     /// For tests: waits until every read model shows those of `written` that are events of its subjects, after a use
