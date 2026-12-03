@@ -6,8 +6,11 @@ use crate::catalog::{add_template_ids, AddTemplateIds};
 use crate::conformance::size;
 use crate::error::{CatalogError, TemplateError};
 use crate::facade::{Library, LibraryError, NewTemplate};
+use crate::origin::TemplateOrigin;
 use crate::subjects::TEMPLATES;
-use crate::template::{CreateNewTemplate, TemplateChanges, TemplateCreated, TemplateEvent, TemplateState};
+use crate::template::{
+    CreateNewTemplate, ReplaceContent, TemplateChanges, TemplateCreated, TemplateEvent, TemplateState,
+};
 use crate::test_database::Database;
 use crate::values::{
     CatalogDisplay, CatalogVisibility, DataModel, Display, Expiration, HolderType, Logo, Status, Visibility,
@@ -250,6 +253,96 @@ async fn update_template_writes_all_fields_or_none() {
         .await
         .unwrap();
     assert_eq!(events_of(&database, &subject).await.len(), 5);
+}
+
+/// `replace-content` asks for its command only, writes the changed fields and the origin in one write, and writes
+/// nothing when one field is refused.
+#[tokio::test]
+async fn replace_template_content_writes_all_fields_or_none() {
+    let database = Database::start().await;
+    let library = start(&database).await;
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let access = Access::new(Arc::new(Capturing(Arc::clone(&asked))), Caller::Actor(actor()));
+    let template = library
+        .create_template(&public(), new_template("Diploma"))
+        .await
+        .unwrap()
+        .into_answer();
+    let template_id = template.template_id.clone();
+    let subject = format!("/library/template/{template_id}");
+    let origin = TemplateOrigin {
+        publisher_uri: "https://issuer.example".to_string(),
+        source_template_id: "0b7c".to_string(),
+        digest: format!("sha256-{}", "a".repeat(64)),
+        check_for_updates: true,
+    };
+
+    let mut content = template.public_content();
+    content.title = "Master diploma".to_string();
+    content.description = Some("Awarded after two more years".to_string());
+    library
+        .replace_template_content(&access, &template_id, content.clone(), Some(origin.clone()))
+        .await
+        .unwrap();
+    let requests: Vec<String> = asked
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|request| normalized(request, &template_id, ""))
+        .collect();
+    assert_eq!(
+        requests,
+        [format!("actor command {} <template>", ReplaceContent::OPERATION)]
+    );
+    // The display is written too: the public content names the title where the template has no display name.
+    let types: Vec<String> = events_of(&database, &subject)
+        .await
+        .iter()
+        .map(|event| {
+            event
+                .ty()
+                .trim_start_matches("com.impierce.unicore.library.template.")
+                .to_string()
+        })
+        .collect();
+    assert_eq!(
+        types,
+        [
+            "created",
+            "title-updated",
+            "display-updated",
+            "description-updated",
+            "origin-updated"
+        ]
+    );
+    let replaced = library.template(&public(), &template_id).await.unwrap().unwrap();
+    assert_eq!(replaced.public_content(), content);
+    assert_eq!(replaced.origin, Some(origin.clone()));
+
+    // A blank title is refused after the description is decided: nothing is written.
+    let mut refused = content.clone();
+    refused.description = Some("Awarded on request".to_string());
+    refused.title = " ".to_string();
+    assert!(matches!(
+        library
+            .replace_template_content(&access, &template_id, refused, Some(origin))
+            .await,
+        Err(LibraryError::Template(TemplateError::MissingTitle))
+    ));
+    assert_eq!(events_of(&database, &subject).await.len(), 5);
+
+    assert!(matches!(
+        library
+            .replace_template_content(&access, "", content.clone(), None)
+            .await,
+        Err(LibraryError::Template(TemplateError::TemplateIdMissing))
+    ));
+    assert!(matches!(
+        library
+            .replace_template_content(&access, Id::generate().as_str(), content, None)
+            .await,
+        Err(LibraryError::Template(TemplateError::TemplateNotFound(_)))
+    ));
 }
 
 /// Two creations under one ID at the same time: the one that decided on a subject that has an event by the time it
