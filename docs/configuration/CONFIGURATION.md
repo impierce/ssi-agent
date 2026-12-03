@@ -335,7 +335,7 @@ Feature flags enable features that are still in development. All of them are dis
 
 Connects UniCore to external key providers, so that keys can be generated in, and sign inside, a provider instead of Stronghold. Available providers:
 
-- AWS KMS, using the AWS credentials and region of the environment UniCore runs in. Its keys are ES256 keys: AWS KMS signs at most 4096 bytes with an Ed25519 (`EdDSA`) key, too little for credentials such as Open Badges with embedded images, so such keys are refused (see [problem details](../problem-details/kms.md#key-algorithm-refused-by-provider)).
+- AWS KMS, using the AWS credentials and region of the environment UniCore runs in. Its keys are ES256, ML-DSA-44, ML-DSA-65 and ML-DSA-87 keys. An ML-DSA key signs the external μ of the signing input (`EXTERNAL_MU`), so credentials of any size can be signed with it. AWS KMS signs at most 4096 bytes with an Ed25519 (`EdDSA`) key, too little for credentials such as Open Badges with embedded images, so such keys are refused (see [problem details](../problem-details/kms.md#key-algorithm-refused-by-provider)).
 - STACKIT KMS, in a key ring of a STACKIT project, which can be the customer's own. UniCore signs in with the
   workload identity of the environment it runs in, so no secret is entered. See [STACKIT KMS](../deployment/stackit-kms.md).
 - An in-memory provider, only available with the `development` [profile](./profiles.md).
@@ -377,7 +377,7 @@ The IAM role or user UniCore runs as needs these actions:
 | Signing                                           | `kms:GetPublicKey`, `kms:Sign`                                                     |
 | Deleting keys                                     | `kms:DescribeKey`, `kms:ScheduleKeyDeletion`, `kms:ListAliases`, `kms:DeleteAlias` |
 
-`kms:CreateAlias` is checked on both the key and the alias, so it needs `alias/<alias>/*` as a resource too. A key that could not be named after it was created is scheduled for deletion again, which also needs `kms:ScheduleKeyDeletion`. Keys the role may not describe are left out of key listings.
+`kms:CreateAlias` is checked on both the key and the alias, so it needs `alias/<alias>/*` as a resource too. A key that could not be named after it was created is scheduled for deletion again, which also needs `kms:ScheduleKeyDeletion`. Keys the role may not describe are left out of key listings. ML-DSA keys need no other actions: signing with one reads its public key with `kms:GetPublicKey` to compute the μ it signs.
 
 #### Example
 

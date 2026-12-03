@@ -3442,7 +3442,7 @@ checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 [[package]]
 name = "identity-kit"
 version = "0.6.0"
-source = "git+https://github.com/impierce/identity-kit?branch=feat%2Fml-dsa#31dd89f3064754f2a3734f047b7abc669283c887"
+source = "git+https://github.com/impierce/identity-kit?branch=feat%2Fml-dsa#294a727edb7897d2939737bdd91edda932d2f281"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -3461,6 +3461,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "shake",
+ "spki 0.8.1",
  "thiserror 2.0.21",
  "time",
  "tokio",
@@ -3905,6 +3906,7 @@ dependencies = [
  "ed25519-dalek 3.0.0",
  "futures",
  "identity-kit",
+ "ml-dsa",
  "p256",
  "serde_json",
  "sha2 0.11.1",
@@ -4208,6 +4210,7 @@ version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6f6d49c3f3f0e10e18ca975ffda66f8da0ec36521c1d911adcbc521bf0743f5c"
 dependencies = [
+ "const-oid 0.10.2",
  "crypto-common 0.2.2",
  "ctutils",
  "hybrid-array",

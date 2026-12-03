@@ -229,7 +229,7 @@ impl KeyProviderAdapter for AwsKmsAmbientKeyProvider {
         if spec.alg == JwsAlgorithm::EdDSA {
             return Err(KeyRefusal::AlgorithmRefused(format!(
                 "AWS KMS signs at most {MAX_RAW_MESSAGE} bytes with an Ed25519 key, too little for credentials such as \
-                 Open Badges with embedded images; create an ES256 key instead"
+                 Open Badges with embedded images; create an ES256 or ML-DSA key instead"
             )));
         }
         if let Some(label) = &spec.label {
@@ -589,6 +589,26 @@ mod tests {
         let ids: Vec<_> = listing.keys.iter().map(|key| key.id.as_str()).collect();
         assert_eq!(ids, ["p-256", "ed25519"]);
         assert_eq!(listing.hidden_keys, 0);
+    }
+
+    #[tokio::test]
+    async fn ml_dsa_keys_are_listed() {
+        let server = account_with_keys(&["ml-dsa-44", "ml-dsa-65", "ml-dsa-87"]).await;
+        for (id, spec) in [
+            ("ml-dsa-44", "ML_DSA_44"),
+            ("ml-dsa-65", "ML_DSA_65"),
+            ("ml-dsa-87", "ML_DSA_87"),
+        ] {
+            describe_key(id)
+                .respond_with(described_as(id, "Enabled", "SIGN_VERIFY", spec))
+                .mount(&server)
+                .await;
+        }
+
+        let listing = provider(&server.uri()).list_keys().await.unwrap();
+
+        let ids: Vec<_> = listing.keys.iter().map(|key| key.id.as_str()).collect();
+        assert_eq!(ids, ["ml-dsa-44", "ml-dsa-65", "ml-dsa-87"]);
     }
 
     #[tokio::test]
