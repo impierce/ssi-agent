@@ -9,6 +9,7 @@ use aws_sdk_kms::{
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use ed25519_dalek::{pkcs8::EncodePublicKey as _, Signer as _};
+use ml_dsa::{ExpandedSigningKey, MlDsa44, MlDsa65, MlDsa87};
 use p256::ecdsa::signature::hazmat::PrehashSigner as _;
 use serde_json::{json, Value};
 use std::{
@@ -23,6 +24,9 @@ const ARN_PREFIX: &str = "arn:aws:kms:eu-central-1:123456789012:key/";
 enum SigningKey {
     P256(p256::ecdsa::SigningKey),
     Ed25519(ed25519_dalek::SigningKey),
+    MlDsa44(Box<ExpandedSigningKey<MlDsa44>>),
+    MlDsa65(Box<ExpandedSigningKey<MlDsa65>>),
+    MlDsa87(Box<ExpandedSigningKey<MlDsa87>>),
 }
 
 struct FakeKey {
@@ -44,6 +48,15 @@ impl FakeKey {
             (SigningKey::Ed25519(key), Some("ED25519_SHA_512"), Some("RAW")) if message.len() <= 4096 => {
                 Some(key.sign(message).to_bytes().to_vec())
             }
+            (SigningKey::MlDsa44(key), Some("ML_DSA_SHAKE_256"), Some("EXTERNAL_MU")) => {
+                Some(key.sign_mu_deterministic(&mu(message)?.into()).encode().to_vec())
+            }
+            (SigningKey::MlDsa65(key), Some("ML_DSA_SHAKE_256"), Some("EXTERNAL_MU")) => {
+                Some(key.sign_mu_deterministic(&mu(message)?.into()).encode().to_vec())
+            }
+            (SigningKey::MlDsa87(key), Some("ML_DSA_SHAKE_256"), Some("EXTERNAL_MU")) => {
+                Some(key.sign_mu_deterministic(&mu(message)?.into()).encode().to_vec())
+            }
             _ => None,
         }
     }
@@ -55,9 +68,17 @@ impl FakeKey {
                 key.verifying_key().to_public_key_der().unwrap().as_bytes().to_vec()
             }
             Some(SigningKey::Ed25519(key)) => key.verifying_key().to_public_key_der().unwrap().as_bytes().to_vec(),
+            Some(SigningKey::MlDsa44(key)) => key.verifying_key().to_public_key_der().unwrap().as_bytes().to_vec(),
+            Some(SigningKey::MlDsa65(key)) => key.verifying_key().to_public_key_der().unwrap().as_bytes().to_vec(),
+            Some(SigningKey::MlDsa87(key)) => key.verifying_key().to_public_key_der().unwrap().as_bytes().to_vec(),
             None => Vec::new(),
         }
     }
+}
+
+/// The external μ an `EXTERNAL_MU` request signs, or `None` when it is not 64 bytes, which AWS KMS refuses.
+fn mu(message: &[u8]) -> Option<[u8; 64]> {
+    message.try_into().ok()
 }
 
 #[derive(Default)]
@@ -117,6 +138,18 @@ impl State {
             Some("ECC_NIST_EDWARDS25519") => (
                 "ECC_NIST_EDWARDS25519",
                 SigningKey::Ed25519(ed25519_dalek::SigningKey::from_bytes(&seed)),
+            ),
+            Some("ML_DSA_44") => (
+                "ML_DSA_44",
+                SigningKey::MlDsa44(Box::new(ExpandedSigningKey::from_seed(&seed.into()))),
+            ),
+            Some("ML_DSA_65") => (
+                "ML_DSA_65",
+                SigningKey::MlDsa65(Box::new(ExpandedSigningKey::from_seed(&seed.into()))),
+            ),
+            Some("ML_DSA_87") => (
+                "ML_DSA_87",
+                SigningKey::MlDsa87(Box::new(ExpandedSigningKey::from_seed(&seed.into()))),
             ),
             _ => return error("ValidationException"),
         };
@@ -237,6 +270,18 @@ impl FakeKms {
         let mut state = self.state.lock().unwrap();
         let target = state.resolve(id).unwrap();
         state.aliases.insert(alias.to_string(), target);
+    }
+
+    /// The body of every request for `operation`, such as `Sign`, in the order they were received.
+    pub async fn requests(&self, operation: &str) -> Vec<Value> {
+        self.server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .iter()
+            .filter(|request| self::operation(request) == operation)
+            .map(|request| serde_json::from_slice(&request.body).unwrap())
+            .collect()
     }
 
     /// The state of every key, in the order they were created.
