@@ -1,18 +1,15 @@
 //! The integration events of offers, credentials and reissuances, with the types and payloads
 //! `docs/integration-events.md` documents, from the stored events of this crate. The integration event stream of the
 //! application turns each stored event of the three aggregates into its integration event through
-//! [`INTEGRATION_EVENTS`], with the ID and time of the stored event. [`cloud_event`] and [`IntegrationEvents`], which
-//! number them per aggregate as the event bus did, are no longer used by the application.
+//! [`INTEGRATION_EVENTS`], with the ID and time of the stored event.
 
 use crate::credential::{CredentialEvent, Status};
 use crate::offer::{DeliveryOptions, OfferEvent};
 use crate::reissuance::ReissuanceEvent;
-use chrono::{DateTime, Utc};
 use identity_kit::status_list::StatusType;
 use serde::{Deserialize, Serialize};
 use shared_kernel::event_bus::CloudEvent;
 use shared_kernel::IntegrationEvent;
-use std::collections::HashMap;
 use url::Url;
 
 /// Public integration events emitted by the credential issuance bounded context.
@@ -104,30 +101,13 @@ pub enum IssuanceIntegrationEvent {
     },
 }
 
-/// The aggregate types of the IDs of the integration events, as the event stores of `cqrs-es` named them.
-pub const OFFER: &str = "offer";
-pub const CREDENTIAL: &str = "credential";
-pub const REISSUANCE: &str = "reissuance";
-
 /// An event of an aggregate whose events have integration events.
 pub trait WithIntegrationEvent {
-    /// The aggregate type in the IDs of the integration events.
-    const AGGREGATE_TYPE: &'static str;
-
-    /// The ID of the aggregate instance in the IDs and subjects of the integration events.
-    fn aggregate_id(&self) -> &str;
-
     /// The integration event of the event, if it has one.
     fn integration_event(&self) -> Option<IssuanceIntegrationEvent>;
 }
 
 impl WithIntegrationEvent for OfferEvent {
-    const AGGREGATE_TYPE: &'static str = OFFER;
-
-    fn aggregate_id(&self) -> &str {
-        self.offer_id()
-    }
-
     fn integration_event(&self) -> Option<IssuanceIntegrationEvent> {
         match self {
             OfferEvent::CredentialOfferCreated(created) => {
@@ -171,12 +151,6 @@ impl WithIntegrationEvent for OfferEvent {
 }
 
 impl WithIntegrationEvent for CredentialEvent {
-    const AGGREGATE_TYPE: &'static str = CREDENTIAL;
-
-    fn aggregate_id(&self) -> &str {
-        self.credential_id()
-    }
-
     fn integration_event(&self) -> Option<IssuanceIntegrationEvent> {
         match self {
             CredentialEvent::SignedCredentialCreated(created) => Some(IssuanceIntegrationEvent::CredentialIssued {
@@ -204,13 +178,6 @@ impl WithIntegrationEvent for CredentialEvent {
 }
 
 impl WithIntegrationEvent for ReissuanceEvent {
-    const AGGREGATE_TYPE: &'static str = REISSUANCE;
-
-    fn aggregate_id(&self) -> &str {
-        let ReissuanceEvent::Created(created) = self;
-        &created.reissuance_id
-    }
-
     fn integration_event(&self) -> Option<IssuanceIntegrationEvent> {
         let ReissuanceEvent::Created(created) = self;
         Some(IssuanceIntegrationEvent::CredentialReissued {
@@ -219,37 +186,6 @@ impl WithIntegrationEvent for ReissuanceEvent {
             new_credential_id: created.new_credential_id.clone(),
             offer_id: created.offer_id.clone(),
         })
-    }
-}
-
-/// The integration event of `event`, the `sequence`th event of its aggregate instance, at `time`, with the ID
-/// `<aggregate type>:<ID>:<sequence>` the event stores of `cqrs-es` gave it, and no caller.
-#[must_use]
-pub fn cloud_event<E: WithIntegrationEvent>(event: &E, sequence: usize, time: DateTime<Utc>) -> Option<CloudEvent> {
-    let mut cloud_event = event.integration_event()?.into_cloud_event(None, None).ok()?;
-    cloud_event.id = format!("{}:{}:{sequence}", E::AGGREGATE_TYPE, event.aggregate_id());
-    cloud_event.time = Some(time);
-    Some(cloud_event)
-}
-
-/// Numbers the events of each aggregate instance from its first one, as the event stores of `cqrs-es` numbered them,
-/// and gives the integration event of each that has one.
-#[derive(Debug, Default)]
-pub struct IntegrationEvents {
-    sequences: HashMap<String, usize>,
-}
-
-impl IntegrationEvents {
-    /// The integration event of `event`, the next event of the subject `subject`, at `time`, if it has one.
-    pub fn next<E: WithIntegrationEvent>(
-        &mut self,
-        subject: &str,
-        event: &E,
-        time: DateTime<Utc>,
-    ) -> Option<CloudEvent> {
-        let sequence = self.sequences.entry(subject.to_string()).or_default();
-        *sequence += 1;
-        cloud_event(event, *sequence, time)
     }
 }
 
@@ -293,6 +229,7 @@ mod tests {
     use crate::credential::{CredentialSigned, CredentialStatus, CredentialStatusUpdated, SignedCredentialCreated};
     use crate::offer::{CredentialOfferCreated, CredentialOfferEmailSent, OfferStatus, TxCodeGenerated};
     use crate::reissuance::ReissuanceCreated;
+    use chrono::{DateTime, Utc};
 
     fn time() -> DateTime<Utc> {
         DateTime::parse_from_rfc3339("2026-01-15T10:30:00Z").unwrap().to_utc()
@@ -343,7 +280,8 @@ mod tests {
     }
 
     #[test]
-    fn a_reissuance_is_credential_reissued_with_the_id_of_before_and_no_caller() {
+    fn a_reissuance_is_credential_reissued_without_caller() {
+        use architecturekit::Events as _;
         let event = ReissuanceEvent::Created(ReissuanceCreated {
             reissuance_id: "reissue-1".to_string(),
             original_credential_id: "cred-old".to_string(),
@@ -356,11 +294,9 @@ mod tests {
             created_at: time(),
         });
 
-        let projected = IntegrationEvents::default()
-            .next("/issuance/reissuance/reissue-1", &event, time())
+        let projected = integration_event(event.event_type(), &event.to_data().unwrap())
+            .unwrap()
             .unwrap();
-        assert_eq!(projected.id, "reissuance:reissue-1:1");
-        assert_eq!(projected.time, Some(time()));
         assert_eq!(
             projected.event_type,
             "com.impierce.unicore.issuance.credential.reissued"
@@ -411,7 +347,7 @@ mod tests {
     }
 
     #[test]
-    fn an_offer_created_is_credential_offered_with_its_configurations_numbered_per_offer() {
+    fn an_offer_created_is_credential_offered_with_its_configurations() {
         let credential_offer = oid4vci::credential_offer::CredentialOffer::CredentialOffer(Box::new(
             oid4vci::credential_offer::CredentialOfferParameters {
                 credential_issuer: Url::parse("https://issuer.example.test").unwrap().into(),
@@ -453,16 +389,6 @@ mod tests {
             serde_json::json!(["tmpl-diploma"])
         );
         assert!(data.get("credential_ids").is_none());
-
-        // The events of each subject are numbered from its first one, also those without an integration event.
-        let mut numbering = IntegrationEvents::default();
-        let first = numbering.next("/issuance/offer/a", &created, time()).unwrap();
-        let other = numbering.next("/issuance/offer/b", &created, time()).unwrap();
-        let again = numbering.next("/issuance/offer/a", &created, time()).unwrap();
-        assert_eq!(
-            [first.id, other.id, again.id],
-            ["offer:offer-1:1", "offer:offer-1:1", "offer:offer-1:2"]
-        );
     }
 
     /// The pure function of the stream gives the integration event of a stored event, with the payload, type and

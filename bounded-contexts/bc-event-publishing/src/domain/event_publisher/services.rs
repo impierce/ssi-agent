@@ -1,9 +1,6 @@
 use crate::domain::event_publisher::config::EventPublisherFilter;
 use shared_kernel::event_bus::EventFilter;
-use std::{
-    collections::HashSet,
-    sync::{Arc, PoisonError, RwLock},
-};
+use std::{collections::HashSet, sync::Arc};
 
 /// Why a list of event type patterns was rejected.
 #[derive(Debug, thiserror::Error, PartialEq, Eq, Clone, shared_kernel::strum::VariantNames)]
@@ -17,14 +14,14 @@ pub enum InvalidEventTypes {
     UnknownEventType(String),
 }
 
-/// Thread-safe registry of known [`IntegrationEvent`](shared_kernel::IntegrationEvent) type strings
-/// supported by the running deployment.
+/// Registry of known [`IntegrationEvent`](shared_kernel::IntegrationEvent) type strings supported by the running
+/// deployment, fixed when it is built.
 ///
 /// Initialized at startup from the integration event types of the contexts the integration event stream knows
 /// ([`KnownEventTypes::from_contexts`]).
 #[derive(Clone, Debug)]
 pub struct KnownEventTypes {
-    inner: Arc<RwLock<HashSet<String>>>,
+    inner: Arc<HashSet<String>>,
 }
 
 impl Default for KnownEventTypes {
@@ -38,7 +35,7 @@ impl KnownEventTypes {
     #[must_use]
     pub fn empty() -> Self {
         Self {
-            inner: Arc::new(RwLock::new(HashSet::new())),
+            inner: Arc::new(HashSet::new()),
         }
     }
 
@@ -49,7 +46,7 @@ impl KnownEventTypes {
         S: Into<String>,
     {
         Self {
-            inner: Arc::new(RwLock::new(types.into_iter().map(Into::into).collect())),
+            inner: Arc::new(types.into_iter().map(Into::into).collect()),
         }
     }
 
@@ -77,7 +74,6 @@ impl KnownEventTypes {
             return Err(InvalidEventTypes::EmptyEvents);
         }
 
-        let known_guard = self.inner.read().unwrap_or_else(PoisonError::into_inner);
         let mut normalized = Vec::with_capacity(events.len());
 
         for pattern in events {
@@ -91,7 +87,8 @@ impl KnownEventTypes {
                 ..Default::default()
             };
 
-            let matches_known = known_guard
+            let matches_known = self
+                .inner
                 .iter()
                 .any(|event_type| filter.matches_event_type(event_type));
 
@@ -137,32 +134,6 @@ mod tests {
                 "empty KnownEventTypes must reject `{pattern}`"
             );
         }
-    }
-
-    #[test]
-    fn poisoned_rwlock_still_enforces_known_event_types() {
-        let known = KnownEventTypes::with_event_types(["com.impierce.unicore.issuance.credential.issued"]);
-        let poisoned = known.clone();
-        let _ = std::thread::spawn(move || {
-            let _guard = poisoned.inner.write().unwrap();
-            panic!("intentional panic to poison RwLock");
-        })
-        .join();
-
-        assert!(known.inner.read().is_err());
-
-        assert_eq!(
-            known
-                .validate_and_normalize(vec!["issuance.credential.issued".to_string()])
-                .unwrap(),
-            vec!["issuance.credential.issued".to_string()]
-        );
-        assert_eq!(
-            known
-                .validate_and_normalize(vec!["com.impierce.unicore.unknown.event".to_string()])
-                .unwrap_err(),
-            InvalidEventTypes::UnknownEventType("com.impierce.unicore.unknown.event".to_string())
-        );
     }
 
     /// The known types are those of every context the stream knows, also of two whose enums share a name.

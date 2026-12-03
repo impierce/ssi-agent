@@ -1,18 +1,13 @@
 //! The integration events of authorization requests, with the types and payloads `docs/integration-events.md`
 //! documents, from the stored events of this crate. The integration event stream of the application turns each stored
 //! request event into its integration event through [`INTEGRATION_EVENTS`], with the ID and time of the stored event.
-//! [`cloud_event`] and [`IntegrationEvents`], which number them per request as the event bus did, are no longer used by
-//! the application.
 
 use crate::generic_oid4vc::GenericAuthorizationRequest;
 use crate::request::AuthorizationRequestEvent;
-use crate::subjects;
-use chrono::{DateTime, Utc};
 use oid4vp::token::vp_token_validator::DecodedVpToken;
 use serde::{Deserialize, Serialize};
 use shared_kernel::event_bus::CloudEvent;
 use shared_kernel::IntegrationEvent;
-use std::collections::HashMap;
 
 /// Public integration events emitted by the core presentation verification bounded context.
 #[allow(
@@ -60,10 +55,6 @@ pub enum VerificationIntegrationEvent {
     },
 }
 
-/// The aggregate type in the ID of a request's integration event, `authorization_request:<request ID>:<sequence>`, as
-/// the context before names its events.
-pub const AGGREGATE_TYPE: &str = "authorization_request";
-
 /// The `state` of `request`, which is its ID.
 fn state_of(request: &GenericAuthorizationRequest) -> Option<&str> {
     match request {
@@ -108,52 +99,6 @@ pub fn integration_event(event: &AuthorizationRequestEvent, request_id: &str) ->
             failed()
         }),
         AuthorizationRequestEvent::FormUrlEncodedCreated(_) | AuthorizationRequestEvent::ObjectSigned(_) => None,
-    }
-}
-
-/// The integration event of `event`, the `sequence`-th event of the request `request_id`, counted from 1, stored at
-/// `time`, as a [`CloudEvent`] with the ID `authorization_request:<request ID>:<sequence>` that the context before gives
-/// it. It carries no caller: the events of this crate record none.
-#[must_use]
-pub fn cloud_event(
-    event: &AuthorizationRequestEvent,
-    request_id: &str,
-    sequence: usize,
-    time: DateTime<Utc>,
-) -> Option<CloudEvent> {
-    let mut cloud_event = integration_event(event, request_id)?
-        .into_cloud_event(None, None)
-        .ok()?;
-    cloud_event.id = format!("{AGGREGATE_TYPE}:{request_id}:{sequence}");
-    cloud_event.time = Some(time);
-    Some(cloud_event)
-}
-
-/// Numbers the events of each request from its first, as the event store of `cqrs-es` did, and knows the ID of each
-/// request from its `created` event, since its subject names it by a segment only. A consumer feeds it every event of
-/// the requests, from the first, in order.
-#[derive(Debug, Default)]
-pub struct IntegrationEvents {
-    requests: HashMap<String, (Option<String>, usize)>,
-}
-
-impl IntegrationEvents {
-    /// The integration event of `event`, stored on `subject` at `time`, if it has one. Every event counts for the
-    /// sequence of its request, also one without an integration event; an event on a subject that names no request,
-    /// or of a request whose `created` event was not seen, has none.
-    pub fn next(
-        &mut self,
-        subject: &str,
-        event: &AuthorizationRequestEvent,
-        time: DateTime<Utc>,
-    ) -> Option<CloudEvent> {
-        let segment = subjects::AUTHORIZATION_REQUESTS.value(subject, "segment")?;
-        let (request_id, sequence) = self.requests.entry(segment.to_string()).or_default();
-        *sequence += 1;
-        if let AuthorizationRequestEvent::Created(created) = event {
-            *request_id = state_of(&created.authorization_request).map(ToString::to_string);
-        }
-        cloud_event(event, request_id.as_deref()?, *sequence, time)
     }
 }
 
@@ -203,10 +148,6 @@ mod tests {
     use crate::request::{OID4VPAuthorizationResponseVerified, SIOPv2AuthorizationResponseVerified};
     use serde_json::json;
 
-    fn time() -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z").unwrap().to_utc()
-    }
-
     #[test]
     fn a_verified_siopv2_response_is_presentation_verified_without_its_id_token() {
         let event = AuthorizationRequestEvent::SIOPv2ResponseVerified(SIOPv2AuthorizationResponseVerified {
@@ -223,15 +164,16 @@ mod tests {
                 presentations: None,
             })
         );
-        let projected = cloud_event(&event, "req-1", 3, time()).unwrap();
-        assert_eq!(projected.id, "authorization_request:req-1:3");
+        let projected = integration_event(&event, "req-1")
+            .unwrap()
+            .into_cloud_event(None, None)
+            .unwrap();
         assert_eq!(
             projected.event_type,
             "com.impierce.unicore.verification.presentation.verified"
         );
         assert_eq!(projected.source, "/services/verification");
         assert_eq!(projected.subject.as_deref(), Some("req-1"));
-        assert_eq!(projected.time, Some(time()));
         assert_eq!(projected.extension.callerid, None);
     }
 
@@ -258,7 +200,10 @@ mod tests {
                 presentations: Some(vp_token),
             })
         );
-        let projected = cloud_event(&event, "req-1", 2, time()).unwrap();
+        let projected = integration_event(&event, "req-1")
+            .unwrap()
+            .into_cloud_event(None, None)
+            .unwrap();
         assert_eq!(
             projected.data.as_ref().unwrap()["presentations"]["verified-email"][0]["credentialSubject"]["email"],
             "user@example.com"

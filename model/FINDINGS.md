@@ -485,7 +485,7 @@ Configuration, tests, CI and deployment:
 | Documentation of the previous foundation | ADRs 0008, 0011 (and others, judged in the ADR of the new foundation), `CONTEXT.md`, `README.md`, `.github/copilot-instructions.md`, `docs/configuration/CONFIGURATION.md`, `docs/deployment/memory.md`, `docs/problem-details/events.md` and `persistence.md`, `infrastructure/stores/README.md`, `shared-kernel/README.md`, `agent_store/README.md`, `AGENTS.md` (`CLAUDE.md`) |
 
 Left in the contexts by the cut-over of event publishing (`model/event-publishing/FINDINGS.md`, section 10), each to be
-checked with a grep before it goes: `bc-issuance` (`IntegrationEvents`, `cloud_event`, `OFFER`, `CREDENTIAL`,
+checked with a grep before it goes (removed in the step after, see "Leftovers in the contexts"): `bc-issuance` (`IntegrationEvents`, `cloud_event`, `OFFER`, `CREDENTIAL`,
 `REISSUANCE`, `WithIntegrationEvent::AGGREGATE_TYPE` and `aggregate_id`, `Issuance::start_projection_of`,
 `revision_of`), `bc-identity` (`integration_events::cloud_event`, `AGGREGATE_TYPE`,
 `Identity::start_connection_projection`, `connections_view`), `bc-verification` (`IntegrationEvents`, `cloud_event`,
@@ -505,7 +505,7 @@ dev-dependency on `agent_shared` with `test_utils`, the `RwLock` of `KnownEventT
 | R6: `EventBusError` | `Lagged` and `Closed` stay; `Source` and `UnsupportedPosition` and the problem mapping of the error go (B-37). `Lagged` is produced by the integration event stream and handled by its subscribers. `Closed` is reserved for an implementation of `EventBus` whose stream can end: nothing produces it, the workers of `bc-event-publishing` (`http.rs`, `nats.rs`) and the catch-all arm of `GET /v0/events` (frame `{"error": "Event bus error"}`) match it as part of the port's contract. | Keep the mapping | No route answered with it since the event publishing context moved. |
 | R7: `service_registry` | Deleted with `application_service`, which it was built on. | Keep it | Nothing used it. |
 | R8: the `NUL` check of `agent_api_http` | Kept; its comment names the previous store as the reason it was added. | Remove it with PostgreSQL | Removing it would change what the API answers (`request#unsupported-character`). |
-| R9: the leftovers in the contexts (inventory, last paragraph), and the items of `shared-kernel/src/authorization.rs` this removal left without a user: `AuthorizationCheckerFor`, `AuthorizationConfigurationError`, `Actor::id`, `Actor::type_name`, `ActorSubject::id`, `ActorSubject::type_name`, `Actor::service_account`, `Actor::with_caller_id` | Left as they are. The `shared-kernel` items are kept for applications built on UniCore, unused in this workspace; the doc of `Actor::caller_id` no longer speaks of event provenance, and that of `QueryOperation` no longer describes the removed view lookup as current (its TODO is unchanged). | Remove them in this step | The contexts' leftovers are inside the contexts and work; removing them changes the contexts' code and conformance tests, which is each context's step 4. The `shared-kernel` items are public API of an application built on UniCore (the authorization of its own routes); their callers in the workspace wrote the caller metadata of `cqrs-es` and are gone with it. |
+| R9: the leftovers in the contexts (inventory, last paragraph), and the items of `shared-kernel/src/authorization.rs` this removal left without a user: `AuthorizationCheckerFor`, `AuthorizationConfigurationError`, `Actor::id`, `Actor::type_name`, `ActorSubject::id`, `ActorSubject::type_name`, `Actor::service_account`, `Actor::with_caller_id` | The leftovers in the contexts are removed in the step after, on `claude/foundation-leftovers` (see "Leftovers in the contexts"). The `shared-kernel` items are kept for applications built on UniCore, unused in this workspace; the doc of `Actor::caller_id` no longer speaks of event provenance, and that of `QueryOperation` no longer describes the removed view lookup as current (its TODO is unchanged). | Remove them in this step | The contexts' leftovers are inside the contexts and work; removing them changes the contexts' code and conformance tests, which is each context's step 4. The `shared-kernel` items are public API of an application built on UniCore (the authorization of its own routes); their callers in the workspace wrote the caller metadata of `cqrs-es` and are gone with it. |
 
 ### What was removed
 
@@ -526,12 +526,43 @@ dev-dependency on `agent_shared` with `test_utils`, the `RwLock` of `KnownEventT
   annotated; the event store is gone from the configuration, quick start, memory, problem details, `CONTEXT.md`,
   `AGENTS.md`, the copilot instructions and the READMEs of `shared-kernel` and `infrastructure/stores`.
 
+### Leftovers in the contexts
+
+Removed in the step after the removal, on `claude/foundation-leftovers`, without a change of behaviour: no route,
+stored event, integration event, log line or model scenario answers differently. Each item was checked with a grep of
+the whole workspace (sources, tests, benches, fuzz targets, documentation, `model/`) first.
+
+| Context | Removed | Used before by |
+| --- | --- | --- |
+| `bc-issuance` | `integration_events::IntegrationEvents`, `cloud_event`, the constants `OFFER`, `CREDENTIAL`, `REISSUANCE`, `WithIntegrationEvent::AGGREGATE_TYPE` and `aggregate_id`; `Issuance::start_projection_of`, `Issuance::revision_of` | the bridges of `IssuanceTasks` |
+| `bc-identity` | `integration_events::cloud_event`, `AGGREGATE_TYPE`; `Identity::start_connection_projection`, `Identity::connections_view` | `ConnectionBridge` |
+| `bc-verification` | `integration_events::IntegrationEvents`, `cloud_event`, `AGGREGATE_TYPE`; `Verification::start_request_projection`, `Verification::revision` | `VerificationBridge` |
+| `bc-library` | `integration_events::cloud_event`, `AGGREGATE_TYPE` | `TemplateBridge` |
+| `bc-event-publishing` | the `RwLock` of `KnownEventTypes`, which nothing writes after construction (an `Arc<HashSet<String>>` now) | the registry extended by the projectors before E7 |
+
+The tests of these items assert the integration events of the stored events through `INTEGRATION_EVENTS` of each
+context now, as the integration event stream makes them; what was asserted only of the removed items (the IDs
+`<aggregate type>:<ID>:<sequence>`, the time set by `cloud_event`, a poisoned lock) went with them.
+
+Kept, though named in the inventory or found alongside:
+
+- The feature `test-utils` of `bc-event-publishing`: it exposes `HttpEventPublisherWorker::new_allowing_local_network`,
+  which the tests of the credential endpoint of `agent_api_http` use.
+- The dev-dependency of `bc-event-publishing` on `agent_shared` with `test_utils`: the test `tests/logging.rs` loads
+  the test configuration through it, and fails without it.
+- `Issuance::child_token`, `Verification::child_token` and `stop` of both: the lifecycle of a context, as in the
+  other contexts; their documentation no longer names the removed projections.
+- `Identity::documents_view` and `Identity::services_view`: read access, unused in this workspace, and never used by a
+  bridge.
+- The model of the event publishing context names the integration event stream in its description and glossary
+  (`Integration Event Stream`, with `Event Bus` as a term to avoid), and no longer the event bus.
+
 ### End state
 
 `cargo tree -i <crate> --workspace` matches no package for `cqrs-es`, `mongo-es`, `postgres-es`, `mongodb`, `bson` and
 `sqlx`, and `Cargo.lock` has none of them. What remains of the previous foundation is in the documentation of the
-contexts, which compares their behaviour with the implementation on `cqrs-es`, in the model of the event publishing
-context (its glossary still describes the event bus), and in the leftovers of R9.
+contexts, which compares their behaviour with the implementation on `cqrs-es`. The leftovers of R9 in the contexts are
+removed (see "Leftovers in the contexts").
 
 Left outside the contexts, on purpose: the `shared-kernel` authorization items of R9, kept for applications built on
 UniCore and unused in this workspace; `EventBusError::Closed`, reserved and produced by nothing (R6); and

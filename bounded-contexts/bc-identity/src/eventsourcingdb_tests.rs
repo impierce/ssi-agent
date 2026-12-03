@@ -30,7 +30,6 @@ use jsonwebtoken::Algorithm;
 use shared_kernel::authorization::{
     AuthorizationChecker, AuthorizationError, AuthorizationOperation, AuthorizationRequest, Caller,
 };
-use shared_kernel::event_bus::CloudEvent;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use wiremock::ResponseTemplate;
@@ -412,35 +411,6 @@ async fn issuer(name: &str) -> FakeIssuer {
     issuer
 }
 
-/// Counts the events of each connection, as the bridge of the application does, and records the integration event of
-/// every connection event.
-#[derive(Default)]
-struct RecordingIntegrationEvents {
-    sequences: Mutex<HashMap<String, usize>>,
-    published: Mutex<Vec<CloudEvent>>,
-}
-
-impl architecturekit::Projection for RecordingIntegrationEvents {
-    type Event = ConnectionEvent;
-    type Error = std::convert::Infallible;
-
-    async fn apply(&self, event: architecturekit::Envelope<ConnectionEvent>) -> Result<(), Self::Error> {
-        let Some(id) = crate::subjects::CONNECTIONS.value(&event.subject, "connection_id") else {
-            return Ok(());
-        };
-        let sequence = {
-            let mut sequences = self.sequences.lock().unwrap();
-            let sequence = sequences.entry(id.to_string()).or_default();
-            *sequence += 1;
-            *sequence
-        };
-        if let Some(published) = crate::integration_events::cloud_event(&event.data, id, sequence, event.time) {
-            self.published.lock().unwrap().push(published);
-        }
-        Ok(())
-    }
-}
-
 #[tokio::test]
 async fn serves_the_use_cases_of_connections() {
     let database = Database::start().await;
@@ -505,32 +475,20 @@ async fn serves_the_use_cases_of_connections() {
         "metadata and DID configuration, at the addition and the sync only"
     );
 
-    // The integration events, from the first event on, once the projection has caught up.
-    let recording = Arc::new(RecordingIntegrationEvents::default());
-    let run = identity.start_connection_projection(
-        Arc::clone(&recording),
-        "recording-integration-events",
-        identity.child_token(),
-    );
-    architecturekit::wait_caught_up(&[&run]).await.unwrap();
-    let published: Vec<(String, String)> = recording
-        .published
-        .lock()
-        .unwrap()
+    // The integration events of the stored connection events, as the integration event stream makes them.
+    let published: Vec<String> = stored(&database)
+        .await
         .iter()
-        .map(|event| (event.id.clone(), event.event_type.clone()))
+        .filter_map(|event| {
+            (crate::integration_events::INTEGRATION_EVENTS.integration_event)(event.ty(), event.data()).unwrap()
+        })
+        .map(|event| event.event_type)
         .collect();
     assert_eq!(
         published,
         [
-            (
-                format!("connection:{id}:1"),
-                "com.impierce.unicore.connection.invitation.created".to_string()
-            ),
-            (
-                format!("connection:{id}:2"),
-                "com.impierce.unicore.connection.established".to_string()
-            ),
+            "com.impierce.unicore.connection.invitation.created",
+            "com.impierce.unicore.connection.established",
         ]
     );
 }
