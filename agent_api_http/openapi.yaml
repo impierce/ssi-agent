@@ -744,7 +744,7 @@ paths:
         '403':
           description: Forbidden
         '413':
-          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
+          description: 'Request body larger than `max_request_body_bytes` (2 MiB by default), or the event publisher is too large to be kept, such as with many or long header values: an event of it would exceed 64 KiB'
         '415':
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
@@ -2609,7 +2609,7 @@ paths:
         '404':
           description: Event publisher not found
         '413':
-          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
+          description: 'Request body larger than `max_request_body_bytes` (2 MiB by default), or the event publisher is too large to be kept, such as with many or long header values: an event of it would exceed 64 KiB'
         '415':
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
