@@ -1,13 +1,16 @@
 //! What a client of `GET /v0/events` receives from the server-sent events over EventSourcingDB: the fields of each
 //! frame, the filters, the catch-up by `Last-Event-ID` and `limit`, and the `lagged` and `truncated` frames. The
 //! assertions are those the implementation on the event bus was pinned with before the cut-over, but for the IDs,
-//! which are positions in EventSourcingDB now. The events are those of a context of the tests, stored in a database of
-//! each test.
+//! which are positions in EventSourcingDB now, and the times, which are those the database stored the events at
+//! (read back, where the pins set them). The events are those of a context of the tests, stored in a database of each
+//! test.
 
 use super::*;
 use architecturekit::eventsourcingdb::event::EventCandidate;
 use architecturekit::{CancellationToken, Revisioned as _};
+use chrono::{DateTime, Utc};
 use eventsourcingdb::test_database::Database;
+use futures::TryStreamExt as _;
 use shared_kernel::event_bus::CloudEvent;
 use shared_kernel::{ContextIntegrationEvents, IntegrationEventGroupDoc, IntegrationEventVariantDoc};
 
@@ -213,6 +216,31 @@ async fn request(test: &TestStream, query: &str, last_event_id: Option<&str>) ->
     frames_of(response).await
 }
 
+/// The times of the events stored in the database of `test`, in the order they were stored, as the database gives them
+/// back.
+async fn stored_times(test: &TestStream) -> Vec<DateTime<Utc>> {
+    test.database
+        .client()
+        .read_events(
+            "/",
+            Some(architecturekit::eventsourcingdb::request_options::ReadEventsOptions {
+                recursive: true,
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .map_ok(|event| *event.time())
+        .try_collect()
+        .await
+        .unwrap()
+}
+
+/// `time` in RFC 3339 with `Z`, as a query and a CloudEvent carry it.
+fn rfc3339(time: DateTime<Utc>) -> String {
+    time.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)
+}
+
 fn ids(frames: &[Frame]) -> Vec<&str> {
     frames.iter().filter_map(|frame| frame.id.as_deref()).collect()
 }
@@ -223,15 +251,22 @@ fn ids(frames: &[Frame]) -> Vec<&str> {
 async fn a_frame_carries_the_id_the_type_and_the_cloud_event() {
     let test = TestStream::start().await;
     let ids = published(&test).await;
+    let times = stored_times(&test).await;
     let frames = request(&test, "?limit=1", None).await;
-    assert_eq!(frames.len(), 1);
-    assert_eq!(frames[0].id.as_deref(), Some(ids[3].as_str()));
+    let expected = CloudEvent::new("com.impierce.unicore.template.title_updated", "/services/template")
+        .with_subject("t-1")
+        .with_data(json!({ "subject": "t-1" }))
+        .with_id(ids[3].clone())
+        .with_time(times[3]);
     assert_eq!(
-        frames[0].event.as_deref(),
-        Some("com.impierce.unicore.template.title_updated")
+        frames,
+        [Frame {
+            id: Some(ids[3].clone()),
+            event: Some("com.impierce.unicore.template.title_updated".to_string()),
+            data: serde_json::to_string(&expected).unwrap(),
+        }]
     );
-    let mut data: serde_json::Value = serde_json::from_str(&frames[0].data).unwrap();
-    assert!(data.as_object_mut().unwrap().remove("time").unwrap().is_string());
+    let data: serde_json::Value = serde_json::from_str(&frames[0].data).unwrap();
     assert_eq!(
         data,
         json!({
@@ -241,6 +276,7 @@ async fn a_frame_carries_the_id_the_type_and_the_cloud_event() {
             "type": "com.impierce.unicore.template.title_updated",
             "datacontenttype": "application/json",
             "subject": "t-1",
+            "time": rfc3339(times[3]),
             "data": { "subject": "t-1" }
         })
     );
@@ -283,13 +319,15 @@ async fn the_filters_select_by_type_source_subject_and_time() {
         ids(&request(&test, "?subject=t-1", None).await),
         [published[1].as_str(), published[3].as_str()]
     );
+    let times = stored_times(&test).await;
     assert_eq!(
-        ids(&request(&test, "?until=2000-01-01T00:00:00Z", None).await),
-        Vec::<&str>::new()
-    );
-    assert_eq!(
-        ids(&request(&test, "?since=2000-01-01T00:00:00Z", None).await),
-        published
+        ids(&request(
+            &test,
+            &format!("?since={}&until={}", rfc3339(times[1]), rfc3339(times[2])),
+            None
+        )
+        .await),
+        &published[1..3]
     );
 }
 
@@ -312,6 +350,54 @@ async fn the_catch_up_resumes_after_the_last_event_id_and_reports_a_cut() {
             "resume_after": published[1],
         })
     );
+}
+
+/// `limit` is 100 when left out and is clamped to 1000; `limit=0` asks for no catch-up.
+#[tokio::test]
+async fn the_limit_of_the_catch_up_is_clamped() {
+    let test = TestStream::start().await;
+    let written = test
+        .database
+        .client()
+        .write_events(
+            (0..1002)
+                .map(|index| {
+                    EventCandidate::builder()
+                        .source(SOURCE.to_string())
+                        .subject(format!("/test-context/thing/{index}"))
+                        .ty("com.impierce.unicore.test-context.template.created".to_string())
+                        .data(json!({ "source": "/services/template", "subject": index.to_string(), "data": {} }))
+                        .build()
+                })
+                .collect(),
+            vec![],
+        )
+        .await
+        .unwrap();
+    let first = written[0].id().to_string();
+    let caught_up = |frames: &[Frame]| {
+        frames
+            .iter()
+            .filter(|frame| frame.event.as_deref() != Some("truncated"))
+            .count()
+    };
+    let truncated_limit = |frames: &[Frame]| {
+        frames
+            .iter()
+            .find(|frame| frame.event.as_deref() == Some("truncated"))
+            .map(|frame| serde_json::from_str::<serde_json::Value>(&frame.data).unwrap()["limit"].clone())
+    };
+
+    let frames = request(&test, "?limit=4294967295", Some(&first)).await;
+    assert_eq!(caught_up(&frames), 1000);
+    assert_eq!(truncated_limit(&frames), Some(json!(1000)));
+    let frames = request(&test, "", Some(&first)).await;
+    assert_eq!(caught_up(&frames), 100);
+    assert_eq!(truncated_limit(&frames), Some(json!(100)));
+    let frames = request(&test, "?limit=5", Some(&first)).await;
+    assert_eq!(caught_up(&frames), 5);
+    assert_eq!(truncated_limit(&frames), Some(json!(5)));
+    assert_eq!(caught_up(&request(&test, "?limit=0", Some(&first)).await), 0);
 }
 
 /// A `Last-Event-ID` that is no position of the database, such as an ID of the event bus before, is reported by a

@@ -467,8 +467,6 @@ mod tests {
     async fn test_events_sse_database_error_returns_500_without_detail() {
         let test = TestStream::start().await;
         let app = sse_router(test.state());
-        let host = test.database.url().host_str().unwrap().to_string();
-        let port = test.database.url().port().map(|port| port.to_string());
         drop(test.database);
 
         let req = axum::http::Request::builder()
@@ -478,15 +476,16 @@ mod tests {
         let response = tower::ServiceExt::oneshot(app, req).await.unwrap();
         assert_eq!(response.status(), axum::http::StatusCode::INTERNAL_SERVER_ERROR);
         let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        let body_str = String::from_utf8(body.to_vec()).unwrap();
-        assert!(body_str.contains("events#event-source-error"), "{body_str}");
-        assert!(
-            !body_str.contains(&host) || host == "localhost",
-            "leaked host: {body_str}"
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "type": "https://beta.docs.impierce.com/unicore/problem-details/events#event-source-error",
+                "status": 500,
+                "title": "Event Source Error",
+                "detail": "The event source is unavailable"
+            })
         );
-        if let Some(port) = port {
-            assert!(!body_str.contains(&port), "leaked port: {body_str}");
-        }
     }
 
     #[tokio::test]
