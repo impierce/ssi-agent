@@ -2724,7 +2724,7 @@ webhooks:
       description: |-
         Sent to the `targetUrl` of every active HTTP event publisher (`publisherType: "http"`) whose `filter.types` matches the event's `type`, with any custom `headers` configured on that publisher (e.g. a shared secret).
 
-        Delivery is fire-and-forget: each request times out after 10 seconds and is not retried, and events are dropped when the publisher falls behind the event bus. The response status is only logged.
+        Delivery is fire-and-forget: each request times out after 10 seconds and is not retried, and events are dropped when the publisher falls behind the integration event stream. The response status is only logged.
       requestBody:
         description: The event, in the CloudEvents JSON format.
         content:

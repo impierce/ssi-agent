@@ -56,7 +56,8 @@ pub(crate) fn database_connection_error(error: BoxError) -> ApiError {
         .finish()
 }
 
-/// Any other failure of the event store.
+/// Any other failure the caller cannot act on: of the event store, other than a conflict or a lost connection, or of
+/// a service a request depends on.
 pub(crate) fn unexpected_error(error: BoxError) -> ApiError {
     ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
         .title("Unexpected Error")
