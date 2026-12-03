@@ -549,7 +549,9 @@ error of unsupported formats (`error.rs`), of sending offers and of strong typin
 and of the access token claims and checks (`access_token.rs`). They stand in `agent_issuance` and `agent_api_http`
 too until the cut-over removes those. The TODO of the credential endpoint to replace its polling by a channel
 (`agent_api_http`, `credential.rs`) is made outdated by D2; the three TODOs "provide full type" of the offer view's
-OpenAPI schema move with the routes in part 3.
+OpenAPI schema move with the routes in part 3. Not copied, until the review of the cut-over put them back (section 9,
+"TODOs"): "rename to `DataCredentialCreated`?" (credential events), "add proper errors within NonceError" (nonce
+aggregate), "refactor test" (offer aggregate tests).
 
 ### The questions of the former section 8, answered
 
@@ -700,7 +702,13 @@ of `error.rs` and the TODO "stronger types" of the reissuance request stay in `a
 `agent_issuance` that `bc-issuance` had copied in run 2 (section 8) are the only ones left of them. Made outdated by
 this work, not removed: the TODO on polling (D2 waits on the subject, no polling is left), the TODO "Clearly indicate
 which errors can occur in the API endpoints (ApiError) and which in the Public endpoints (PublicError)" stands where it
-stood. None names a deleted file.
+stood. None names a deleted file. Four TODOs the cut-over had left behind are back since the review of the cut-over,
+unchanged, next to the code that took their place: "rename to `DataCredentialCreated`?" of the event of an unsigned
+credential (`UnsignedCredentialCreated`, `credential.rs`), "add proper errors within NonceError" of the nonce aggregate
+(the deciders of `nonce.rs`), "refactor test" of the offer test that needed a large stack (the scenarios of
+`verify-credential-request`, `conformance_offer.rs`), and "This mirrors the `public_offer_aggregate_id()` ..." of the
+adapter of the authorization context (`issuance-authorization`, `public_offer`). The second and the fourth may be
+outdated: `NonceError` has variants of its own, and the adapter no longer builds an aggregate ID.
 
 ### What is verified
 
@@ -731,3 +739,4 @@ the cut-over".
 | Does the sum of the credentials of an offer limit its response? | No: a response holds the last credential of the offer only (`measured_thresholds_of_a_response`); what fails at the credential endpoint is in section 8, "Event sizes". The review assumed the sum. | Refuse `add-credentials` by the sum of the claims | It would refuse offers that work. |
 | What does a conflict of `POST /v0/credentials` on its offer mean? | A creation that loses is an offer that existed; `add-credentials` decides again, up to five times (S-B-33). | `503` | As `POST /v0/offers` decides it. |
 | Which statuses and problem types do the routes document? | The OpenAPI documents name `413` at `POST /v0/credentials`, `POST /v0/offers`, both routes that send an offer, `POST /v0/create-public-offer` and `POST /v0/reissue-credential`, with the problem types each can answer, and `503` at the credential and notification endpoints; the batch routes answer the `413` of a row in its `status`. `docs/problem-details/issuance.md` has a section per problem type the routes answer, `issuance#unsupported-credential-status` among them, which had none before. `ServerConfigError::TooLarge` is `500` `unexpected#unexpected-error`, as `AlreadyInitialized`: no route changes the server config (the start and the reaction to template events log their failures), so `issuance#server-config-too-large` is no problem type of the routes. The section "Credential Reissuance Failed" is removed: `agent_issuance` answered `issuance#credential-reissuance-failed` only for a failure to parse the fixed time of its `test_utils` feature, which no production build had, and `bc-issuance` takes the time from its clock, so no route answers it, before or now. The status list token route only reads, so it answers no conflict. | A problem type of its own for the server config | Nothing answers it. |
+| Were TODOs lost? | Four, put back unchanged next to the code that took their place (section 9, "TODOs"). | | Rule of `CLAUDE.md`. |
