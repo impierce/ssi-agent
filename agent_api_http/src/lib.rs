@@ -539,9 +539,14 @@ mod tests {
             let reaction = Arc::new(TemplateReaction::new(Arc::clone(issuance.issuance()), start));
             reaction.begin().await;
             let progress = reaction.progress();
-            let _run = library.start_template_projection(reaction, PROJECTION_NAME, test_library.token.clone());
+            let run = library.start_template_projection(reaction, PROJECTION_NAME, test_library.token.clone());
             let mut state = (*test_library.state).clone();
-            state.template_reactions.push(progress);
+            state
+                .template_reactions
+                .push(crate::v0::library::state::TemplateReactionRun {
+                    progress,
+                    run: Some(run),
+                });
             test_library.state = Arc::new(state);
             test_library
         }
