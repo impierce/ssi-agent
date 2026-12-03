@@ -313,7 +313,8 @@ async fn a_publisher_is_created_once_per_id() {
 
 /// Two updates of one publisher at the same time both take effect: the one that meets a conflict is decided again on
 /// the state the other left. The first update is held while it decides, at its first reading of the clock, until the
-/// second has written.
+/// second has written. It waits with `block_in_place`, so that the worker thread hands its queued tasks to another
+/// thread first: among them can be the connection to the database that the second update needs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_updates_at_the_same_time_both_take_effect() {
     let database = Database::start().await;
@@ -327,9 +328,10 @@ async fn two_updates_at_the_same_time_both_take_effect() {
         Arc::new(move || {
             // The second reading of the clock is that of the first update; it waits for the release.
             if readings.fetch_add(1, Ordering::SeqCst) == 1 {
-                if let Some((entered, release)) = gate.lock().unwrap().take() {
+                let held = gate.lock().unwrap().take();
+                if let Some((entered, release)) = held {
                     entered.send(()).unwrap();
-                    release.recv().unwrap();
+                    tokio::task::block_in_place(|| release.recv().unwrap());
                 }
             }
             time(0)
