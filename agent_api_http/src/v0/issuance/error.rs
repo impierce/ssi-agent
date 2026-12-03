@@ -88,7 +88,7 @@ impl IntoApiErrorExt for CredentialError {
             // `/openid4vci/credential` endpoint
             InvalidCredentialDataError => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
             InvalidIssuerDidError => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
-            KeyIdError => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
+            KeyIdError | UnsupportedPreferredSigningAlgorithm(_) => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
         }
     }
 }
@@ -401,6 +401,7 @@ impl IntoPublicError for CredentialError {
             InvalidIssuerDidError => PublicError::InternalServerError,
             KeyIdError
             | SigningError(_)
+            | UnsupportedPreferredSigningAlgorithm(_)
             | NoSigningKeyForAlgorithm { .. }
             | UnsupportedSigningAlgorithmForFormat { .. } => PublicError::InternalServerError,
             NoStatusListEntry => PublicError::InternalServerError,
@@ -607,6 +608,11 @@ pub mod tests {
             ),
             (CredentialError::KeyIdError, StatusCode::INTERNAL_SERVER_ERROR, None),
             (
+                CredentialError::UnsupportedPreferredSigningAlgorithm(jsonwebtoken::Algorithm::HS256),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                None,
+            ),
+            (
                 CredentialError::SigningError("error".to_string()),
                 StatusCode::SERVICE_UNAVAILABLE,
                 Some("identity#signing-key-failed"),
@@ -807,6 +813,7 @@ pub mod tests {
                 CredentialError::InvalidIssuerDidError,
                 CredentialError::KeyIdError,
                 CredentialError::SigningError("error".to_string()),
+                CredentialError::UnsupportedPreferredSigningAlgorithm(jsonwebtoken::Algorithm::HS256),
                 CredentialError::NoSigningKeyForAlgorithm {
                     algorithm: identity_kit::jose::JwsAlgorithm::MlDsa65,
                     did_method: agent_shared::config::SupportedDidMethod::Web,
