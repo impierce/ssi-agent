@@ -1690,3 +1690,71 @@ async fn a_refused_index_allocation_fails_the_request_as_before() {
         "{issued:?}"
     );
 }
+
+/// Two credentials added to one offer at the same time: both deciders read the offer before either decides (held at the
+/// decision point), one write conflicts, and its use case decides again on the offer as it is then.
+#[tokio::test]
+#[serial_test::serial]
+async fn two_credentials_added_to_one_offer_at_once_are_both_added() {
+    let database = Database::start().await;
+    let clock = ManualClock::default();
+    let prepared = prepared(&database, fixed_services(&clock), false).await;
+    prepared
+        .create_offer(&Access::internal(), "offer-1", vec![TEMPLATE.to_string()], None)
+        .await
+        .unwrap();
+    let mut services = fixed_services(&clock);
+    let hold = Arc::new(Hold::new(2));
+    services.hold = Some(Arc::clone(&hold));
+    let held = started(&database, services, false).await;
+    let access = Access::internal();
+    let (first_id, second_id) = (
+        uuid::Uuid::from_u128(901).to_string(),
+        uuid::Uuid::from_u128(902).to_string(),
+    );
+
+    let (first, second) = tokio::join!(
+        held.add_credential_to_offer(&access, "offer-1", &first_id, TEMPLATE),
+        held.add_credential_to_offer(&access, "offer-1", &second_id, TEMPLATE)
+    );
+
+    assert!(hold.all_came());
+    first.unwrap();
+    second.unwrap();
+    let offer = prepared.offer(&access, "offer-1").await.unwrap().unwrap();
+    let mut credential_ids = offer.credential_ids.clone();
+    credential_ids.sort();
+    assert_eq!(credential_ids, [first_id, second_id]);
+    assert_eq!(count(&stored_types(&database).await, "offer.credentials-added"), 2);
+}
+
+/// The offer of `POST /v0/credentials` created by two requests at the same time (both held after reading the empty
+/// offer): one creates it, the other writes nothing and goes on as for an offer that existed.
+#[tokio::test]
+#[serial_test::serial]
+async fn an_offer_of_a_credential_created_twice_at_once_is_created_once() {
+    let database = Database::start().await;
+    let clock = ManualClock::default();
+    let _prepared = prepared(&database, fixed_services(&clock), false).await;
+    let mut services = fixed_services(&clock);
+    let hold = Arc::new(Hold::new(2));
+    services.hold = Some(Arc::clone(&hold));
+    let held = started(&database, services, false).await;
+    let access = Access::internal();
+    let grants = || (vec![oid4vci::credential_offer::GrantType::PreAuthorizedCode], None);
+
+    let (first, second) = tokio::join!(
+        held.create_offer_if_new(&access, "offer-1", vec![TEMPLATE.to_string()], grants(), None),
+        held.create_offer_if_new(&access, "offer-1", vec![TEMPLATE.to_string()], grants(), None)
+    );
+
+    assert!(hold.all_came());
+    let mut written = [first.unwrap().len(), second.unwrap().len()];
+    written.sort_unstable();
+    assert_eq!(written[0], 0);
+    assert!(written[1] > 0);
+    assert_eq!(
+        count(&stored_types(&database).await, "offer.credential-offer-created"),
+        1
+    );
+}

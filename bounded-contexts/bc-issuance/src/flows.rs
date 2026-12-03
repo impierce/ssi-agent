@@ -50,6 +50,10 @@ use shared_kernel::authorization::Caller;
 use std::time::Duration;
 use tracing::debug;
 
+/// How often a credential is added to an offer after another change of the offer was written at the same time, as
+/// the index allocation tries again.
+pub const ADD_ATTEMPTS: usize = crate::facade::ALLOCATION_ATTEMPTS;
+
 /// The most rows a batch takes.
 pub const MAX_BATCH_SIZE: usize = 1000;
 
@@ -550,7 +554,7 @@ impl Issuance {
 
     /// Creates the offer `offer_id`, which did not exist when it was read; of two creations at once, the one that
     /// loses the race writes nothing, as for an offer that existed.
-    async fn create_offer_if_new(
+    pub(crate) async fn create_offer_if_new(
         &self,
         access: &Access,
         offer_id: &str,
@@ -567,7 +571,9 @@ impl Issuance {
         }
     }
 
-    async fn add_credential_to_offer(
+    /// Adds the credential to the offer; when another change of the offer was written at the same time (a conflict), it
+    /// decides again on the offer as it is then, at most [`ADD_ATTEMPTS`] times.
+    pub(crate) async fn add_credential_to_offer(
         &self,
         access: &Access,
         offer_id: &str,
@@ -581,10 +587,21 @@ impl Issuance {
             template_ids: vec![template_id.to_string()],
             by_value: config().credential_offer_by_value_enabled,
         };
-        Ok(self
-            .inner
-            .execute_with_detail(&self.inner.deciders.add_credentials, command, OfferError::detail)
-            .await?)
+        let mut attempt = 1;
+        loop {
+            match self
+                .inner
+                .execute_with_detail(
+                    &self.inner.deciders.add_credentials,
+                    command.clone(),
+                    OfferError::detail,
+                )
+                .await
+            {
+                Err(Failure::Store(StoreFailure::Conflict)) if attempt < ADD_ATTEMPTS => attempt += 1,
+                written => return Ok(written?),
+            }
+        }
     }
 
     /// Signs an unsigned credential without holder binding on a new status-list entry, so it is issued without an
