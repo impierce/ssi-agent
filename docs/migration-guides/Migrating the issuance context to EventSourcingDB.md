@@ -63,7 +63,12 @@ entries in `model/issuance/BEHAVIOUR-CHANGES.md`:
   `issuance#reissuance-too-large`; a notification with a description of more than about 64 KiB is `400`
   `invalid_notification_request` (S-B-18, S-B-28, S-B-29). **Claims of more than about 48 KiB** are created with `201`,
   but the credential signed from them does not fit an event, so the credential endpoint answers `500` when a wallet asks
-  for it; the size of a signed credential is not known before it is signed, so the creation cannot refuse them.
+  for it; the size of a signed credential is not known before it is signed, so the creation cannot refuse them. A
+  credential response holds one credential, the last of the offer, as before, so an offer with several credentials is
+  not limited by their sum; but it holds the offer ID too, so a signed credential close to the limit does not fit the
+  response of an offer with a long ID, nor does a credential your backend signed of 64,678 to 64,690 characters: the
+  credential endpoint answers `500`, and each request of the wallet writes the redemption of its nonce, the verified
+  request and the signed credentials again. Keep offer IDs short (a UUID) when credentials are large.
 - **Member order:** the claims of a credential come back with their members in lexicographic order, at every depth, in
   `GET /v0/credentials/<id>` and in the signed credential, whose payload, and the order of the disclosures and digests
   of an SD-JWT credential, follow it (S-B-20). Their values are unchanged. This is an open decision of the team, as for

@@ -460,13 +460,29 @@ one character beyond it):
 | `credential` `signed` | the signed credential | 64,635 characters |
 | `credential` `notification-received` | `event_description` | 64,675 characters |
 | `offer` `credential-offer-created` | the offer ID, which it holds twice (ID and `credential_offer_uri`) | 32,106 characters; refused beyond (`an_offer_too_large_to_be_kept_is_refused`) |
-| `offer` `credential-response-created` | the credential | 64,677 characters |
+| `offer` `credential-response-created` | the credential, with an offer ID of a UUID | 64,677 characters |
+| `offer` `credential-response-created` | the offer ID, with a signed credential of 64,635 characters | 78 characters |
+| `credential` `signed-credential-created` | the credential the API client signed | 64,690 characters |
 
 The thresholds of credentials and offers are measured by `measured_thresholds_of_credentials_and_offers`; unlike part
 1, only the offer is written at a size beyond it by a database test. A credential signed by the instance is about a
 third larger than its claims, so claims of more than about 48 KiB are created but cannot be signed (`TooLarge` at the
-credential endpoint, a `500`); a credential the API client signed, of more than 64,635 characters, is refused at
+credential endpoint, a `500`); a credential the API client signed, of more than 64,690 characters, is refused at
 creation.
+
+A credential response holds one credential, the last of the offer, as before (`create-credential-response-of-two-credentials`),
+so the credentials of an offer with several do not add up in it: each is checked on its own when it is created and when
+it is signed (`measured_thresholds_of_a_response`). The response holds the offer ID besides. What remains is measured
+there: a signed credential of 64,635 characters, the longest `signed` takes, fits the response of an offer whose ID has
+at most 78 characters (a UUID among them), and each character less of the credential leaves one more for the ID; and a credential the API client signed of
+64,678 to 64,690 characters fits its creation but not a response. Both are created with `201`; the credential endpoint
+then answers `500` (`OfferError::TooLarge`), after it has written, on every request of a wallet, the redemption of the
+nonce and `credential-request-verified`, and for each credential it signs `signed`, with `index-added` before it for a
+credential on a new entry (the first request for an offer, every request for a public offer). A retry with a new nonce
+writes the same again, the entries of an offer that is no public offer kept. The size of a signed credential is known
+only once the decider of `sign-credential` has signed it, and the nonce and the verification are written before the
+credentials are read, in the order of the refusals of before; checking the response first would need the signing out
+of the decider, which the review did not do.
 
 ### Workarounds and wishes
 
