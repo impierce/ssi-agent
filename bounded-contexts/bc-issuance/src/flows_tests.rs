@@ -869,6 +869,80 @@ async fn a_reissuance_records_the_relation_then_the_credential_and_its_offer() {
     ));
 }
 
+/// Ported from `agent_issuance` (`reissuance/service.rs`,
+/// `create_reissuance_prepares_vc_sd_jwt_credential_offer_and_relation`): a `vc+sd-jwt` credential is reissued as a
+/// `dc+sd-jwt` one, the relation first, then the new credential, signed at creation, and its offer.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_vc_sd_jwt_credential_is_reissued_with_relation_credential_and_offer() {
+    const VC_SD_JWT_TEMPLATE: &str = "vc-sd-jwt-template";
+    let database = Database::start().await;
+    let templates = Arc::new(InMemoryTemplates::default());
+    let issuance = prepared_with(
+        &database,
+        fixed_services(&ManualClock::default()),
+        true,
+        Arc::clone(&templates),
+    )
+    .await;
+    let access = Access::internal();
+    let vc_sd_jwt: CredentialConfiguration = serde_json::from_value(json!({
+        "credential_configuration_id": VC_SD_JWT_TEMPLATE,
+        "format": "vc+sd-jwt",
+        "type": ["VerifiableCredential"],
+        "credential_metadata": { "display": [{ "name": "VC SD-JWT" }] }
+    }))
+    .unwrap();
+    issuance
+        .update_credential_configuration(&access, vc_sd_jwt, false)
+        .await
+        .unwrap();
+    templates.insert(template(VC_SD_JWT_TEMPLATE, None));
+    let original = issuance
+        .create_credential(
+            &access,
+            VC_SD_JWT_TEMPLATE,
+            "offer-1",
+            NewCredential::Unsigned {
+                credential: json!({ "credentialSubject": { "first_name": "Ferris" } }),
+                expires_at: Some(CredentialExpiry::Never),
+            },
+        )
+        .await
+        .unwrap();
+    let before = stored_types(&database).await.len();
+
+    let reissued = issuance
+        .reissue_credential(
+            &access,
+            ReissueRequest {
+                original_credential_id: original.credential_id.clone(),
+                credential_configuration_id: VC_SD_JWT_TEMPLATE.to_string(),
+                credential: json!({ "credentialSubject": { "first_name": "Ferris" } }),
+                expires_at: None,
+                reason: Some("Name unchanged".to_string()),
+                trigger_type: Some("manual".to_string()),
+                triggered_by: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    let types = stored_types(&database).await;
+    assert_eq!(types[before], "reissuance.created");
+    assert_eq!(types[before + 1], "credential.unsigned-credential-created");
+    assert_eq!(reissued.original_credential_id, original.credential_id);
+    let new_credential = issuance
+        .credential(&access, &reissued.new_credential_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(new_credential.status, Status::Issued);
+    assert!(reissued.credential_offer.is_some());
+    let offer = issuance.offer(&access, &reissued.offer_id).await.unwrap().unwrap();
+    assert_eq!(offer.credential_ids, [reissued.new_credential_id.clone()]);
+}
+
 /// Ported from `agent_issuance` (`reissuance/service.rs`, the `create_reissuance_rejects_*` tests): a reissuance is
 /// refused before anything is written for an original credential never created, a payload that is no object, and an
 /// original credential not issued yet.
