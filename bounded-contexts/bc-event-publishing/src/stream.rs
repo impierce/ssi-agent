@@ -65,9 +65,9 @@ pub struct CatchUp {
     /// Where a truncated catch-up after a `Last-Event-ID` goes on: the last stored event it read, matching or not.
     /// `None` for the latest events, which a later request cannot continue.
     pub resume_after: Option<String>,
-    /// The ID of the last stored event the catch-up read, matching or not, up to which a live event was in reach of
-    /// the catch-up.
-    pub read_up_to: Option<String>,
+    /// The end of the range of the catch-up: the ID of the last event stored when it was asked, whatever it read. A live
+    /// event at or before it was in reach of the catch-up, delivered there or cut with it, and is not sent again.
+    pub up_to: Option<String>,
 }
 
 /// What the stream and its projection share.
@@ -224,6 +224,13 @@ impl IntegrationEventStream {
         KnownEventTypes::from_contexts(&self.shared.contexts)
     }
 
+    /// The fan-out of the stream, for tests that hand a subscriber an event as if the stream fanned it out now.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn fan_out(&self) -> &FanOut {
+        &self.shared.fan_out
+    }
+
     /// The integration event of `stored`, a stored event, if it has one, with its ID and time.
     #[must_use]
     pub fn integration_event_of(&self, stored: &StoredEvent) -> Option<CloudEvent> {
@@ -282,7 +289,7 @@ impl IntegrationEventStream {
         cap: usize,
     ) -> Result<CatchUp, CatchUpError> {
         let mut catch_up = CatchUp {
-            read_up_to: Some(after.to_string()),
+            up_to: last.map(|last| last.to_string()),
             ..CatchUp::default()
         };
         let Some(last) = last.filter(|last| *last > after) else {
@@ -305,6 +312,7 @@ impl IntegrationEventStream {
             .map_err(CatchUpError)?
             .boxed();
         let mut read = 0usize;
+        let mut read_up_to = after.to_string();
         while let Some(stored) = events.try_next().await.map_err(CatchUpError)? {
             if read == cap {
                 catch_up.truncated = true;
@@ -318,10 +326,10 @@ impl IntegrationEventStream {
                 }
                 catch_up.events.push(event);
             }
-            catch_up.read_up_to = Some(stored.id().to_string());
+            read_up_to = stored.id().to_string();
         }
         if catch_up.truncated {
-            catch_up.resume_after.clone_from(&catch_up.read_up_to);
+            catch_up.resume_after = Some(read_up_to);
         }
         Ok(catch_up)
     }
@@ -337,7 +345,7 @@ impl IntegrationEventStream {
         cap: usize,
     ) -> Result<CatchUp, CatchUpError> {
         let mut catch_up = CatchUp {
-            read_up_to: last.map(|last| last.to_string()),
+            up_to: last.map(|last| last.to_string()),
             ..CatchUp::default()
         };
         let Some(last) = last else {

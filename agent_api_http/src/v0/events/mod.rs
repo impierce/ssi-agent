@@ -339,15 +339,16 @@ pub async fn events_sse_handler(
 
     let catchup_stream = futures::stream::iter(catchup_items);
 
-    // 5. The live events after the catch-up: one the catch-up could reach, at or before the last event it read, is
-    // skipped, by comparing the IDs, which are positions in the database.
-    let read_up_to: Option<u64> = catch_up.read_up_to.as_deref().and_then(|id| id.parse().ok());
+    // 5. The live events after the catch-up: one in the range of the catch-up, at or before the last event stored when it
+    // was asked, is skipped, by comparing the IDs, which are positions in the database, also when the catch-up was cut
+    // before it, so that no live frame moves a client's `Last-Event-ID` past a cut.
+    let up_to: Option<u64> = catch_up.up_to.as_deref().and_then(|id| id.parse().ok());
     let live_stream = live_subscription
         .filter(move |result| {
             let reached = match result {
-                Ok(cloud_event) => read_up_to
+                Ok(cloud_event) => up_to
                     .zip(cloud_event.id.parse::<u64>().ok())
-                    .is_some_and(|(read_up_to, id)| id <= read_up_to),
+                    .is_some_and(|(up_to, id)| id <= up_to),
                 Err(_) => false,
             };
             async move { !reached }

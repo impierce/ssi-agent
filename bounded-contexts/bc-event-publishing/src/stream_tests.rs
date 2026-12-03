@@ -118,15 +118,15 @@ async fn the_catch_up_reads_the_integration_events_of_before_from_the_database()
     let latest = stream.catch_up(&all, None, 2).await.unwrap();
     assert_eq!(ids(&latest), [second.as_str(), third.as_str()]);
     assert!(!latest.truncated && !latest.unknown_last_event_id);
-    assert_eq!(latest.read_up_to.as_deref(), Some(third.as_str()));
+    assert_eq!(latest.up_to.as_deref(), Some(third.as_str()));
 
     let after = stream.catch_up(&all, Some(&first), 100).await.unwrap();
     assert_eq!(ids(&after), [second.as_str(), third.as_str()]);
     let cut = stream.catch_up(&all, Some(&first), 1).await.unwrap();
     assert_eq!(ids(&cut), [second.as_str()]);
     assert!(cut.truncated);
-    assert_eq!(cut.read_up_to.as_deref(), Some(second.as_str()));
     assert_eq!(cut.resume_after.as_deref(), Some(second.as_str()));
+    assert_eq!(cut.up_to.as_deref(), Some(third.as_str()));
     assert!(stream
         .catch_up(&all, Some(&third), 100)
         .await

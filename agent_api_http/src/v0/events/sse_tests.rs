@@ -394,3 +394,45 @@ async fn a_live_event_follows_the_catch_up_once() {
     test.fanned_out(&second).await;
     assert_eq!(ids(&frames_of(response).await), [first, second]);
 }
+
+/// An event stored before the request that the stream fans out only after the subscription, as when it lags behind
+/// the database, is not sent live: it is in the range of the catch-up, delivered there or cut with it, also when the
+/// catch-up was cut before it. An event stored after the request follows.
+#[tokio::test]
+async fn a_live_event_in_the_range_of_the_catch_up_is_skipped() {
+    let test = TestStream::start().await;
+    let published = published(&test).await;
+    test.fanned_out(&published[3]).await;
+    let lagging = CloudEvent::new("com.impierce.unicore.issuance.credential.issued", "/services/issuance")
+        .with_id(published[2].clone())
+        .with_subject("c-1")
+        .with_data(json!({ "subject": "c-1" }));
+    for (query, last_event_id, caught_up) in [
+        ("", None, published.clone()),
+        (
+            "?limit=1",
+            Some(published[0].as_str()),
+            vec![published[1].clone(), published[1].clone()],
+        ),
+    ] {
+        let mut request = axum::http::Request::builder().uri(format!("/v0/events{query}"));
+        if let Some(last_event_id) = last_event_id {
+            request = request.header("last-event-id", last_event_id);
+        }
+        let response = tower::ServiceExt::oneshot(
+            sse_router(test.state()),
+            request.body(axum::body::Body::empty()).unwrap(),
+        )
+        .await
+        .unwrap();
+        test.stream.fan_out().send(lagging.clone());
+        let later = test
+            .write("issuance.credential.revoked", "/services/issuance", "c-1", json!({}))
+            .await;
+        test.fanned_out(&later).await;
+        let frames = frames_of(response).await;
+        let mut expected = caught_up;
+        expected.push(later);
+        assert_eq!(ids(&frames), expected, "{query}");
+    }
+}
