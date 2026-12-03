@@ -23,6 +23,7 @@ use crate::public_offer::PublicOffer;
 use crate::queries;
 use crate::reissuance::NewReissuance;
 use crate::server_config::ServerConfig;
+use crate::services::ObservationPoint;
 use crate::subjects::{self, CredentialId, StatusListId};
 use crate::templates::{
     published_template, schema_has_only_consts, template_credential_expiry, validate_credential_against_template,
@@ -1296,10 +1297,18 @@ impl Issuance {
         let until = tokio::time::Instant::now() + timeout;
         let subject = subjects::offer(offer_id);
         let last = self.last_event_id(&subject).await?;
+        self.inner
+            .services
+            .observation_point(ObservationPoint::LastEventRead)
+            .await;
         let offer: Offer = self.inner.load(&subject).await?;
         if !offer.credential_ids.is_empty() {
             return Ok(offer);
         }
+        self.inner
+            .services
+            .observation_point(ObservationPoint::OfferLoaded)
+            .await;
         let options = ObserveEventsOptions {
             from_latest_event: None,
             lower_bound: last.as_deref().map(|id| Bound {

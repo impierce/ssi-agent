@@ -11,7 +11,7 @@ use crate::eventsourcingdb_tests::{stored, stored_types, Hold};
 use crate::facade::{Issuance, Settings};
 use crate::flows::{BatchRow, CredentialEndpointError, InvalidRequest, IssueError, NewCredential, ReissueRequest};
 use crate::offer::DeliveryMethod;
-use crate::services::Services;
+use crate::services::{ObservationPoint, Pause, Services};
 use crate::templates::{
     InMemoryTemplates, NoOpReissuancePolicy, SignOnRedemption, SigningAtCreationPolicy, TemplateIssuanceError,
 };
@@ -446,11 +446,11 @@ async fn a_refused_request_has_used_its_nonce_and_writes_nothing_else() {
     assert_eq!(after[before.len()..], ["nonce.redeemed".to_string()]);
 }
 
-#[tokio::test]
-#[serial_test::serial]
-async fn the_credential_endpoint_waits_for_the_credentials_of_the_offer() {
+/// The credential endpoint held at `point` while the API client adds the credential of the offer: it answers with it.
+async fn credential_added_while_the_endpoint_is_held(point: ObservationPoint) {
     let database = Database::start().await;
-    let issuance = Arc::new(start(&database).await);
+    let clock = ManualClock::default();
+    let issuance = prepared(&database, fixed_services(&clock), false).await;
     issuance
         .create_offer(&Access::internal(), "offer-1", vec![TEMPLATE.to_string()], None)
         .await
@@ -458,18 +458,16 @@ async fn the_credential_endpoint_waits_for_the_credentials_of_the_offer() {
     let nonce = issuance.generate_nonce(&Access::public()).await.unwrap();
     let token = access_token("offer-1").await;
     let request = credential_request(TEMPLATE, &nonce).await;
+    let pause = Arc::new(Pause::at(point));
+    let mut services = fixed_services(&clock);
+    services.pause = Some(Arc::clone(&pause));
+    let held = Arc::new(started(&database, services, false).await);
 
     let waiting = tokio::spawn({
-        let issuance = Arc::clone(&issuance);
-        async move { issuance.issue_credentials(&Access::internal(), &token, request).await }
+        let held = Arc::clone(&held);
+        async move { held.issue_credentials(&Access::internal(), &token, request).await }
     });
-    // The request is verified before it waits; then the API client adds the credential.
-    while !stored_types(&database)
-        .await
-        .contains(&"offer.credential-request-verified".to_string())
-    {
-        tokio::task::yield_now().await;
-    }
+    pause.reached().await;
     issuance
         .create_credential(
             &Access::internal(),
@@ -479,9 +477,25 @@ async fn the_credential_endpoint_waits_for_the_credentials_of_the_offer() {
         )
         .await
         .unwrap();
+    pause.release();
 
     let response = waiting.await.unwrap().unwrap();
     assert!(serde_json::to_value(response).unwrap()["credentials"][0]["credential"].is_string());
+}
+
+/// The endpoint has loaded the offer without credentials and is held before it observes the offer's subject; the
+/// credential added then is observed, from the last event before the load on.
+#[tokio::test]
+#[serial_test::serial]
+async fn the_credential_endpoint_waits_for_the_credentials_of_the_offer() {
+    credential_added_while_the_endpoint_is_held(ObservationPoint::OfferLoaded).await;
+}
+
+/// The credential is added between the endpoint's read of the last event of the offer and its load of the offer.
+#[tokio::test]
+#[serial_test::serial]
+async fn the_credential_endpoint_takes_credentials_added_between_its_two_reads() {
+    credential_added_while_the_endpoint_is_held(ObservationPoint::LastEventRead).await;
 }
 
 #[tokio::test]
