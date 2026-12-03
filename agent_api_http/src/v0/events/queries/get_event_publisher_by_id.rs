@@ -60,6 +60,9 @@ impl TryFrom<PublisherItem> for EventPublisherDto {
     }
 }
 
+/// Get Event Publisher by ID
+///
+/// Retrieves a single configured event publisher by its identifier, with HTTP header values redacted.
 #[utoipa::path(
     get,
     path = "/get-event-publisher-by-id/{id}",

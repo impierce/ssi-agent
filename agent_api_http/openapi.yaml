@@ -1512,6 +1512,8 @@ paths:
     get:
       tags:
       - Events
+      summary: Get Event Publisher by ID
+      description: Retrieves a single configured event publisher by its identifier, with HTTP header values redacted.
       operationId: get_event_publisher_by_id
       parameters:
       - name: id
