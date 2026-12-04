@@ -1864,6 +1864,10 @@ paths:
         Each event is delivered only if the caller may receive it at that moment. When that can't be decided, an `error`
         frame ends the stream; reconnect with `Last-Event-ID` or `since`.
 
+        `Last-Event-ID` resumes after an event id, or after the position a `truncated` frame carries as its `id` and
+        `resume_after`. A position (`position.` and hex digits) is opaque: it marks where catch-up stopped in the event
+        store's order, never which event is there, so no frame names an event the caller doesn't receive.
+
         This endpoint is suitable for a UI activity feed and external subscribers. Projections, syncs and audit consumers must reconcile against
         the REST endpoints. Full detail in `problem-details/events`.
       operationId: events_sse_handler
@@ -4062,7 +4066,9 @@ components:
           type:
           - string
           - 'null'
-          description: The `id` of the CloudEvent; absent on `lagged` and `error` frames.
+          description: |-
+            The `id` of the CloudEvent, or on a `truncated` frame the opaque position to resume after; absent on `lagged`
+            and `error` frames.
     CnameCheck:
       type: object
       description: The outcome of checking one origin's DNS against the deployment's own host.

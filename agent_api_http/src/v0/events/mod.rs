@@ -24,7 +24,9 @@ use serde_json::json;
 use shared_kernel::{
     application_service::ApplicationContext as _,
     authorization::Caller,
-    event_bus::{CloudEvent, EventBus, EventBusError, EventBusHandle, EventFilter},
+    event_bus::{
+        CloudEvent, EventBus, EventBusError, EventBusHandle, EventFilter, HistoryAscendingResult, ResumeAfter,
+    },
 };
 use std::time::Duration;
 
@@ -157,7 +159,8 @@ const MAX_CATCHUP_LIMIT: usize = 1000;
 #[derive(utoipa::ToSchema)]
 #[allow(dead_code)]
 pub struct CloudEventStreamEvent {
-    /// The `id` of the CloudEvent; absent on `lagged` and `error` frames.
+    /// The `id` of the CloudEvent, or on a `truncated` frame the opaque position to resume after; absent on `lagged`
+    /// and `error` frames.
     id: Option<String>,
     /// The `type` of the CloudEvent, or `lagged`, `truncated` or `error`.
     event: String,
@@ -266,6 +269,10 @@ pub fn sse_router(state: Arc<EventsState>) -> Router {
 /// Each event is delivered only if the caller may receive it at that moment. When that can't be decided, an `error`
 /// frame ends the stream; reconnect with `Last-Event-ID` or `since`.
 ///
+/// `Last-Event-ID` resumes after an event id, or after the position a `truncated` frame carries as its `id` and
+/// `resume_after`. A position (`position.` and hex digits) is opaque: it marks where catch-up stopped in the event
+/// store's order, never which event is there, so no frame names an event the caller doesn't receive.
+///
 /// This endpoint is suitable for a UI activity feed and external subscribers. Projections, syncs and audit consumers must reconcile against
 /// the REST endpoints. Full detail in `problem-details/events`.
 #[utoipa::path(
@@ -340,10 +347,12 @@ pub async fn events_sse_handler(
         until: params.until,
     };
 
-    let last_event_id = headers
+    let resume = headers
         .get("last-event-id")
         .and_then(|header_value| header_value.to_str().ok())
-        .map(decode_event_id);
+        .map(|header_value| ResumeAfter::parse(&decode_event_id(header_value)))
+        .transpose()
+        .map_err(IntoApiErrorExt::into_api_error)?;
 
     let limit = Some(params.limit.unwrap_or(DEFAULT_CATCHUP_LIMIT).min(MAX_CATCHUP_LIMIT));
 
@@ -356,55 +365,15 @@ pub async fn events_sse_handler(
     // If the storage reader fails, propagate an error immediately (fail-closed) so the client
     // receives an HTTP 500 rather than an incomplete stream with missing events.
     let catchup_result = event_bus
-        .history_ascending(&filter, last_event_id.as_deref(), limit)
+        .history_ascending(&filter, resume.as_ref(), limit)
         .await
         .map_err(|error| error.into_api_error())?;
 
-    let catchup_events = catchup_result.events;
+    // 3. Catch-up events in chronological order, deduplicated against the live stream by their ids.
     let mut seen_ids = std::collections::HashSet::new();
+    let catchup_stream = futures::stream::iter(catch_up_frames(catchup_result, limit, &mut seen_ids));
 
-    let mut catchup_frames = Vec::new();
-    // 3. If Last-Event-ID was requested but not found (evicted from memory/history), signal a gap
-    // so clients are informed that intermediate events were dropped.
-    if catchup_result.gap_detected {
-        catchup_frames.push(Frame::Control(
-            sse::Event::default()
-                .event("lagged")
-                .data(json!({ "warning": "Last-Event-ID evicted from history" }).to_string()),
-        ));
-    }
-
-    // 4. Stream catch-up events in chronological order, tracking IDs in seen_ids to deduplicate against the live stream.
-    for cloud_event in catchup_events {
-        if seen_ids.insert(cloud_event.id.clone()) {
-            catchup_frames.push(Frame::Event(Box::new(cloud_event)));
-        }
-    }
-
-    // 4a. Catch-up stopped on a limit, so events between the last one above and this
-    // subscription's start are in neither stream.
-    if catchup_result.truncated {
-        let mut frame = sse::Event::default().event("truncated").data(
-            json!({
-                "warning": "Catch-up truncated; events between the last catch-up event and the live stream were not delivered",
-                "limit": limit,
-                "resume_after": catchup_result.resume_after.as_deref().map(encode_event_id),
-            })
-            .to_string(),
-        );
-
-        // A browser `EventSource` takes its next `Last-Event-ID` from the frame's `id` and never
-        // from the payload, so without this a reconnect repeats the query that truncated.
-        if let Some(resume_after) = catchup_result.resume_after.as_deref() {
-            frame = frame.id(encode_event_id(resume_after));
-        }
-
-        catchup_frames.push(Frame::Control(frame));
-    }
-
-    let catchup_stream = futures::stream::iter(catchup_frames);
-
-    // 5. Seamlessly transition to live stream, deduplicating any events that arrived during catch-up.
+    // 4. Seamlessly transition to live stream, deduplicating any events that arrived during catch-up.
     let live_stream = live_subscription
         .filter(move |result| {
             let is_duplicate = match result {
@@ -413,25 +382,9 @@ pub async fn events_sse_handler(
             };
             async move { !is_duplicate }
         })
-        .map(|result| match result {
-            Ok(cloud_event) => Frame::Event(Box::new(cloud_event)),
-            Err(EventBusError::Lagged(dropped_count)) => Frame::Control(
-                sse::Event::default()
-                    .event("lagged")
-                    .data(json!({ "dropped": dropped_count }).to_string()),
-            ),
-            Err(err) => {
-                // Driver errors carry hostnames, ports and auth detail.
-                tracing::error!(error = %err, "Event bus error on live SSE stream");
-                Frame::Control(
-                    sse::Event::default()
-                        .event("error")
-                        .data(json!({ "error": "Event bus error" }).to_string()),
-                )
-            }
-        });
+        .map(live_frame);
 
-    // 6. Chain historical catch-up stream with real-time live stream, delivering each event only if the caller may
+    // 5. Chain historical catch-up stream with real-time live stream, delivering each event only if the caller may
     // receive it at that moment.
     let sse_stream = delivered(
         catchup_stream.chain(live_stream),
@@ -448,6 +401,85 @@ enum Frame {
     Event(Box<CloudEvent>),
     /// A `lagged`, `truncated` or `error` frame, always delivered.
     Control(sse::Event),
+}
+
+/// What the `error` frame says when the event bus fails on the live stream. Driver errors carry hostnames, ports and
+/// auth detail, so they are only logged.
+const EVENT_BUS_ERROR: &str = "Event bus error";
+
+/// What the `error` frame says when an event can't be serialized; the reason is only logged.
+const SERIALIZATION_ERROR: &str = "Event could not be serialized";
+
+/// The `error` frame saying `message`.
+fn error_frame(message: &str) -> sse::Event {
+    sse::Event::default()
+        .event("error")
+        .data(json!({ "error": message }).to_string())
+}
+
+/// The frames of a catch-up, before delivery: a `lagged` frame if its resume point was no longer in history, its
+/// events not yet in `seen_ids` (which records them), and a `truncated` frame if it stopped on `limit`.
+fn catch_up_frames(
+    catch_up: HistoryAscendingResult,
+    limit: Option<usize>,
+    seen_ids: &mut std::collections::HashSet<String>,
+) -> Vec<Frame> {
+    let mut frames = Vec::new();
+    if catch_up.gap_detected {
+        frames.push(Frame::Control(
+            sse::Event::default()
+                .event("lagged")
+                .data(json!({ "warning": "Last-Event-ID evicted from history" }).to_string()),
+        ));
+    }
+
+    frames.extend(
+        catch_up
+            .events
+            .into_iter()
+            .filter(|cloud_event| seen_ids.insert(cloud_event.id.clone()))
+            .map(|cloud_event| Frame::Event(Box::new(cloud_event))),
+    );
+
+    // Catch-up stopped on a limit, so events between the last one above and this subscription's start are in
+    // neither stream.
+    if catch_up.truncated {
+        let resume_after = catch_up.resume_after.as_ref().map(ToString::to_string);
+        let mut frame = sse::Event::default().event("truncated").data(
+            json!({
+                "warning": "Catch-up truncated; events between the last catch-up event and the live stream were not delivered",
+                "limit": limit,
+                "resume_after": resume_after,
+            })
+            .to_string(),
+        );
+
+        // A browser `EventSource` takes its next `Last-Event-ID` from the frame's `id` and never from the payload, so
+        // without this a reconnect repeats the query that truncated. A position, never an event id: the event there
+        // may be one the caller doesn't receive.
+        if let Some(resume_after) = resume_after {
+            frame = frame.id(resume_after);
+        }
+        frames.push(Frame::Control(frame));
+    }
+    frames
+}
+
+/// The frame for one item of the live stream: its event, a `lagged` frame counting the events dropped, or an
+/// `error` frame.
+fn live_frame(result: Result<CloudEvent, EventBusError>) -> Frame {
+    match result {
+        Ok(cloud_event) => Frame::Event(Box::new(cloud_event)),
+        Err(EventBusError::Lagged(dropped_count)) => Frame::Control(
+            sse::Event::default()
+                .event("lagged")
+                .data(json!({ "dropped": dropped_count }).to_string()),
+        ),
+        Err(error) => {
+            tracing::error!(%error, "Event bus error on live SSE stream");
+            Frame::Control(error_frame(EVENT_BUS_ERROR))
+        }
+    }
 }
 
 /// `frames` as `caller` receives them: each event is delivered only if the authorization checker lets the caller
@@ -474,10 +506,7 @@ fn delivered(
                     Ok(false) => continue,
                     Err(error) => {
                         tracing::warn!(%error, event_id = %cloud_event.id, "Closing an event stream: delivery could not be decided");
-                        let frame = sse::Event::default()
-                            .event("error")
-                            .data(json!({ "error": error.to_string() }).to_string());
-                        return Some((Ok(frame), None));
+                        return Some((Ok(error_frame(&error.to_string())), None));
                     }
                 }
             }
@@ -492,9 +521,10 @@ fn event_frame(cloud_event: &CloudEvent) -> sse::Event {
             .id(encode_event_id(&cloud_event.id))
             .event(cloud_event.event_type.clone())
             .data(json_data),
-        Err(err) => sse::Event::default()
-            .event("error")
-            .data(format!("Serialization error: {}", err)),
+        Err(error) => {
+            tracing::error!(%error, event_id = %cloud_event.id, "Could not serialize an event for an event stream");
+            error_frame(SERIALIZATION_ERROR)
+        }
     }
 }
 
@@ -822,7 +852,7 @@ mod tests {
             async fn history_ascending(
                 &self,
                 _filter: &EventFilter,
-                _last_event_id: Option<&str>,
+                _resume: Option<&ResumeAfter>,
                 _limit: Option<usize>,
             ) -> Result<shared_kernel::event_bus::HistoryAscendingResult, EventBusError> {
                 Err(EventBusError::Source("MongoDB failure".to_string()))
@@ -847,7 +877,7 @@ mod tests {
     struct RecordingReader {
         observed_limit: Arc<std::sync::Mutex<Option<Option<usize>>>>,
         truncated: bool,
-        resume_after: Option<String>,
+        resume_after: Option<shared_kernel::event_bus::HistoryPosition>,
     }
 
     #[async_trait::async_trait]
@@ -855,7 +885,7 @@ mod tests {
         async fn history_ascending(
             &self,
             _filter: &EventFilter,
-            _last_event_id: Option<&str>,
+            _resume: Option<&ResumeAfter>,
             limit: Option<usize>,
         ) -> Result<shared_kernel::event_bus::HistoryAscendingResult, EventBusError> {
             *self.observed_limit.lock().unwrap() = Some(limit);
@@ -903,7 +933,7 @@ mod tests {
         bus_handle.set_history_reader(Arc::new(RecordingReader {
             observed_limit: Arc::new(std::sync::Mutex::new(None)),
             truncated: true,
-            resume_after: Some("credential:cred-9:42".to_string()),
+            resume_after: Some(shared_kernel::event_bus::HistoryPosition::new(vec![0x2a])),
         }));
 
         let app = sse_router(Arc::new(bus_handle.into()));
@@ -931,10 +961,10 @@ mod tests {
 
         assert!(body_str.contains("event: truncated"), "unexpected frame: {body_str}");
         assert!(
-            body_str.contains("id: credential:cred-9:42"),
+            body_str.contains("id: position.2a"),
             "truncated frame carries no resume cursor: {body_str}"
         );
-        assert!(body_str.contains("\"resume_after\":\"credential:cred-9:42\""));
+        assert!(body_str.contains("\"resume_after\":\"position.2a\""));
     }
 
     #[tokio::test]
@@ -945,7 +975,7 @@ mod tests {
             async fn history_ascending(
                 &self,
                 _filter: &EventFilter,
-                _last_event_id: Option<&str>,
+                _resume: Option<&ResumeAfter>,
                 _limit: Option<usize>,
             ) -> Result<shared_kernel::event_bus::HistoryAscendingResult, EventBusError> {
                 Err(EventBusError::Source(
@@ -1525,6 +1555,7 @@ mod tests {
         }
     /// Lets every caller stream, and decides each event by its subject: `hidden` is withheld, `undecidable` can't be
     /// decided.
+    /// Decides each event by its subject: `hidden` is withheld, `undecidable` can't be decided, others are received.
     struct SubjectChecker;
 
     #[async_trait::async_trait]
@@ -1549,95 +1580,131 @@ mod tests {
         }
     }
 
+    /// An event about `subject`, with id `{subject}` and no data.
     fn event_about(subject: &str) -> CloudEvent {
-        CloudEvent::new("com.impierce.unicore.test.changed", "/services/test")
-            .with_id(format!("test:{subject}:1"))
-            .with_subject(subject)
-            .with_data(serde_json::json!({}))
+        let mut event = CloudEvent::new("com.impierce.unicore.test.changed", "/services/test")
+            .with_id(subject)
+            .with_subject(subject);
+        event.time = None;
+        event.datacontenttype = None;
+        event
     }
 
-    /// The body of an event stream, opened by a user after `published` were published.
-    async fn stream(
-        authorization_checker: Arc<dyn AuthorizationChecker>,
-        published: &[CloudEvent],
-    ) -> axum::body::Body {
-        let bus_handle = EventBusHandle::new(16);
-        for event in published {
-            bus_handle.publish(event.clone());
-        }
-        let app = router(Arc::new(EventsState::new(bus_handle, authorization_checker)));
-        let mut request = axum::http::Request::builder()
-            .uri("/v0/events?sources=test")
-            .body(axum::body::Body::empty())
-            .unwrap();
-        request
-            .extensions_mut()
-            .insert(shared_kernel::authorization::Actor::user("test-user"));
-        tower::ServiceExt::oneshot(app, request).await.unwrap().into_body()
+    /// The body a caller receives of the finite `frames`, delivered by `authorization_checker`.
+    async fn body(authorization_checker: Arc<dyn AuthorizationChecker>, frames: Vec<Frame>) -> String {
+        let caller = Caller::Actor(shared_kernel::authorization::Actor::user("test-user"));
+        let stream = delivered(futures::stream::iter(frames), authorization_checker, caller);
+        let response = axum::response::IntoResponse::into_response(Sse::new(stream));
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        String::from_utf8(bytes.to_vec()).unwrap()
     }
 
-    /// The frames `body` sends until it waits for the live stream.
-    async fn frames_until_quiet(mut body: axum::body::Body) -> String {
-        let mut frames = String::new();
-        while let Ok(Some(Ok(frame))) =
-            tokio::time::timeout(Duration::from_millis(200), http_body_util::BodyExt::frame(&mut body)).await
-        {
-            frames.push_str(std::str::from_utf8(&frame.into_data().unwrap()).unwrap());
-        }
-        frames
+    fn events(subjects: &[&str]) -> Vec<Frame> {
+        subjects
+            .iter()
+            .map(|subject| Frame::Event(Box::new(event_about(subject))))
+            .collect()
+    }
+
+    /// The SSE frame of `event_about(subject)`.
+    fn event_frame_text(subject: &str) -> String {
+        format!(
+            "id: {subject}\nevent: com.impierce.unicore.test.changed\ndata: {{\"id\":\"{subject}\",\"source\":\"/services/test\",\"specversion\":\"1.0\",\"type\":\"com.impierce.unicore.test.changed\",\"subject\":\"{subject}\"}}\n\n"
+        )
     }
 
     #[tokio::test]
     async fn without_an_extension_the_event_stream_is_unchanged() {
-        struct RoleOnly;
-        #[async_trait::async_trait]
-        impl AuthorizationChecker for RoleOnly {
-            async fn is_authorized(
-                &self,
-                _request: &AuthorizationRequest,
-            ) -> Result<(), shared_kernel::authorization::AuthorizationError> {
-                Ok(())
-            }
-        }
+        let received = body(Arc::new(AllowAllAuthorizationChecker), events(&["hidden"])).await;
 
-        let frames = frames_until_quiet(stream(Arc::new(RoleOnly), &[event_about("hidden")]).await).await;
-
-        assert!(frames.contains("id: test:hidden:1"), "unexpected frames: {frames}");
+        assert_eq!(received, event_frame_text("hidden"));
     }
 
     #[tokio::test]
     async fn an_event_the_caller_may_not_receive_is_skipped() {
-        let body = stream(Arc::new(SubjectChecker), &[event_about("hidden"), event_about("shown")]).await;
+        let received = body(Arc::new(SubjectChecker), events(&["hidden", "shown"])).await;
 
-        let frames = frames_until_quiet(body).await;
-
-        assert_eq!(
-            (
-                frames.contains("id: test:hidden:1"),
-                frames.contains("id: test:shown:1")
-            ),
-            (false, true),
-            "unexpected frames: {frames}"
-        );
+        assert_eq!(received, event_frame_text("shown"));
     }
 
     #[tokio::test]
     async fn an_event_whose_delivery_cannot_be_decided_ends_the_stream() {
-        let body = stream(
-            Arc::new(SubjectChecker),
-            &[event_about("undecidable"), event_about("shown")],
-        )
-        .await;
-
-        // The whole body arrives: the stream ended instead of waiting for live events.
-        let frames = tokio::time::timeout(Duration::from_millis(200), axum::body::to_bytes(body, usize::MAX))
-            .await
-            .expect("the stream ended")
-            .unwrap();
+        let received = body(Arc::new(SubjectChecker), events(&["undecidable", "shown"])).await;
 
         assert_eq!(
-            String::from_utf8(frames.to_vec()).unwrap(),
+            received,
             "event: error\ndata: {\"error\":\"Authorization unavailable\"}\n\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_live_event_whose_delivery_cannot_be_decided_ends_the_stream() {
+        let frames = vec![
+            live_frame(Ok(event_about("shown"))),
+            live_frame(Ok(event_about("undecidable"))),
+            live_frame(Ok(event_about("shown-later"))),
+        ];
+
+        let received = body(Arc::new(SubjectChecker), frames).await;
+
+        assert_eq!(
+            received,
+            format!(
+                "{}event: error\ndata: {{\"error\":\"Authorization unavailable\"}}\n\n",
+                event_frame_text("shown")
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn a_live_event_bus_failure_is_reported_without_its_detail() {
+        let frames = vec![live_frame(Err(EventBusError::Source(
+            "mongodb://admin@db:27017".to_string(),
+        )))];
+
+        let received = body(Arc::new(AllowAllAuthorizationChecker), frames).await;
+
+        assert_eq!(received, "event: error\ndata: {\"error\":\"Event bus error\"}\n\n");
+    }
+
+    #[tokio::test]
+    async fn a_truncated_frame_after_a_withheld_event_does_not_name_it() {
+        let catch_up = HistoryAscendingResult {
+            events: vec![event_about("hidden")],
+            gap_detected: false,
+            truncated: true,
+            resume_after: Some(shared_kernel::event_bus::HistoryPosition::new(vec![0x01, 0x02])),
+        };
+        let frames = catch_up_frames(catch_up, Some(1), &mut std::collections::HashSet::new());
+
+        let received = body(Arc::new(SubjectChecker), frames).await;
+
+        assert_eq!(
+            received,
+            "event: truncated\ndata: {\"warning\":\"Catch-up truncated; events between the last catch-up event and the live stream were not delivered\",\"limit\":1,\"resume_after\":\"position.0102\"}\nid: position.0102\n\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_last_event_id_that_starts_like_a_position_but_is_not_one_is_refused() {
+        let app = router(Arc::new(EventBusHandle::default().into()));
+        let request = axum::http::Request::builder()
+            .uri("/v0/events")
+            .header("last-event-id", "position.not-hex")
+            .body(axum::body::Body::empty())
+            .unwrap();
+
+        let response = tower::ServiceExt::oneshot(app, request).await.unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let problem: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+
+        assert_eq!(
+            (status, &problem["title"]),
+            (
+                axum::http::StatusCode::BAD_REQUEST,
+                &serde_json::json!("Unsupported Position")
+            )
         );
     }
 }

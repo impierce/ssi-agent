@@ -20,7 +20,7 @@ Verify that the underlying database cluster is healthy, accessible, and properly
 
 ## Unsupported Position
 
-This error is returned when an event subscription request provides a resume position or format that is not supported by the configured event store adapter — a resume token that does not decode, or one issued by a different adapter. The system returns a `400 Bad Request` error.
+This error is returned when an event subscription request provides a resume position or format that is not supported by the configured event store adapter — a resume token that does not decode, or one issued by a different adapter. A `Last-Event-ID` that starts with `position.` but isn't a position of this event store is refused this way. The system returns a `400 Bad Request` error.
 
 ### Resolution
 
@@ -38,7 +38,7 @@ Wait for the service to finish restarting and reconnect.
 
 This is not an error response but an SSE `truncated` event frame, emitted when historical catch-up stopped early because more events matched than could be sent. The connection continues into the live stream, so events between the last one replayed and the moment the subscription opened were not delivered.
 
-The frame carries a `resume_after` cursor, both in its payload and as the frame's own `id`.
+The frame carries a `resume_after` cursor, both in its payload and as the frame's own `id`. The cursor is a position in the event store's order, written `position.` followed by hex digits, not an event id. Treat it as opaque. It says where catch-up stopped, never which event is there, so a stream never names an event it didn't send you. With MongoDB it is the stored document's `_id`, which also carries the second the event was stored.
 
 ### Resolution
 
@@ -50,7 +50,7 @@ This is not an error response but an SSE `error` frame that ends the stream. Eac
 
 ### Resolution
 
-Reconnect later with the last received event's `id` as `Last-Event-ID`, or with `since`. The event that could not be decided is sent again if the caller may receive it.
+Reconnect later with the last received frame's `id` as `Last-Event-ID`, or with `since`. The event that could not be decided is sent again if the caller may receive it.
 
 ## Delivery guarantees
 
