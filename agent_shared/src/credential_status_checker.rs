@@ -5,11 +5,18 @@ use identity_kit::{
     did::DidUrl,
     resolver::{KeyReference, KeyResolver, KeyRole},
     status_list::{Status, StatusListToken, StatusType},
-    vc::validation::{CredentialStatus, StatusCheck, StatusError, TimeOptions},
+    vc::{
+        validation::{CredentialStatus, StatusCheck, StatusError, TimeOptions},
+        Timestamp,
+    },
 };
 use jsonwebtoken::{decode, decode_header, DecodingKey, Validation};
 use reqwest::{header, redirect::Policy, Client};
-use std::{io::Read, sync::Arc, time::Duration};
+use std::{
+    io::Read,
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
 use thiserror::Error;
 use tracing::{debug, warn};
 
@@ -159,6 +166,9 @@ impl CredentialStatusChecker {
             let status_list_token = decode_status_list_token(&status_list_jwt, &decoding_key, now)
                 .map_err(|e| CredentialStatusCheckerError::FailedToGetCredentialStatus(e.to_string()))?;
 
+            let now = Timestamp::try_from(SystemTime::from(now))
+                .map_err(|e| CredentialStatusCheckerError::FailedToGetCredentialStatus(e.to_string()))?;
+
             // Checks that `sub` is the referenced URI, that the token was issued by `now` and hasn't expired, each with
             // the leeway, and that the index is in range.
             let status = status_list_token
@@ -189,7 +199,9 @@ impl StatusCheck for CredentialStatusChecker {
         };
         let status_claim = serde_json::to_value(status).map_err(|e| StatusError::Invalid(e.to_string()))?;
 
-        self.check_credential_status_at(status_claim, time.now())
+        let now = SystemTime::try_from(time.now()).map_err(|e| StatusError::Invalid(e.to_string()))?;
+
+        self.check_credential_status_at(status_claim, now.into())
             .await
             .map_err(|e| StatusError::Invalid(e.to_string()))
     }
@@ -288,7 +300,11 @@ mod tests {
         let mut status_list = StatusList::new(2, 1024).unwrap();
         status_list.set(INVALID_INDEX, StatusType::INVALID).unwrap();
         status_list.set(SUSPENDED_INDEX, StatusType::SUSPENDED).unwrap();
-        StatusListToken::new(sub, iat, status_list)
+        StatusListToken::new(sub, timestamp(iat), status_list)
+    }
+
+    fn timestamp(time: chrono::DateTime<chrono::Utc>) -> Timestamp {
+        Timestamp::try_from(SystemTime::from(time)).unwrap()
     }
 
     fn sign(status_list_token: &StatusListToken) -> String {
@@ -391,7 +407,7 @@ mod tests {
         let result = checker()
             .check(
                 CredentialStatus::StatusClaim(&status(INVALID_INDEX)),
-                TimeOptions::at(chrono::Utc::now()),
+                TimeOptions::at(Timestamp::now()),
             )
             .await;
 
@@ -400,7 +416,7 @@ mod tests {
         let result = checker()
             .check(
                 CredentialStatus::StatusClaim(&status(2)),
-                TimeOptions::at(chrono::Utc::now()),
+                TimeOptions::at(Timestamp::now()),
             )
             .await;
 
@@ -425,7 +441,10 @@ mod tests {
         let status = serde_json::from_value::<Status>(status_claim(&uri, INVALID_INDEX)).unwrap();
 
         let result = checker()
-            .check(CredentialStatus::StatusClaim(&status), TimeOptions::at(validation_time))
+            .check(
+                CredentialStatus::StatusClaim(&status),
+                TimeOptions::at(timestamp(validation_time)),
+            )
             .await;
 
         assert!(matches!(result, Err(StatusError::Invalid(_))), "{result:?}");
