@@ -10,10 +10,11 @@ use identity_kit::{
     did::{DidUrl, Service as DocumentService, VerificationMethod},
     domain_linkage::{self, DomainLinkageConfiguration, DomainLinkageCredentialBuilder},
     linked_vp,
+    vc::Timestamp,
 };
 use jsonwebtoken::Algorithm;
 use serde::{Deserialize, Serialize};
-use std::{str::FromStr as _, sync::Arc};
+use std::{str::FromStr as _, sync::Arc, time::SystemTime};
 use tracing::debug;
 use url::Url;
 
@@ -60,7 +61,10 @@ impl Service {
         let Some(ServiceResource::LinkedDomains(configuration)) = &self.resource else {
             return false;
         };
-        let threshold = now + TimeDelta::days(LINKED_DOMAINS_RENEWAL_WINDOW_DAYS);
+        let threshold = Timestamp::try_from(SystemTime::from(
+            now + TimeDelta::days(LINKED_DOMAINS_RENEWAL_WINDOW_DAYS),
+        ))
+        .unwrap_or(Timestamp::MAX);
         configuration.linked_dids.is_empty()
             || configuration.entries().any(|(_, linkage)| {
                 linkage
@@ -190,6 +194,9 @@ async fn issue_linked_domains(
         // TODO: make this configurable
         .checked_add_signed(TimeDelta::days(LINKED_DOMAINS_VALIDITY_DAYS.into()))
         .ok_or(InvalidTimestampError)?;
+    let timestamp =
+        |time: DateTime<Utc>| Timestamp::try_from(SystemTime::from(time)).map_err(|_| InvalidTimestampError);
+    let (issuance_date, expiration_date) = (timestamp(issuance_date)?, timestamp(expiration_date)?);
 
     let mut configuration = DomainLinkageConfiguration::new();
 
@@ -520,8 +527,8 @@ pub mod service_tests {
         let claims = DomainLinkageCredentialBuilder::new(
             "did:web:my-domain.example.org".parse().unwrap(),
             origin,
-            test_utils::issuance_date(),
-            test_utils::expiration_date(),
+            Timestamp::try_from(SystemTime::from(test_utils::issuance_date())).unwrap(),
+            Timestamp::try_from(SystemTime::from(test_utils::expiration_date())).unwrap(),
         )
         .unwrap()
         .jwt_claims();

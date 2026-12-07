@@ -14,6 +14,7 @@ use cqrs_es::{event_sink::EventSink, Aggregate};
 use identity_kit::jose::{JwsHeader, Signer as _};
 use identity_kit::sd_jwt_vc::{Confirmation, SdJwtBuilder, SdJwtCredentialV2, SdJwtVcBuilder, SdJwtVcClaims};
 use identity_kit::status_list::{StatusListRef, StatusListToken, StatusType};
+use identity_kit::vc::Timestamp;
 use jsonwebtoken::Header;
 use oid4vc_core::{jwt, Subject as _};
 use oid4vci::credential_format_profiles::ietf_sd_jwt_vc::dc_sd_jwt::{DcSdJwt, DcSdJwtParameters};
@@ -958,6 +959,12 @@ async fn sign_dc_sd_jwt(
 ) -> Result<serde_json::Value, CredentialError> {
     let signer = sd_jwt_signer(issuer).await?;
 
+    let timestamp = |time: DateTime<Utc>| {
+        Timestamp::from_unix_seconds(time.timestamp())
+            .ok_or_else(|| BuildCredentialError(format!("Timestamp out of range: {time}")))
+    };
+    let iat = timestamp(iat)?;
+
     let claims: SdJwtVcClaims = serde_json::from_value(credential_data)
         .map_err(|e| BuildCredentialError(format!("Failed to extract SD-JWT VC claims: {}", e)))?;
 
@@ -972,7 +979,7 @@ async fn sign_dc_sd_jwt(
         .with_status(status_claim);
 
     if let Some(expires_at) = expires_at {
-        builder = builder.with_expires_at(expires_at);
+        builder = builder.with_expires_at(timestamp(expires_at)?);
     }
 
     // This sets the `cnf` claim

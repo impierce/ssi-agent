@@ -137,7 +137,7 @@ mod tests {
         resolver::{KeyReference, KeyResolutionError, KeyResolver, KeyRole},
         vc::{
             validation::{CredentialValidationOptions, TimeOptions},
-            Credential, Jwt, Subject as CredentialSubject,
+            Credential, Jwt, Subject as CredentialSubject, Timestamp,
         },
     };
     use jsonwebtoken::Algorithm;
@@ -349,7 +349,7 @@ mod tests {
             for credential_subject in credential_subjects {
                 let credential = Credential::new(
                     holder.clone(),
-                    chrono::Utc::now(),
+                    Timestamp::now(),
                     CredentialSubject::new(credential_subject.parse::<Uri>().unwrap()),
                 );
                 let claims = serde_json::to_vec(&credential.to_jwt_claims().unwrap()).unwrap();
@@ -473,7 +473,7 @@ mod tests {
         async fn validate(&self, origins: &[&str]) {
             let document: DidDocument = serde_json::from_slice(&self.did().await).unwrap();
             let configuration: DomainLinkageConfiguration = serde_json::from_slice(&self.linkage().await).unwrap();
-            let now = chrono::DateTime::from_timestamp(self.clock.load(Ordering::SeqCst), 0).unwrap();
+            let now = Timestamp::from_unix_seconds(self.clock.load(Ordering::SeqCst)).unwrap();
             let options = CredentialValidationOptions::new().with_time(TimeOptions::at(now));
             let did = document.id.clone();
             let validator = DomainLinkageValidator::new(DocumentKeys(document), DefaultVerifier);
