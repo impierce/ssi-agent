@@ -1192,8 +1192,9 @@ paths:
       - Identity
       summary: Deselect signing key
       description: |-
-        Signs with the configured key of the given algorithm again in your organisation's `did:web` document. Deselecting
-        an algorithm without a selected key is a no-op.
+        Signs with the configured key of the given algorithm again in your organisation's `did:web` document. An algorithm
+        without a configured key, such as ML-DSA, has no key to sign with afterwards. Deselecting an algorithm without a
+        selected key is a no-op.
       operationId: deselect_signing_key
       requestBody:
         content:
@@ -1205,8 +1206,12 @@ paths:
               properties:
                 algorithm:
                   type: string
-                  description: The algorithm whose configured key signs again.
-                  example: ES256
+                  enum:
+                  - ES256
+                  - EdDSA
+                  - ML-DSA-44
+                  - ML-DSA-65
+                  - ML-DSA-87
         required: true
       responses:
         '204':
@@ -3241,10 +3246,15 @@ components:
       additionalProperties: false
     CreateKeyAlgorithm:
       type: string
-      description: The algorithms a key can be created for.
+      description: |-
+        The algorithms a key can be created for. A provider may still refuse one, such as STACKIT KMS every algorithm but
+        `ES256`.
       enum:
       - ES256
       - EdDSA
+      - ML-DSA-44
+      - ML-DSA-65
+      - ML-DSA-87
     CreateKeyRequest:
       type: object
       required:
@@ -3308,6 +3318,16 @@ components:
             $ref: '#/components/schemas/PropertyAttribute'
           propertyNames:
             type: string
+        signingAlgorithm:
+          oneOf:
+          - type: string
+            enum:
+            - ES256
+            - EdDSA
+            - ML-DSA-44
+            - ML-DSA-65
+            - ML-DSA-87
+          - type: 'null'
         status:
           type: string
           default: draft
@@ -3451,6 +3471,14 @@ components:
           - string
           - 'null'
         signed: {}
+        signing_algorithm:
+          type: string
+          enum:
+          - ES256
+          - EdDSA
+          - ML-DSA-44
+          - ML-DSA-65
+          - ML-DSA-87
         status:
           type: string
           enum:
@@ -4264,19 +4292,6 @@ components:
           type: string
           description: The y coordinate of an `EC` key.
       additionalProperties: true
-    JwsAlgorithm:
-      type: string
-      description: 'A JWS algorithm (RFC 7518 §3.1, RFC 8037, RFC 8812): its registered name, among the asymmetric algorithms this crate speaks.'
-      enum:
-      - EdDSA
-      - ES256
-      - ES256K
-      - ES384
-      - RS256
-      - PS256
-      - ML-DSA-44
-      - ML-DSA-65
-      - ML-DSA-87
     Jwt:
       type: string
       description: A JWT (RFC 7519) in JWS compact serialization.
@@ -4292,7 +4307,13 @@ components:
       - publicKey
       properties:
         algorithm:
-          $ref: '#/components/schemas/JwsAlgorithm'
+          type: string
+          enum:
+          - ES256
+          - EdDSA
+          - ML-DSA-44
+          - ML-DSA-65
+          - ML-DSA-87
         id:
           type: string
         label:
@@ -5100,7 +5121,12 @@ components:
       properties:
         algorithm:
           type: string
-          example: ES256
+          enum:
+          - ES256
+          - EdDSA
+          - ML-DSA-44
+          - ML-DSA-65
+          - ML-DSA-87
         problem:
           type:
           - string
@@ -5247,6 +5273,16 @@ components:
             $ref: '#/components/schemas/PropertyAttribute'
           propertyNames:
             type: string
+        signingAlgorithm:
+          oneOf:
+          - type: string
+            enum:
+            - ES256
+            - EdDSA
+            - ML-DSA-44
+            - ML-DSA-65
+            - ML-DSA-87
+          - type: 'null'
         status:
           type: string
           enum:
@@ -5411,6 +5447,16 @@ components:
             $ref: '#/components/schemas/PropertyAttribute'
           propertyNames:
             type: string
+        signingAlgorithm:
+          oneOf:
+          - type: string
+            enum:
+            - ES256
+            - EdDSA
+            - ML-DSA-44
+            - ML-DSA-65
+            - ML-DSA-87
+          - type: 'null'
         status:
           oneOf:
           - type: string
