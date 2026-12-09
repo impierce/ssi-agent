@@ -16,12 +16,11 @@ use agent_shared::handlers::{
 };
 use cqrs_es::persist::PersistenceError;
 use identity_kit::did::{Did, DidUrl, VerificationMethod};
-use identity_kit::jose::Signer as _;
+use identity_kit::jose::{JwsAlgorithm, Signer as _};
 use indexmap::IndexMap;
 use itertools::Itertools;
-use jsonwebtoken::Algorithm;
 use shared_kernel::authorization::{AuthorizationError, Caller};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 use thiserror::Error;
@@ -92,7 +91,7 @@ pub enum SelectSigningKeyError {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SigningKey {
     /// The algorithm the key signs for.
-    pub algorithm: Algorithm,
+    pub algorithm: JwsAlgorithm,
     /// The verification method that signs now.
     pub verification_method_id: DidUrl,
     /// The verification method selected to sign. When it differs from `verification_method_id`, it can't sign, and
@@ -177,8 +176,8 @@ pub async fn remove_key_from_document(
     .await
 }
 
-/// Signs with the configured issuer key of `algorithm` again, in the `did:web` document. Without a selected key,
-/// nothing changes.
+/// Signs with the configured issuer key of `algorithm` again, in the `did:web` document; an algorithm without one, such
+/// as ML-DSA, has no key to sign with anymore. Without a selected key, nothing changes.
 ///
 /// # Errors
 ///
@@ -186,7 +185,7 @@ pub async fn remove_key_from_document(
 pub async fn deselect_signing_key(
     state: &IdentityState,
     caller: Caller,
-    algorithm: Algorithm,
+    algorithm: JwsAlgorithm,
 ) -> Result<(), DidWebDocumentError> {
     change_did_web_document(state, caller, DocumentCommand::DeselectSigningKey { algorithm }).await
 }
@@ -292,7 +291,7 @@ pub async fn get_signing_keys(state: &IdentityState, caller: Caller) -> Result<V
         return Ok(Vec::new());
     };
 
-    let algorithms: Vec<Algorithm> = did_document.methods(None).filter_map(key_algorithm).unique().collect();
+    let algorithms: Vec<JwsAlgorithm> = did_document.methods(None).filter_map(key_algorithm).unique().collect();
     let subject = &state.services.subject;
     let mut keys = Vec::new();
     for algorithm in algorithms {
@@ -470,8 +469,8 @@ async fn unavailable_keys(state: &IdentityState) -> Result<Vec<(DidUrl, String)>
 }
 
 /// Makes the subject agree with the documents: it forgets the keys of verification methods that left them, withholds
-/// the key of every added method it holds no key for, and points the signing cache of every enabled document at the
-/// method that signs for each algorithm (see [`signing_methods`]).
+/// the key of every added method it holds no key for, and points the signing cache of every DID method at the method
+/// that signs for each algorithm in its enabled documents (see [`signing_methods`]).
 ///
 /// Call it holding `document_keys_lock`, so that it sees the documents as the subject's keys were changed for.
 async fn synchronize_subject(state: &IdentityState) -> Result<(), PersistenceError> {
@@ -491,6 +490,9 @@ async fn synchronize_subject(state: &IdentityState) -> Result<(), PersistenceErr
         }
     }
 
+    // `did:key` and `did:jwk` have a document per algorithm, so a DID method's signing cache is set from all of its
+    // documents at once.
+    let mut methods_by_did_method: HashMap<SupportedDidMethod, Vec<(JwsAlgorithm, DidUrl)>> = HashMap::new();
     for document in documents
         .values()
         .filter(|document| document.status != Status::Disabled)
@@ -498,16 +500,22 @@ async fn synchronize_subject(state: &IdentityState) -> Result<(), PersistenceErr
         let Some(did_method) = document.did_method else {
             continue;
         };
-        subject
-            .set_signing_methods(did_method, signing_methods(document, subject).await)
-            .await;
+        methods_by_did_method
+            .entry(did_method)
+            .or_default()
+            .extend(signing_methods(document, subject).await);
+    }
+    for (did_method, methods) in methods_by_did_method {
+        subject.set_signing_methods(did_method, methods).await;
     }
     Ok(())
 }
 
-/// The verification method each algorithm of `document` signs with: the selected one while it can sign (see
-/// [`obstacle`]), else the one of the configured issuer key.
-async fn signing_methods(document: &Document, subject: &Subject) -> Vec<(Algorithm, DidUrl)> {
+/// The verification method each algorithm of `document` signs with. An algorithm with a configured issuer key signs
+/// with its selected method while that can sign (see [`obstacle`]), else with the configured one. An algorithm without
+/// one, such as ML-DSA, signs with its selected method whatever the state of its key: nothing else can sign for it,
+/// so a key that can't sign fails the signature rather than leaving the algorithm without a method.
+async fn signing_methods(document: &Document, subject: &Subject) -> Vec<(JwsAlgorithm, DidUrl)> {
     let Some(did_document) = &document.document else {
         return Vec::new();
     };
@@ -529,6 +537,14 @@ async fn signing_methods(document: &Document, subject: &Subject) -> Vec<(Algorit
         }
         methods.push((algorithm, signing.clone()));
     }
+    let configured: HashSet<JwsAlgorithm> = methods.iter().map(|(algorithm, _)| *algorithm).collect();
+    methods.extend(
+        document
+            .signing_methods
+            .iter()
+            .filter(|(algorithm, _)| !configured.contains(algorithm))
+            .map(|(algorithm, selected)| (*algorithm, selected.clone())),
+    );
     methods
 }
 
@@ -602,13 +618,13 @@ mod tests {
     use crate::document::key_source::NoKeys;
     use crate::services::IdentityServices;
     use crate::state::{identity_state, initialize_documents};
+    use agent_secret_manager::signer::SubjectSigner;
     use agent_shared::config::{config, ToggleOptions};
     use agent_store::in_memory::InMemory;
     use async_trait::async_trait;
-    use identity_kit::jose::{JwsAlgorithm, KeyType};
+    use identity_kit::jose::{DefaultVerifier, JwsVerifier, KeyType};
     use identity_kit::keys::{InMemoryKeyStore, KeySigner, KeySpec, KeyStore};
     use shared_kernel::event_bus::EventBusHandle;
-    use std::collections::HashMap;
     use std::sync::Mutex;
     use tokio::sync::Notify;
 
@@ -688,6 +704,19 @@ mod tests {
             id
         }
 
+        /// A new ML-DSA-65 key in the key source, by id. No configured issuer key signs with ML-DSA-65.
+        async fn create_ml_dsa_key(&self) -> String {
+            let store: Arc<dyn KeyStore> = Arc::new(InMemoryKeyStore::new());
+            let key = store
+                .generate(KeySpec::new(KeyType::Akp, JwsAlgorithm::MlDsa65))
+                .await
+                .unwrap();
+            let id = key.to_string();
+            let signer = KeySigner::new(store, key, JwsAlgorithm::MlDsa65).await.unwrap();
+            self.keys.keys.lock().unwrap().insert(id.clone(), signer);
+            id
+        }
+
         fn signer(&self, key_id: &str) -> KeySigner<Arc<dyn KeyStore>> {
             self.keys.keys.lock().unwrap()[key_id].clone()
         }
@@ -722,7 +751,7 @@ mod tests {
                 .identity
                 .services
                 .subject
-                .sign_for_method(method, Algorithm::ES256, b"message")
+                .sign_for_method(method, JwsAlgorithm::ES256, b"message")
                 .await;
         }
 
@@ -745,7 +774,7 @@ mod tests {
             self.identity
                 .services
                 .subject
-                .get_verification_method_id(StorageKey::new(SupportedDidMethod::Web, Algorithm::ES256))
+                .get_verification_method_id(StorageKey::new(SupportedDidMethod::Web, JwsAlgorithm::ES256))
                 .await
                 .unwrap()
         }
@@ -831,7 +860,7 @@ mod tests {
         let method = fixture.add(&fixture.create_key().await).await;
         fixture.select(&method).await;
 
-        deselect_signing_key(&fixture.identity, Caller::Internal, Algorithm::ES256)
+        deselect_signing_key(&fixture.identity, Caller::Internal, JwsAlgorithm::ES256)
             .await
             .unwrap();
 
@@ -901,13 +930,13 @@ mod tests {
         let fixture = fixture().await;
         let mut document = did_web_document(&fixture.identity).await.unwrap().unwrap();
         document.signing_methods.insert(
-            Algorithm::ES256,
+            JwsAlgorithm::ES256,
             "did:web:my-domain.example.org#replaced-key".parse().unwrap(),
         );
 
         let methods = signing_methods(&document, &fixture.identity.services.subject).await;
 
-        assert!(methods.contains(&(Algorithm::ES256, configured_es256_method())));
+        assert!(methods.contains(&(JwsAlgorithm::ES256, configured_es256_method())));
     }
 
     #[serial_test::serial]
@@ -1113,7 +1142,7 @@ mod tests {
 
         let es256 = signing_keys
             .into_iter()
-            .find(|signing_key| signing_key.algorithm == Algorithm::ES256)
+            .find(|signing_key| signing_key.algorithm == JwsAlgorithm::ES256)
             .unwrap();
         assert_eq!(
             (
@@ -1123,5 +1152,112 @@ mod tests {
             ),
             (configured_es256_method(), Some(method), true)
         );
+    }
+
+    /// The signing method of `algorithm` in the `did:web` document now, if any.
+    async fn signing_method(fixture: &Fixture, algorithm: JwsAlgorithm) -> Option<DidUrl> {
+        fixture
+            .identity
+            .services
+            .subject
+            .get_verification_method_id(StorageKey::new(SupportedDidMethod::Web, algorithm))
+            .await
+    }
+
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn a_selected_kms_key_signs_for_an_unconfigured_algorithm() {
+        let fixture = fixture().await;
+        let key = fixture.create_ml_dsa_key().await;
+        let method = fixture.add(&key).await;
+        fixture.select(&method).await;
+        let signer = SubjectSigner::new(
+            fixture.identity.services.subject.clone(),
+            SupportedDidMethod::Web,
+            JwsAlgorithm::MlDsa65,
+        )
+        .await
+        .unwrap();
+
+        let signature = signer.sign(b"message").await.unwrap();
+
+        assert!(DefaultVerifier
+            .verify(
+                JwsAlgorithm::MlDsa65,
+                b"message",
+                &signature,
+                fixture.signer(&key).public_jwk()
+            )
+            .is_ok());
+    }
+
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn an_unconfigured_algorithm_keeps_its_selected_key_while_it_cannot_sign() {
+        let fixture = fixture().await;
+        let key = fixture.create_ml_dsa_key().await;
+        let method = fixture.add(&key).await;
+        fixture.select(&method).await;
+        fixture.disable(&key).await;
+        fixture.sign(&method).await;
+
+        fixture.retry().await;
+
+        assert_eq!(signing_method(&fixture, JwsAlgorithm::MlDsa65).await, Some(method));
+    }
+
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn deselecting_an_unconfigured_algorithm_leaves_it_without_a_signing_method() {
+        let fixture = fixture().await;
+        let method = fixture.add(&fixture.create_ml_dsa_key().await).await;
+        fixture.select(&method).await;
+
+        deselect_signing_key(&fixture.identity, Caller::Internal, JwsAlgorithm::MlDsa65)
+            .await
+            .unwrap();
+
+        assert_eq!(signing_method(&fixture, JwsAlgorithm::MlDsa65).await, None);
+    }
+
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn every_document_of_a_did_method_keeps_its_signing_method() {
+        let identity = identity().await;
+        let mut configuration = config().clone();
+        configuration.did_methods = [(
+            SupportedDidMethod::Jwk,
+            ToggleOptions {
+                enabled: true,
+                preferred: Some(true),
+            },
+        )]
+        .into();
+        let enabled = ToggleOptions {
+            enabled: true,
+            preferred: None,
+        };
+        configuration.signing_algorithms_supported = [
+            (jsonwebtoken::Algorithm::ES256, enabled.clone()),
+            (jsonwebtoken::Algorithm::EdDSA, enabled),
+        ]
+        .into();
+        initialize_documents(&identity, &configuration, &NoKeys).await.unwrap();
+
+        // `did:jwk` has a document per algorithm, and startup synchronizes the subject with both.
+        load_signing_keys(&identity, &NoKeys).await.unwrap();
+
+        let subject = &identity.services.subject;
+        let mut algorithms = Vec::new();
+        for algorithm in [JwsAlgorithm::ES256, JwsAlgorithm::EdDSA] {
+            if subject
+                .get_verification_method_id(StorageKey::new(SupportedDidMethod::Jwk, algorithm))
+                .await
+                .is_some()
+            {
+                algorithms.push(algorithm);
+            }
+        }
+        assert_eq!(algorithms, [JwsAlgorithm::ES256, JwsAlgorithm::EdDSA]);
     }
 }

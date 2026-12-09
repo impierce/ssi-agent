@@ -15,15 +15,22 @@ use aws_sdk_kms::{
     Client,
 };
 use identity_kit::{
-    jose::{ecdsa_signature_from_der, Jwk, JwsAlgorithm, KeyType},
+    jose::{ecdsa_signature_from_der, ml_dsa_external_mu, Jwk, JwsAlgorithm, KeyType},
     keys::{KeyId, KeySpec, KeyStore, KeyStoreCapabilities, KeyStoreError},
 };
 use sha2::{Digest as _, Sha256};
 use std::future::Future;
 use thiserror::Error;
 
-/// The algorithms the store signs with.
-const ALGORITHMS: [JwsAlgorithm; 2] = [JwsAlgorithm::ES256, JwsAlgorithm::EdDSA];
+/// The AWS KMS key spec of each algorithm the store signs with. A key of any other spec is reported as unusable, never
+/// taken for one of these.
+const KEY_SPECS: [(AwsKeySpec, JwsAlgorithm); 5] = [
+    (AwsKeySpec::EccNistP256, JwsAlgorithm::ES256),
+    (AwsKeySpec::EccNistEdwards25519, JwsAlgorithm::EdDSA),
+    (AwsKeySpec::MlDsa44, JwsAlgorithm::MlDsa44),
+    (AwsKeySpec::MlDsa65, JwsAlgorithm::MlDsa65),
+    (AwsKeySpec::MlDsa87, JwsAlgorithm::MlDsa87),
+];
 /// AWS KMS signs at most this many bytes of a message it is given whole, which Ed25519 requires.
 pub(crate) const MAX_RAW_MESSAGE: usize = 4096;
 
@@ -99,14 +106,15 @@ impl AwsKmsAmbientKeyProvider {
             .await?
             .ok_or_else(|| KeyStoreError::NotFound(key.clone()))?;
         let alg = signing_algorithm(&metadata).ok_or_else(|| {
-            KeyStoreError::invalid_key(
-                key.clone(),
-                format!(
-                    "AWS KMS key spec {:?} with usage {:?} does not sign with a supported algorithm",
-                    metadata.key_spec(),
-                    metadata.key_usage()
+            let reason = match (metadata.key_spec(), metadata.key_usage()) {
+                (Some(key_spec), Some(key_usage)) => format!(
+                    "AWS KMS key spec {} with usage {} does not sign with a supported algorithm",
+                    key_spec.as_str(),
+                    key_usage.as_str()
                 ),
-            )
+                _ => "AWS KMS reports no key spec or key usage for it".to_string(),
+            };
+            KeyStoreError::invalid_key(key.clone(), reason)
         })?;
         if cacheable {
             self.algorithms
@@ -115,6 +123,22 @@ impl AwsKmsAmbientKeyProvider {
                 .insert(key.as_str().to_string(), alg);
         }
         Ok(alg)
+    }
+
+    /// The public key of `key` for signing: cached when a key ID or key ARN names it, as fetching it does (and so
+    /// creating or adopting the key), otherwise fetched from AWS KMS. An alias can be pointed at another key, so its
+    /// public key is fetched every time.
+    async fn signing_public_key(&self, key: &KeyId) -> Result<Jwk, KeyStoreError> {
+        let cached = self
+            .public_keys
+            .read()
+            .expect("lock poisoned")
+            .get(key.as_str())
+            .cloned();
+        match cached {
+            Some(public_key) => Ok(public_key),
+            None => self.public_jwk(key).await,
+        }
     }
 
     /// Maps an error of an operation on `key`: an unknown key, or one pending deletion, is `NotFound`.
@@ -183,7 +207,7 @@ impl AwsKmsAmbientKeyProvider {
 #[async_trait]
 impl KeyStore for AwsKmsAmbientKeyProvider {
     fn capabilities(&self) -> KeyStoreCapabilities {
-        KeyStoreCapabilities::new(ALGORITHMS)
+        KeyStoreCapabilities::new(KEY_SPECS.map(|(_, alg)| alg))
             .with_generate()
             .with_delete()
             .remote()
@@ -206,12 +230,20 @@ impl KeyStore for AwsKmsAmbientKeyProvider {
             let der = output
                 .public_key()
                 .ok_or_else(|| KeyStoreError::invalid_key(key.clone(), "AWS KMS returned no public key"))?;
-            let jwk = Jwk::from_spki_der(key_type(alg), der.as_ref()).map_err(|error| KeyStoreError::InvalidKey {
+            let key_type = KeyType::for_algorithm(alg).ok_or(KeyStoreError::UnsupportedAlgorithm(alg))?;
+            let jwk = Jwk::from_spki_der(key_type, der.as_ref()).map_err(|error| KeyStoreError::InvalidKey {
                 key: key.clone(),
                 reason: "the public key from AWS KMS does not decode".to_string(),
                 source: Some(Box::new(error)),
             })?;
-            Ok(jwk.with_alg(alg.as_str()).with_kid(key.as_str()))
+            let jwk = jwk.with_alg(alg.as_str()).with_kid(key.as_str());
+            if self.names_one_key(key) {
+                self.public_keys
+                    .write()
+                    .expect("lock poisoned")
+                    .insert(key.as_str().to_string(), jwk.clone());
+            }
+            Ok(jwk)
         })
         .await
     }
@@ -227,8 +259,9 @@ impl KeyStore for AwsKmsAmbientKeyProvider {
                 });
             }
 
-            // ES256 signs a digest, so any size works. Ed25519 signs the whole message, and AWS KMS accepts at most
-            // 4096 bytes of it; its prehashed variant (Ed25519ph) is a different algorithm from JOSE's EdDSA.
+            // ES256 signs a digest, and ML-DSA its external μ, computed here from the public key, so any size works.
+            // Ed25519 signs the whole message, and AWS KMS accepts at most 4096 bytes of it; its prehashed variant
+            // (Ed25519ph) is a different algorithm from JOSE's EdDSA.
             let (message, message_type, algorithm) = match alg {
                 JwsAlgorithm::ES256 => (
                     Sha256::digest(data).to_vec(),
@@ -242,6 +275,19 @@ impl KeyStore for AwsKmsAmbientKeyProvider {
                     ))));
                 }
                 JwsAlgorithm::EdDSA => (data.to_vec(), MessageType::Raw, SigningAlgorithmSpec::Ed25519Sha512),
+                JwsAlgorithm::MlDsa44 | JwsAlgorithm::MlDsa65 | JwsAlgorithm::MlDsa87 => {
+                    let public_key = self.signing_public_key(key).await?;
+                    let mu = ml_dsa_external_mu(&public_key, data).map_err(|error| KeyStoreError::InvalidKey {
+                        key: key.clone(),
+                        reason: "the public key from AWS KMS is no ML-DSA key".to_string(),
+                        source: Some(Box::new(error)),
+                    })?;
+                    (
+                        mu.to_vec(),
+                        MessageType::ExternalMu,
+                        SigningAlgorithmSpec::MlDsaShake256,
+                    )
+                }
                 alg => return Err(KeyStoreError::UnsupportedAlgorithm(alg)),
             };
 
@@ -330,6 +376,7 @@ impl KeyStore for AwsKmsAmbientKeyProvider {
             }
 
             self.algorithms.write().expect("lock poisoned").remove(key.as_str());
+            self.public_keys.write().expect("lock poisoned").remove(key.as_str());
             Ok(())
         })
         .await
@@ -339,14 +386,11 @@ impl KeyStore for AwsKmsAmbientKeyProvider {
 /// The AWS KMS key spec for `spec`, if the store creates such keys.
 pub(crate) fn aws_key_spec(spec: &KeySpec) -> Result<AwsKeySpec, KeyStoreError> {
     spec.validate()?;
-    if !ALGORITHMS.contains(&spec.alg) {
-        return Err(KeyStoreError::UnsupportedAlgorithm(spec.alg));
-    }
-    match spec.key_type {
-        KeyType::P256 => Ok(AwsKeySpec::EccNistP256),
-        KeyType::Ed25519 => Ok(AwsKeySpec::EccNistEdwards25519),
-        key_type => Err(KeyStoreError::UnsupportedKeyType(key_type)),
-    }
+    KEY_SPECS
+        .into_iter()
+        .find(|(_, alg)| *alg == spec.alg)
+        .map(|(key_spec, _)| key_spec)
+        .ok_or(KeyStoreError::UnsupportedAlgorithm(spec.alg))
 }
 
 /// Creates a key and names it by its label, returning its ARN. See
@@ -435,18 +479,11 @@ pub(super) fn signing_algorithm(metadata: &KeyMetadata) -> Option<JwsAlgorithm> 
     if metadata.key_usage() != Some(&KeyUsageType::SignVerify) {
         return None;
     }
-    match metadata.key_spec()? {
-        AwsKeySpec::EccNistP256 => Some(JwsAlgorithm::ES256),
-        AwsKeySpec::EccNistEdwards25519 => Some(JwsAlgorithm::EdDSA),
-        _ => None,
-    }
-}
-
-fn key_type(alg: JwsAlgorithm) -> KeyType {
-    match alg {
-        JwsAlgorithm::EdDSA => KeyType::Ed25519,
-        _ => KeyType::P256,
-    }
+    let key_spec = metadata.key_spec()?;
+    KEY_SPECS
+        .into_iter()
+        .find(|(spec, _)| spec == key_spec)
+        .map(|(_, alg)| alg)
 }
 
 fn backend<E, R>(error: &SdkError<E, R>) -> KeyStoreError
@@ -461,7 +498,10 @@ where
 mod tests {
     use super::*;
     use crate::fake_kms::FakeKms;
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use identity_kit::jose::{DefaultVerifier, JwsVerifier as _};
     use identity_kit::keys::testsuite;
+    use serde_json::json;
     use std::time::Duration;
 
     #[tokio::test]
@@ -500,6 +540,104 @@ mod tests {
             error.to_string(),
             "key store backend error: AWS KMS signs at most 4096 bytes with Ed25519; this signing input has 5000 bytes"
         );
+    }
+
+    fn ml_dsa_65() -> KeySpec {
+        KeySpec::new(KeyType::Akp, JwsAlgorithm::MlDsa65)
+    }
+
+    #[test]
+    fn ml_dsa_key_specs_map_to_their_algorithms() {
+        let created = [JwsAlgorithm::MlDsa44, JwsAlgorithm::MlDsa65, JwsAlgorithm::MlDsa87]
+            .map(|alg| aws_key_spec(&KeySpec::new(KeyType::Akp, alg)).unwrap());
+        let described = [AwsKeySpec::MlDsa44, AwsKeySpec::MlDsa65, AwsKeySpec::MlDsa87].map(|key_spec| {
+            signing_algorithm(
+                &KeyMetadata::builder()
+                    .key_id("key")
+                    .key_spec(key_spec)
+                    .key_usage(KeyUsageType::SignVerify)
+                    .build()
+                    .unwrap(),
+            )
+        });
+
+        assert_eq!(created, [AwsKeySpec::MlDsa44, AwsKeySpec::MlDsa65, AwsKeySpec::MlDsa87]);
+        assert_eq!(
+            described,
+            [
+                Some(JwsAlgorithm::MlDsa44),
+                Some(JwsAlgorithm::MlDsa65),
+                Some(JwsAlgorithm::MlDsa87)
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn ml_dsa_signs_external_mu() {
+        let kms = FakeKms::start().await;
+        let store = kms.provider();
+        let key = store.generate(ml_dsa_65()).await.unwrap();
+        let public_key = store.public_jwk(&key).await.unwrap();
+
+        let signature = store.sign(&key, JwsAlgorithm::MlDsa65, b"signing input").await.unwrap();
+
+        let mu = ml_dsa_external_mu(&public_key, b"signing input").unwrap();
+        let [request] = &kms.requests("Sign").await[..] else {
+            panic!("expected one Sign request");
+        };
+        assert_eq!(
+            (
+                &request["MessageType"],
+                &request["SigningAlgorithm"],
+                &request["Message"]
+            ),
+            (
+                &json!("EXTERNAL_MU"),
+                &json!("ML_DSA_SHAKE_256"),
+                &json!(STANDARD.encode(mu))
+            )
+        );
+        assert!(DefaultVerifier
+            .verify(JwsAlgorithm::MlDsa65, b"signing input", &signature, &public_key)
+            .is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_message_over_4096_bytes_signs_with_ml_dsa() {
+        let kms = FakeKms::start().await;
+        let store = kms.provider();
+        let key = store.generate(ml_dsa_65()).await.unwrap();
+        let message = [7; MAX_RAW_MESSAGE + 1];
+
+        let signature = store.sign(&key, JwsAlgorithm::MlDsa65, &message).await.unwrap();
+
+        let public_key = store.public_jwk(&key).await.unwrap();
+        assert!(DefaultVerifier
+            .verify(JwsAlgorithm::MlDsa65, &message, &signature, &public_key)
+            .is_ok());
+    }
+
+    #[tokio::test]
+    async fn ml_dsa_signs_with_the_public_key_fetched_before() {
+        let kms = FakeKms::start().await;
+        let store = kms.provider();
+        let key = store.generate(ml_dsa_65()).await.unwrap();
+        store.public_jwk(&key).await.unwrap(); // as creating or adopting the key does
+
+        store.sign(&key, JwsAlgorithm::MlDsa65, b"signing input").await.unwrap();
+
+        assert_eq!(kms.requests("GetPublicKey").await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn ml_dsa_public_key_is_read_from_spki() {
+        let kms = FakeKms::start().await;
+        let store = kms.provider();
+        let key = store.generate(ml_dsa_65()).await.unwrap();
+
+        let public_key = store.public_jwk(&key).await.unwrap();
+
+        assert_eq!((public_key.kty(), public_key.alg()), ("AKP", Some("ML-DSA-65")));
     }
 
     #[tokio::test]
@@ -618,7 +756,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn refuses_a_key_of_a_type_it_does_not_sign_with() {
+    async fn an_unknown_key_spec_is_reported() {
         let kms = FakeKms::start().await;
         let key = KeyId::new(kms.add_rsa_key());
 
@@ -627,8 +765,8 @@ mod tests {
         assert_eq!(
             error.to_string(),
             format!(
-                "key `{key}` is unusable: AWS KMS key spec Some(Rsa2048) with usage Some(SignVerify) does not sign \
-                 with a supported algorithm"
+                "key `{key}` is unusable: AWS KMS key spec RSA_2048 with usage SIGN_VERIFY does not sign with a \
+                 supported algorithm"
             )
         );
     }

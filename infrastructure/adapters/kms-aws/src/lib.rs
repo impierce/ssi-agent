@@ -16,7 +16,7 @@ use aws_sdk_kms::{
 };
 use futures::{stream, StreamExt as _, TryStreamExt as _};
 use identity_kit::{
-    jose::JwsAlgorithm,
+    jose::{Jwk, JwsAlgorithm},
     keys::{KeyId, KeySpec, KeyStoreError},
 };
 use std::{collections::HashMap, sync::RwLock, time::Duration};
@@ -52,6 +52,9 @@ pub struct AwsKmsAmbientKeyProvider {
     /// The algorithm of every key looked up so far by key ID or key ARN, which always name the same key. A key's spec
     /// never changes in AWS KMS.
     algorithms: RwLock<HashMap<String, JwsAlgorithm>>,
+    /// The public key of every key fetched so far by key ID or key ARN, which never changes in AWS KMS. Only signing
+    /// reads it, so that an ML-DSA signature doesn't ask AWS KMS for the key its external μ is computed from.
+    public_keys: RwLock<HashMap<String, Jwk>>,
     /// The deployment this instance belongs to, which names and tags its keys, if any.
     deployment_alias: Option<String>,
 }
@@ -77,6 +80,7 @@ impl AwsKmsAmbientKeyProvider {
             client,
             deadline: REQUEST_DEADLINE,
             algorithms: RwLock::default(),
+            public_keys: RwLock::default(),
             deployment_alias: None,
         }
     }
@@ -229,7 +233,7 @@ impl KeyProviderAdapter for AwsKmsAmbientKeyProvider {
         if spec.alg == JwsAlgorithm::EdDSA {
             return Err(KeyRefusal::AlgorithmRefused(format!(
                 "AWS KMS signs at most {MAX_RAW_MESSAGE} bytes with an Ed25519 key, too little for credentials such as \
-                 Open Badges with embedded images; create an ES256 key instead"
+                 Open Badges with embedded images; create an ES256 or ML-DSA key instead"
             )));
         }
         if let Some(label) = &spec.label {
@@ -589,6 +593,26 @@ mod tests {
         let ids: Vec<_> = listing.keys.iter().map(|key| key.id.as_str()).collect();
         assert_eq!(ids, ["p-256", "ed25519"]);
         assert_eq!(listing.hidden_keys, 0);
+    }
+
+    #[tokio::test]
+    async fn ml_dsa_keys_are_listed() {
+        let server = account_with_keys(&["ml-dsa-44", "ml-dsa-65", "ml-dsa-87"]).await;
+        for (id, spec) in [
+            ("ml-dsa-44", "ML_DSA_44"),
+            ("ml-dsa-65", "ML_DSA_65"),
+            ("ml-dsa-87", "ML_DSA_87"),
+        ] {
+            describe_key(id)
+                .respond_with(described_as(id, "Enabled", "SIGN_VERIFY", spec))
+                .mount(&server)
+                .await;
+        }
+
+        let listing = provider(&server.uri()).list_keys().await.unwrap();
+
+        let ids: Vec<_> = listing.keys.iter().map(|key| key.id.as_str()).collect();
+        assert_eq!(ids, ["ml-dsa-44", "ml-dsa-65", "ml-dsa-87"]);
     }
 
     #[tokio::test]
