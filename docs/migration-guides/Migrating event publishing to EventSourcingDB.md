@@ -55,6 +55,10 @@ The frames, their fields, the filters (`types`, `sources`, `subject`, `since`, `
   `resume_after` is the last stored event read; without one, `resume_after` is `null` and the frame has no `id`.
 - The `resume_after` of a `truncated` frame may name an event that is not itself in the stream; resuming after it
   continues with the next one that is (P-B-4).
+- **The response ends after a `truncated` frame with a cursor** (P-B-22). The cursor is then the last `id` the client
+  received: a client that reconnects with it, as a browser `EventSource` does on its own, reads on from the cut, and
+  reaches the live stream once a catch-up ends without a `truncated` frame. A client that reads the stream itself has
+  to reconnect after such a frame.
 
 The payloads, types, `source` and `subject` of every integration event are unchanged; they carry no `callerid` or
 `callertype`, as since each context moved to EventSourcingDB.

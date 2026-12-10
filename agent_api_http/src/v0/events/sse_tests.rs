@@ -1,9 +1,9 @@
 //! What a client of `GET /v0/events` receives from the server-sent events over EventSourcingDB: the fields of each
 //! frame, the filters, the catch-up by `Last-Event-ID` and `limit`, and the `lagged` and `truncated` frames. The
 //! assertions are those the implementation on the event bus was pinned with before the cut-over, but for the IDs,
-//! which are positions in EventSourcingDB now, and the times, which are those the database stored the events at
-//! (read back, where the pins set them). The events are those of a context of the tests, stored in a database of each
-//! test.
+//! which are positions in EventSourcingDB now, the times, which are those the database stored the events at
+//! (read back, where the pins set them), and the end of the response after a `truncated` frame with a cursor. The
+//! events are those of a context of the tests, stored in a database of each test.
 
 use super::*;
 use architecturekit::eventsourcingdb::event::EventCandidate;
@@ -52,16 +52,25 @@ pub(crate) fn parse_frames(text: &str) -> Vec<Frame> {
 
 /// The frames the body of `response` yields until none follows within 300 ms.
 pub(crate) async fn frames_of(response: axum::response::Response) -> Vec<Frame> {
+    frames_and_end_of(response).await.0
+}
+
+/// The frames the body of `response` yields until it ends or none follows within 300 ms, and whether it ended.
+async fn frames_and_end_of(response: axum::response::Response) -> (Vec<Frame>, bool) {
     let mut body = response.into_body();
     let mut text = String::new();
-    while let Ok(Some(Ok(frame))) =
-        tokio::time::timeout(Duration::from_millis(300), http_body_util::BodyExt::frame(&mut body)).await
-    {
-        if let Ok(bytes) = frame.into_data() {
-            text.push_str(&String::from_utf8_lossy(&bytes));
+    let ended = loop {
+        match tokio::time::timeout(Duration::from_millis(300), http_body_util::BodyExt::frame(&mut body)).await {
+            Ok(Some(Ok(frame))) => {
+                if let Ok(bytes) = frame.into_data() {
+                    text.push_str(&String::from_utf8_lossy(&bytes));
+                }
+            }
+            Ok(None) => break true,
+            Ok(Some(Err(_))) | Err(_) => break false,
         }
-    }
-    parse_frames(&text)
+    };
+    (parse_frames(&text), ended)
 }
 
 const SOURCE: &str = "https://unicore.test";
@@ -486,8 +495,9 @@ async fn a_live_event_follows_the_catch_up_once() {
 }
 
 /// An event stored before the request that the stream fans out only after the subscription, as when it lags behind
-/// the database, is not sent live: it is in the range of the catch-up, delivered there or cut with it, also when the
-/// catch-up was cut before it. An event stored after the request follows.
+/// the database, is not sent live: it is in the range of the catch-up, delivered there or cut with it. An event stored
+/// after the request follows, unless the catch-up was cut with a cursor: the response then ends at the `truncated`
+/// frame.
 #[tokio::test]
 async fn a_live_event_in_the_range_of_the_catch_up_is_skipped() {
     let test = TestStream::start().await;
@@ -497,12 +507,13 @@ async fn a_live_event_in_the_range_of_the_catch_up_is_skipped() {
         .with_id(published[2].clone())
         .with_subject("c-1")
         .with_data(json!({ "subject": "c-1" }));
-    for (query, last_event_id, caught_up) in [
-        ("", None, published.clone()),
+    for (query, last_event_id, caught_up, goes_on_live) in [
+        ("", None, published.clone(), true),
         (
             "?limit=1",
             Some(published[0].as_str()),
             vec![published[1].clone(), published[1].clone()],
+            false,
         ),
     ] {
         let mut request = axum::http::Request::builder().uri(format!("/v0/events{query}"));
@@ -520,9 +531,59 @@ async fn a_live_event_in_the_range_of_the_catch_up_is_skipped() {
             .write("issuance.credential.revoked", "/services/issuance", "c-1", json!({}))
             .await;
         test.fanned_out(&later).await;
-        let frames = frames_of(response).await;
+        let (frames, ended) = frames_and_end_of(response).await;
         let mut expected = caught_up;
-        expected.push(later);
+        if goes_on_live {
+            expected.push(later);
+        }
         assert_eq!(ids(&frames), expected, "{query}");
+        assert_eq!(ended, !goes_on_live, "{query}");
     }
+}
+
+/// The response ends after a `truncated` frame with a cursor, so the cursor is the last `id` a client holds. A client
+/// that reconnects with the last `id` it received, as a browser `EventSource` does, until no `truncated` frame comes,
+/// gets every event after its first `Last-Event-ID` once, in the order stored, also one stored while it caught up.
+#[tokio::test]
+async fn a_client_reconnecting_with_its_last_id_gets_every_event_after_a_cut() {
+    let test = TestStream::start().await;
+    let mut published = published(&test).await;
+    test.fanned_out(&published[3]).await;
+    let mut last_event_id = published[0].clone();
+    let mut received = Vec::new();
+    loop {
+        let response = tower::ServiceExt::oneshot(
+            sse_router(test.state()),
+            axum::http::Request::builder()
+                .uri("/v0/events?limit=1")
+                .header("last-event-id", &last_event_id)
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        if received.is_empty() {
+            let later = test
+                .write("issuance.credential.revoked", "/services/issuance", "c-1", json!({}))
+                .await;
+            test.fanned_out(&later).await;
+            published.push(later);
+        }
+        let (frames, ended) = frames_and_end_of(response).await;
+        let truncated = frames.iter().any(|frame| frame.event.as_deref() == Some("truncated"));
+        assert_eq!(ended, truncated, "{frames:?}");
+        received.extend(
+            frames
+                .iter()
+                .filter(|frame| frame.event.as_deref() != Some("truncated"))
+                .filter_map(|frame| frame.id.clone()),
+        );
+        if let Some(id) = ids(&frames).last() {
+            last_event_id = (*id).to_string();
+        }
+        if !truncated {
+            break;
+        }
+    }
+    assert_eq!(received, &published[1..]);
 }

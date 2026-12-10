@@ -1871,7 +1871,8 @@ paths:
         # Note on delivery guarantee
 
         This is a **live feed, not a source of truth.** Catch-up is bounded, and a reconnecting subscriber could
-        miss events. Gaps are signalled where detectable (`lagged`, `truncated`), not prevented.
+        miss events. Gaps are signalled where detectable (`lagged`, `truncated`), not prevented. The response ends after a
+        `truncated` frame whose `id` is a cursor; a reconnect with that `id` as `Last-Event-ID` reads on from the cut.
 
         This endpoint is suitable for a UI activity feed and external subscribers. Projections, syncs and audit consumers must reconcile against
         the REST endpoints. Full detail in `problem-details/events`.
