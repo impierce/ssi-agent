@@ -238,7 +238,7 @@ was written before the cut-over; section 9 says what the cut-over changed of it.
 | --- | --- |
 | `bc-library` conformance (no database) | The 157 aggregate scenarios against the deciders, the 19 read-model scenarios against the projections and queries in the shapes of the HTTP API, the event types and commands against the model, the registered schemas equal to the model's, the scenario data against the model's and the registered schemas, coverage. |
 | `agent_library` conformance | The same scenarios against `agent_library`, with the 34 known differences of `BEHAVIOUR-CHANGES.md`, and that list against the file. |
-| `a_structured_template_is_decided_alike` | A template with nested objects, lists and tables through its life, step by step in both implementations. |
+| `a_structured_template_goes_through_its_life` (until the cut-over `a_structured_template_is_decided_alike`, step by step in both implementations) | A template with nested objects, lists and tables through its life, on `bc-library`. |
 | Database tests (`docker-tests`, EventSourcingDB 1.3.0 binary) | Every use case of the facade; subject, type and source of written events; a racing creation fails with a conflict; a template changed between read and write fails `add-template-ids` with a conflict; `update-template` writes all fields or none, and the handler of `agent_library` writes some; the read models are rebuilt on a new start; too-large events are refused before anything is written; the observe stream from the start and after an event; commands answer while the read model lags; every use case asks the authorization checker what the handler asks. |
 
 Not verified:
