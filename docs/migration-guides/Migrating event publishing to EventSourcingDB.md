@@ -6,8 +6,8 @@ server-sent events of `GET /v0/events` — runs on [EventSourcingDB](https://www
 releases that moved every other context there; if you skipped them, read their guides in this directory first.
 
 With this release, no context reads the event store of `event_store` (PostgreSQL, MongoDB or memory) any more. The
-application still opens it at start, only to check the events left in it, which it accepts unread; a later release
-removes the setting.
+application still opens it at start, only to check the events left in it, which it accepts unread; the release of the guide
+[Removing the previous event store](./Removing%20the%20previous%20event%20store.md) removes the check and the setting.
 
 There is no way back: the publishers configured after the update are in EventSourcingDB only, which an earlier release
 neither reads nor lists.
@@ -23,7 +23,7 @@ licence; deliveries, server-sent event connections and the progress of a worker 
 
 The publishers configured before the update, in the aggregate type `event_publisher` of the event store, are **not
 carried over**. They stay in the event store, unread; the check of persisted events at start accepts them without
-reading them.
+reading them, until the release that removes the event store, which no longer opens it.
 
 - After the update, `GET /v0/get-event-publisher-list` is empty, and **no webhook or NATS subject receives events**
   until its publisher is created again. Note the publishers before the update (the list answers them, with header

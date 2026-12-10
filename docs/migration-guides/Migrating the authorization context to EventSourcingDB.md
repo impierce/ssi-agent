@@ -19,7 +19,8 @@ request, every consent decision, every code and its redemption, and every access
 
 The events the context recorded before the update, in the aggregate types `client`, `oauth2_authorization_request`,
 `authorization_code` and `access_token` of the event store, are **not carried over**. They stay in the event store,
-unread; the check of persisted events at start accepts them without reading them.
+unread; the check of persisted events at start accepts them without reading them. The release that removes the event store no longer opens it
+([Removing the previous event store](./Removing%20the%20previous%20event%20store.md)).
 
 - **The client `unime`** is registered again at the first start, as at the first start of any instance.
 - **Authorization requests in progress** at the update are unknown afterwards: a `request_uri` or `auth_session` handed

@@ -40,7 +40,10 @@ are missing. The library's events count towards the 25,000 events of the evaluat
   publishers once EventSourcingDB has stored the event, independent of the request that caused it. An event stored
   while UniCore stops, before it was published, is not published after the restart. They carry the time EventSourcingDB stored them at, and no `callerid` or
   `callertype`. With the event store MongoDB, the catch-up of `GET /v0/events` holds no template events, and resuming
-  after a template event's ID starts with a `lagged` frame; live template events are delivered as before.
+  after a template event's ID starts with a `lagged` frame; live template events are delivered as before. Superseded
+  by the release that moved event publishing: the `id` of an event is the position of its stored event, a decimal
+  number, and the catch-up of `GET /v0/events` holds the template events with every configuration
+  ([Migrating event publishing to EventSourcingDB](./Migrating%20event%20publishing%20to%20EventSourcingDB.md), section 3).
 - **Several instances:** each instance keeps the library's read models in memory, and sees what another instance
   writes once it has read it. Each instance derives credential configurations and publishes integration events for
   every template event, also those of other instances, so a consumer of several instances gets each template integration
