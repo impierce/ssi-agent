@@ -3,7 +3,8 @@
 //! If the environment variable `EVENTSOURCINGDB_BINARY` names an `EventSourcingDB` binary, it runs as a child process
 //! on a free port, with a data directory and a log of its own under the temporary directory, which are removed when the
 //! database is dropped; if it exits because another process took the port first, it is started again on another one,
-//! up to five times. Otherwise it runs in a Docker container of the image `thenativeweb/eventsourcingdb`, with the tag that
+//! up to five times. Such a database can be stopped and started again on its data directory and port
+//! ([`Database::stop`], [`Database::start_again`]). Otherwise it runs in a Docker container of the image `thenativeweb/eventsourcingdb`, with the tag that
 //! `EVENTSOURCINGDB_IMAGE_TAG` names, as `architecturekit::testing::Database` does.
 //!
 //! `architecturekit::testing::Database` would start the container, but its feature `testcontainers` needs
@@ -37,6 +38,9 @@ enum Running {
     Process {
         child: Child,
         data_directory: PathBuf,
+        /// What the process was started with, to start it again.
+        binary: PathBuf,
+        flags: Vec<String>,
     },
     /// The container stops once it is dropped.
     Container {
@@ -148,9 +152,26 @@ impl Database {
         let api_token = new_api_token();
         let data_directory = std::env::temp_dir().join(format!("eventsourcingdb-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&data_directory).expect("creating the data directory of the database");
+        let flags: Vec<String> = flags.iter().map(ToString::to_string).collect();
+        let child = Self::spawn(binary, &api_token, &data_directory, port, &flags);
+        Self {
+            url: format!("http://127.0.0.1:{port}").parse().unwrap(),
+            api_token,
+            running: Running::Process {
+                child,
+                data_directory,
+                binary: binary.to_path_buf(),
+                flags,
+            },
+        }
+    }
+
+    /// Runs `binary` on `data_directory` and `port`. Its output is written to the log next to the data directory,
+    /// from its start on at every call.
+    fn spawn(binary: &Path, api_token: &str, data_directory: &Path, port: u16, flags: &[String]) -> Child {
         let log = data_directory.with_extension("log");
         let output = std::fs::File::create(&log).expect("creating the log of the database");
-        let child = Command::new(binary)
+        Command::new(binary)
             .arg("run")
             .arg(format!("--api-token={api_token}"))
             .arg(format!("--data-directory={}", data_directory.display()))
@@ -160,11 +181,59 @@ impl Database {
             .stdout(output.try_clone().expect("sharing the log of the database"))
             .stderr(output)
             .spawn()
-            .unwrap_or_else(|error| panic!("starting {}: {error}", binary.display()));
-        Self {
-            url: format!("http://127.0.0.1:{port}").parse().unwrap(),
-            api_token,
-            running: Running::Process { child, data_directory },
+            .unwrap_or_else(|error| panic!("starting {}: {error}", binary.display()))
+    }
+
+    /// Whether the database runs as a process of the binary that `EVENTSOURCINGDB_BINARY` names. Only such a database
+    /// can be stopped and started again ([`Database::stop`], [`Database::start_again`]): one in a container runs on
+    /// a temporary data directory.
+    #[must_use]
+    pub fn is_process(&self) -> bool {
+        matches!(self.running, Running::Process { .. })
+    }
+
+    /// Stops the process of the database at once, as a crash does, and waits until it has ended. Its data directory
+    /// stays, and its port is free from then on.
+    ///
+    /// # Panics
+    ///
+    /// If the database runs in a container.
+    pub fn stop(&mut self) {
+        let Running::Process { child, .. } = &mut self.running else {
+            panic!("only a database that runs as a process can be stopped and started again");
+        };
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    /// Starts the database again after [`Database::stop`], on its data directory, with its port and its API token,
+    /// and waits until it answers. If another process took the port in the meantime, the start is tried again until
+    /// the port is free.
+    ///
+    /// # Panics
+    ///
+    /// If the database runs in a container, or does not start or answer in time.
+    pub async fn start_again(&mut self) {
+        let port = self.url.port().expect("the URL of a database process has a port");
+        let started = tokio::time::Instant::now();
+        loop {
+            let Running::Process {
+                child,
+                data_directory,
+                binary,
+                flags,
+            } = &mut self.running
+            else {
+                panic!("only a database that runs as a process can be stopped and started again");
+            };
+            *child = Self::spawn(binary, &self.api_token, data_directory, port, flags);
+            match self.wait_until_reachable_or_exited().await {
+                Ok(()) => return,
+                Err(exited) if exited.port_taken() && started.elapsed() < START_TIMEOUT => {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                Err(exited) => panic!("{exited}"),
+            }
         }
     }
 
@@ -219,7 +288,10 @@ impl Database {
         while started.elapsed() < START_TIMEOUT {
             // A database that exited, for example because another process took its port, is found before the port is
             // asked, which may be answered by that other process.
-            if let Running::Process { child, data_directory } = &mut self.running {
+            if let Running::Process {
+                child, data_directory, ..
+            } = &mut self.running
+            {
                 if let Ok(Some(status)) = child.try_wait() {
                     let output = std::fs::read_to_string(data_directory.with_extension("log")).unwrap_or_default();
                     return Err(Exited {
@@ -262,7 +334,10 @@ impl Database {
 
 impl Drop for Database {
     fn drop(&mut self) {
-        if let Running::Process { child, data_directory } = &mut self.running {
+        if let Running::Process {
+            child, data_directory, ..
+        } = &mut self.running
+        {
             let _ = child.kill();
             let _ = child.wait();
             let _ = std::fs::remove_dir_all(&*data_directory);
@@ -319,6 +394,55 @@ mod tests {
         .await;
         assert_ne!(database.url().port(), Some(taken_port));
         database.client().verify_api_token().await.unwrap();
+    }
+
+    /// Runs only with `EVENTSOURCINGDB_BINARY`: a database that is stopped answers no longer, and started again it
+    /// has its events, on the same URL and with the same API token.
+    #[tokio::test]
+    async fn a_database_started_again_keeps_its_events() {
+        use architecturekit::eventsourcingdb::event::EventCandidate;
+        use futures::TryStreamExt as _;
+
+        if std::env::var_os(BINARY_VARIABLE).is_none() {
+            return;
+        }
+        let mut database = Database::start().await;
+        assert!(database.is_process());
+        let url = database.url().clone();
+        let written = database
+            .client()
+            .write_events(
+                vec![EventCandidate::builder()
+                    .source("https://unicore.test".to_string())
+                    .subject("/kept".to_string())
+                    .ty("com.impierce.unicore.test.happened".to_string())
+                    .data(serde_json::json!({}))
+                    .build()],
+                vec![],
+            )
+            .await
+            .unwrap();
+
+        database.stop();
+        assert!(database.client().ping().await.is_err());
+
+        database.start_again().await;
+        assert_eq!(database.url(), &url);
+        let stored: Vec<_> = database
+            .client()
+            .read_events("/kept", None)
+            .await
+            .unwrap()
+            .try_collect()
+            .await
+            .unwrap();
+        assert_eq!(
+            stored
+                .iter()
+                .map(architecturekit::eventsourcingdb::Event::id)
+                .collect::<Vec<_>>(),
+            [written[0].id()]
+        );
     }
 
     /// Runs only with `EVENTSOURCINGDB_BINARY`.

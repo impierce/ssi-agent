@@ -29,6 +29,7 @@ testcontainers-modules = { version = "0.15", optional = true }
 eventsourcingdb = { path = ".", features = ["test_utils"] }
 
 architecturekit = { version = "1.0.2", features = ["testing"] }
+futures.workspace = true
 tracing-test.workspace = true
 
 [features]

@@ -225,6 +225,96 @@ async fn the_application_does_not_start_on_a_database_with_another_schema_of_an_
     );
 }
 
+/// Runs only with `EVENTSOURCINGDB_BINARY`: a database in a container cannot be started again on its data. While the
+/// database is stopped, a route that writes answers with the problem details of a lost database connection, and a
+/// route that reads answers from its read model. Once the database runs again, on the same data, the routes write
+/// again, and the read models, the reaction of issuance among them, follow again without a new start.
+#[tokio::test]
+#[serial]
+async fn the_application_follows_again_after_its_eventsourcingdb_was_stopped_and_started_again() {
+    let mut database = Database::start().await;
+    if !database.is_process() {
+        return;
+    }
+    config_mut().eventsourcingdb = Some(EventSourcingDbConfig {
+        url: database.url().clone(),
+        api_token: database.api_token().to_string(),
+        source: Some(SOURCE.to_string()),
+        start_timeout_ms: None,
+    });
+    let state = state_with_holder_services(Arc::new(Subject::test_subject().await), HolderServices::default().await)
+        .await
+        .unwrap();
+    state.mark_ready();
+    let app = router(state);
+    let create = async |title: &str| {
+        post(
+            &app,
+            "/v0/create-new-template",
+            json!({ "title": title, "status": "published", "dataModel": "w3c_vc_data_model_v2-0" }),
+        )
+        .await
+    };
+    let advertised = async |template_id: &str| {
+        let (status, metadata) = get(&app, "/.well-known/openid-credential-issuer").await;
+        assert_eq!(status, StatusCode::OK);
+        metadata["credential_configurations_supported"]
+            .get(template_id)
+            .is_some()
+    };
+
+    let (status, before) = create("Before").await;
+    assert_eq!(status, StatusCode::CREATED, "{before}");
+    let before = before["id"].as_str().unwrap().to_string();
+    assert!(advertised(&before).await);
+    let (status, _) = get(&app, "/readyz").await;
+    assert_eq!(status, StatusCode::OK);
+
+    database.stop();
+    let (status, problem) = create("During").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{problem}");
+    assert!(
+        problem["type"]
+            .as_str()
+            .is_some_and(|problem_type| problem_type.ends_with("persistence#database-connection-error")),
+        "{problem}"
+    );
+    let (status, template) = get(&app, &format!("/v0/get-template-by-id/{before}")).await;
+    assert_eq!((status, &template["title"]), (StatusCode::OK, &json!("Before")));
+    assert!(advertised(&before).await);
+    let (status, _) = get(&app, "/livez").await;
+    assert_eq!(status, StatusCode::OK);
+
+    database.start_again().await;
+    let (status, after) = create("After").await;
+    assert_eq!(status, StatusCode::CREATED, "{after}");
+    let after = after["id"].as_str().unwrap().to_string();
+    let followed = async {
+        loop {
+            let (status, _) = get(&app, &format!("/v0/get-template-by-id/{after}")).await;
+            if status == StatusCode::OK && advertised(&after).await {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(75), followed)
+        .await
+        .expect("the read models show what was written after the database answers again");
+    let (status, templates) = get(&app, "/v0/list-all-templates").await;
+    assert_eq!(status, StatusCode::OK);
+    let mut titles: Vec<&str> = templates
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|template| template["title"].as_str())
+        .collect();
+    titles.sort_unstable();
+    assert_eq!(titles, ["After", "Before"]);
+    let (status, _) = get(&app, "/readyz").await;
+    assert_eq!(status, StatusCode::OK);
+}
+
 /// Without an `eventsourcingdb` section, the application does not start, and says which settings it needs.
 #[tokio::test]
 #[serial]
