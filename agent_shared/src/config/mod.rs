@@ -520,7 +520,8 @@ pub struct EventSourcingDbConfig {
     pub api_token: String,
     /// The source of every event written, the public URL of the instance if absent.
     pub source: Option<String>,
-    /// How long startup waits for the holder's read models to catch up, in milliseconds, 300000 (5 minutes) if absent.
+    /// How long the start of each context in turn waits for its read models to catch up, in milliseconds, 300000
+    /// (5 minutes) if absent.
     pub start_timeout_ms: Option<u64>,
 }
 
