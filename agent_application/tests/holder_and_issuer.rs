@@ -57,14 +57,13 @@ async fn the_holder_accepts_the_offers_of_the_issuer_of_the_same_application() {
     let client = Client::new();
     let url = |path: &str| public_url.join(path).unwrap();
 
-    // A template of the data model 1.1, whose credentials are `jwt_vc_json`.
-    let (status, _, template) = post(
-        &client,
-        url("v0/create-new-template"),
-        json!({
+    // A template of the default data model, whose credentials are `vc+sd-jwt`, and one of the data model 1.1, whose
+    // credentials are `jwt_vc_json`.
+    let mut template_ids = Vec::new();
+    for data_model in [None, Some("w3c_vc_data_model_v1-1")] {
+        let mut template = json!({
             "title": "Membership",
             "display": { "name": "Membership" },
-            "dataModel": "w3c_vc_data_model_v1-1",
             "holderType": "individual",
             "status": "published",
             "visibility": "private",
@@ -75,16 +74,48 @@ async fn the_holder_accepts_the_offers_of_the_issuer_of_the_same_application() {
                 "required": ["first_name"]
             },
             "holderAuthorization": { "pre_authorized": true }
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{template}");
-    let template: Value = serde_json::from_str(&template).unwrap();
-    let template_id = template["id"].as_str().unwrap();
+        });
+        if let Some(data_model) = data_model {
+            template["dataModel"] = json!(data_model);
+        }
+        let (status, _, template) = post(&client, url("v0/create-new-template"), template).await;
+        assert_eq!(status, StatusCode::CREATED, "{template}");
+        let template: Value = serde_json::from_str(&template).unwrap();
+        template_ids.push(template["id"].as_str().unwrap().to_string());
+    }
+    let [sd_jwt_template_id, jwt_template_id] = template_ids.as_slice() else {
+        unreachable!()
+    };
 
-    for (offer_id, by_value, parameter) in [
-        ("offer-by-value", true, "credential_offer="),
-        ("offer-by-reference", false, "credential_offer_uri="),
+    for (offer_id, template_id, format, by_value, parameter) in [
+        (
+            "vc-sd-jwt-by-value",
+            sd_jwt_template_id,
+            "vc+sd-jwt",
+            true,
+            "credential_offer=",
+        ),
+        (
+            "vc-sd-jwt-by-reference",
+            sd_jwt_template_id,
+            "vc+sd-jwt",
+            false,
+            "credential_offer_uri=",
+        ),
+        (
+            "jwt-vc-json-by-value",
+            jwt_template_id,
+            "jwt_vc_json",
+            true,
+            "credential_offer=",
+        ),
+        (
+            "jwt-vc-json-by-reference",
+            jwt_template_id,
+            "jwt_vc_json",
+            false,
+            "credential_offer_uri=",
+        ),
     ] {
         // The issuer creates a credential and its offer.
         config_mut().credential_offer_by_value_enabled = by_value;
@@ -136,7 +167,7 @@ async fn the_holder_accepts_the_offers_of_the_issuer_of_the_same_application() {
             "{offer_id}"
         );
         assert_eq!(
-            pending[0]["credential_configurations"][template_id]["format"], "jwt_vc_json",
+            pending[0]["credential_configurations"][template_id]["format"], format,
             "{offer_id}"
         );
 

@@ -377,9 +377,9 @@ impl Command for SendCredentialRequest {
 }
 
 /// Requests the credential through the wallet of `services` and verifies a `vc+sd-jwt` credential with the keys of
-/// `services` at `now`. The holder credential ID of a received credential comes from `generate_id`; both are read once
-/// per decision, before the decision. The credential request uses the access token, so the
-/// decision must not be repeated either.
+/// `services` at the time it was received: `now` is read once per decision, after the credential response has arrived.
+/// The holder credential ID of a received credential comes from `generate_id`, read once per decision, before the
+/// decision. The credential request uses the access token, so the decision must not be repeated either.
 ///
 /// A received credential that could not be kept, since its `credential-response-received` or the `credential-added`
 /// of the accept flow would not fit into the database (`size`), is refused before anything is written. The issuer
@@ -391,11 +391,12 @@ pub fn send_credential_request(
     now: impl Fn() -> DateTime<Utc> + Send + Sync + 'static,
     size: EventSize,
 ) -> ReceivedOfferDecider<SendCredentialRequest> {
+    let now = Arc::new(now);
     Decider::new(move |command: SendCredentialRequest, offer: ReceivedOffer| {
         let services = Arc::clone(&services);
         let size = size.clone();
         let holder_credential_id = generate_id();
-        let now = now();
+        let now = Arc::clone(&now);
         async move {
             if offer.status != OfferStatus::Accepted {
                 return Err(CredentialOfferStatusNotAcceptedError);
@@ -447,7 +448,8 @@ pub fn send_credential_request(
                 )
                 .await
                 .map_err(|_| CredentialResponseError)?;
-            let (credential, raw) = received_credential(credential_response.credential, &services, now).await?;
+            let received_at = now();
+            let (credential, raw) = received_credential(credential_response.credential, &services, received_at).await?;
             // The accept flow keeps the credential as `credential-added`. A credential it cannot decode is refused
             // there, as before.
             if let Some(raw) = raw {
@@ -734,6 +736,82 @@ mod tests {
         })
         .await
         .then_failed(MissingCredentialConfigurationError);
+    }
+
+    /// The clock reads `requested_at` until the issuer has the credential request, and `received_at` from then on.
+    /// The credential the issuer answers with is valid from a time between the two.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn verifies_a_received_credential_at_the_time_it_was_received() {
+        use chrono::TimeZone as _;
+        use std::sync::atomic::{AtomicI64, Ordering};
+
+        let services = services().await;
+        let requested_at = Utc.with_ymd_and_hms(2025, 1, 1, 0, 0, 0).unwrap();
+        let valid_from = requested_at + chrono::TimeDelta::seconds(1);
+        let received_at = requested_at + chrono::TimeDelta::seconds(2);
+        let credential =
+            crate::signed::issue_vc_sd_jwt_valid_from(&services.holder, valid_from, valid_from + chrono::Days::new(1))
+                .await;
+        let configurations = serde_json::json!({
+            "badge": { "format": "jwt_vc_json", "credential_definition": { "type": ["VerifiableCredential"] } },
+        });
+        let token_response = serde_json::json!({ "access_token": "token-1", "token_type": "bearer" });
+        let seconds = Arc::new(AtomicI64::new(requested_at.timestamp()));
+        let issuer = crate::test_utils::serve_fake_issuer_telling_of_credential_requests(
+            configurations.clone(),
+            token_response.clone(),
+            serde_json::json!({ "credentials": [{ "credential": credential.to_string() }] }),
+            {
+                let seconds = Arc::clone(&seconds);
+                move || seconds.store(received_at.timestamp(), Ordering::SeqCst)
+            },
+        )
+        .await;
+        let history = [
+            ReceivedOfferEvent::CredentialOfferReceived(CredentialOfferReceived {
+                received_offer_id: id().into(),
+                credential_offer: CredentialOffer::new(
+                    serde_json::from_value(serde_json::json!({
+                        "credential_issuer": issuer.as_str().trim_end_matches('/'),
+                        "credential_configuration_ids": ["badge"],
+                        "grants": {
+                            "urn:ietf:params:oauth:grant-type:pre-authorized_code": { "pre-authorized_code": "code-1" }
+                        },
+                    }))
+                    .unwrap(),
+                ),
+                credential_configurations: serde_json::from_value(configurations).unwrap(),
+            }),
+            ReceivedOfferEvent::CredentialOfferAccepted(CredentialOfferAccepted {
+                received_offer_id: id().into(),
+                status: AcceptedStatus,
+            }),
+            ReceivedOfferEvent::TokenResponseReceived(TokenResponseReceived {
+                received_offer_id: id().into(),
+                token_response: TokenResponse::new(serde_json::from_value(token_response).unwrap()),
+            }),
+        ];
+        let now = move || DateTime::from_timestamp(seconds.load(Ordering::SeqCst), 0).unwrap();
+
+        let decision = given(
+            &send_credential_request(services, || Id::new("credential-1").unwrap(), now, size()),
+            history,
+        )
+        .when(SendCredentialRequest {
+            received_offer_id: id(),
+        })
+        .await;
+
+        match decision.result() {
+            Ok(events) => {
+                let [ReceivedOfferEvent::CredentialResponseReceived(received)] = events else {
+                    panic!("published {events:?}");
+                };
+                assert_eq!(received.received_offer_id, id().to_string());
+            }
+            Err(refused) => panic!("the credential is not kept: {refused:?}"),
+        }
     }
 
     #[tokio::test]
