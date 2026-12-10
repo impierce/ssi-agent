@@ -63,3 +63,25 @@ are missing. The library's events count towards the 25,000 events of the evaluat
 New server errors: `persistence#outcome-unknown` and `persistence#event-verification-failed` (`500`); see
 [persistence problem details](../problem-details/persistence.md). The full list of differences is in
 `model/library/BEHAVIOUR-CHANGES.md`.
+
+## 3. What changes for developers
+
+For developers of an application built on UniCore:
+
+- The crate `agent_library` is removed. The context is `bounded-contexts/bc-library`, whose facade
+  (`bc_library::facade::Library`) has one method per use case. The enums `TemplateCommand` and `CatalogCommand`, the
+  command handlers and view repositories of `LibraryState` (its fields `command` and `query`) have no counterpart:
+  call the method of the facade, with a `bc_library::access::Access` that names the caller. In place of
+  `library_state`, start the facade with `Library::start` and build the state with `LibraryState::new`.
+- `LibraryState` is now `agent_api_http::v0::library::LibraryState`, which `agent_application` re-exports under the
+  name of before. It holds the facade (`library`) and the authorization checker; `LibraryState::access` builds the
+  `Access` of a caller.
+- `agent_library::queries::get_template` and `get_catalog` are `Library::template` and `Library::catalog`.
+- The views are in `bc_library::views`, with their serialized forms unchanged: `TemplateView` is `Template` there,
+  and `CatalogView` keeps its name.
+- `TemplateDto`, `PublicTemplateDto` and `CatalogDto` moved from `agent_api_http` to `bc_library::responses`;
+  `agent_api_http` re-exports them at the paths of before.
+- `TemplateIntegrationEvent` is `bc_library::integration_events::TemplateIntegrationEvent`, with the same variants. It
+  is no longer re-exported at the root of the crate.
+- `json_schema_validation` keeps its module name in `bc_library`. The modules `open_badges`, `origin` and
+  `public_content` of `agent_library::template` are modules of `bc_library`.

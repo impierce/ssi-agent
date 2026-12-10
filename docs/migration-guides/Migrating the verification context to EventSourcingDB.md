@@ -85,3 +85,22 @@ entries in `model/verification/BEHAVIOUR-CHANGES.md`:
   bridge and no event bus, the `id` of an event is the position of its stored event, a decimal number, and the
   catch-up of server-sent events holds the verification events with every configuration
   ([Migrating event publishing to EventSourcingDB](./Migrating%20event%20publishing%20to%20EventSourcingDB.md), sections 3 and 4).
+
+## 5. What changes for developers
+
+For developers of an application built on UniCore:
+
+- The crate `agent_verification` is removed. The context is `bounded-contexts/bc-verification`, whose facade
+  (`bc_verification::facade::Verification`) has one method per use case. The enum `AuthorizationRequestCommand`, the
+  command handlers and view repositories of `VerificationState` (its fields `command` and `query`) have no
+  counterpart: call `Verification::create_authorization_request`, `create_openid4vp_request`,
+  `verify_authorization_response` or `verify_openid4vp_response`, and read with `authorization_request`,
+  `authorization_requests` or `request_object`. In place of `verification_state`, start the facade with
+  `Verification::start` and build the state with `VerificationState::new`.
+- `VerificationState` is now `agent_api_http::v0::verification::VerificationState`, which `agent_application`
+  re-exports under the name of before. It holds the facade (`verification`) and the authorization checker.
+- `VerificationAuthorizationAdapter::new` of `infrastructure/adapters/verification-authorization` takes the facade,
+  an `Arc<Verification>`, where it took an `Arc<VerificationState>`.
+- The modules `services` (`VerificationServices`) and `generic_oid4vc` keep their names in `bc_verification`.
+- `VerificationIntegrationEvent` is `bc_verification::integration_events::VerificationIntegrationEvent`, with the same
+  variants. It is no longer re-exported at the root of the crate.

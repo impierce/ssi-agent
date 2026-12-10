@@ -138,6 +138,31 @@ deletes keys of the Key Management System.
 The full list of differences is in `model/identity/BEHAVIOUR-CHANGES.md`, and the problem types in
 [identity problem details](../problem-details/identity.md) and [persistence problem details](../problem-details/persistence.md).
 
+## 6. What changes for developers
+
+For developers of an application built on UniCore:
+
+- The crate `agent_identity` is removed. The context is `bounded-contexts/bc-identity`, whose facade
+  (`bc_identity::facade::Identity`) has one method per use case. The enums `ConnectionCommand`, `DocumentCommand`,
+  `ProfileCommand` and `ServiceCommand`, and the command handlers and view repositories of `IdentityState` (its fields
+  `command` and `query`) have no counterpart: call the method of the facade, with a `bc_identity::access::Access`
+  that names the caller. In place of `identity_state`, start the facade with `Identity::start` and build the state
+  with `IdentityState::new`.
+- `IdentityState` is now `agent_api_http::v0::identity::IdentityState`, which `agent_application` re-exports under the
+  name of before. It holds the facade (`identity`) and the authorization checker; `IdentityState::access` builds the
+  `Access` of a caller. Its fields `services`, `service_lifecycle_lock` and `document_keys_lock` are gone; the
+  services are a setting of the facade (`bc_identity::facade::Settings`).
+- `agent_identity::queries::get_connection`, `get_service` and `list_services` are `Identity::connection`,
+  `Identity::service` and `Identity::services`. The queries of the facade answer `ProfileDto`, `ConnectionDto`,
+  `ServiceDto` and `SigningKeyDto` of `bc_identity::responses`.
+- The functions of `agent_identity::document::keys` that change a document (`add_key_to_document`,
+  `remove_key_from_document`, `select_signing_key`, `deselect_signing_key`) are methods of the facade.
+- The modules `key_source` (`KeySource`, `KeySourceError`, `NoKeys`), `keys` and `web` of `agent_identity::document`
+  are modules of `bc_identity`. `dns` and `services` (`IdentityServices`, `LinkedVerifiablePresentationSource`) keep
+  their module names.
+- `ConnectionIntegrationEvent` is `bc_identity::integration_events::ConnectionIntegrationEvent`, with the same
+  variants. It is no longer re-exported at the root of the crate.
+
 ## Not built: carrying the earlier events over
 
 Importing the identity events of the event store into EventSourcingDB at the first start was not built; the team

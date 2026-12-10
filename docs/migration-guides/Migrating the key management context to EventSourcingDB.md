@@ -113,3 +113,25 @@ every method has its key.
 New server errors: `persistence#outcome-unknown`, `persistence#event-verification-failed` and
 `persistence#database-connection-error` (`500`); see [persistence problem details](../problem-details/persistence.md).
 The full list of differences is in `model/key-management/BEHAVIOUR-CHANGES.md`.
+
+## 6. What changes for developers
+
+For developers of an application built on UniCore:
+
+- The crate `agent_kms` is removed. The context is `bounded-contexts/bc-key-management`, whose facade
+  (`bc_key_management::facade::KeyManagement`) has one method per use case. The functions of `agent_kms::key::service`
+  and `agent_kms::state` are its methods: `create_key`, `adopt_key`, `delete_key`, `signing_key` and `keys` (was
+  `get_keys`); `key_providers` (was `get_key_providers`), `test_key_provider_connection`, `key_provider_keys` (was
+  `list_key_provider_keys`) and `remove_key_provider`. Those that ask the authorization checker take a
+  `bc_key_management::access::Access` that names the caller. In place of `kms_state`, start the facade with
+  `KeyManagement::start` and build the state with `KmsState::new`.
+- `KmsState` is now `agent_api_http::v0::kms::KmsState`, which `agent_application` re-exports. It holds the facade
+  (`key_management`) and the authorization checker; `KmsState::access` builds the `Access` of a caller. Its fields
+  `command`, `query`, `adapters`, `development_providers_allowed` and `key_usage` are gone; the last three are
+  settings of the facade (`bc_key_management::facade::Settings`).
+- `agent_kms::adapter` is `bc_key_management::adapter`, with `KeyProviderAdapter`, `KeyProviderFactory` and
+  `KeyProviderAdapters`. `agent_kms::key::usage` (`KeyUsage`, `Unused`) is `bc_key_management::usage`, and
+  `agent_kms::key_provider::settings` is `bc_key_management::settings`. `KeyProviderType` and `KeyReference` are in
+  `bc_key_management::values`.
+- `KeyDto` and `KeyProviderDto` moved from `agent_api_http` to `bc_key_management::responses`; `agent_api_http`
+  re-exports them at the paths of before.

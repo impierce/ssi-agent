@@ -89,7 +89,8 @@ stored while UniCore did not run are not delivered (P-B-7).
 ## 6. What changes for applications built on `agent_application`
 
 `ApplicationState::register_event_projectors` and `ApplicationState::event_bus` are removed (P-B-13), and so are
-`VerificationTasks` and `IssuanceTasks`. Instead:
+`VerificationTasks` and `IssuanceTasks`, and `core_event_projectors` and the re-export `EventProjector` of
+`agent_application::integration_projector`. Instead:
 
 - **Adding integration events:** describe the integration events of each further context as a
   `shared_kernel::ContextIntegrationEvents`: the documentation of its integration event enum, whose variants list its

@@ -131,3 +131,4 @@ entries in `model/issuance/BEHAVIOUR-CHANGES.md`:
   facade.
 - The integration event types (`IssuanceIntegrationEvent`) moved to `bc_issuance::integration_events`, with the same
   types and payloads.
+- `agent_application` no longer re-exports `SERVER_CONFIG_ID`; it is `bc_issuance::subjects::SERVER_CONFIG_ID`.
