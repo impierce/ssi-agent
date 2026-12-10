@@ -5,36 +5,99 @@
 
 use std::process::Stdio;
 use std::time::Duration;
-use tokio::io::AsyncReadExt as _;
+use tokio::io::AsyncBufReadExt as _;
 
-/// Starts the binary on an EventSourcingDB of the test's own, connects a subscriber of the events, sends `signal` to
-/// the process and answers what it logged, once it has ended successfully.
-async fn logged_until_ended_by(signal: &str) -> String {
+/// A process of UniCore, and what it logs.
+struct Unicore {
+    process: tokio::process::Child,
+    lines: tokio::sync::mpsc::UnboundedReceiver<String>,
+    logged: String,
+}
+
+impl Unicore {
+    /// Starts the binary with `environment` on top of the development profile.
+    fn start(environment: &[(&str, &str)]) -> Self {
+        let mut process = tokio::process::Command::new(env!("CARGO_BIN_EXE_agent_application"))
+            .env("UNICORE__PROFILE", "development")
+            // Keep OpenTelemetry export disabled, regardless of the environment this test runs in.
+            .env("OTEL_SDK_DISABLED", "true")
+            .envs(environment.iter().copied())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut stdout = tokio::io::BufReader::new(process.stdout.take().unwrap()).lines();
+        let (line_read, lines) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok(Some(line)) = stdout.next_line().await {
+                if line_read.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            process,
+            lines,
+            logged: String::new(),
+        }
+    }
+
+    /// Waits until the process has logged a line that contains `text`.
+    async fn logs(&mut self, text: &str) {
+        let logged = async {
+            while let Some(line) = self.lines.recv().await {
+                let found = line.contains(text);
+                self.logged.push_str(&line);
+                self.logged.push('\n');
+                if found {
+                    return true;
+                }
+            }
+            false
+        };
+        let found = tokio::time::timeout(Duration::from_secs(30), logged).await;
+        assert_eq!(found, Ok(true), "`{text}` is not logged: {}", self.logged);
+    }
+
+    fn send(&self, signal: &str) {
+        let process_id = self.process.id().unwrap().to_string();
+        let sent = std::process::Command::new("kill")
+            .args([&format!("-{signal}"), &process_id])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+    }
+
+    /// Waits until the process has ended, and answers how it ended and everything it logged.
+    async fn ended(mut self) -> (std::process::ExitStatus, String) {
+        // The grace period for the open response, the time the contexts may take to stop, and a margin.
+        let ended = tokio::time::timeout(Duration::from_secs(30), self.process.wait())
+            .await
+            .expect("the process ends")
+            .unwrap();
+        while let Some(line) = self.lines.recv().await {
+            self.logged.push_str(&line);
+            self.logged.push('\n');
+        }
+        (ended, std::mem::take(&mut self.logged))
+    }
+}
+
+/// Starts the binary on `database` and waits until it is ready. Answers the process and a subscriber of its events,
+/// whose response does not end by itself.
+async fn serving(database: &bc_holder::test_database::Database) -> (Unicore, reqwest::Response) {
     // A free port, since the default port `3033` may be taken by a locally running instance.
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
         .unwrap()
         .port();
-    let database = bc_holder::test_database::Database::start().await;
-    let mut unicore = tokio::process::Command::new(env!("CARGO_BIN_EXE_agent_application"))
-        .env("UNICORE__PROFILE", "development")
-        .env("UNICORE__APPLICATION_URL", format!("http://localhost:{port}"))
-        .env("UNICORE__EVENTSOURCINGDB__URL", database.url().as_str())
-        .env("UNICORE__EVENTSOURCINGDB__API_TOKEN", database.api_token())
-        // Keep OpenTelemetry export disabled, regardless of the environment this test runs in.
-        .env("OTEL_SDK_DISABLED", "true")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    let mut stdout = unicore.stdout.take().unwrap();
-    let logged = tokio::spawn(async move {
-        let mut logged = String::new();
-        stdout.read_to_string(&mut logged).await.unwrap();
-        logged
-    });
+    let mut unicore = Unicore::start(&[
+        ("UNICORE__APPLICATION_URL", &format!("http://localhost:{port}")),
+        ("UNICORE__EVENTSOURCINGDB__URL", database.url().as_str()),
+        ("UNICORE__EVENTSOURCINGDB__API_TOKEN", database.api_token()),
+    ]);
 
     let client = reqwest::Client::new();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
@@ -45,7 +108,7 @@ async fn logged_until_ended_by(signal: &str) -> String {
         .map_or(true, |response| response.status() != reqwest::StatusCode::OK)
     {
         assert!(
-            unicore.try_wait().unwrap().is_none(),
+            unicore.process.try_wait().unwrap().is_none(),
             "the process ended before it was ready"
         );
         assert!(
@@ -60,22 +123,21 @@ async fn logged_until_ended_by(signal: &str) -> String {
         .await
         .unwrap();
     assert_eq!(subscriber.status(), reqwest::StatusCode::OK);
+    (unicore, subscriber)
+}
 
-    let process_id = unicore.id().unwrap().to_string();
-    let sent = std::process::Command::new("kill")
-        .args([&format!("-{signal}"), &process_id])
-        .status()
-        .unwrap();
-    assert!(sent.success());
+/// Starts the binary on an EventSourcingDB of the test's own, connects a subscriber of the events, sends `signal` to
+/// the process and answers what it logged, once it has ended successfully.
+async fn logged_until_ended_by(signal: &str) -> String {
+    let database = bc_holder::test_database::Database::start().await;
+    let (unicore, subscriber) = serving(&database).await;
 
-    // The grace period for the open response, the time the contexts may take to stop, and a margin.
-    let ended = tokio::time::timeout(Duration::from_secs(30), unicore.wait())
-        .await
-        .expect("the process ends although a subscriber is connected")
-        .unwrap();
-    assert!(ended.success(), "{ended}");
+    unicore.send(signal);
+
+    let (ended, logged) = unicore.ended().await;
+    assert!(ended.success(), "{ended}: {logged}");
     drop(subscriber);
-    logged.await.unwrap()
+    logged
 }
 
 #[tokio::test]
@@ -119,47 +181,26 @@ async fn database_that_does_not_answer() -> (String, tokio::sync::mpsc::Unbounde
 #[tokio::test]
 async fn the_process_ends_on_sigterm_during_its_start() {
     let (database_url, mut connections) = database_that_does_not_answer().await;
-    let mut unicore = tokio::process::Command::new(env!("CARGO_BIN_EXE_agent_application"))
-        .env("UNICORE__PROFILE", "development")
-        .env("UNICORE__EVENTSOURCINGDB__URL", database_url)
-        .env(
+    let mut unicore = Unicore::start(&[
+        ("UNICORE__EVENTSOURCINGDB__URL", &database_url),
+        (
             "UNICORE__EVENTSOURCINGDB__API_TOKEN",
             "token-of-a-database-that-does-not-answer",
-        )
-        .env("OTEL_SDK_DISABLED", "true")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    let mut stdout = unicore.stdout.take().unwrap();
-    let logged = tokio::spawn(async move {
-        let mut logged = String::new();
-        stdout.read_to_string(&mut logged).await.unwrap();
-        logged
-    });
+        ),
+    ]);
 
     tokio::time::timeout(Duration::from_secs(60), connections.recv())
         .await
         .expect("the start connects to its database")
         .unwrap();
     assert!(
-        unicore.try_wait().unwrap().is_none(),
+        unicore.process.try_wait().unwrap().is_none(),
         "the start waits for its database"
     );
 
-    let process_id = unicore.id().unwrap().to_string();
-    let sent = std::process::Command::new("kill")
-        .args(["-TERM", &process_id])
-        .status()
-        .unwrap();
-    assert!(sent.success());
+    unicore.send("TERM");
 
-    let ended = tokio::time::timeout(Duration::from_secs(30), unicore.wait())
-        .await
-        .expect("the process ends although its start has not ended")
-        .unwrap();
-    let logged = logged.await.unwrap();
+    let (ended, logged) = unicore.ended().await;
     assert!(ended.success(), "{ended}: {logged}");
     let started = logged
         .find("Shutdown started")
@@ -167,4 +208,25 @@ async fn the_process_ends_on_sigterm_during_its_start() {
     assert!(logged[started..].contains("SIGTERM"), "{logged}");
     assert!(logged[started..].contains("Shutdown complete"), "{logged}");
     assert!(!logged.contains("HTTP API served"), "{logged}");
+}
+
+/// A second signal does not wait for the shutdown the first one started: the process ends at once, with the status
+/// a shell gives a process ended by that signal, 128 plus its number.
+#[tokio::test]
+async fn a_second_signal_ends_the_process_at_once() {
+    for (first, second, status) in [("TERM", "TERM", 143), ("INT", "INT", 130), ("TERM", "INT", 130)] {
+        let database = bc_holder::test_database::Database::start().await;
+        // The open response of the subscriber keeps the server for its grace period.
+        let (mut unicore, subscriber) = serving(&database).await;
+
+        unicore.send(first);
+        unicore.logs("Shutdown started").await;
+        unicore.send(second);
+
+        let (ended, logged) = unicore.ended().await;
+        assert_eq!(ended.code(), Some(status), "{first}, {second}: {logged}");
+        assert!(logged.contains("Shutdown forced"), "{logged}");
+        assert!(!logged.contains("Shutdown complete"), "{logged}");
+        drop(subscriber);
+    }
 }

@@ -2,7 +2,8 @@
 //! UniCore, and on `SIGINT` (Ctrl+C): it accepts no further connection, answers the requests in flight, and returns
 //! ([`serve_until_shutdown`]). [`run`](crate::run) then stops the tasks and the projections of the contexts
 //! ([`Contexts::stop`]) and returns, so that the process ends. [`run`](crate::run) listens for the signals from its
-//! first line on ([`listen_for_shutdown`]): one that arrives before the server serves ends the start.
+//! first line on ([`listen_for_shutdown`]): one that arrives before the server serves ends the start. A second signal
+//! ends the process at once.
 
 use crate::identity::IdentityTasks;
 use crate::library::LibraryTasks;
@@ -16,6 +17,7 @@ use bc_issuance::facade::Issuance;
 use bc_key_management::facade::KeyManagement;
 use bc_verification::facade::Verification;
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io;
@@ -30,7 +32,9 @@ pub const SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_secs(5);
 pub(crate) const STOP_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Listens for `SIGTERM` and `SIGINT` from this call on, and returns the token the first of them cancels, which is
-/// logged. If the signals cannot be listened for, which is logged, the token is never cancelled.
+/// logged. A second signal does not wait for the shutdown the first one started: it ends the process at once, with
+/// [`Signal::forced_exit_status`]. If the signals cannot be listened for, which is logged, the token is never
+/// cancelled.
 ///
 /// # Panics
 ///
@@ -44,16 +48,58 @@ pub(crate) fn listen_for_shutdown() -> CancellationToken {
             let listening = async {
                 let mut signals = signals?;
                 let signal = signals.next().await?;
-                info!(signal, "Shutdown started");
+                info!(signal = signal.name, "Shutdown started");
                 shutdown.cancel();
-                io::Result::Ok(())
+
+                let signal = signals.next().await?;
+                // Only one of the listeners of a process that started several servers ends it.
+                if FORCED.swap(true, Ordering::SeqCst) {
+                    return Ok(());
+                }
+                let status = signal.forced_exit_status();
+                info!(signal = signal.name, status, "Shutdown forced by a second signal");
+                std::process::exit(status)
             };
-            if let Err(error) = listening.await {
+            let listening: io::Result<()> = listening.await;
+            if let Err(error) = listening {
                 warn!(error = %error, "Cannot listen for shutdown signals; the server runs until its process is killed");
             }
         }
     });
     shutdown
+}
+
+/// Whether a second signal is ending the process.
+static FORCED: AtomicBool = AtomicBool::new(false);
+
+/// A signal that asks the process to stop.
+struct Signal {
+    name: &'static str,
+    /// Its number, as POSIX defines it.
+    number: i32,
+}
+
+impl Signal {
+    const TERMINATE: Self = Self {
+        name: "SIGTERM",
+        number: 15,
+    };
+    const INTERRUPT: Self = Self {
+        name: "SIGINT",
+        number: 2,
+    };
+    /// Ctrl+C where there are no POSIX signals, counted as `SIGINT`.
+    #[cfg(not(unix))]
+    const CTRL_C: Self = Self {
+        name: "Ctrl+C",
+        number: Self::INTERRUPT.number,
+    };
+
+    /// The status the process ends with when this signal forces its end: 128 plus the number of the signal, as a
+    /// shell reports a process the signal ended (143 for `SIGTERM`, 130 for `SIGINT`).
+    const fn forced_exit_status(&self) -> i32 {
+        128 + self.number
+    }
 }
 
 /// The signals that ask the process to stop, listened for since [`Signals::listen`].
@@ -81,19 +127,19 @@ impl Signals {
         Ok(Self {})
     }
 
-    /// The name of the next signal the process receives.
+    /// The next signal the process receives.
     #[cfg(unix)]
-    async fn next(&mut self) -> io::Result<&'static str> {
+    async fn next(&mut self) -> io::Result<Signal> {
         tokio::select! {
-            Some(()) = self.terminate.recv() => Ok("SIGTERM"),
-            Some(()) = self.interrupt.recv() => Ok("SIGINT"),
+            Some(()) = self.terminate.recv() => Ok(Signal::TERMINATE),
+            Some(()) = self.interrupt.recv() => Ok(Signal::INTERRUPT),
             else => Err(io::Error::other("no further signal can be received")),
         }
     }
 
     #[cfg(not(unix))]
-    async fn next(&mut self) -> io::Result<&'static str> {
-        tokio::signal::ctrl_c().await.map(|()| "Ctrl+C")
+    async fn next(&mut self) -> io::Result<Signal> {
+        tokio::signal::ctrl_c().await.map(|()| Signal::CTRL_C)
     }
 }
 
