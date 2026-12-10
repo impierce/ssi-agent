@@ -204,19 +204,20 @@ pub struct Contexts {
 }
 
 impl Contexts {
-    /// Stops the tasks, the follower of the publishers' workers, the integration event stream and the projections of
-    /// every context, each through its cancellation token, and waits until they have stopped, for 3 seconds at the
-    /// most. Every context is told to stop before any of them is waited for, so that one that takes long to stop
-    /// keeps none of the others running. What has not stopped in time, which is logged at `warn`, ends with the
-    /// process. The read models are built anew at the next start, so nothing is lost with them.
+    /// Stops the tasks, the projection that starts and stops the workers of the event publishers, the integration event
+    /// stream and the projections of every context, each through its cancellation token, and waits until they have
+    /// stopped, for 3 seconds at the most. Every context is told to stop before any of them is waited for, so that one
+    /// that takes long to stop keeps none of the others running. What has not stopped in time, which is logged at
+    /// `warn`, ends with the process, and so do the workers of the event publishers, the tasks that deliver. The read
+    /// models are built anew at the next start, so nothing is lost with them.
     pub async fn stop(&self) {
         let stops: Vec<Stop<'_>> = vec![
             // The reaction of issuance and the library context; the maintenance, the key retry and the identity
             // context.
             Box::pin(self.library_tasks.stop()),
             Box::pin(self.identity_tasks.stop()),
-            // The follower of the workers stops with the token of the event publishing context, of which its own is a
-            // child.
+            // The projection that follows the publishers for their workers stops with the token of the event publishing
+            // context, of which its own is a child.
             Box::pin(async {
                 self.event_publishing.stop().await;
                 for run in self.publisher_workers.supervision().runs() {

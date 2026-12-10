@@ -63,9 +63,11 @@ readinessProbe:
 
 ## Shutdown
 
-UniCore shuts down on `SIGTERM`, which Docker and Kubernetes send to stop a container, and on `SIGINT`. It accepts no further connection, answers the requests in flight for up to 5 seconds, stops its background tasks and projections, for which it waits up to 3 seconds, and exits with status `0`. A subscriber of `GET /v0/events` stays connected until the process ends. The start and the end of the shutdown are logged at `info` (`Shutdown started`, `Shutdown complete`).
+UniCore shuts down on `SIGTERM`, which Docker and Kubernetes send to stop a container, and on `SIGINT`. It accepts no further connection, answers the requests in flight for up to 5 seconds, stops its background tasks and projections, for which it waits up to 3 seconds, and exits with status `0`. A subscriber of `GET /v0/events` stays connected until the process ends. The workers of the event publishers run until then too: a delivery that is under way when the process ends is not completed. The start and the end of the shutdown are logged at `info` (`Shutdown started`, `Shutdown complete`).
 
-Without OpenTelemetry export, the process ends 8 seconds after the signal at the latest, within the default stop timeouts of Docker (10 seconds) and Kubernetes (30 seconds). With OpenTelemetry export, it then flushes its traces, logs and metrics, each for up to 5 seconds if the collector does not answer: the stop timeout of the container has to allow for up to 23 seconds.
+A signal while UniCore starts ends the start: the same two lines are logged, and the process exits with status `0` without having served. A second signal ends the process at once, with status `143` for `SIGTERM` and `130` for `SIGINT`, which is logged at `info` (`Shutdown forced by a second signal`).
+
+Without OpenTelemetry export, the waits of the shutdown add up to 8 seconds, within the default stop timeouts of Docker (10 seconds) and Kubernetes (30 seconds). The process ends after them once blocking work in flight has returned, such as a name lookup by the operating system. With OpenTelemetry export, it flushes its traces, logs and metrics before, each for up to 5 seconds if the collector does not answer: the stop timeout of the container has to allow for up to 23 seconds.
 
 ## Metadata
 
