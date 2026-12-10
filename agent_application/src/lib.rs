@@ -37,6 +37,7 @@ use probes::{
     readiness::{readyz, ReadinessState},
 };
 use shared_kernel::authorization::{ActorExtractor, NoActorExtractor};
+use std::future::Future;
 use std::sync::Arc;
 use tokio::io;
 use tower_http::cors::CorsLayer;
@@ -114,20 +115,33 @@ impl ApplicationState {
 }
 
 pub async fn run() -> io::Result<()> {
-    // Initialize the tracing subscriber before anything else so that all subsequent log output is captured.
-    // Reading the log format triggers the configuration to be loaded first.
+    // Listens for `SIGTERM` and `SIGINT` before anything else, so that a signal ends the start too.
+    let shutdown = shutdown::listen_for_shutdown();
+
+    // Initialize the tracing subscriber before anything else that logs, so that all subsequent log output is
+    // captured. Reading the log format triggers the configuration to be loaded first.
     let log_format = config().log_format.clone();
     let _telemetry_guard = telemetry::init_telemetry(&log_format);
 
     info!("Configuration loaded successfully");
 
-    let subject = Arc::new(Subject::new().await);
-    let state = state(subject).await?;
+    let mut start = Box::pin(async { state(Arc::new(Subject::new().await)).await });
+    let state = tokio::select! {
+        biased;
+        () = shutdown.cancelled() => {
+            // What has started so far stops with the start: each context cancels its projections and tasks when it is
+            // dropped. They are not waited for; they end with the runtime, as `main` returns.
+            drop(start);
+            info!("Shutdown complete");
+            return Ok(());
+        }
+        state = &mut start => state?,
+    };
     state.mark_ready();
     let contexts = state.contexts();
 
     // Returns once the server has shut down, on `SIGTERM` or `SIGINT`.
-    serve(router(state)).await?;
+    serve(router(state), shutdown.cancelled_owned()).await?;
 
     if tokio::time::timeout(shutdown::STOP_TIMEOUT, contexts.stop())
         .await
@@ -476,10 +490,10 @@ pub fn configuration_router() -> axum::Router {
     )
 }
 
-async fn serve(app: axum::Router) -> io::Result<()> {
+async fn serve(app: axum::Router, shutdown: impl Future<Output = ()> + Send + 'static) -> io::Result<()> {
     let port = config().application_url.port().unwrap_or(3033);
 
-    start_server("HTTP API".to_string(), app, port).await;
+    serve_until("HTTP API", app, port, shutdown).await;
 
     Ok(())
 }
@@ -488,6 +502,18 @@ async fn serve(app: axum::Router) -> io::Result<()> {
 /// it then accepts no further connection, waits up to [`SHUTDOWN_GRACE_PERIOD`] for the requests in flight to be
 /// answered, and returns.
 pub async fn start_server(alias: String, router: axum::Router, port: u16) {
+    // Listens for the signals before the first request is served.
+    let shutdown = shutdown::listen_for_shutdown();
+    serve_until(&alias, router, port, shutdown.cancelled_owned()).await;
+}
+
+/// [`start_server`], which serves until `shutdown` completes.
+async fn serve_until(
+    alias: &str,
+    router: axum::Router,
+    port: u16,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) {
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}")).await.unwrap();
     // Log the URL defined in the config for the HTTP API
     if alias == "HTTP API" {
@@ -504,8 +530,6 @@ pub async fn start_server(alias: String, router: axum::Router, port: u16) {
         router
     };
 
-    // Listens for the signals before the first request is served.
-    let shutdown = shutdown::shutdown_signal();
     shutdown::serve_until_shutdown(listener, router, shutdown, SHUTDOWN_GRACE_PERIOD)
         .await
         .unwrap();

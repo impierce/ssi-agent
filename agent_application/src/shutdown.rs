@@ -1,7 +1,8 @@
 //! The graceful shutdown of the application. A server stops on `SIGTERM`, which a container runtime sends to stop
 //! UniCore, and on `SIGINT` (Ctrl+C): it accepts no further connection, answers the requests in flight, and returns
 //! ([`serve_until_shutdown`]). [`run`](crate::run) then stops the tasks and the projections of the contexts
-//! ([`Contexts::stop`]) and returns, so that the process ends.
+//! ([`Contexts::stop`]) and returns, so that the process ends. [`run`](crate::run) listens for the signals from its
+//! first line on ([`listen_for_shutdown`]): one that arrives before the server serves ends the start.
 
 use crate::identity::IdentityTasks;
 use crate::library::LibraryTasks;
@@ -28,42 +29,71 @@ pub const SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_secs(5);
 /// How long [`run`](crate::run) waits for the tasks and the projections of the contexts to stop.
 pub(crate) const STOP_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// A future that completes when the process is asked to stop, by `SIGTERM` or `SIGINT`, and logs it. The signals are
-/// listened for from this call on, not from the first poll of the future. If they cannot be listened for, which is
-/// logged, the future never completes.
+/// Listens for `SIGTERM` and `SIGINT` from this call on, and returns the token the first of them cancels, which is
+/// logged. If the signals cannot be listened for, which is logged, the token is never cancelled.
 ///
 /// # Panics
 ///
 /// Outside a Tokio runtime.
-pub(crate) fn shutdown_signal() -> impl Future<Output = ()> + Send + 'static {
-    #[cfg(unix)]
-    let signals = {
-        use tokio::signal::unix::{signal, SignalKind};
-
-        signal(SignalKind::terminate()).and_then(|terminate| Ok((terminate, signal(SignalKind::interrupt())?)))
-    };
-
-    async move {
-        #[cfg(unix)]
-        let received = match signals {
-            Ok((mut terminate, mut interrupt)) => {
-                tokio::select! {
-                    _ = terminate.recv() => Ok("SIGTERM"),
-                    _ = interrupt.recv() => Ok("SIGINT"),
-                }
-            }
-            Err(error) => Err(error),
-        };
-        #[cfg(not(unix))]
-        let received = tokio::signal::ctrl_c().await.map(|()| "Ctrl+C");
-
-        match received {
-            Ok(signal) => info!(signal, "Shutdown started"),
-            Err(error) => {
+pub(crate) fn listen_for_shutdown() -> CancellationToken {
+    let shutdown = CancellationToken::new();
+    let signals = Signals::listen();
+    tokio::spawn({
+        let shutdown = shutdown.clone();
+        async move {
+            let listening = async {
+                let mut signals = signals?;
+                let signal = signals.next().await?;
+                info!(signal, "Shutdown started");
+                shutdown.cancel();
+                io::Result::Ok(())
+            };
+            if let Err(error) = listening.await {
                 warn!(error = %error, "Cannot listen for shutdown signals; the server runs until its process is killed");
-                std::future::pending::<()>().await;
             }
         }
+    });
+    shutdown
+}
+
+/// The signals that ask the process to stop, listened for since [`Signals::listen`].
+struct Signals {
+    #[cfg(unix)]
+    terminate: tokio::signal::unix::Signal,
+    #[cfg(unix)]
+    interrupt: tokio::signal::unix::Signal,
+}
+
+impl Signals {
+    #[cfg(unix)]
+    fn listen() -> io::Result<Self> {
+        use tokio::signal::unix::{signal, SignalKind};
+
+        Ok(Self {
+            terminate: signal(SignalKind::terminate())?,
+            interrupt: signal(SignalKind::interrupt())?,
+        })
+    }
+
+    #[cfg(not(unix))]
+    #[allow(clippy::unnecessary_wraps)]
+    fn listen() -> io::Result<Self> {
+        Ok(Self {})
+    }
+
+    /// The name of the next signal the process receives.
+    #[cfg(unix)]
+    async fn next(&mut self) -> io::Result<&'static str> {
+        tokio::select! {
+            Some(()) = self.terminate.recv() => Ok("SIGTERM"),
+            Some(()) = self.interrupt.recv() => Ok("SIGINT"),
+            else => Err(io::Error::other("no further signal can be received")),
+        }
+    }
+
+    #[cfg(not(unix))]
+    async fn next(&mut self) -> io::Result<&'static str> {
+        tokio::signal::ctrl_c().await.map(|()| "Ctrl+C")
     }
 }
 
