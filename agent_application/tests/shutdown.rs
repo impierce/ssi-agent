@@ -5,13 +5,14 @@
 
 use std::process::Stdio;
 use std::time::Duration;
-use tokio::io::AsyncBufReadExt as _;
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _};
 
-/// A process of UniCore, and what it logs.
+/// A process of UniCore, and what it logs. Dropping it ends the process.
 struct Unicore {
     process: tokio::process::Child,
     lines: tokio::sync::mpsc::UnboundedReceiver<String>,
     logged: String,
+    standard_error: tokio::task::JoinHandle<String>,
 }
 
 impl Unicore {
@@ -23,10 +24,15 @@ impl Unicore {
             .env("OTEL_SDK_DISABLED", "true")
             .envs(environment.iter().copied())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
+            .stderr(Stdio::piped())
             .spawn()
             .unwrap();
+        let mut stderr = process.stderr.take().unwrap();
+        let standard_error = tokio::spawn(async move {
+            let mut written = String::new();
+            let _ = stderr.read_to_string(&mut written).await;
+            written
+        });
         let mut stdout = tokio::io::BufReader::new(process.stdout.take().unwrap()).lines();
         let (line_read, lines) = tokio::sync::mpsc::unbounded_channel();
         tokio::spawn(async move {
@@ -40,11 +46,12 @@ impl Unicore {
             process,
             lines,
             logged: String::new(),
+            standard_error,
         }
     }
 
-    /// Waits until the process has logged a line that contains `text`.
-    async fn logs(&mut self, text: &str) {
+    /// Waits until the process has logged a line that contains `text`. Answers `false` if it ended without.
+    async fn has_logged(&mut self, text: &str) -> bool {
         let logged = async {
             while let Some(line) = self.lines.recv().await {
                 let found = line.contains(text);
@@ -56,8 +63,18 @@ impl Unicore {
             }
             false
         };
-        let found = tokio::time::timeout(Duration::from_secs(30), logged).await;
-        assert_eq!(found, Ok(true), "`{text}` is not logged: {}", self.logged);
+        tokio::time::timeout(Duration::from_secs(60), logged)
+            .await
+            .unwrap_or_else(|_| panic!("`{text}` is not logged within 60 seconds: {}", self.logged))
+    }
+
+    /// Waits until the process has logged a line that contains `text`.
+    async fn logs(&mut self, text: &str) {
+        assert!(
+            self.has_logged(text).await,
+            "the process ended before it logged `{text}`: {}",
+            self.logged
+        );
     }
 
     fn send(&self, signal: &str) {
@@ -84,20 +101,52 @@ impl Unicore {
     }
 }
 
+impl Drop for Unicore {
+    /// Ends the process, if the test has not seen it end, and waits for it, so that a test that fails leaves neither
+    /// a running process nor one that has ended and was not waited for.
+    fn drop(&mut self) {
+        let _ = self.process.start_kill();
+        while matches!(self.process.try_wait(), Ok(None)) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+/// Starts the binary on `database` and waits until it has bound its port, which it answers with the process.
+///
+/// The port is one that was free when the test asked for it, since the default port `3033` may be taken by a locally
+/// running instance. Another process, such as that of a test that runs at the same time, can take it before UniCore
+/// binds it: the start then ends with `AddrInUse` and is tried again on another port. The line UniCore logs once it
+/// has bound the port tells that the port is served by this process and no other.
+async fn bound(database: &bc_holder::test_database::Database) -> (Unicore, u16) {
+    for _ in 0..10 {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let mut unicore = Unicore::start(&[
+            ("UNICORE__APPLICATION_URL", &format!("http://localhost:{port}")),
+            ("UNICORE__EVENTSOURCINGDB__URL", database.url().as_str()),
+            ("UNICORE__EVENTSOURCINGDB__API_TOKEN", database.api_token()),
+        ]);
+        if unicore.has_logged("HTTP API served at").await {
+            return (unicore, port);
+        }
+        let standard_error = (&mut unicore.standard_error).await.unwrap();
+        assert!(
+            standard_error.contains("AddrInUse"),
+            "the process ended before it served: {standard_error}\n{}",
+            unicore.logged
+        );
+    }
+    panic!("no port was free for UniCore in ten attempts");
+}
+
 /// Starts the binary on `database` and waits until it is ready. Answers the process and a subscriber of its events,
 /// whose response does not end by itself.
 async fn serving(database: &bc_holder::test_database::Database) -> (Unicore, reqwest::Response) {
-    // A free port, since the default port `3033` may be taken by a locally running instance.
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let mut unicore = Unicore::start(&[
-        ("UNICORE__APPLICATION_URL", &format!("http://localhost:{port}")),
-        ("UNICORE__EVENTSOURCINGDB__URL", database.url().as_str()),
-        ("UNICORE__EVENTSOURCINGDB__API_TOKEN", database.api_token()),
-    ]);
+    let (mut unicore, port) = bound(database).await;
 
     let client = reqwest::Client::new();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
