@@ -185,10 +185,20 @@ event publishing shares.
   database written by an earlier commit of these branches refuses the start and is set up again. Once a release has
   written events, such a change needs a new event type.
 - A state a single event type resets completely is read from its latest event of that type on (`State::from_latest`):
-  so far the verification context's request (`created`) and the issuance context's status list (`index-added`, which carries the whole list and every index in use; `model/issuance/FINDINGS.md`, section 8). In the other contexts, the events that set a state
-  completely are the first or only events of their subjects (a client's registration, a token's issue), or, as every
-  event of a key in key management, of subjects with a few events at most, so reading from the first event costs
-  little more.
+  so far the verification context's request (`created`) and the issuance context's status list (`index-added`, which carries the whole list and every index in use; `model/issuance/FINDINGS.md`, section 8). No other state is read that way, and no context keeps a
+  state cache or snapshots: a command reads its subject from the first event. In the authorization and key management
+  contexts that costs little more, since the events that set a state completely are the first or only events of their
+  subjects (a client's registration, a token's issue), or, as every event of a key in key management, of subjects
+  with a few events at most. These subjects take an event at every call of a command, also at one that changes
+  nothing, and so grow for as long as they are used; each of their commands reads all of their events:
+  - the identity context's profile (`/identity/profile`): one event per field of every `PATCH /v0/profile`;
+  - a connection (`/identity/connection/<id>`): one `synced` per sync, with every validation;
+  - the service of the linked domains (`/identity/service/linked-domains-service`): one event per addition, removal
+    and renewal of its credentials, each with the whole DID configuration resource;
+  - a document (`/identity/document/<id>`): every event carries the whole DID document, and adding a service or
+    setting the status writes one also without a change;
+  - a catalog of the library context: making it public or private and changing its appearance write one at every
+    call.
 - Checks that span two subjects stay races: deleting a key asks the identity context's `documents` read model whether
   a verification method uses it, and no precondition spans the key and the document
   (`model/key-management/FINDINGS.md`, section 8).
