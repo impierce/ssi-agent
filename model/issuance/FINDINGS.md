@@ -515,6 +515,13 @@ run; an unknown outcome of a write; a failure of the store between two steps of 
 above are by reading for those); the container path (no Docker where this was written); the token signed by
 `InstanceSigner` through the facade (the conformance test signs through it, the database tests with `PlainSigner`).
 
+A database restart while the projections run has been verified since: the tests
+`the_read_models_follow_again_after_the_database_was_stopped_and_started_again` (`bc-library`) and
+`the_application_follows_again_after_its_eventsourcingdb_was_stopped_and_started_again`
+(`agent_application/tests/eventsourcingdb.rs`) stop the database and start it again on its data under a running
+context and a running application. The read models, the reaction of issuance among them, follow again without a new
+start. Both run only with `EVENTSOURCINGDB_BINARY`.
+
 ### Not done in step 2
 
 Done in part 3, the cut-over (section 9):
