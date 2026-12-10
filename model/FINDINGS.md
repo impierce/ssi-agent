@@ -400,8 +400,10 @@ Not ported, and why:
 
 - The aggregate tests of `agent_holder` against a real UniCore issuer (`bootstrap_issuer_server`): two of them were
   expected to panic, since the token they compared is created anew each run. The model's scenarios, the external
-  failures and the API tests cover the holder against fake issuers; no test runs UniCore's own issuer against the
-  holder.
+  failures and the API tests cover the holder against fake issuers;
+  `the_holder_accepts_the_offers_of_the_issuer_of_the_same_application`
+  (`agent_application/tests/holder_and_issuer.rs`) runs the holder of a started UniCore against its own issuer over
+  HTTP, for a `jwt_vc_json` credential offered by value and by reference.
 - The `cqrs-es` test of `log_token_response`; `bc-holder` logs the token response itself (B-18).
 
 Workarounds and findings:
