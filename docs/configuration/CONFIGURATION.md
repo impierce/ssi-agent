@@ -351,7 +351,11 @@ by the setting.
   [`persistence#outcome-unknown`](../problem-details/persistence.md#outcome-unknown) if the connection broke during
   the write), the queries served from the read models answer from them as they were, and the read models try to
   reconnect with a delay of up to a minute, logging each attempt. `/readyz` keeps answering `200` meanwhile. Once the
-  database is back, a command may wait the full 5 seconds until the read models have reconnected.
+  database is back, a command may wait the full 5 seconds until the read models have reconnected. Measured on
+  2026-12-10, commands were written at once after the database was back, and the read models followed 0.9 seconds
+  after it for an outage of up to 2 seconds, 1.9 seconds for one of 5 seconds, 4.9 for one of 10 and 10.9 for one of
+  20: they try again 1, 3, 7, 15, 31, 63 and 123 seconds after the connection was lost, so after an outage of more
+  than about a minute they follow at most 60 seconds after the database is back.
 - No context's events of earlier versions, which kept them in the event store, are carried over to EventSourcingDB,
   and UniCore no longer opens the event store they stay in. What was received, issued, requested or set up at runtime
   before the update is no longer listed, and what the configuration describes is created anew at the first start
@@ -380,21 +384,40 @@ by the setting.
 
 Measured on 2026-12-10 against EventSourcingDB 1.3.0, without a licence:
 
-- The database accepts 25,000 events in total, over all contexts. It refuses a further write; reads keep working.
-  The limit does not reset, and the database offers no way to remove events.
+- The database accepts 25,000 events in total, over all contexts. It refuses a further write, and a batch that would
+  go beyond the limit as a whole; reads keep working. The schemas UniCore registers do not count. The limit does not
+  reset, and the database offers no way to remove events.
 - The database's health check, `GET /api/v2/system/health` with the API token, reports `store:eventCount`,
   `store:eventCapacity` and `license:remaining`. Without a licence, `license:remaining` starts at 48 hours when the
   database process starts and counts down. What the database does when it reaches zero was not tested.
 
-What UniCore does at the limit:
+What UniCore does at the limit, observed on 2026-12-10 with UniCore on a database filled to 25,000 events:
 
-- ArchitectureKit sorts a write the database refuses for this reason (`capacity-exceeded`) with the failures of a
-  database that is not available for now. UniCore answers such a request as it answers one while the database cannot
-  be reached: `500` with the problem type
-  [`persistence#database-connection-error`](../problem-details/persistence.md#database-connection-error). The protocol
-  routes of the credential issuer and of the authorization server answer `500` without a problem type. This follows
-  from the code; no test runs UniCore at the limit.
-- UniCore does not count events, and `/readyz` does not reflect the limit. Watch the health check of the database.
+- A route that writes answers `500`. `POST /v0/create-new-template` and `POST /v0/credentials` answer with the problem
+  type [`persistence#database-connection-error`](../problem-details/persistence.md#database-connection-error), the
+  title `Database Connection Error` and the detail `transient failure: writing "<subject>"`, as while the database
+  cannot be reached: ArchitectureKit sorts a write the database refuses for this reason (`capacity-exceeded`) with the
+  failures of a database that is not available for now. The answer does not name the limit. `POST /openid4vci/nonce`
+  answers `500` with the problem type `https://httpstatuses.com/500` and the title `Internal Server Error`; by the
+  code, so do the other protocol routes of the credential issuer and of the authorization server. A refused write is
+  not tried again within the request.
+- The routes that read answer `200` with what was written before the limit: `GET /v0/list-all-templates`,
+  `GET /v0/get-template-by-id/<id>` and `GET /.well-known/openid-credential-issuer` did.
+- `/readyz`, `/livez` and `/healthz` answer `200`. UniCore does not count events, and `/readyz` does not reflect the
+  limit. Watch the health check of the database.
+- Each refused write is logged with two lines at `error`: `Command failed`, with the ID of the aggregate and the
+  answer of the database, which names `capacity-exceeded`, and `Request failed`, with the status, the problem type and
+  the title. Nothing is logged when the limit is reached, by UniCore or by the database, and nothing at a start that
+  has nothing to write.
+- A first start writes events of its own: 11 with the defaults of the `development` profile, one of the issuance
+  context, one of the authorization context and nine of the identity context.
+- A UniCore that has started on the database before starts again on the full database, since its start finds nothing
+  to change and writes nothing. It serves the routes that read, and every write is refused as above.
+- A UniCore that starts for the first time on a full database does not start. The process ends with exit code 1 at
+  the first event its start has to write, with the message
+  `Failed to prepare the server config of the issuance context: transient failure: writing "/issuance/server-config/SERVER-CONFIG-001": The DB returned the error https://docs.eventsourcingdb.io/errors/capacity-exceeded with status 200 OK: capacity is exceeded: the events would take the store beyond the number of events its license permits`.
+  On a database with room for exactly the 11 events of its first start, it starts, and every write after them is
+  refused.
 
 #### Operating the database
 
