@@ -417,13 +417,18 @@ impl ApplicationConfiguration {
 }
 
 /// Redacts the userinfo (e.g. `nats://token@host`) and the query values (e.g. `?api_key=...`) of
-/// every URL, keeping the query parameter names.
+/// every URL, keeping the query parameter names. A URL is a string with a scheme and an authority (`scheme://`), as
+/// every URL setting has: text that only reads like a URL, such as a display name with a colon and a question mark,
+/// stays as it is.
 fn redact_url_credentials(value: &mut serde_json::Value) {
     match value {
         serde_json::Value::String(text) => {
             let Ok(mut url) = Url::parse(text) else {
                 return;
             };
+            if !url.has_authority() {
+                return;
+            }
             let mut redacted = false;
             if !url.username().is_empty() {
                 redacted |= url.set_username("REDACTED").is_ok();
@@ -1024,6 +1029,62 @@ mod tests {
                 "eventsourcingdb": { "url": "http://REDACTED:REDACTED@localhost:3000/", "api_token": "<REDACTED>" },
                 "secret_manager": { "stronghold_password": "<REDACTED>" }
             })
+        );
+    }
+
+    /// A setting that holds text is shown as it is configured, also where the text reads like a URL without an
+    /// authority: only a URL with an authority, as every URL setting has one, is rewritten.
+    #[test]
+    #[serial]
+    fn redacted_configuration_shows_text_as_configured() {
+        let provisioned_config = config::Config::builder()
+            .add_source(config::File::from_str(
+                r#"
+                    display:
+                      - name: "Example: what?why"
+                        description: "mailto:info@example.org?subject=Hello"
+                        logo:
+                            uri: "https://cdn.example/logo.png?v=2"
+                            alt_text: "did:web:example.org?versionId=1"
+                    secret_manager:
+                        stronghold_password: "stronghold-password"
+                "#,
+                config::FileFormat::Yaml,
+            ))
+            .build()
+            .unwrap();
+
+        let config = ApplicationConfiguration::load(provisioned_config, ApplicationProfile::Development).unwrap();
+
+        for redacted in [config.redacted(), config.redacted_provisioned()] {
+            let display = &redacted["display"][0];
+            assert_eq!(display["name"], json!("Example: what?why"));
+            assert_eq!(display["description"], json!("mailto:info@example.org?subject=Hello"));
+            assert_eq!(display["logo"]["alt_text"], json!("did:web:example.org?versionId=1"));
+            // The values of the query of a URL are redacted whatever they are.
+            assert_eq!(display["logo"]["uri"], json!("https://cdn.example/logo.png?v=REDACTED"));
+        }
+    }
+
+    #[test]
+    fn urls_with_an_authority_are_shown_without_credentials_whatever_their_scheme() {
+        let mut value = json!([
+            "nats://token@nats.example:4222",
+            "https://user:password@example.org/path?key=value&other=value#fragment",
+            "Example: what?why",
+            "urn:example:a?b=c",
+            "not a URL",
+        ]);
+        redact_url_credentials(&mut value);
+        assert_eq!(
+            value,
+            json!([
+                "nats://REDACTED@nats.example:4222",
+                "https://REDACTED:REDACTED@example.org/path?key=REDACTED&other=REDACTED#fragment",
+                "Example: what?why",
+                "urn:example:a?b=c",
+                "not a URL",
+            ])
         );
     }
 
