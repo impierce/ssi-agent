@@ -75,7 +75,7 @@ pub struct CreateEventPublisherRequest {
         (status = 403, description = "Forbidden"),
         (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the event publisher is too large to be kept, such as with many or long header values: an event of it would exceed 64 KiB"),
         (status = 422, description = "Request body does not match the expected schema, or invalid event publisher configuration or event types"),
-        (status = 503, description = crate::error::AGGREGATE_CONFLICT_RESPONSE),
+        (status = 503, description = crate::v0::events::EVENT_PUBLISHER_UNAVAILABLE_RESPONSE),
     )
 )]
 pub async fn create_event_publisher(

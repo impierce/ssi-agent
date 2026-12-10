@@ -162,8 +162,35 @@ mod tests {
     /// The `GET` operations that execute a command and answer a conflict of its write with `503`.
     const READS_WITH_CONFLICT_RESPONSE: [&str; 1] = ["credential_offer"];
 
-    /// The operations with their method and whether they document `503`, by operation ID.
-    fn operations() -> BTreeMap<String, (&'static str, bool)> {
+    /// The operations that change an event publisher. Their `503` is also that of an application without the event
+    /// publishing context, which their description names.
+    const EVENT_PUBLISHER_COMMANDS: [&str; 5] = [
+        "activate_event_publisher",
+        "create_event_publisher",
+        "deactivate_event_publisher",
+        "delete_event_publisher",
+        "update_event_publisher",
+    ];
+
+    /// The operations that describe their `503` in their own words, since their conflict is not, or not only, that of
+    /// one write with another.
+    const WITH_OWN_CONFLICT_DESCRIPTION: [&str; 11] = [
+        "add_key_provider",
+        "add_templates_to_catalog",
+        "adopt_key",
+        "auth_par",
+        "create_authorization_request",
+        "create_key",
+        "delete_key",
+        "openid4vci_credential",
+        "openid4vci_notification",
+        "redirect",
+        "remove_key_provider",
+    ];
+
+    /// The operations with their method and the description of their `503` response, if they document one, by
+    /// operation ID.
+    fn operations() -> BTreeMap<String, (&'static str, Option<String>)> {
         [ApiDoc::openapi(), ProtocolApi::openapi()]
             .into_iter()
             .flat_map(|document| document.paths.paths.into_values())
@@ -178,8 +205,12 @@ mod tests {
             })
             .filter_map(|(method, operation)| {
                 let operation = operation?;
-                let documents_503 = operation.responses.responses.contains_key("503");
-                Some((operation.operation_id?, (method, documents_503)))
+                let description_of_503 = match operation.responses.responses.get("503") {
+                    Some(utoipa::openapi::RefOr::T(response)) => Some(response.description.clone()),
+                    Some(utoipa::openapi::RefOr::Ref(reference)) => Some(reference.ref_location.clone()),
+                    None => None,
+                };
+                Some((operation.operation_id?, (method, description_of_503)))
             })
             .collect()
     }
@@ -191,9 +222,9 @@ mod tests {
 
         let undocumented: Vec<_> = operations
             .iter()
-            .filter(|(operation_id, (method, documents_503))| {
+            .filter(|(operation_id, (method, description_of_503))| {
                 let writes = *method != "GET" || READS_WITH_CONFLICT_RESPONSE.contains(&operation_id.as_str());
-                writes && !documents_503 && !excepted(operation_id)
+                writes && description_of_503.is_none() && !excepted(operation_id)
             })
             .map(|(operation_id, _)| operation_id)
             .collect();
@@ -205,7 +236,9 @@ mod tests {
 
         for (operation_id, reason) in WITHOUT_CONFLICT_RESPONSE {
             assert_eq!(
-                operations.get(operation_id).map(|(_, documents_503)| *documents_503),
+                operations
+                    .get(operation_id)
+                    .map(|(_, description_of_503)| description_of_503.is_some()),
                 Some(false),
                 "`{operation_id}` {reason}, so it documents no `503`"
             );
@@ -214,6 +247,52 @@ mod tests {
             assert!(
                 operations.contains_key(operation_id),
                 "`{operation_id}` is an operation"
+            );
+        }
+    }
+
+    /// A `503` response is described as the conflict of a write in the shared words, unless the operation is listed
+    /// with a description of its own.
+    #[test]
+    fn every_conflict_response_has_the_shared_description_or_a_listed_one_of_its_own() {
+        use crate::error::AGGREGATE_CONFLICT_RESPONSE;
+        use crate::v0::events::EVENT_PUBLISHER_UNAVAILABLE_RESPONSE;
+
+        for problem_type in ["persistence#aggregate-conflict", "events#event-publishing-unavailable"] {
+            assert!(
+                EVENT_PUBLISHER_UNAVAILABLE_RESPONSE.contains(problem_type),
+                "{problem_type}"
+            );
+        }
+
+        let operations = operations();
+        let described_otherwise: Vec<_> = operations
+            .iter()
+            .filter_map(|(operation_id, (_, description_of_503))| {
+                Some((operation_id.as_str(), description_of_503.as_deref()?))
+            })
+            .filter(|(operation_id, description)| {
+                if EVENT_PUBLISHER_COMMANDS.contains(operation_id) {
+                    *description != EVENT_PUBLISHER_UNAVAILABLE_RESPONSE
+                } else if WITH_OWN_CONFLICT_DESCRIPTION.contains(operation_id) {
+                    description.is_empty() || *description == AGGREGATE_CONFLICT_RESPONSE
+                } else {
+                    *description != AGGREGATE_CONFLICT_RESPONSE
+                }
+            })
+            .collect();
+        assert!(
+            described_otherwise.is_empty(),
+            "`503` responses with another description than expected, {}: {described_otherwise:#?}",
+            described_otherwise.len()
+        );
+
+        for operation_id in EVENT_PUBLISHER_COMMANDS.iter().chain(&WITH_OWN_CONFLICT_DESCRIPTION) {
+            assert!(
+                operations
+                    .get(*operation_id)
+                    .is_some_and(|(_, description_of_503)| description_of_503.is_some()),
+                "`{operation_id}` is an operation that documents `503`"
             );
         }
     }

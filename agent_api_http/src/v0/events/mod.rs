@@ -43,6 +43,14 @@ pub struct EventsState {
     pub event_publishing: Option<Arc<EventPublishing>>,
 }
 
+/// How the OpenAPI documents describe the `503` of an operation that changes an event publisher: the conflict of its
+/// write, as [`AGGREGATE_CONFLICT_RESPONSE`](crate::error::AGGREGATE_CONFLICT_RESPONSE) describes it, or an
+/// application without the event publishing context ([`EventsState::event_publishing`]).
+pub(crate) const EVENT_PUBLISHER_UNAVAILABLE_RESPONSE: &str =
+    "A write of the request conflicted with another write recorded at the same time \
+     (`persistence#aggregate-conflict`), or the event publishing service is not configured \
+     (`events#event-publishing-unavailable`)";
+
 impl EventsState {
     #[must_use]
     pub fn new(

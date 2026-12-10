@@ -119,7 +119,7 @@ paths:
         '422':
           description: Request body does not match the expected schema
         '503':
-          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`), or the event publishing service is not configured (`events#event-publishing-unavailable`)
   /v0/add-key-provider:
     post:
       tags:
@@ -769,7 +769,7 @@ paths:
         '422':
           description: Request body does not match the expected schema, or invalid event publisher configuration or event types
         '503':
-          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`), or the event publishing service is not configured (`events#event-publishing-unavailable`)
   /v0/create-key:
     post:
       tags:
@@ -1082,7 +1082,7 @@ paths:
         '422':
           description: Request body does not match the expected schema
         '503':
-          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`), or the event publishing service is not configured (`events#event-publishing-unavailable`)
   /v0/delete-catalog:
     post:
       tags:
@@ -1149,7 +1149,7 @@ paths:
         '422':
           description: Request body does not match the expected schema
         '503':
-          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`), or the event publishing service is not configured (`events#event-publishing-unavailable`)
   /v0/delete-key:
     post:
       tags:
@@ -2697,7 +2697,7 @@ paths:
         '422':
           description: Request body does not match the expected schema, or invalid event publisher configuration or event types
         '503':
-          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`), or the event publishing service is not configured (`events#event-publishing-unavailable`)
   /v0/update-template:
     post:
       tags:
