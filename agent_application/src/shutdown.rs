@@ -17,6 +17,7 @@ use bc_issuance::facade::Issuance;
 use bc_key_management::facade::KeyManagement;
 use bc_verification::facade::Verification;
 use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,7 +29,7 @@ use tracing::{info, warn};
 /// itself, or of a request that takes longer.
 pub const SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_secs(5);
 
-/// How long [`run`](crate::run) waits for the tasks and the projections of the contexts to stop.
+/// How long [`Contexts::stop`] waits for the tasks and the projections of the contexts to stop.
 pub(crate) const STOP_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Listens for `SIGTERM` and `SIGINT` from this call on, and returns the token the first of them cancels, which is
@@ -203,30 +204,59 @@ pub struct Contexts {
 }
 
 impl Contexts {
-    /// Stops the tasks, the workers of the event publishers, the integration event stream and the projections of
-    /// every context, each through its cancellation token, and waits until they have stopped. The read models are
-    /// built anew at the next start, so nothing is lost with them.
+    /// Stops the tasks, the follower of the publishers' workers, the integration event stream and the projections of
+    /// every context, each through its cancellation token, and waits until they have stopped, for 3 seconds at the
+    /// most. Every context is told to stop before any of them is waited for, so that one that takes long to stop
+    /// keeps none of the others running. What has not stopped in time, which is logged at `warn`, ends with the
+    /// process. The read models are built anew at the next start, so nothing is lost with them.
     pub async fn stop(&self) {
-        // The reaction of issuance and the library context; the maintenance, the key retry and the identity context.
-        self.library_tasks.stop().await;
-        self.identity_tasks.stop().await;
-        // The workers stop with the token of the event publishing context, of which theirs is a child.
-        self.event_publishing.stop().await;
-        for run in self.publisher_workers.supervision().runs() {
-            run.done().await;
+        let stops: Vec<Stop<'_>> = vec![
+            // The reaction of issuance and the library context; the maintenance, the key retry and the identity
+            // context.
+            Box::pin(self.library_tasks.stop()),
+            Box::pin(self.identity_tasks.stop()),
+            // The follower of the workers stops with the token of the event publishing context, of which its own is a
+            // child.
+            Box::pin(async {
+                self.event_publishing.stop().await;
+                for run in self.publisher_workers.supervision().runs() {
+                    run.done().await;
+                }
+            }),
+            Box::pin(async {
+                self.integration_events_token.cancel();
+                for run in self.integration_events.supervision().runs() {
+                    run.done().await;
+                }
+            }),
+            Box::pin(self.issuance.stop()),
+            Box::pin(self.authorization.stop()),
+            Box::pin(self.verification.stop()),
+            Box::pin(async {
+                if let Some(key_management) = &self.key_management {
+                    key_management.stop().await;
+                }
+            }),
+            Box::pin(self.holder.stop()),
+        ];
+        if !stopped_within(stops, STOP_TIMEOUT).await {
+            warn!(
+                timeout_ms = u64::try_from(STOP_TIMEOUT.as_millis()).unwrap_or(u64::MAX),
+                "Tasks and projections have not stopped in time; not waiting for them"
+            );
         }
-        self.integration_events_token.cancel();
-        for run in self.integration_events.supervision().runs() {
-            run.done().await;
-        }
-        self.issuance.stop().await;
-        self.authorization.stop().await;
-        self.verification.stop().await;
-        if let Some(key_management) = &self.key_management {
-            key_management.stop().await;
-        }
-        self.holder.stop().await;
     }
+}
+
+/// What stops a context and waits until it has stopped. Its first poll tells the context to stop.
+type Stop<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
+
+/// Polls every one of `stops` before it waits for any, and waits until all have ended, for `timeout` at the most.
+/// Answers whether they have.
+async fn stopped_within(stops: Vec<Stop<'_>>, timeout: Duration) -> bool {
+    tokio::time::timeout(timeout, futures::future::join_all(stops))
+        .await
+        .is_ok()
 }
 
 #[cfg(test)]
@@ -324,5 +354,55 @@ mod tests {
             .unwrap()
             .unwrap();
         drop(stream);
+    }
+
+    /// A stop that tells of its first poll and then waits until it is released, if ever.
+    fn stop(told: &Arc<Notify>, release: Option<Arc<Notify>>) -> Stop<'static> {
+        let told = Arc::clone(told);
+        Box::pin(async move {
+            told.notify_one();
+            match release {
+                Some(release) => release.notified().await,
+                None => std::future::pending().await,
+            }
+        })
+    }
+
+    /// A stop that does not end keeps the stops after it neither from being told nor from being waited for, and the
+    /// wait ends at its bound.
+    #[tokio::test]
+    async fn a_stop_that_does_not_end_keeps_no_other_from_stopping_and_is_waited_for_up_to_the_bound() {
+        let (first_told, second_told) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        let stops = vec![
+            stop(&first_told, None),
+            stop(&second_told, Some(Arc::new(Notify::new()))),
+        ];
+
+        let stopped = tokio::spawn(stopped_within(stops, Duration::from_millis(200)));
+        tokio::time::timeout(Duration::from_secs(10), async {
+            first_told.notified().await;
+            second_told.notified().await;
+        })
+        .await
+        .expect("both are told to stop although the first does not end");
+
+        let stopped = tokio::time::timeout(Duration::from_secs(10), stopped).await;
+        assert!(!stopped.expect("the wait ends at its bound").unwrap());
+    }
+
+    #[tokio::test]
+    async fn stops_that_end_in_time_are_waited_for() {
+        let (told, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        let stops = vec![stop(&told, Some(Arc::clone(&release)))];
+
+        let stopped = tokio::spawn(stopped_within(stops, Duration::from_secs(60)));
+        told.notified().await;
+        assert!(!stopped.is_finished());
+        release.notify_one();
+
+        assert!(tokio::time::timeout(Duration::from_secs(10), stopped)
+            .await
+            .expect("the wait ends once every stop has ended")
+            .unwrap());
     }
 }

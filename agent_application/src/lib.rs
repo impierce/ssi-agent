@@ -143,15 +143,7 @@ pub async fn run() -> io::Result<()> {
     // Returns once the server has shut down, on `SIGTERM` or `SIGINT`.
     serve(router(state), shutdown.cancelled_owned()).await?;
 
-    if tokio::time::timeout(shutdown::STOP_TIMEOUT, contexts.stop())
-        .await
-        .is_err()
-    {
-        warn!(
-            timeout_ms = u64::try_from(shutdown::STOP_TIMEOUT.as_millis()).unwrap_or(u64::MAX),
-            "Tasks and projections have not stopped in time; ending all the same"
-        );
-    }
+    contexts.stop().await;
     info!("Shutdown complete");
 
     Ok(())
