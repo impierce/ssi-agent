@@ -61,7 +61,7 @@ This error occurs when the profile is created a second time. UniCore creates the
 
 ## Profile Too Large
 
-This error occurs when a change would make the profile too large to be kept: each change of the profile is stored as an event, and an event takes at most 64 KiB. A logo embedded as a `data:` URI is the usual cause. Nothing is changed. Refer to a logo by its URL instead of embedding it.
+This error occurs when a change would make the profile too large to be kept: each change of the profile is stored as an event, and an event takes at most 64 KiB. A logo embedded as a `data:` URI is the usual cause. The field that is too large is not changed. `PATCH /v0/profile` changes its fields one after another, in the order display name, description, logo, country, and stops at the first that is refused: the fields before it are changed, those after it are not. Refer to a logo by its URL instead of embedding it.
 
 ## Connection Already Exists
 

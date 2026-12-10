@@ -116,7 +116,7 @@ deletes keys of the Key Management System.
 
 | Request | Before | After |
 | --- | --- | --- |
-| a change whose event would exceed 64 KiB: a profile with a large embedded logo, a connection whose issuer links many or large presentations, a DID document with very many keys, origins or presentations, the credentials of very many linked domains | `200`, `201` or `204` | `413` `identity#profile-too-large`, `identity#connection-too-large`, `identity#document-too-large` or `identity#service-too-large`; nothing is changed |
+| a change whose event would exceed 64 KiB: a profile with a large embedded logo, a connection whose issuer links many or large presentations, a DID document with very many keys, origins or presentations, the credentials of very many linked domains | `200`, `201` or `204` | `413` `identity#profile-too-large`, `identity#connection-too-large`, `identity#document-too-large` or `identity#service-too-large`; nothing is changed, except that a `PATCH /v0/profile` with several fields changes them in the order display name, description, logo, country and keeps the fields before the one refused |
 | `PATCH /v0/profile` before the profile exists (which the start creates) | creates a profile with the field | `404` `identity#profile-not-found` |
 | a change of the services whose DID documents could not be brought in line with it afterwards | `500` without a type | `500` `identity#documents-not-synchronized`; the change is kept |
 | two changes of one document, service, connection or the profile at the same time | a conflict only with the PostgreSQL or MongoDB event store | `503` `persistence#aggregate-conflict` with every configuration |
