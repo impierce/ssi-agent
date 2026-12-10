@@ -38,6 +38,11 @@ impl IntoApiErrorExt for AuthorizationError {
 
 type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
 
+/// How the OpenAPI documents describe [`aggregate_conflict`] on an operation that has no description of its own for
+/// it.
+pub(crate) const AGGREGATE_CONFLICT_RESPONSE: &str =
+    "A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)";
+
 /// A command lost a race with another write to its aggregate.
 pub(crate) fn aggregate_conflict() -> ApiError {
     ApiError::builder(StatusCode::SERVICE_UNAVAILABLE)

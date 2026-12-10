@@ -38,7 +38,8 @@ pub struct DeleteEventPublisherRequest {
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
         (status = 404, description = "Event publisher not found"),
-        (status = 422, description = "Request body does not match the expected schema")
+        (status = 422, description = "Request body does not match the expected schema"),
+        (status = 503, description = crate::error::AGGREGATE_CONFLICT_RESPONSE),
     )
 )]
 pub async fn delete_event_publisher(

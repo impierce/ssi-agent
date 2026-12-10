@@ -50,6 +50,7 @@ impl LinkedDomainsRequest {
         (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the Domain Linkage Credentials of the linked domains, or a DID document with their service entry, are too large to be kept: an event of them would exceed 64 KiB"),
         (status = 422, description = "Request body does not match the expected schema"),
         (status = 500, description = "The domains were linked, but the DID documents could not be brought in line with them"),
+        (status = 503, description = crate::error::AGGREGATE_CONFLICT_RESPONSE),
     )
 )]
 pub(crate) async fn add_linked_domains(
@@ -85,6 +86,7 @@ pub(crate) async fn add_linked_domains(
         (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default)"),
         (status = 422, description = "Request body does not match the expected schema"),
         (status = 500, description = "The domains were unlinked, but the DID documents could not be brought in line with them"),
+        (status = 503, description = crate::error::AGGREGATE_CONFLICT_RESPONSE),
     )
 )]
 pub(crate) async fn remove_linked_domains(

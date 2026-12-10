@@ -210,6 +210,7 @@ pub struct BatchFailedProblem {
         (status = 404, description = "Template not found"),
         (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the credential or its offer is too large to be kept: an event of it would exceed 64 KiB (`issuance#credential-too-large`, `issuance#offer-too-large`)"),
         (status = 422, description = "Request body does not match the expected schema"),
+        (status = 503, description = crate::error::AGGREGATE_CONFLICT_RESPONSE),
     )
 )]
 #[axum_macros::debug_handler]
@@ -428,6 +429,7 @@ pub struct PatchCredentialEndpointRequest {
         (status = 404, description = "Credential not found"),
         (status = 409, description = "The credential has no status list entry (not issued yet, or signed outside UniCore), or it was signed again while the request ran"),
         (status = 422, description = "Request body does not match the expected schema, or the status list can't hold the status"),
+        (status = 503, description = crate::error::AGGREGATE_CONFLICT_RESPONSE),
     )
 )]
 pub async fn patch_credential(

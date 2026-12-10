@@ -118,6 +118,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/add-key-provider:
     post:
       tags:
@@ -203,6 +205,8 @@ paths:
           description: The key exists, but this instance can't sign with it
         '502':
           description: The key can't be had now, such as when its key provider doesn't answer
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/add-linked-domains:
     post:
       tags:
@@ -248,6 +252,8 @@ paths:
           description: Request body does not match the expected schema
         '500':
           description: The domains were linked, but the DID documents could not be brought in line with them
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/add-linked-verifiable-presentations:
     post:
       tags:
@@ -281,6 +287,8 @@ paths:
           description: Empty list, missing presentation, or invalid presentation
         '500':
           description: The presentations were published, but the DID documents could not be brought in line with them
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/add-templates-to-catalog:
     post:
       tags:
@@ -456,6 +464,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/configuration:
     get:
       tags:
@@ -547,6 +557,8 @@ paths:
           description: Request body does not match the expected schema
         '502':
           description: The credential issuer metadata of the URL could not be fetched
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/connections/accept-pending-changes:
     post:
       tags:
@@ -573,6 +585,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/connections/remove-connection:
     post:
       tags:
@@ -599,6 +613,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/connections/sync-connection:
     post:
       tags:
@@ -627,6 +643,8 @@ paths:
           description: Request body does not match the expected schema
         '502':
           description: The credential issuer metadata of the connection could not be fetched
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/connections/{connection_id}:
     get:
       tags:
@@ -750,6 +768,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema, or invalid event publisher configuration or event types
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/create-key:
     post:
       tags:
@@ -818,6 +838,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/create-new-template:
     post:
       tags:
@@ -880,6 +902,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/create-public-offer:
     post:
       tags:
@@ -907,6 +931,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/credentials:
     get:
       tags:
@@ -954,6 +980,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/credentials/{credential_id}:
     get:
       tags:
@@ -1015,6 +1043,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema, or the status list can't hold the status
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/deactivate-event-publisher:
     post:
       tags:
@@ -1051,6 +1081,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/delete-catalog:
     post:
       tags:
@@ -1078,6 +1110,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/delete-event-publisher:
     post:
       tags:
@@ -1114,6 +1148,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/delete-key:
     post:
       tags:
@@ -1174,6 +1210,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/delete-template:
     post:
       tags:
@@ -1203,6 +1241,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/deselect-signing-key:
     post:
       tags:
@@ -1242,6 +1282,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/documents:
     get:
       tags:
@@ -1327,6 +1369,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Source template not found, or the request body does not match the expected schema
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/events:
     get:
       tags:
@@ -1687,6 +1731,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema, the credential could not be decoded, the issuer signature or validity period of a `vc+sd-jwt` credential does not hold, or the credential's status is not valid
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/holder/credentials/{credential_id}:
     get:
       tags:
@@ -1790,6 +1836,8 @@ paths:
           description: The credential issuer requires a flow UniCore does not support yet, or sent a credential format other than a credential JWT or `vc+sd-jwt`
         '502':
           description: The credential issuer or its authorization server could not be reached, the `vc+sd-jwt` credential it sent does not verify, or, with the holder on EventSourcingDB, the credential it sent is too large to be kept
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/holder/offers/{offer_id}/reject:
     post:
       tags:
@@ -1814,6 +1862,8 @@ paths:
           description: Credential offer not found
         '409':
           description: The credential offer has already been accepted or rejected
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/holder/presentations:
     get:
       tags:
@@ -1864,6 +1914,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema, the credentials mix credential JWTs and `vc+sd-jwt` credentials, or, with the holder on EventSourcingDB, the credentials are too large together to be kept
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/holder/presentations/{presentation_id}:
     get:
       tags:
@@ -1982,6 +2034,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/make-catalog-public:
     post:
       tags:
@@ -2013,6 +2067,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/offers:
     get:
       tags:
@@ -2069,6 +2125,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: A template was not found or is not published
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/offers/send-offer-to-individual:
     post:
       tags:
@@ -2095,6 +2153,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/offers/send-offer-to-organization:
     post:
       tags:
@@ -2123,6 +2183,8 @@ paths:
           description: Request body does not match the expected schema
         '502':
           description: The target URL could not be reached or did not accept the offer
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/offers/{offer_id}:
     get:
       tags:
@@ -2193,6 +2255,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/reissue-credential:
     post:
       tags:
@@ -2225,6 +2289,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/remove-key-from-document:
     post:
       tags:
@@ -2265,6 +2331,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/remove-key-provider:
     post:
       tags:
@@ -2342,6 +2410,8 @@ paths:
           description: Request body does not match the expected schema
         '500':
           description: The domains were unlinked, but the DID documents could not be brought in line with them
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/remove-linked-verifiable-presentations:
     post:
       tags:
@@ -2374,6 +2444,8 @@ paths:
           description: Empty presentation ID list
         '500':
           description: The presentations were withdrawn, but the DID documents could not be brought in line with them
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/remove-templates-from-catalog:
     post:
       tags:
@@ -2405,6 +2477,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/select-signing-key:
     post:
       tags:
@@ -2446,6 +2520,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/services:
     get:
       tags:
@@ -2510,6 +2586,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/take-public-offer-online:
     post:
       tags:
@@ -2535,6 +2613,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/test-key-provider-connection:
     post:
       tags:
@@ -2616,6 +2696,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema, or invalid event publisher configuration or event types
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/update-template:
     post:
       tags:
@@ -2645,6 +2727,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '503':
+          description: A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)
   /v0/verify-credentials-batch:
     post:
       tags:

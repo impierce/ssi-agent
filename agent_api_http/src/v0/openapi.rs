@@ -142,4 +142,79 @@ mod tests {
 
         assert!(ambiguous.is_empty(), "ambiguous component names: {ambiguous:?}");
     }
+
+    /// The operations that write and do not answer a conflict of a write with `503`, and why.
+    const WITHOUT_CONFLICT_RESPONSE: [(&str, &str); 6] = [
+        ("auth_token", "answers a conflict with `500`"),
+        (
+            "post_consent",
+            "answers a conflict as a consent that is decided already, with `400`",
+        ),
+        ("openid4vci_nonce", "answers every failure with `500`"),
+        (
+            "create_credentials_batch",
+            "reports a conflict in the row whose write it is",
+        ),
+        ("verify_credentials_batch", "executes no command"),
+        ("test_key_provider_connection", "executes no command"),
+    ];
+
+    /// The `GET` operations that execute a command and answer a conflict of its write with `503`.
+    const READS_WITH_CONFLICT_RESPONSE: [&str; 1] = ["credential_offer"];
+
+    /// The operations with their method and whether they document `503`, by operation ID.
+    fn operations() -> BTreeMap<String, (&'static str, bool)> {
+        [ApiDoc::openapi(), ProtocolApi::openapi()]
+            .into_iter()
+            .flat_map(|document| document.paths.paths.into_values())
+            .flat_map(|path_item| {
+                [
+                    ("GET", path_item.get),
+                    ("POST", path_item.post),
+                    ("PUT", path_item.put),
+                    ("PATCH", path_item.patch),
+                    ("DELETE", path_item.delete),
+                ]
+            })
+            .filter_map(|(method, operation)| {
+                let operation = operation?;
+                let documents_503 = operation.responses.responses.contains_key("503");
+                Some((operation.operation_id?, (method, documents_503)))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_operation_that_executes_a_command_documents_the_conflict_response() {
+        let operations = operations();
+        let excepted = |operation_id: &str| WITHOUT_CONFLICT_RESPONSE.iter().any(|(id, _)| *id == operation_id);
+
+        let undocumented: Vec<_> = operations
+            .iter()
+            .filter(|(operation_id, (method, documents_503))| {
+                let writes = *method != "GET" || READS_WITH_CONFLICT_RESPONSE.contains(&operation_id.as_str());
+                writes && !documents_503 && !excepted(operation_id)
+            })
+            .map(|(operation_id, _)| operation_id)
+            .collect();
+        assert!(
+            undocumented.is_empty(),
+            "operations that write without a `503` response, {}: {undocumented:?}",
+            undocumented.len()
+        );
+
+        for (operation_id, reason) in WITHOUT_CONFLICT_RESPONSE {
+            assert_eq!(
+                operations.get(operation_id).map(|(_, documents_503)| *documents_503),
+                Some(false),
+                "`{operation_id}` {reason}, so it documents no `503`"
+            );
+        }
+        for operation_id in READS_WITH_CONFLICT_RESPONSE {
+            assert!(
+                operations.contains_key(operation_id),
+                "`{operation_id}` is an operation"
+            );
+        }
+    }
 }
