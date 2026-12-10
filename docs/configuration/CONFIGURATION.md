@@ -33,7 +33,7 @@ Changing the configuration at runtime via the API is currently **not supported**
 
 ## Inspecting the current configuration
 
-UniCore serves its configuration at the `/v0/configuration` endpoint. Sensitive values are redacted. In case you're interested in all provisioned values, a `?provisioned=true` query parameter can be added to the URL.
+UniCore serves its configuration at the `/v0/configuration` endpoint. Sensitive values are redacted: secrets are shown as `<REDACTED>`, and the username, the password and the query values of a URL as `REDACTED`. In case you're interested in all provisioned values, a `?provisioned=true` query parameter can be added to the URL.
 
 ## Configuration options
 

@@ -399,10 +399,18 @@ impl ApplicationConfiguration {
         self.secret_manager = config;
     }
 
-    /// The serialized configuration with all secrets redacted, for logging. On top of the fields the
-    /// serialization already redacts, the usernames, passwords and query values in URLs are redacted.
+    /// The serialized configuration with all secrets redacted, for logging and for `GET /v0/configuration`. On top
+    /// of the fields the serialization already redacts, the usernames, passwords and query values in URLs are
+    /// redacted.
     pub fn redacted(&self) -> serde_json::Value {
         let mut value = serde_json::to_value(self).unwrap_or_default();
+        redact_url_credentials(&mut value);
+        value
+    }
+
+    /// The provisioned configuration ([`Self::get_provisioned_config`]), redacted as [`Self::redacted`] does.
+    pub fn redacted_provisioned(&self) -> serde_json::Value {
+        let mut value = self.get_provisioned_config();
         redact_url_credentials(&mut value);
         value
     }
@@ -1006,6 +1014,15 @@ mod tests {
         assert_eq!(
             redacted["eventsourcingdb"],
             json!({ "url": "http://REDACTED:REDACTED@localhost:3000/", "api_token": "<REDACTED>" })
+        );
+
+        assert_eq!(
+            config.redacted_provisioned(),
+            json!({
+                "dev": { "api_key": "<REDACTED>" },
+                "eventsourcingdb": { "url": "http://REDACTED:REDACTED@localhost:3000/", "api_token": "<REDACTED>" },
+                "secret_manager": { "stronghold_password": "<REDACTED>" }
+            })
         );
     }
 

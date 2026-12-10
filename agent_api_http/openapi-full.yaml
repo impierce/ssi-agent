@@ -995,7 +995,8 @@ paths:
       summary: Get application configuration
       description: |-
         Returns the current application configuration. Set `provisioned=true` to return only values
-        explicitly configured at startup; defaults are omitted from that response.
+        explicitly configured at startup; defaults are omitted from that response. Secrets are shown as
+        `<REDACTED>`, and the username, the password and the query values of a URL as `REDACTED`.
       operationId: get_application_configuration
       parameters:
       - name: provisioned
