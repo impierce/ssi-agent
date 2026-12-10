@@ -1375,6 +1375,31 @@ pub mod tests {
         }
     }
 
+    /// Denies one operation the `nth` time it is asked about, and allows every other question.
+    struct DenyNth {
+        operation: &'static str,
+        nth: usize,
+        asked: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl AuthorizationChecker for DenyNth {
+        async fn is_authorized(&self, request: &AuthorizationRequest) -> Result<(), AuthorizationError> {
+            let operation_name = match &request.operation {
+                AuthorizationOperation::Command { operation_name, .. }
+                | AuthorizationOperation::Query { operation_name, .. } => operation_name,
+            };
+
+            if *operation_name == self.operation
+                && self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1 == self.nth
+            {
+                Err(AuthorizationError::Forbidden)
+            } else {
+                Ok(())
+            }
+        }
+    }
+
     #[tokio::test]
     async fn test_batch_rejects_empty_and_oversized_batches() {
         let issuance_state = issuance_state().await;
@@ -1705,6 +1730,97 @@ pub mod tests {
         assert_eq!(violations.len(), 1);
         assert_eq!(violations[0]["path"], "/Work experience/1");
         assert!(violations[0]["message"].as_str().unwrap().contains("Employer"));
+    }
+
+    #[tokio::test]
+    async fn test_create_batch_reports_what_a_failing_row_had_created() {
+        // The batch asks about every row before it writes, and again as it writes each row: of three rows, the fifth
+        // question about adding a credential to an offer is the one of the second row as it is written.
+        let issuance_state = issuance_state().await.with_checker(Arc::new(DenyNth {
+            operation: "issuance.offers.credentials.add",
+            nth: 5,
+            asked: Default::default(),
+        }));
+        initialize(&issuance_state).await;
+        let library_state = setup_library_state(&issuance_state).await;
+        let template_id = create_test_template(&library_state).await;
+        let mut app = router(issuance_state.clone());
+
+        let response = batch_request(
+            &mut app,
+            CREATE_BATCH,
+            &json!({ "templateId": template_id, "credentials": [valid_row(), valid_row(), valid_row()] }),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::MULTI_STATUS);
+        let body = json_body(response).await;
+        let results = body.as_array().unwrap();
+        assert_eq!(results.len(), 3);
+
+        assert_created(&mut app, &issuance_state, &results[0], 0).await;
+        assert_created(&mut app, &issuance_state, &results[2], 2).await;
+
+        // Row 1 created its credential and offer, then failed to add one to the other.
+        assert_eq!(results[1]["index"], 1);
+        assert_eq!(results[1]["status"], 403);
+        assert!(results[1]["credentialId"].is_string());
+        assert!(results[1]["offerId"].is_string());
+        assert!(results[1].get("credentialOffer").is_none());
+        assert!(results[1].get("emailRequested").is_none());
+        assert_eq!(results[1]["error"]["title"], "Forbidden");
+        assert_eq!(results[1]["error"]["type"], type_url("authorization#forbidden"));
+        let offer_without_credential = offer_view(&issuance_state, results[1]["offerId"].as_str().unwrap())
+            .await
+            .unwrap();
+        assert!(offer_without_credential.credential_ids.is_empty());
+        assert_eq!(credential_count(&mut app).await, 3);
+    }
+
+    #[tokio::test]
+    async fn test_create_batch_reports_the_offer_of_a_row_whose_email_fails() {
+        // Of two rows with an email, the third question about sending an offer is the one of the first row as it is
+        // written.
+        let issuance_state = issuance_state().await.with_checker(Arc::new(DenyNth {
+            operation: "issuance.offers.send",
+            nth: 3,
+            asked: Default::default(),
+        }));
+        initialize(&issuance_state).await;
+        let library_state = setup_library_state(&issuance_state).await;
+        let template_id = create_test_template(&library_state).await;
+        let mut app = router(issuance_state.clone());
+        let row_with_email = json!({ "claims": CREDENTIAL_SUBJECT.clone(), "recipientEmail": "ferris@example.org" });
+
+        let response = batch_request(
+            &mut app,
+            CREATE_BATCH,
+            &json!({ "templateId": template_id, "credentials": [row_with_email.clone(), row_with_email] }),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::MULTI_STATUS);
+        let body = json_body(response).await;
+        let results = body.as_array().unwrap();
+        assert_eq!(results.len(), 2);
+
+        // Row 0 created its credential and its offer with the credential in it, then failed to send the offer.
+        assert_eq!(results[0]["index"], 0);
+        assert_eq!(results[0]["status"], 403);
+        assert_eq!(results[0]["error"]["type"], type_url("authorization#forbidden"));
+        assert_eq!(results[0]["emailRequested"], false);
+        let credential_id = results[0]["credentialId"].as_str().unwrap();
+        let offer = offer_view(&issuance_state, results[0]["offerId"].as_str().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(offer.credential_ids, vec![credential_id.to_string()]);
+        assert_eq!(
+            results[0]["credentialOffer"].as_str(),
+            offer.form_url_encoded_credential_offer.as_deref()
+        );
+
+        assert_created(&mut app, &issuance_state, &results[1], 1).await;
+        assert_eq!(results[1]["emailRequested"], true);
     }
 
     #[tokio::test]
