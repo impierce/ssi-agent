@@ -560,6 +560,150 @@ mod tests {
         }
     }
 
+    /// The supervisions of a started application, as its contexts, tasks, stream and workers give them: those of the
+    /// eight contexts, of the reaction of issuance (`library-consumers`), of the integration event stream and of the
+    /// workers of the event publishers.
+    fn supervisions(state: &ApplicationState) -> Vec<eventsourcingdb::Supervision> {
+        let contexts = &state.contexts;
+        let api = &state.api;
+        vec![
+            contexts.holder.supervision().clone(),
+            contexts.verification.supervision().clone(),
+            contexts.authorization.supervision().clone(),
+            api.identity_state.as_ref().unwrap().identity.supervision().clone(),
+            api.library_state.as_ref().unwrap().library.supervision().clone(),
+            contexts.library_tasks.supervision().clone(),
+            contexts.issuance.supervision().clone(),
+            contexts.integration_events.supervision().clone(),
+            contexts.event_publishing.supervision().clone(),
+            contexts.publisher_workers.supervision().clone(),
+            contexts.key_management.as_ref().unwrap().supervision().clone(),
+        ]
+    }
+
+    /// Every supervision of the application, by the name of its context, with the supervisions whose runs stop when
+    /// its runs are stopped the way the application stops them.
+    const SUPERVISIONS: [(&str, &[&str]); 11] = [
+        ("holder", &["holder"]),
+        ("verification", &["verification"]),
+        ("authorization", &["authorization"]),
+        ("identity", &["identity"]),
+        // The reaction of issuance runs on a child of the token of the library context, and
+        // `LibraryTasks::stop` stops both.
+        ("library", &["library", "library-consumers"]),
+        ("library-consumers", &["library", "library-consumers"]),
+        ("issuance", &["issuance"]),
+        ("integration-event-stream", &["integration-event-stream"]),
+        // The workers run on a child of the token of the event publishing context.
+        ("event-publishing", &["event-publishing", "event-publishing-workers"]),
+        (
+            "event-publishing-workers",
+            &["event-publishing", "event-publishing-workers"],
+        ),
+        ("key-management", &["key-management"]),
+    ];
+
+    /// Stops the runs of the supervision `context`, and waits until they have stopped.
+    async fn stop(
+        context: &str,
+        contexts: &Contexts,
+        identity: &bc_identity::facade::Identity,
+        library: &bc_library::facade::Library,
+    ) {
+        match context {
+            "holder" => contexts.holder.stop().await,
+            "verification" => contexts.verification.stop().await,
+            "authorization" => contexts.authorization.stop().await,
+            "identity" => identity.stop().await,
+            "library" => library.stop().await,
+            "library-consumers" => contexts.library_tasks.stop().await,
+            "issuance" => contexts.issuance.stop().await,
+            "integration-event-stream" => contexts.integration_events_token.cancel(),
+            "event-publishing" | "event-publishing-workers" => contexts.event_publishing.stop().await,
+            "key-management" => contexts.key_management.as_ref().unwrap().stop().await,
+            other => panic!("no supervision `{other}`"),
+        }
+    }
+
+    async fn status_of(app: &axum::Router, uri: &str) -> axum::http::StatusCode {
+        use tower::ServiceExt as _;
+
+        let request = axum::http::Request::get(uri).body(axum::body::Body::empty()).unwrap();
+        app.clone().oneshot(request).await.unwrap().status()
+    }
+
+    /// `/readyz` watches every supervision of the application, the key management context included when its feature
+    /// flag is enabled: it answers `200` while all their runs have caught up and run, and `503` once the runs of any
+    /// one of them have stopped. `/healthz` answers `200` all the same.
+    #[tokio::test]
+    #[serial]
+    async fn the_application_is_not_ready_while_the_runs_of_any_supervision_have_stopped() {
+        use axum::http::StatusCode;
+
+        let names = |supervisions: &[eventsourcingdb::Supervision]| -> Vec<(&'static str, Vec<Option<String>>)> {
+            supervisions
+                .iter()
+                .map(|supervision| {
+                    let runs = supervision.runs().iter().map(|run| run.name().map(str::to_string));
+                    (supervision.context(), runs.collect())
+                })
+                .collect()
+        };
+
+        for (context, stopped_with_it) in SUPERVISIONS {
+            let _database = bc_holder::test_utils::configure_test_database().await;
+            set_config().feature.kms = true;
+            let state = state(Arc::new(Subject::test_subject().await)).await;
+            set_config().feature.kms = false;
+            let state = state.unwrap();
+            state.mark_ready();
+
+            let supervisions = supervisions(&state);
+            assert_eq!(
+                supervisions
+                    .iter()
+                    .map(eventsourcingdb::Supervision::context)
+                    .collect::<Vec<_>>(),
+                SUPERVISIONS.map(|(context, _)| context)
+            );
+            assert!(supervisions.iter().all(|supervision| !supervision.runs().is_empty()));
+            assert_eq!(
+                names(state.readiness.projections()),
+                names(&supervisions),
+                "`/readyz` watches the runs of every supervision"
+            );
+            let contexts = state.contexts();
+            let identity = Arc::clone(&state.api.identity_state.as_ref().unwrap().identity);
+            let library = Arc::clone(&state.api.library_state.as_ref().unwrap().library);
+            let app = router(state);
+            assert_eq!(status_of(&app, "/readyz").await, StatusCode::OK, "{context}");
+
+            stop(context, &contexts, &identity, &library).await;
+            for supervision in &supervisions {
+                if stopped_with_it.contains(&supervision.context()) {
+                    for run in supervision.runs() {
+                        tokio::time::timeout(std::time::Duration::from_secs(10), run.done())
+                            .await
+                            .unwrap_or_else(|_| panic!("{:?} of {context} stops", run.name()));
+                    }
+                }
+                assert_eq!(
+                    supervision.is_ready(),
+                    !stopped_with_it.contains(&supervision.context()),
+                    "{} after the runs of {context} were stopped",
+                    supervision.context()
+                );
+            }
+
+            assert_eq!(
+                status_of(&app, "/readyz").await,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "{context}"
+            );
+            assert_eq!(status_of(&app, "/healthz").await, StatusCode::OK, "{context}");
+        }
+    }
+
     #[tokio::test]
     #[serial]
     async fn builds_the_kms_only_when_its_feature_flag_is_enabled() {
