@@ -46,7 +46,12 @@ impl Hold {
 
     /// Whether every decider it was made for has come.
     pub(crate) fn all_came(&self) -> bool {
-        *self.left.lock().unwrap() == 0
+        self.left() == 0
+    }
+
+    /// How many of the deciders it was made for have not come yet.
+    pub(crate) fn left(&self) -> usize {
+        *self.left.lock().unwrap()
     }
 }
 
