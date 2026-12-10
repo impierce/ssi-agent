@@ -182,8 +182,15 @@ event publishing shares.
   registered (ArchitectureKit asks for a new event type and an upcaster instead). The review of the verification
   context's cut-over added the member `presentation_request_state` to the authorization context's `created`
   (`model/authorization/BEHAVIOUR-CHANGES.md`, A-B-31) without a new type, since no release wrote the earlier one: a
-  database written by an earlier commit of these branches refuses the start and is set up again. Once a release has
-  written events, such a change needs a new event type.
+  database written by an earlier commit of these branches refuses the start and is set up again.
+  [`released-schemas.json`](released-schemas.json) holds the schema of every event type as released, for all contexts,
+  and the test `released_event_schemas_are_unchanged` of `agent_application` fails when a schema in it differs from the
+  one a context registers or its event type is gone; an event type it does not hold passes. UniCore is before 1.0 and
+  breaks between releases by decision, with databases set up anew, so a released schema may change, but only
+  deliberately: either the change comes as a new event type and the released one stays as it is, or the snapshot is
+  written again (`cargo test -p agent_application write_released_schemas -- --ignored`) and the migration guide of the
+  release states that databases have to be set up anew. Writing the snapshot for a release adds the event types new in
+  that release.
 - A state a single event type resets completely is read from its latest event of that type on (`State::from_latest`):
   so far the verification context's request (`created`) and the issuance context's status list (`index-added`, which carries the whole list and every index in use; `model/issuance/FINDINGS.md`, section 8). No other state is read that way, and no context keeps a
   state cache or snapshots: a command reads its subject from the first event. In the authorization and key management

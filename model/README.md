@@ -17,6 +17,7 @@ state are in [`MIGRATION.md`](MIGRATION.md).
 | `integration/` | what spans contexts: 13 policies, 10 event handlers, 1 context mapping; files named `<context>-policies`, `<context>-event-handlers` and `<context>-context-mappings`, by the context they belong to |
 | `domain.esdm.yaml`, `external-systems.esdm.yaml` | the domain and the external systems of the holder; `event-publishing/external-systems.esdm.yaml` has those of event publishing |
 | `schemas/` | the ESDM schemas of version 0.15.0, which the files declare |
+| `released-schemas.json` | the schema of every event type as released, by event type; a test of `agent_application` compares it with the schemas the contexts register ([`MIGRATION.md`](MIGRATION.md)) |
 | `FINDINGS.md` | findings and decisions of `holder`, and the conventions of the whole model (sections 1, 4 and 6) |
 | `BEHAVIOUR-CHANGES.md` | where `bc-holder` differs from the removed `agent_holder` |
 | `MIGRATION.md` | plan and state of the migration |

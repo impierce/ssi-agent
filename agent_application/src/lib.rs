@@ -6,6 +6,8 @@ mod library;
 mod metadata;
 pub mod openapi;
 mod probes;
+#[cfg(test)]
+mod released_schemas;
 mod shutdown;
 pub mod telemetry;
 mod verification;

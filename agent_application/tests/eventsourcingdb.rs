@@ -179,6 +179,52 @@ async fn the_application_does_not_start_without_its_eventsourcingdb() {
     assert!(message.len() > 120, "the cause is missing: {message}");
 }
 
+/// A database that holds another schema for an event type than the one this version registers stops the start: a
+/// registered schema cannot change. The error names the context and the event type.
+#[tokio::test]
+#[serial]
+async fn the_application_does_not_start_on_a_database_with_another_schema_of_an_event_type() {
+    const EVENT_TYPE: &str = "com.impierce.unicore.library.template.created";
+
+    let database = Database::start().await;
+    config_mut().eventsourcingdb = Some(EventSourcingDbConfig {
+        url: database.url().clone(),
+        api_token: database.api_token().to_string(),
+        source: Some(SOURCE.to_string()),
+        start_timeout_ms: Some(10_000),
+    });
+    assert!(
+        bc_library::facade::schemas()
+            .iter()
+            .any(|schema| schema.event_type() == EVENT_TYPE),
+        "the library context registers a schema for `{EVENT_TYPE}`"
+    );
+    database
+        .client()
+        .register_event_schema(EVENT_TYPE, &json!({ "type": "object" }))
+        .await
+        .unwrap();
+
+    let services = HolderServices::default().await;
+    let Err(error) = state_with_holder_services(Arc::new(Subject::test_subject().await), services).await else {
+        panic!("the application starts on a database with another schema of `{EVENT_TYPE}`");
+    };
+    let message = error.to_string();
+    assert!(
+        message.starts_with(
+            "Failed to start the library context on EventSourcingDB: the schemas of the library's event types could \
+             not be registered: "
+        ),
+        "{message}"
+    );
+    assert!(
+        message.contains(&format!(
+            "the schema of \"{EVENT_TYPE}\" differs from the registered one, which cannot change"
+        )),
+        "{message}"
+    );
+}
+
 /// Without an `eventsourcingdb` section, the application does not start, and says which settings it needs.
 #[tokio::test]
 #[serial]
