@@ -141,3 +141,66 @@ async fn the_application_is_not_ready_while_the_projections_of_the_identity_cont
     let (status, _) = get(&app, "/readyz").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
 }
+
+/// What `run` stops once its server has shut down: the projections of every context, the reaction of issuance, the
+/// integration event stream and the workers of the event publishers. They end without a failure.
+#[tokio::test]
+#[serial]
+async fn stopping_the_contexts_stops_every_projection() {
+    let (state, _database) = application_state().await;
+    state.mark_ready();
+    let contexts = state.contexts();
+    let api = &state.api;
+    let supervisions = [
+        api.holder_state.as_ref().unwrap().holder.supervision().clone(),
+        api.verification_state
+            .as_ref()
+            .unwrap()
+            .verification
+            .supervision()
+            .clone(),
+        api.authorization_state
+            .as_ref()
+            .unwrap()
+            .authorization
+            .supervision()
+            .clone(),
+        api.identity_state.as_ref().unwrap().identity.supervision().clone(),
+        api.library_state.as_ref().unwrap().library.supervision().clone(),
+        api.issuance_state.as_ref().unwrap().issuance.supervision().clone(),
+        api.events_state
+            .as_ref()
+            .unwrap()
+            .event_publishing
+            .as_ref()
+            .unwrap()
+            .supervision()
+            .clone(),
+        state.library_tasks.supervision().clone(),
+        state.integration_events.supervision().clone(),
+        state.publisher_workers.supervision().clone(),
+    ];
+    let app = router(state);
+    let (status, _) = get(&app, "/readyz").await;
+    assert_eq!(status, StatusCode::OK);
+
+    tokio::time::timeout(std::time::Duration::from_secs(10), contexts.stop())
+        .await
+        .expect("the contexts stop");
+
+    for supervision in &supervisions {
+        assert!(!supervision.runs().is_empty(), "{}", supervision.context());
+        for run in supervision.runs() {
+            assert_eq!(
+                run.status().phase,
+                architecturekit::Phase::Stopped,
+                "{} {:?}",
+                supervision.context(),
+                run.name()
+            );
+            assert!(run.error().is_none(), "{} {:?}", supervision.context(), run.name());
+        }
+    }
+    let (status, _) = get(&app, "/readyz").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+}

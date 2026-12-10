@@ -197,9 +197,8 @@ event publishing shares.
   integration event stream and the workers of the publishers, through `eventsourcingdb::Supervision`
   (`model/BEHAVIOUR-CHANGES.md`, B-34; `model/library/BEHAVIOUR-CHANGES.md`; `model/key-management/BEHAVIOUR-CHANGES.md`,
   K-B-17; `model/identity/BEHAVIOUR-CHANGES.md`, I-B-25; `model/verification/BEHAVIOUR-CHANGES.md`, V-B-16; `model/issuance/BEHAVIOUR-CHANGES.md`, S-B-31; `model/event-publishing/BEHAVIOUR-CHANGES.md`, P-B-12); every context on EventSourcingDB adds its own to
-  `ReadinessState`. The application does not stop the projections on shutdown, since it has no graceful shutdown
-  (`model/FINDINGS.md`, section 7); `LibraryTasks::stop`, `IdentityTasks::stop` and `EventPublishing::stop` exist, but
-  nothing calls them.
+  `ReadinessState`. On `SIGTERM` and `SIGINT` the application shuts its server down and then stops the tasks and the
+  projections of every context (`Contexts::stop`; `model/BEHAVIOUR-CHANGES.md`, B-39).
 - The open question of the identity context: how the start should treat a provisioned profile
   (`model/identity/FINDINGS.md`, section 9). Whether a `did:key` or `did:jwk` document gets a new DID when the
   configured issuer key changes is decided: it does (`model/identity/BEHAVIOUR-CHANGES.md`, I-B-17).

@@ -6,6 +6,7 @@ mod library;
 mod metadata;
 pub mod openapi;
 mod probes;
+mod shutdown;
 pub mod telemetry;
 mod verification;
 
@@ -57,6 +58,7 @@ pub use integration_events::{
     IntegrationEventGroupDoc,
 };
 pub use library::LibraryTasks;
+pub use shutdown::{Contexts, SHUTDOWN_GRACE_PERIOD};
 
 pub struct ApplicationState {
     pub api: ApiState,
@@ -71,6 +73,7 @@ pub struct ApplicationState {
     /// The tasks that run on the identity context: its maintenance and the retry of signing keys. The router keeps
     /// them running; they stop when it is dropped, or with [`IdentityTasks::stop`].
     pub identity_tasks: Arc<IdentityTasks>,
+    contexts: Contexts,
 }
 
 /// Publishes the holder's own signed presentations as Linked Verifiable Presentations.
@@ -99,6 +102,13 @@ impl ApplicationState {
     pub fn mark_ready(&self) {
         self.readiness.mark_ready();
     }
+
+    /// What the application runs besides its server, to stop it once the server has shut down. [`run`] does so; an
+    /// application built on this crate that serves the router itself takes it before it builds the router.
+    #[must_use]
+    pub fn contexts(&self) -> Contexts {
+        self.contexts.clone()
+    }
 }
 
 pub async fn run() -> io::Result<()> {
@@ -112,8 +122,23 @@ pub async fn run() -> io::Result<()> {
     let subject = Arc::new(Subject::new().await);
     let state = state(subject).await?;
     state.mark_ready();
+    let contexts = state.contexts();
 
-    serve(router(state)).await
+    // Returns once the server has shut down, on `SIGTERM` or `SIGINT`.
+    serve(router(state)).await?;
+
+    if tokio::time::timeout(shutdown::STOP_TIMEOUT, contexts.stop())
+        .await
+        .is_err()
+    {
+        warn!(
+            timeout_ms = u64::try_from(shutdown::STOP_TIMEOUT.as_millis()).unwrap_or(u64::MAX),
+            "Tasks and projections have not stopped in time; ending all the same"
+        );
+    }
+    info!("Shutdown complete");
+
+    Ok(())
 }
 
 pub async fn state(subject: Arc<Subject>) -> io::Result<ApplicationState> {
@@ -221,6 +246,22 @@ async fn build_state(
     let mut library_state = LibraryState::new(library);
     library_state.template_reactions.push(template_reaction);
     let library_state = Arc::new(library_state);
+    let library_tasks = Arc::new(library_tasks);
+    let identity_tasks = Arc::new(identity_tasks);
+    let publisher_workers = Arc::new(event_publishing.workers);
+    let contexts = Contexts {
+        library_tasks: Arc::clone(&library_tasks),
+        identity_tasks: Arc::clone(&identity_tasks),
+        event_publishing: Arc::clone(&event_publishing.context),
+        publisher_workers: Arc::clone(&publisher_workers),
+        integration_events: Arc::clone(&event_publishing.stream),
+        integration_events_token: event_publishing.stream_token,
+        issuance: Arc::clone(&issuance),
+        authorization: Arc::clone(&authorization),
+        verification: Arc::clone(&verification),
+        key_management: key_management.clone(),
+        holder: Arc::clone(&holder_state.holder),
+    };
 
     Ok(ApplicationState {
         api: ApiState {
@@ -238,10 +279,11 @@ async fn build_state(
             key_source: kms_keys,
         },
         integration_events: event_publishing.stream,
-        publisher_workers: Arc::new(event_publishing.workers),
+        publisher_workers,
         readiness,
-        library_tasks: Arc::new(library_tasks),
-        identity_tasks: Arc::new(identity_tasks),
+        library_tasks,
+        identity_tasks,
+        contexts,
     })
 }
 
@@ -387,6 +429,7 @@ where
         readiness,
         library_tasks,
         identity_tasks,
+        contexts: _,
     } = application_state;
     let actor_extractor = Arc::new(actor_extractor);
     let app = app(api, actor_extractor);
@@ -439,7 +482,9 @@ async fn serve(app: axum::Router) -> io::Result<()> {
     Ok(())
 }
 
-/// Start a server for a given `Router` on a given port.
+/// Start a server for a given `Router` on a given port. It serves until the process receives `SIGTERM` or `SIGINT`:
+/// it then accepts no further connection, waits up to [`SHUTDOWN_GRACE_PERIOD`] for the requests in flight to be
+/// answered, and returns.
 pub async fn start_server(alias: String, router: axum::Router, port: u16) {
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}")).await.unwrap();
     // Log the URL defined in the config for the HTTP API
@@ -457,7 +502,11 @@ pub async fn start_server(alias: String, router: axum::Router, port: u16) {
         router
     };
 
-    axum::serve(listener, router).await.unwrap();
+    // Listens for the signals before the first request is served.
+    let shutdown = shutdown::shutdown_signal();
+    shutdown::serve_until_shutdown(listener, router, shutdown, SHUTDOWN_GRACE_PERIOD)
+        .await
+        .unwrap();
 }
 
 #[cfg(test)]
