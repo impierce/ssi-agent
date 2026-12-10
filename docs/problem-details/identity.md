@@ -11,21 +11,49 @@ This error occurs when the system is unable to retrieve credential issuer metada
 This error should not occur as the domain is required to create a connection.
 This error indicates that a connection is missing a required `domain` value. The domain is necessary for establishing and verifying the connection, and without it the operation cannot proceed.
 
-## Opaque Origin Not Supported
+## Opaque Origin
 
-This error occurs when an origin supplied to `add-linked-domains` or `remove-linked-domains` has no host at all, such as a `data:` URL. A linked domain must identify a public host.
+This error occurs when an origin supplied to `add-linked-domains` or `remove-linked-domains` has no host at all, such as a `data:` URL. A linked domain must identify a public host. It is returned with status `400 Bad Request` and the title `Opaque Origin Not Supported`.
 
-## Host Must Be A Domain Name
+## Invalid Host
 
-This error occurs when an origin supplied to `add-linked-domains` or `remove-linked-domains` is an IP address. Domain linkage requires a domain name, not an IP address.
+This error occurs when an origin supplied to `add-linked-domains` or `remove-linked-domains` is an IP address. Domain linkage requires a domain name, not an IP address. It is returned with status `400 Bad Request` and the title `Host Must Be A Domain Name`.
 
-## Invalid Domain Or Origin
+## Invalid Origin
 
-This error occurs when an origin supplied to `add-linked-domains` or `remove-linked-domains` could not be parsed as a bare host (e.g. `example.org`) or a full origin (e.g. `https://example.org`). A single invalid entry rejects the whole request.
+This error occurs when an origin supplied to `add-linked-domains` or `remove-linked-domains` could not be parsed as a bare host (e.g. `example.org`) or a full origin (e.g. `https://example.org`). A single invalid entry rejects the whole request. It is returned with status `400 Bad Request` and the title `Invalid Domain Or Origin`.
 
-## No Origins Given
+## No Origins
 
-This error occurs when `add-linked-domains` or `remove-linked-domains` is called with an empty `origins` array. At least one origin is required; there is no request that links or unlinks nothing.
+This error occurs when `add-linked-domains` or `remove-linked-domains` is called with an empty `origins` array. At least one origin is required; there is no request that links or unlinks nothing. It is returned with status `400 Bad Request` and the title `No Origins Given`.
+
+## No Linked DIDs
+
+This error occurs when `add-linked-domains` or `remove-linked-domains` would leave the linked domains without a Domain Linkage Credential, such as when no DID document has a verification method to sign one with. It is returned with status `400 Bad Request` and the title `No eligible signing DID`. Nothing is changed.
+
+## Empty Presentation IDs
+
+This error occurs when `add-linked-verifiable-presentations` or `remove-linked-verifiable-presentations` is called with an empty `presentationIds` array. At least one presentation ID is required. It is returned with status `422 Unprocessable Entity`.
+
+## Presentation Not Found
+
+This error occurs when `add-linked-verifiable-presentations` names a presentation that this instance does not hold or has not signed. The message names the presentation. It is returned with status `422 Unprocessable Entity`, and no presentation of the request is published.
+
+## Presentation Invalid
+
+This error occurs when `add-linked-verifiable-presentations` names a presentation that cannot be published: its holder is not the DID of an enabled DID document of this instance that can publish services, its signature cannot be verified with the keys of that document, it contains no credentials, or its holder is not the subject of every credential in it. The message names the presentation and the reason. It is returned with status `422 Unprocessable Entity`, and no presentation of the request is published.
+
+## Service Not Found
+
+This error occurs when a change of the linked domains needs their service and it does not exist: when the Domain Linkage Credentials are renewed while no domain is linked, or when `remove-linked-domains` finds linked domains without their credentials. It is returned with status `404 Not Found`. `GET /v0/services/{service_id}` answers `404` without a problem type for a service that does not exist.
+
+## Service Already Exists
+
+This error occurs when a service is created under the ID of a service that exists. It is returned with status `409 Conflict`. The services of UniCore have fixed IDs, and `add-linked-domains` and `add-linked-verifiable-presentations` change them, so it does not happen through the HTTP API.
+
+## Service Operation Failed
+
+This error occurs when a change of the linked domains or of the published presentations fails for a reason without a problem type of its own, such as a verification method that names no algorithm UniCore signs with, a Domain Linkage Credential that cannot be built or serialized, or a service entry that cannot be built. The message names the reason. It is returned with status `500 Internal Server Error`, and nothing is changed.
 
 ## Signing Key Failed
 
