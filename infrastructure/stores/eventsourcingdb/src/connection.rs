@@ -2,6 +2,7 @@
 
 use agent_shared::config::EventSourcingDbConfig;
 use architecturekit::eventsourcingdb::Client;
+use std::fmt;
 use std::time::Duration;
 use url::Url;
 
@@ -9,7 +10,6 @@ use url::Url;
 pub const DEFAULT_START_TIMEOUT: Duration = Duration::from_mins(5);
 
 /// What a bounded context starts with on `EventSourcingDB`.
-#[derive(Debug)]
 pub struct Connection {
     /// The client of the database.
     pub client: Client,
@@ -17,6 +17,18 @@ pub struct Connection {
     pub source: String,
     /// How long starting may take, until its read models have caught up.
     pub start_timeout: Duration,
+}
+
+/// Shows the origin of the database instead of the client, which holds the API token.
+impl fmt::Debug for Connection {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Connection")
+            .field("url", &self.client.get_base_url().origin().ascii_serialization())
+            .field("source", &self.source)
+            .field("start_timeout", &self.start_timeout)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Connection {
@@ -55,5 +67,23 @@ mod tests {
         let connection = Connection::from_config(&config, &public_url);
         assert_eq!(connection.source, "tag:unicore.example,2026:instance");
         assert_eq!(connection.start_timeout, Duration::from_secs(1));
+    }
+
+    #[test]
+    fn debug_shows_the_connection_without_its_api_token_and_url_credentials() {
+        let config = EventSourcingDbConfig {
+            url: "http://user:url-password@localhost:3000/".parse().unwrap(),
+            api_token: "api-token-of-the-test".to_string(),
+            source: Some("tag:unicore.example,2026:instance".to_string()),
+            start_timeout_ms: None,
+        };
+        let connection = Connection::from_config(&config, &"https://unicore.example/".parse().unwrap());
+
+        let debug = format!("{connection:?} {connection:#?}");
+
+        assert!(!debug.contains("api-token-of-the-test"), "{debug}");
+        assert!(!debug.contains("url-password"), "{debug}");
+        assert!(debug.contains("http://localhost:3000"), "{debug}");
+        assert!(debug.contains("tag:unicore.example,2026:instance"), "{debug}");
     }
 }
