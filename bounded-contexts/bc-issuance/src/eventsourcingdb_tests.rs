@@ -668,6 +668,7 @@ mod status_lists {
 mod server_config {
     use super::*;
     use crate::error::ServerConfigError;
+    use crate::server_config::{ServerConfig, ServerConfigCommand, ServerMetadataInitialized};
     use agent_shared::config::{Authorization, CredentialConfiguration};
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 
@@ -710,6 +711,185 @@ mod server_config {
         assert_eq!(
             stored(&database).await[0].subject(),
             "/issuance/server-config/SERVER-CONFIG-001"
+        );
+    }
+
+    /// The metadata of `server_config`, with the token and nonce endpoints of another public URL, as a start with
+    /// that URL stores them.
+    fn with_endpoints_of_another_url(server_config: &ServerConfig) -> ServerMetadataInitialized {
+        let mut authorization_server_metadata = server_config.authorization_server_metadata.clone();
+        authorization_server_metadata.token_endpoint =
+            Some("https://previous-domain.example.org/auth/token".parse().unwrap());
+        let mut credential_issuer_metadata = server_config.credential_issuer_metadata.clone();
+        credential_issuer_metadata.nonce_endpoint =
+            Some("https://previous-domain.example.org/openid4vci/nonce".parse().unwrap());
+        ServerMetadataInitialized {
+            authorization_server_metadata: Box::new(authorization_server_metadata),
+            credential_issuer_metadata: Box::new(credential_issuer_metadata),
+            cryptographic_binding_methods_supported: server_config.cryptographic_binding_methods_supported.clone(),
+            signing_algorithms_supported: server_config.signing_algorithms_supported.clone(),
+        }
+    }
+
+    /// What a start under another configuration had stored, each with the command that stores it and the event that
+    /// brings the server config in line with the configuration.
+    fn differences() -> [(&'static str, ServerConfigCommand, &'static str); 6] {
+        use agent_shared::config::{get_all_enabled_signing_algorithms_supported, get_preferred_signing_algorithm};
+        use jsonwebtoken::Algorithm;
+        use ServerConfigCommand as Command;
+
+        let preferred = get_preferred_signing_algorithm();
+        let enabled = get_all_enabled_signing_algorithms_supported();
+        let not_preferred = *enabled
+            .iter()
+            .find(|algorithm| **algorithm != preferred)
+            .expect("the test configuration enables two signing algorithms");
+        [
+            (
+                "another public URL",
+                Command::UpdateIssuerUrl {
+                    url: "https://previous-domain.example.org/".parse().unwrap(),
+                },
+                "server-config.issuer-url-updated",
+            ),
+            (
+                "no display",
+                Command::UpdateIssuerDisplay { display: None },
+                "server-config.issuer-display-updated",
+            ),
+            (
+                "another display",
+                Command::UpdateIssuerDisplay {
+                    display: Some(vec![serde_json::json!({ "name": "Previous name", "locale": "en" })]),
+                },
+                "server-config.issuer-display-updated",
+            ),
+            (
+                "other DID methods",
+                Command::UpdateCryptographicBindingMethods {
+                    cryptographic_binding_methods_supported: vec!["did:example".to_string()],
+                },
+                "server-config.cryptographic-binding-methods-updated",
+            ),
+            (
+                "other signing algorithms",
+                Command::UpdateSigningAlgorithms {
+                    signing_algorithms_supported: vec![Algorithm::ES384],
+                    preferred_signing_algorithm: preferred,
+                },
+                "server-config.signing-algorithms-updated",
+            ),
+            (
+                "another preferred signing algorithm",
+                Command::UpdateSigningAlgorithms {
+                    signing_algorithms_supported: enabled,
+                    preferred_signing_algorithm: not_preferred,
+                },
+                "server-config.signing-algorithms-updated",
+            ),
+        ]
+    }
+
+    /// A start on a server config that differs from the configuration brings it in line with it, in each way a server
+    /// config can differ: the issuer and the endpoints move to the configured public URL, the display, the binding
+    /// methods and the signing algorithms become the configured ones, and the credential configuration follows the
+    /// binding methods, the signing algorithms and the preferred one. Each difference is written as one event, and
+    /// the metadata routes show the result; a further start writes nothing.
+    #[tokio::test]
+    async fn the_start_brings_a_server_config_that_differs_in_line_with_the_configuration() {
+        let access = Access::internal();
+        let public_url = agent_shared::config::config().public_url.clone();
+
+        for (difference, command, brought_in_line_by) in differences() {
+            let database = Database::start().await;
+            let issuance = start(&database).await;
+            issuance.prepare_server_config(&access).await.unwrap();
+            assert!(issuance
+                .update_credential_configuration(&access, template("template-1", "dc+sd-jwt"), false)
+                .await
+                .unwrap());
+            let configured = issuance.server_config().await.unwrap();
+            issuance
+                .inner
+                .execute(&issuance.inner.deciders.server_config, command)
+                .await
+                .unwrap();
+            assert_ne!(issuance.server_config().await.unwrap(), configured, "{difference}");
+            let stored_before = stored_types(&database).await.len();
+
+            let again = start(&database).await;
+            again.prepare_server_config(&access).await.unwrap();
+
+            assert_eq!(again.server_config().await.unwrap(), configured, "{difference}");
+            assert_eq!(
+                stored_types(&database).await[stored_before..],
+                [brought_in_line_by],
+                "{difference}"
+            );
+            // The start waits for no read model; the metadata routes read one.
+            again.wait_for_read_models(&stored(&database).await).await.unwrap();
+            let metadata = again.credential_issuer_metadata().await.unwrap().unwrap();
+            assert_eq!(metadata.credential_issuer, public_url.clone().into(), "{difference}");
+            assert_eq!(
+                metadata.credential_endpoint.as_str(),
+                "https://my-domain.example.org/openid4vci/credential",
+                "{difference}"
+            );
+            assert_eq!(
+                metadata.credential_configurations_supported["template-1"],
+                configured.credential_configurations["template-1"].1,
+                "{difference}"
+            );
+            let authorization_server = again.authorization_server_metadata().await.unwrap().unwrap();
+            assert_eq!(
+                authorization_server, configured.authorization_server_metadata,
+                "{difference}"
+            );
+
+            let once_more = start(&database).await;
+            once_more.prepare_server_config(&access).await.unwrap();
+            assert_eq!(
+                stored_types(&database).await.len(),
+                stored_before + 1,
+                "{difference}: nothing changed, nothing is written"
+            );
+        }
+    }
+
+    /// A server config whose issuer is the configured public URL while endpoints of it are those of another URL is
+    /// brought in line as well: the start moves every endpoint to the configured public URL.
+    #[tokio::test]
+    async fn the_start_moves_endpoints_of_another_url_to_the_configured_public_url() {
+        let access = Access::internal();
+        let configured = {
+            let database = Database::start().await;
+            let issuance = start(&database).await;
+            issuance.prepare_server_config(&access).await.unwrap();
+            issuance.server_config().await.unwrap()
+        };
+
+        let database = Database::start().await;
+        let issuance = start(&database).await;
+        issuance
+            .inner
+            .execute(
+                &issuance.inner.deciders.server_config,
+                ServerConfigCommand::InitializeServerMetadata(Box::new(with_endpoints_of_another_url(&configured))),
+            )
+            .await
+            .unwrap();
+        assert_ne!(issuance.server_config().await.unwrap(), configured);
+
+        let again = start(&database).await;
+        again.prepare_server_config(&access).await.unwrap();
+
+        assert_eq!(again.server_config().await.unwrap(), configured);
+        assert_eq!(
+            stored_types(&database).await,
+            [
+                "server-config.server-metadata-initialized",
+                "server-config.issuer-url-updated"
+            ]
         );
     }
 
