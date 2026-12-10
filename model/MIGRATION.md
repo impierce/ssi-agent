@@ -202,9 +202,10 @@ event publishing shares.
 - Checks that span two subjects stay races: deleting a key asks the identity context's `documents` read model whether
   a verification method uses it, and no precondition spans the key and the document
   (`model/key-management/FINDINGS.md`, section 8).
-- `/readyz` shows the projections of the holder, verification, authorization, library, identity, issuance, event
-  publishing and (with the `kms` feature flag) key management contexts, the reaction of issuance to templates, the
-  integration event stream and the workers of the publishers, through `eventsourcingdb::Supervision`
+- `/readyz` answers `503`, with an empty body, while a projection of the holder, verification, authorization,
+  library, identity, issuance, event publishing or (with the `kms` feature flag) key management context, the reaction
+  of issuance to templates, the integration event stream or the workers of the publishers has not caught up or has
+  stopped, through `eventsourcingdb::Supervision`
   (`model/BEHAVIOUR-CHANGES.md`, B-34; `model/library/BEHAVIOUR-CHANGES.md`; `model/key-management/BEHAVIOUR-CHANGES.md`,
   K-B-17; `model/identity/BEHAVIOUR-CHANGES.md`, I-B-25; `model/verification/BEHAVIOUR-CHANGES.md`, V-B-16; `model/issuance/BEHAVIOUR-CHANGES.md`, S-B-31; `model/event-publishing/BEHAVIOUR-CHANGES.md`, P-B-12); every context on EventSourcingDB adds its own to
   `ReadinessState`. On `SIGTERM` and `SIGINT` the application shuts its server down and then stops the tasks and the

@@ -81,8 +81,10 @@ stored while UniCore did not run are not delivered (P-B-7).
   is refused with `413` `events#event-publisher-too-large` (P-B-9).
 - **Concurrent changes** of one publisher are applied one after the other; after repeated conflicts a command answers
   `503` `persistence#aggregate-conflict` (P-B-8).
-- **`/readyz`** shows `integration-event-stream`, `event-publishing-event-publishers` and `event-publishing-workers`;
-  the bridges of the other contexts are gone (P-B-12).
+- **`/readyz`** answers `503` while the integration event stream, the read model of the publishers or the projection
+  of the workers has not caught up or has stopped; the bridges of the other contexts are gone (P-B-12). The answer has
+  no body. A projection that stops with a failure is named in the log, at `error`: `Projection stopped with a failure`,
+  with `projection` `integration-event-stream`, `event-publishing-event-publishers` or `event-publishing-workers`.
 
 ## 6. What changes for applications built on `agent_application`
 
