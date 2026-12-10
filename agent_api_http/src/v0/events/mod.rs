@@ -271,7 +271,8 @@ pub fn sse_router(state: Arc<EventsState>) -> Router {
 ///
 /// `Last-Event-ID` resumes after an event id, or after the position a `truncated` frame carries as its `id` and
 /// `resume_after`. A position (`position.` and hex digits) is opaque: it marks where catch-up stopped in the event
-/// store's order, never which event is there, so no frame names an event the caller doesn't receive.
+/// store's order and never names an item or an event, so no frame names an event the caller doesn't receive. It may
+/// reveal when events were stored and how many were stored in between. A malformed position answers `400`.
 ///
 /// This endpoint is suitable for a UI activity feed and external subscribers. Projections, syncs and audit consumers must reconcile against
 /// the REST endpoints. Full detail in `problem-details/events`.
@@ -1553,8 +1554,8 @@ mod tests {
             let metadata_resp = tower::ServiceExt::oneshot(app, metadata_req).await.unwrap();
             assert_eq!(metadata_resp.status(), axum::http::StatusCode::UNPROCESSABLE_ENTITY);
         }
-    /// Lets every caller stream, and decides each event by its subject: `hidden` is withheld, `undecidable` can't be
-    /// decided.
+    }
+
     /// Decides each event by its subject: `hidden` is withheld, `undecidable` can't be decided, others are received.
     struct SubjectChecker;
 
@@ -1687,7 +1688,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_last_event_id_that_starts_like_a_position_but_is_not_one_is_refused() {
-        let app = router(Arc::new(EventBusHandle::default().into()));
+        let app = sse_router(Arc::new(EventBusHandle::default().into()));
         let request = axum::http::Request::builder()
             .uri("/v0/events")
             .header("last-event-id", "position.not-hex")

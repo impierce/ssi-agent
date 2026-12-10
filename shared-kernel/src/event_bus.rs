@@ -220,6 +220,9 @@ pub struct HistoryPosition(Vec<u8>);
 /// `{source}:{subject}:{sequence}`, and never contain a `.`-separated prefix of this form.
 const HISTORY_POSITION_PREFIX: &str = "position.";
 
+/// A [`HistoryPosition`]'s bytes are written in hex.
+const HEX_RADIX: u32 = 16;
+
 impl HistoryPosition {
     /// The position the store encodes as `bytes`.
     #[must_use]
@@ -265,11 +268,13 @@ impl ResumeAfter {
         if hex.is_empty() || hex.len() % 2 != 0 {
             return Err(EventBusError::UnsupportedPosition);
         }
-        let bytes = (0..hex.len())
-            .step_by(2)
-            .map(|start| u8::from_str_radix(&hex[start..start + 2], 16))
-            .collect::<Result<Vec<u8>, _>>()
-            .map_err(|_| EventBusError::UnsupportedPosition)?;
+        let digit = |character: u8| char::from(character).to_digit(HEX_RADIX);
+        let bytes = hex
+            .as_bytes()
+            .chunks_exact(2)
+            .map(|pair| u8::try_from(digit(pair[0])? * HEX_RADIX + digit(pair[1])?).ok())
+            .collect::<Option<Vec<u8>>>()
+            .ok_or(EventBusError::UnsupportedPosition)?;
         Ok(Self::Position(HistoryPosition::new(bytes)))
     }
 }
@@ -1601,6 +1606,14 @@ mod tests {
             ResumeAfter::parse("credential:cred-1:2").unwrap(),
             ResumeAfter::Event("credential:cred-1:2".to_string())
         );
+    }
+
+    #[test]
+    fn a_position_with_a_character_that_is_not_ascii_is_unsupported() {
+        assert!(matches!(
+            ResumeAfter::parse("position.a\u{e9}b"),
+            Err(EventBusError::UnsupportedPosition)
+        ));
     }
 
     #[test]

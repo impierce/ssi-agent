@@ -20,7 +20,7 @@ Verify that the underlying database cluster is healthy, accessible, and properly
 
 ## Unsupported Position
 
-This error is returned when an event subscription request provides a resume position or format that is not supported by the configured event store adapter — a resume token that does not decode, or one issued by a different adapter. A `Last-Event-ID` that starts with `position.` but isn't a position of this event store is refused this way. The system returns a `400 Bad Request` error.
+This error is returned when an event subscription request provides a resume position or format that is not supported by the configured event store adapter — a resume token that does not decode, or one issued by a different adapter. A `Last-Event-ID` that starts with `position.` but isn't a position of this event store is refused this way, rather than answered with a `lagged` frame as an unknown event id is. The system returns a `400 Bad Request` error.
 
 ### Resolution
 
@@ -38,7 +38,7 @@ Wait for the service to finish restarting and reconnect.
 
 This is not an error response but an SSE `truncated` event frame, emitted when historical catch-up stopped early because more events matched than could be sent. The connection continues into the live stream, so events between the last one replayed and the moment the subscription opened were not delivered.
 
-The frame carries a `resume_after` cursor, both in its payload and as the frame's own `id`. The cursor is a position in the event store's order, written `position.` followed by hex digits, not an event id. Treat it as opaque. It says where catch-up stopped, never which event is there, so a stream never names an event it didn't send you. With MongoDB it is the stored document's `_id`, which also carries the second the event was stored.
+The frame carries a `resume_after` cursor, both in its payload and as the frame's own `id`. The cursor is a position in the event store's order, written `position.` followed by hex digits, not an event id. Treat it as opaque. It never names an item or an event, so a stream never names an event it didn't send you. It may reveal when events were stored and how many were stored in between. With MongoDB it is the stored document's `_id`, which carries the second the event was stored. With several UniCore instances writing, `_id` order is only roughly the order events were stored in, so resuming from a position can skip an event stored at about the same moment by another instance. Resuming after an event id has the same limit.
 
 ### Resolution
 

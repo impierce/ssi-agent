@@ -372,8 +372,9 @@ fn object_id(position: &HistoryPosition) -> Result<ObjectId, EventBusError> {
 
 #[async_trait]
 impl EventHistoryReader for MongoEventSource {
-    /// A [`HistoryPosition`] here is a document's `_id`, so it follows the order events were stored in (and, as an
-    /// `ObjectId`, carries the second it was stored).
+    /// A [`HistoryPosition`] here is a document's `_id`, an `ObjectId` the writing instance generates. It carries the
+    /// second the event was stored. With several instances writing, `_id` order is only roughly store order, so a
+    /// resume can skip an event another instance stored at about the same moment; resuming after an event id can too.
     async fn history_ascending(
         &self,
         filter: &EventFilter,
@@ -480,7 +481,10 @@ impl EventHistoryReader for MongoEventSource {
                 let document = cursor
                     .deserialize_current()
                     .map_err(|error| EventBusError::Source(error.to_string()))?;
-                let document_id = document.get_object_id("_id").ok();
+                // `_id` is what a position names; a document without an `ObjectId` one can't be resumed after.
+                let document_id = document
+                    .get_object_id("_id")
+                    .map_err(|error| EventBusError::Source(error.to_string()))?;
 
                 if let Some(cloud_event) = self.convert_document(&document) {
                     if filter.matches(&cloud_event) {
@@ -490,11 +494,11 @@ impl EventHistoryReader for MongoEventSource {
                             break;
                         }
                         events.push(cloud_event);
-                        last_returned_id = document_id;
+                        last_returned_id = Some(document_id);
                     }
                 }
                 // Also a document that fails to convert: the scan has to move past it.
-                last_examined_id = document_id;
+                last_examined_id = Some(document_id);
             }
 
             truncated = stopped_on_limit || examined >= scan_limit;
