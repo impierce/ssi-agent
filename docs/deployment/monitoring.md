@@ -23,6 +23,12 @@ integration event stream and the workers of the event publishers. It answers `50
   `Projection stopped with a failure`, with the fields `context` and `projection`. The answer of `/readyz` does not
   name the projection. A stopped projection is not started again; a restart of UniCore builds it anew.
 
+A projection stops with a failure that trying again does not resolve: EventSourcingDB refuses the API token or a
+write, or a stored event cannot be decoded or does not match its hash. This holds for the derivation of the
+credential configurations as well (`context` `library-consumers`, `projection` `issuance-template-reaction`), which
+writes to the server config for a template event. `/readyz` then answers `503` until a restart, and again after it
+while the cause remains.
+
 A projection that has lost its connection to EventSourcingDB and tries again counts as ready, since its read model
 holds what was stored until then: `/readyz` keeps answering `200` while the database cannot be reached. Each attempt
 is logged at `warn`.
