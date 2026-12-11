@@ -16,7 +16,7 @@ pub mod supervision;
 pub mod test_database;
 
 pub use connection::Connection;
-pub use execute::{classify, execute, execute_with_detail, StoreFailure};
+pub use execute::{classify, execute, execute_with_detail, StoreFailure, WriteRefusal};
 pub use id::{IdError, SubjectId};
 pub use progress::Progress;
 pub use segment::hashed_segment;

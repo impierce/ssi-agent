@@ -23,8 +23,10 @@ evaluation licence: every change of the profile, a document, a service or a conn
 ## 2. Before updating: write down what was changed at runtime
 
 The identity context's events of earlier releases are **not carried over**. They stay in the event store, unread; the
-verification of persisted events accepts them. At the first start after the update, the identity context starts empty
-and creates what the configuration describes. With the earlier release, read and keep:
+verification of persisted events accepts them, until the release that removes the event store, which no longer opens
+it ([Removing the previous event store](./Removing%20the%20previous%20event%20store.md)). At the first start after the
+update, the identity context starts empty and creates what the configuration describes. With the earlier release, read
+and keep:
 
 - `GET /v0/profile`: the profile, if it was changed with `PATCH /v0/profile`;
 - `GET /v0/documents`: the `id` of each document, and of the `did:web` document `added_keys` (which verification method
@@ -94,13 +96,19 @@ deletes keys of the Key Management System.
   be reached or refuses a schema. It logs `Identity context runs on EventSourcingDB` at `info`. The start writes nothing
   when the profile and the documents are as the configuration describes. `/readyz` answers `503` while a projection of
   the identity context (`identity-profiles`, `identity-documents`, `identity-services`, `identity-connections`) or the
-  bridge of its integration events (`event-bus-connection-bridge`) has not caught up or has stopped.
+  bridge of its integration events (`event-bus-connection-bridge`) has not caught up or has stopped. The bridge is
+  gone since the release that moved event publishing: `/readyz` then answers `503` while the integration event
+  stream has not caught up or has stopped
+  ([Migrating event publishing to EventSourcingDB](./Migrating%20event%20publishing%20to%20EventSourcingDB.md), section 5).
 - **Integration events:** `com.impierce.unicore.connection.invitation.created` and
   `com.impierce.unicore.connection.established` keep their types, payloads and IDs
   (`connection:<connection ID>:<sequence>`), with the time of the event and without the caller who caused it. They
   reach the event bus through a bridge from EventSourcingDB, from the start of the instance on; with the MongoDB event
   store, the catch-up of server-sent events holds no connection events. An event written while the instance stops,
-  but not yet published, is published by no instance.
+  but not yet published, is published by no instance. Superseded by the release that moved event publishing: there
+  is no bridge and no event bus, the `id` of an event is the position of its stored event, a decimal number, and the
+  catch-up of server-sent events holds the connection events with every configuration
+  ([Migrating event publishing to EventSourcingDB](./Migrating%20event%20publishing%20to%20EventSourcingDB.md), sections 3 and 4).
 - **Several instances:** each instance keeps the read models in memory and sees what another instance writes once it
   has read it. The hourly maintenance runs on every instance. Every instance publishes every connection integration
   event, also those another instance wrote, to its own event bus, server-sent events and event publishers: a consumer
@@ -116,7 +124,7 @@ deletes keys of the Key Management System.
 
 | Request | Before | After |
 | --- | --- | --- |
-| a change whose event would exceed 64 KiB: a profile with a large embedded logo, a connection whose issuer links many or large presentations, a DID document with very many keys, origins or presentations, the credentials of very many linked domains | `200`, `201` or `204` | `413` `identity#profile-too-large`, `identity#connection-too-large`, `identity#document-too-large` or `identity#service-too-large`; nothing is changed |
+| a change whose event would exceed 64 KiB: a profile with a large embedded logo, a connection whose issuer links many or large presentations, a DID document with very many keys, origins or presentations, the credentials of very many linked domains | `200`, `201` or `204` | `413` `identity#profile-too-large`, `identity#connection-too-large`, `identity#document-too-large` or `identity#service-too-large`; nothing is changed, except that a `PATCH /v0/profile` with several fields changes them in the order display name, description, logo, country and keeps the fields before the one refused |
 | `PATCH /v0/profile` before the profile exists (which the start creates) | creates a profile with the field | `404` `identity#profile-not-found` |
 | a change of the services whose DID documents could not be brought in line with it afterwards | `500` without a type | `500` `identity#documents-not-synchronized`; the change is kept |
 | two changes of one document, service, connection or the profile at the same time | a conflict only with the PostgreSQL or MongoDB event store | `503` `persistence#aggregate-conflict` with every configuration |
@@ -129,6 +137,31 @@ deletes keys of the Key Management System.
 
 The full list of differences is in `model/identity/BEHAVIOUR-CHANGES.md`, and the problem types in
 [identity problem details](../problem-details/identity.md) and [persistence problem details](../problem-details/persistence.md).
+
+## 6. What changes for developers
+
+For developers of an application built on UniCore:
+
+- The crate `agent_identity` is removed. The context is `bounded-contexts/bc-identity`, whose facade
+  (`bc_identity::facade::Identity`) has one method per use case. The enums `ConnectionCommand`, `DocumentCommand`,
+  `ProfileCommand` and `ServiceCommand`, and the command handlers and view repositories of `IdentityState` (its fields
+  `command` and `query`) have no counterpart: call the method of the facade, with a `bc_identity::access::Access`
+  that names the caller. In place of `identity_state`, start the facade with `Identity::start` and build the state
+  with `IdentityState::new`.
+- `IdentityState` is now `agent_api_http::v0::identity::IdentityState`, which `agent_application` re-exports under the
+  name of before. It holds the facade (`identity`) and the authorization checker; `IdentityState::access` builds the
+  `Access` of a caller. Its fields `services`, `service_lifecycle_lock` and `document_keys_lock` are gone; the
+  services are a setting of the facade (`bc_identity::facade::Settings`).
+- `agent_identity::queries::get_connection`, `get_service` and `list_services` are `Identity::connection`,
+  `Identity::service` and `Identity::services`. The queries of the facade answer `ProfileDto`, `ConnectionDto`,
+  `ServiceDto` and `SigningKeyDto` of `bc_identity::responses`.
+- The functions of `agent_identity::document::keys` that change a document (`add_key_to_document`,
+  `remove_key_from_document`, `select_signing_key`, `deselect_signing_key`) are methods of the facade.
+- The modules `key_source` (`KeySource`, `KeySourceError`, `NoKeys`), `keys` and `web` of `agent_identity::document`
+  are modules of `bc_identity`. `dns` and `services` (`IdentityServices`, `LinkedVerifiablePresentationSource`) keep
+  their module names.
+- `ConnectionIntegrationEvent` is `bc_identity::integration_events::ConnectionIntegrationEvent`, with the same
+  variants. It is no longer re-exported at the root of the crate.
 
 ## Not built: carrying the earlier events over
 

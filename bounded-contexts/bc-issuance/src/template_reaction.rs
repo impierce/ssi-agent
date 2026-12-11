@@ -10,8 +10,12 @@
 //! at `start`, the credential configurations are converged to the templates, as at every start
 //! ([`CredentialConfigurationProjection::resync`]); every event after it is reacted to. Its progress, which a route that
 //! changed a template waits on, is the ID of the last event handled after that resync.
+//!
+//! A change of the server config that the store fails to make is a failure of the reaction at the event that asked
+//! for it ([`TemplateReactionError`]): the event is not shown as handled, and the kit applies it again after a failure
+//! that may pass, such as a conflict with another write to the server config, or ends the run.
 
-use crate::credential_configurations::CredentialConfigurationProjection;
+use crate::credential_configurations::{CredentialConfigurationFailure, CredentialConfigurationProjection};
 use crate::facade::Issuance;
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use architecturekit::{Categorized, Category, Envelope, Events as _, Projection, Revision, Subject};
@@ -43,9 +47,30 @@ impl Categorized for UndecodableTemplateEvent {
     }
 }
 
+/// Why the reaction failed at an event. The run tries the event again after a failure that may pass, and ends with
+/// any other.
+#[derive(Debug, thiserror::Error)]
+pub enum TemplateReactionError {
+    #[error(transparent)]
+    Undecodable(#[from] UndecodableTemplateEvent),
+    #[error(transparent)]
+    CredentialConfiguration(#[from] CredentialConfigurationFailure),
+}
+
+impl Categorized for TemplateReactionError {
+    fn category(&self) -> Option<Category> {
+        match self {
+            Self::Undecodable(error) => error.category(),
+            Self::CredentialConfiguration(failure) => failure.category(),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Folded {
     templates: HashMap<String, TemplateItem>,
+    /// The last event folded: an event the reaction failed at is applied again, and is not folded twice.
+    last: Option<Revision>,
     resynced: bool,
 }
 
@@ -75,56 +100,75 @@ impl TemplateReaction {
         self.progress.clone()
     }
 
-    /// Resyncs at once if there is nothing to fold first. Call it before the projection starts.
+    /// Without a `start` there is nothing to fold first and no template to converge: the reaction reacts from the
+    /// first event on. Call it before the projection starts.
     pub async fn begin(&self) {
         if self.start.is_none() {
-            let mut folded = self.folded.lock().await;
-            self.resync(&mut folded).await;
+            self.folded.lock().await.resynced = true;
         }
     }
 
     /// Handles the next template event, as the projection does with a stored one.
-    pub async fn handle(&self, event: Envelope<TemplateEvent>) {
+    ///
+    /// # Errors
+    ///
+    /// If the store fails to change the server config. The event is then not shown as handled; handling it again
+    /// reacts to it again.
+    pub async fn handle(&self, event: Envelope<TemplateEvent>) -> Result<(), CredentialConfigurationFailure> {
         self.step(event.id, &event.subject, Some((event.data, event.time)))
-            .await;
+            .await
     }
 
-    /// Converges the configurations to the templates folded so far, once, and shows `start` as handled.
-    async fn resync(&self, folded: &mut Folded) {
+    /// Converges the configurations to the templates folded so far, once, and shows `start` as handled. A resync
+    /// that fails is not done: the next call converges again.
+    async fn resync(&self, folded: &mut Folded) -> Result<(), CredentialConfigurationFailure> {
         if folded.resynced {
-            return;
+            return Ok(());
         }
-        folded.resynced = true;
         let templates: Vec<_> = folded.templates.values().map(|item| item.template.clone()).collect();
-        self.projection.resync(&templates).await;
+        self.projection.resync(&templates).await?;
+        folded.resynced = true;
         if let Some(start) = self.start {
             self.progress.handled(start);
         }
+        Ok(())
     }
 
     /// Handles the event `id` on `subject`: folds it, if it is a template event of a template, and reacts to it after
     /// the start. Every event moves the progress on once the resync is done, also one that names no template, so that
-    /// nobody waits for an event that will never be reacted to.
-    async fn step(&self, id: Revision, subject: &Subject, event: Option<(TemplateEvent, DateTime<Utc>)>) {
+    /// nobody waits for an event that will never be reacted to. An event the reaction or the resync failed at does not
+    /// move the progress on; handled again, it is folded no second time, and reacted to on the template it was folded
+    /// into.
+    async fn step(
+        &self,
+        id: Revision,
+        subject: &Subject,
+        event: Option<(TemplateEvent, DateTime<Utc>)>,
+    ) -> Result<(), CredentialConfigurationFailure> {
         let mut folded = self.folded.lock().await;
         if self.start.is_none_or(|start| id > start) {
-            self.resync(&mut folded).await;
+            self.resync(&mut folded).await?;
         }
         if let (Some((event, time)), Some(template_id)) = (event, TEMPLATES.value(subject, "template_id")) {
+            let is_new = folded.last.is_none_or(|last| id > last);
             let item = folded.templates.entry(template_id.to_string()).or_default();
-            item.apply(&event, time);
-            template_id.clone_into(&mut item.template.template_id);
+            if is_new {
+                item.apply(&event, time);
+                template_id.clone_into(&mut item.template.template_id);
+            }
             let template = item.template.clone();
+            folded.last = folded.last.max(Some(id));
             if folded.resynced {
-                self.projection.react(&event, &template).await;
+                self.projection.react(&event, &template).await?;
             }
         }
         if Some(id) == self.start {
-            self.resync(&mut folded).await;
+            self.resync(&mut folded).await?;
         }
         if folded.resynced {
             self.progress.handled(id);
         }
+        Ok(())
     }
 }
 
@@ -132,9 +176,9 @@ impl TemplateReaction {
 /// skips, so that the resync at `start` and the progress never wait for an event that is not applied.
 impl Projection for TemplateReaction {
     type Event = StoredEvent;
-    type Error = UndecodableTemplateEvent;
+    type Error = TemplateReactionError;
 
-    async fn apply(&self, event: Envelope<StoredEvent>) -> Result<(), UndecodableTemplateEvent> {
+    async fn apply(&self, event: Envelope<StoredEvent>) -> Result<(), TemplateReactionError> {
         let decoded = match TemplateEvent::from_data(event.data.ty(), event.data.data().clone()) {
             None => None,
             Some(Ok(decoded)) => Some((decoded, event.time)),
@@ -143,10 +187,10 @@ impl Projection for TemplateReaction {
                     event_id: event.id,
                     event_type: event.event_type,
                     cause,
-                })
+                }
+                .into())
             }
         };
-        self.step(event.id, &event.subject, decoded).await;
-        Ok(())
+        Ok(self.step(event.id, &event.subject, decoded).await?)
     }
 }

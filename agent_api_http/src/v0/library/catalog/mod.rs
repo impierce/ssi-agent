@@ -43,6 +43,7 @@ pub struct CreateCatalogRequest {
         (status = 400, description = "Malformed JSON request body, or an empty catalog name"),
         (status = 422, description = "Request body does not match the expected schema"),
         (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the catalog is too large to be kept: an event of it would exceed 64 KiB"),
+        (status = 503, description = crate::error::AGGREGATE_CONFLICT_RESPONSE),
     )
     )]
 #[axum_macros::debug_handler]
@@ -135,6 +136,7 @@ pub struct RemoveTemplatesRequest {
         (status = 404, description = "Catalog not found"),
         (status = 422, description = "Request body does not match the expected schema"),
         (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the catalog is too large to be kept: an event of it would exceed 64 KiB"),
+        (status = 503, description = crate::error::AGGREGATE_CONFLICT_RESPONSE),
     )
     )]
 #[axum_macros::debug_handler]
@@ -179,6 +181,7 @@ pub struct ChangeCatalogAppearanceRequest {
         (status = 404, description = "Catalog not found"),
         (status = 422, description = "Request body does not match the expected schema"),
         (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the catalog is too large to be kept: an event of it would exceed 64 KiB"),
+        (status = 503, description = crate::error::AGGREGATE_CONFLICT_RESPONSE),
     )
     )]
 #[axum_macros::debug_handler]
@@ -217,6 +220,7 @@ pub struct MakeCatalogPublicRequest {
         (status = 400, description = "Malformed JSON request body"),
         (status = 404, description = "Catalog not found"),
         (status = 422, description = "Request body does not match the expected schema"),
+        (status = 503, description = crate::error::AGGREGATE_CONFLICT_RESPONSE),
     )
     )]
 #[axum_macros::debug_handler]
@@ -255,6 +259,7 @@ pub struct MakeCatalogPrivateRequest {
         (status = 400, description = "Malformed JSON request body"),
         (status = 404, description = "Catalog not found"),
         (status = 422, description = "Request body does not match the expected schema"),
+        (status = 503, description = crate::error::AGGREGATE_CONFLICT_RESPONSE),
     )
     )]
 #[axum_macros::debug_handler]
@@ -293,6 +298,7 @@ pub struct DeleteCatalogRequest {
         (status = 400, description = "Malformed JSON request body"),
         (status = 404, description = "Catalog not found"),
         (status = 422, description = "Request body does not match the expected schema"),
+        (status = 503, description = crate::error::AGGREGATE_CONFLICT_RESPONSE),
     )
     )]
 #[axum_macros::debug_handler]

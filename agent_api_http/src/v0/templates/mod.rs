@@ -84,6 +84,7 @@ fn status_schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
         (status = 400, description = "Malformed JSON request body, an empty `title`, or an invalid template definition"),
         (status = 422, description = "Request body does not match the expected schema"),
         (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the template is too large to be kept: an event of it would exceed 64 KiB"),
+        (status = 503, description = crate::error::AGGREGATE_CONFLICT_RESPONSE),
     )
 )]
 #[axum_macros::debug_handler]
@@ -171,6 +172,7 @@ pub struct DuplicateTemplateEndpointRequest {
         (status = 400, description = "Malformed JSON request body"),
         (status = 422, description = "Source template not found, or the request body does not match the expected schema"),
         (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the template is too large to be kept: an event of it would exceed 64 KiB"),
+        (status = 503, description = crate::error::AGGREGATE_CONFLICT_RESPONSE),
     )
 )]
 #[axum_macros::debug_handler]
@@ -243,6 +245,7 @@ fn update_origin_schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Sch
         (status = 409, description = "The template is deleted, or the requested status change is not allowed"),
         (status = 422, description = "Request body does not match the expected schema"),
         (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the template is too large to be kept: an event of it would exceed 64 KiB"),
+        (status = 503, description = crate::error::AGGREGATE_CONFLICT_RESPONSE),
     )
 )]
 #[axum_macros::debug_handler]
@@ -376,6 +379,7 @@ pub struct DeleteTemplateEndpointRequest {
         (status = 404, description = "Template not found"),
         (status = 409, description = "The template is published and must be archived first, or it is already deleted"),
         (status = 422, description = "Request body does not match the expected schema"),
+        (status = 503, description = crate::error::AGGREGATE_CONFLICT_RESPONSE),
     )
 )]
 #[axum_macros::debug_handler]

@@ -19,7 +19,8 @@ request, every consent decision, every code and its redemption, and every access
 
 The events the context recorded before the update, in the aggregate types `client`, `oauth2_authorization_request`,
 `authorization_code` and `access_token` of the event store, are **not carried over**. They stay in the event store,
-unread; the check of persisted events at start accepts them without reading them.
+unread; the check of persisted events at start accepts them without reading them. The release that removes the event store no longer opens it
+([Removing the previous event store](./Removing%20the%20previous%20event%20store.md)).
 
 - **The client `unime`** is registered again at the first start, as at the first start of any instance.
 - **Authorization requests in progress** at the update are unknown afterwards: a `request_uri` or `auth_session` handed
@@ -70,3 +71,22 @@ but for these, listed with their entries in `model/authorization/BEHAVIOUR-CHANG
   (A-B-29).
 - A code that cannot be created at `GET /auth/authorize` is no longer logged `Failed to create authorization code` at
   `error`; the failed command is logged once (A-B-30).
+
+## 5. What changes for developers
+
+For developers of an application built on UniCore:
+
+- The crate `agent_authorization` is removed. The context is `bounded-contexts/bc-authorization`, whose facade
+  (`bc_authorization::facade::Authorization`) has one method per use case. The services of
+  `agent_authorization::application` are its methods `push_authorization_request`,
+  `interactive_authorization_request`, `interactive_authorization_follow_up`, `authorize`, `consent_page`,
+  `decide_consent` and `issue_token`. The command handlers and view repositories of `AuthorizationState` (its fields
+  `command` and `query`) have no counterpart. In place of `authorization_state`, start the facade with
+  `Authorization::start` and build the state with `AuthorizationState::new`.
+- `AuthorizationState` is now `agent_api_http::v0::authorization::AuthorizationState`, which `agent_application`
+  re-exports under the name of before. It holds the facade (`authorization`) alone. Its fields `authorization_checker`
+  and `signer` are gone; the signer is a setting of the facade (`bc_authorization::facade::Settings`), a
+  `bc_authorization::ports::TokenSigner`.
+- The trait `OpenId4VpPresentationService` moved from `agent_authorization::services` to `bc_authorization::ports`.
+  Its method `create_openid4vp_presentation_request` now answers
+  `Result<serde_json::Value, PresentationRequestError>`, where it answered `anyhow::Result<serde_json::Value>`.

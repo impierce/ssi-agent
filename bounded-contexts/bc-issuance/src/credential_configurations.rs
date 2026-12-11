@@ -12,11 +12,13 @@ use crate::access::Access;
 use crate::error::ServerConfigError;
 use crate::facade::{Failure, Issuance};
 use agent_shared::config::CredentialConfiguration;
+use architecturekit::{Categorized, Category};
 use bc_library::is_array_schema;
 use bc_library::open_badges::is_open_badges_standard_property;
 use bc_library::template::TemplateEvent;
 use bc_library::values::{DataModel, Display, FormFieldType, HolderType, PropertyAttribute, Status};
 use bc_library::views::Template;
+use eventsourcingdb::StoreFailure;
 use oid4vc_core::claim_path_pointer::{ClaimPathElement, ClaimPathPointer};
 use oid4vci::credential_issuer::credential_configurations_supported::{
     ClaimDescription, ClaimDescriptionDisplay, CredentialConfigurationsSupportedDisplay, CredentialMetadata,
@@ -25,6 +27,31 @@ use oid4vci::credential_issuer::credential_configurations_supported::{
 use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::warn;
+
+/// A change of the credential configuration of a template that the store did not make. A command the decider refuses
+/// is no such failure: it would be refused again.
+#[derive(Debug, thiserror::Error)]
+#[error("the credential configuration of the template {template_id} could not be changed")]
+pub struct CredentialConfigurationFailure {
+    template_id: String,
+    #[source]
+    cause: StoreFailure,
+}
+
+/// A conflict and a database that cannot be reached may pass, and so may a database that accepts no further events,
+/// as `ArchitectureKit` sorts it. So may a write whose outcome is unknown: the command is decided again on the server
+/// config as it is then, and its decider writes nothing for a change that is there. Any other failure will not pass.
+impl Categorized for CredentialConfigurationFailure {
+    fn category(&self) -> Option<Category> {
+        match self.cause {
+            StoreFailure::Conflict
+            | StoreFailure::Unavailable(_)
+            | StoreFailure::WritesRefused { .. }
+            | StoreFailure::OutcomeUnknown(_) => Some(Category::Transient),
+            StoreFailure::Unverified(_) | StoreFailure::Unexpected(_) => Some(Category::Permanent),
+        }
+    }
+}
 
 pub struct CredentialConfigurationProjection {
     issuance: Arc<Issuance>,
@@ -37,14 +64,25 @@ impl CredentialConfigurationProjection {
     }
 
     /// Reacts to `event`, an event of the template `template`, which is the template as its events say after `event`.
-    pub async fn react(&self, event: &TemplateEvent, template: &Template) {
+    /// A command the decider refuses is logged, and the event counts as reacted to.
+    ///
+    /// # Errors
+    ///
+    /// If the store fails to change the server config. Reacting to the event again makes up for it.
+    pub async fn react(
+        &self,
+        event: &TemplateEvent,
+        template: &Template,
+    ) -> Result<(), CredentialConfigurationFailure> {
         let template_id = template.template_id.as_str();
         match event {
             // On creation the event holds the full template; only published templates have a configuration.
             TemplateEvent::Created(created) => {
                 if created.status == Status::Published {
                     self.update_credential_configuration(template_id, credential_configuration_from_template(template))
-                        .await;
+                        .await
+                } else {
+                    Ok(())
                 }
             }
 
@@ -52,9 +90,9 @@ impl CredentialConfigurationProjection {
             // transition (e.g. Draft → Published) sync with the template.
             TemplateEvent::StatusUpdated(updated) => {
                 if matches!(updated.status, Status::Archived | Status::Deleted) {
-                    self.remove_credential_configuration(template_id).await;
+                    self.remove_credential_configuration(template_id).await
                 } else {
-                    self.sync(template).await;
+                    self.sync(template).await
                 }
             }
 
@@ -73,7 +111,7 @@ impl CredentialConfigurationProjection {
             | TemplateEvent::VisibilityUpdated(_)
             | TemplateEvent::DescriptionUpdated(_)
             | TemplateEvent::CredentialExpirationUpdated(_)
-            | TemplateEvent::OriginUpdated(_) => {}
+            | TemplateEvent::OriginUpdated(_) => Ok(()),
         }
     }
 
@@ -88,14 +126,19 @@ impl CredentialConfigurationProjection {
     ///
     /// A configuration whose ID is no template of `templates` is left alone: it may be provisioned, or derived from a
     /// template the instance no longer has, and the server config cannot tell these apart.
-    pub async fn resync(&self, templates: &[Template]) {
+    ///
+    /// # Errors
+    ///
+    /// If the store fails to change the server config, at the first template it fails for. Converging again makes up
+    /// for it.
+    pub async fn resync(&self, templates: &[Template]) -> Result<(), CredentialConfigurationFailure> {
         for template in templates {
             if template.status == Status::Published {
                 self.update_credential_configuration(
                     &template.template_id,
                     credential_configuration_from_template(template),
                 )
-                .await;
+                .await?;
             } else {
                 match self
                     .issuance
@@ -104,26 +147,30 @@ impl CredentialConfigurationProjection {
                 {
                     Ok(_) | Err(Failure::Refused(ServerConfigError::RemoveProvisionedCredentialConfigurationError)) => {
                     }
-                    Err(error) => warn!(
-                        template_id = template.template_id,
-                        error = %error,
-                        "Failed to remove credential configuration of a template"
-                    ),
+                    Err(error) => {
+                        let refusal = refusal(&template.template_id, error)?;
+                        warn!(
+                            template_id = template.template_id,
+                            error = %refusal,
+                            "Failed to remove credential configuration of a template"
+                        );
+                    }
                 }
             }
         }
+        Ok(())
     }
 
     /// Keeps the credential configuration of `template` synchronized for published templates only.
-    async fn sync(&self, template: &Template) {
+    async fn sync(&self, template: &Template) -> Result<(), CredentialConfigurationFailure> {
         let template_id = template.template_id.as_str();
         match template.status {
             Status::Published => {
                 self.update_credential_configuration(template_id, credential_configuration_from_template(template))
-                    .await;
+                    .await
             }
             Status::Draft | Status::Archived | Status::Deleted => {
-                self.remove_credential_configuration(template_id).await;
+                self.remove_credential_configuration(template_id).await
             }
         }
     }
@@ -134,26 +181,55 @@ impl CredentialConfigurationProjection {
         &self,
         template_id: &str,
         credential_configuration: CredentialConfiguration,
-    ) {
-        if let Err(error) = self
+    ) -> Result<(), CredentialConfigurationFailure> {
+        match self
             .issuance
             .update_credential_configuration(&Access::internal(), credential_configuration, false)
             .await
         {
-            warn!(template_id, error = %error, "Failed to update credential configuration of a template");
+            Ok(_) => Ok(()),
+            Err(error) => {
+                let refusal = refusal(template_id, error)?;
+                warn!(template_id, error = %refusal, "Failed to update credential configuration of a template");
+                Ok(())
+            }
         }
     }
 
     /// Removes the credential configuration associated with the given template ID; the decider writes nothing for a
     /// configuration the server config does not have.
-    async fn remove_credential_configuration(&self, template_id: &str) {
-        if let Err(error) = self
+    async fn remove_credential_configuration(&self, template_id: &str) -> Result<(), CredentialConfigurationFailure> {
+        match self
             .issuance
             .remove_credential_configuration(&Access::internal(), template_id, false)
             .await
         {
-            warn!(template_id, error = %error, "Failed to remove credential configuration of a template");
+            Ok(_) => Ok(()),
+            Err(error) => {
+                let refusal = refusal(template_id, error)?;
+                warn!(template_id, error = %refusal, "Failed to remove credential configuration of a template");
+                Ok(())
+            }
         }
+    }
+}
+
+/// The refusal `error` is, with which a command on the credential configuration of the template `template_id` ended:
+/// the reaction logs it and goes on.
+///
+/// # Errors
+///
+/// If `error` is a failure of the store, which is a failure of the reaction.
+fn refusal(
+    template_id: &str,
+    error: Failure<ServerConfigError>,
+) -> Result<Failure<ServerConfigError>, CredentialConfigurationFailure> {
+    match error {
+        Failure::Store(cause) => Err(CredentialConfigurationFailure {
+            template_id: template_id.to_string(),
+            cause,
+        }),
+        refused => Ok(refused),
     }
 }
 
@@ -444,6 +520,36 @@ fn has_only_type(schema: &serde_json::Value, expected: &str) -> bool {
 mod tests {
     use super::*;
     use bc_library::values::Logo;
+    use eventsourcingdb::WriteRefusal;
+
+    /// A conflict, a database that accepts no further events and a write whose outcome is unknown may pass, so the run
+    /// of the reaction applies the event again; a failure that will not pass ends the run.
+    #[test]
+    fn a_store_failure_has_the_category_the_run_of_the_reaction_acts_on() {
+        let failure = |cause| CredentialConfigurationFailure {
+            template_id: "t1".to_string(),
+            cause,
+        };
+        assert_eq!(failure(StoreFailure::Conflict).category(), Some(Category::Transient));
+        for cause in [WriteRefusal::CapacityExceeded, WriteRefusal::LicenseInvalid] {
+            assert_eq!(
+                failure(StoreFailure::WritesRefused {
+                    cause,
+                    source: "the database refused the write".into()
+                })
+                .category(),
+                Some(Category::Transient)
+            );
+        }
+        assert_eq!(
+            failure(StoreFailure::OutcomeUnknown("the database did not answer".to_string())).category(),
+            Some(Category::Transient)
+        );
+        assert_eq!(
+            failure(StoreFailure::Unexpected("the data does not match its schema".into())).category(),
+            Some(Category::Permanent)
+        );
+    }
 
     #[test]
     fn test_v1_data_model_produces_jwt_vc_json_format() {

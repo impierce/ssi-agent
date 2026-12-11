@@ -4,11 +4,12 @@
 //! (`tests/credential_configuration_projection.rs`); `model/issuance/FINDINGS.md`, section 9, lists what changed.
 
 use crate::access::Access;
-use crate::eventsourcingdb_tests::{start, stored as stored_events};
+use crate::eventsourcingdb_tests::{start, start_with, stored as stored_events, Hold};
 use crate::facade::Issuance;
 use crate::server_config::ServerConfig;
 use crate::template_reaction::TemplateReaction;
 use crate::test_database::Database;
+use crate::test_utils::{fixed_services, ManualClock};
 use agent_shared::config::Authorization;
 use architecturekit::testing::{project, StoredEvent as TestEvent};
 use architecturekit::{Envelope, Revision, Subject};
@@ -55,7 +56,7 @@ impl Templates {
     async fn feed(&mut self, template_id: &str, event: TemplateEvent) {
         let envelope = Envelope::new(TEMPLATES.build(&[template_id]), self.next, event);
         self.next += 1;
-        self.reaction.handle(envelope).await;
+        self.reaction.handle(envelope).await.unwrap();
     }
 
     async fn server_config(&self) -> ServerConfig {
@@ -508,7 +509,8 @@ async fn test_resync_derives_configurations_of_published_templates() {
                 u32::try_from(index).unwrap(),
                 event,
             ))
-            .await;
+            .await
+            .unwrap();
     }
     assert_eq!(templates.server_config().await.credential_configurations, derived);
     assert_eq!(templates.written().await, written);
@@ -519,7 +521,8 @@ async fn test_resync_derives_configurations_of_published_templates() {
             2u32,
             status_updated("draft-template", Status::Published),
         ))
-        .await;
+        .await
+        .unwrap();
     assert_eq!(templates.written().await, written + 1);
 }
 
@@ -595,7 +598,8 @@ async fn test_resync_removes_configurations_of_templates_that_are_not_published(
             0u32,
             created("provisioned-draft", "Provisioned", None, Status::Draft),
         ))
-        .await;
+        .await
+        .unwrap();
     assert!(templates.advertises("provisioned-draft").await);
 }
 
@@ -726,7 +730,8 @@ async fn test_events_the_reaction_skips_move_its_progress_on() {
             0u32,
             created("archived", "Archived", None, Status::Archived),
         ))
-        .await;
+        .await
+        .unwrap();
     assert_eq!(progress.current(), None);
     reaction
         .project(stored(
@@ -772,4 +777,161 @@ async fn test_an_undecodable_template_event_ends_the_reaction() {
         .unwrap_err();
     assert_eq!(error.category(), Some(Category::Permanent));
     assert_eq!(progress.current(), None);
+}
+
+/// Two instances react at the same time, each to the publication of another template: both deciders read the server
+/// config before either writes (held at the decision point), so the write of one conflicts. Its reaction fails with a
+/// failure that may pass and does not show the event as handled; handling the event again, as the run of the reaction
+/// does, changes the server config. `start` at the event makes the resync the change that conflicts.
+#[tokio::test]
+async fn test_a_reaction_whose_change_conflicts_fails_and_handles_the_event_again() {
+    use architecturekit::{Categorized as _, Category};
+
+    for start_at in [None, Some(Revision::from(0))] {
+        let database = Database::start().await;
+        let hold = Arc::new(Hold::new(2));
+        let services = || {
+            let mut services = fixed_services(&ManualClock::default());
+            services.hold = Some(Arc::clone(&hold));
+            services
+        };
+        let first = Arc::new(start_with(&database, services()).await);
+        let second = Arc::new(start_with(&database, services()).await);
+        let reactions = [
+            TemplateReaction::new(Arc::clone(&first), start_at),
+            TemplateReaction::new(second, start_at),
+        ];
+        let template_ids = ["first-template", "second-template"];
+        let event = |index: usize| {
+            Envelope::new(
+                TEMPLATES.build(&[template_ids[index]]),
+                0u32,
+                created(template_ids[index], "My Credential", None, Status::Published),
+            )
+        };
+        for reaction in &reactions {
+            reaction.begin().await;
+        }
+
+        let (first_handled, second_handled) =
+            tokio::join!(reactions[0].handle(event(0)), reactions[1].handle(event(1)));
+        assert!(hold.all_came(), "both deciders read the server config");
+
+        let handled = [first_handled, second_handled];
+        let conflicted: Vec<usize> = (0..2).filter(|index| handled[*index].is_err()).collect();
+        assert_eq!(conflicted.len(), 1, "one write conflicts ({start_at:?}): {handled:?}");
+        let conflicted = conflicted[0];
+        assert_eq!(
+            handled[conflicted].as_ref().unwrap_err().category(),
+            Some(Category::Transient)
+        );
+        assert_eq!(reactions[conflicted].progress().current(), None);
+        assert_eq!(reactions[1 - conflicted].progress().current(), Some(Revision::from(0)));
+        let advertised = first.server_config().await.unwrap().credential_configurations;
+        assert!(advertised.contains_key(template_ids[1 - conflicted]));
+        assert!(!advertised.contains_key(template_ids[conflicted]));
+
+        reactions[conflicted].handle(event(conflicted)).await.unwrap();
+        assert_eq!(reactions[conflicted].progress().current(), Some(Revision::from(0)));
+        let advertised = first.server_config().await.unwrap().credential_configurations;
+        assert!(advertised.contains_key(template_ids[0]) && advertised.contains_key(template_ids[1]));
+    }
+}
+
+/// A command the decider refuses, here the update of a provisioned configuration under the ID of the template, is no
+/// failure of the reaction: the event counts as handled, and the configuration stays.
+#[tokio::test]
+async fn test_a_refused_change_is_no_failure_of_the_reaction() {
+    let (mut templates, progress) = Templates::new(None).await;
+    configure(&templates.issuance, "provisioned", true).await;
+    let written = templates.written().await;
+    templates
+        .feed(
+            "provisioned",
+            created("provisioned", "Provisioned", None, Status::Published),
+        )
+        .await;
+    assert_eq!(progress.current(), Some(Revision::from(0)));
+    assert_eq!(templates.written().await, written);
+}
+
+/// The run of the reaction applies an event again after a change of the server config that conflicted. The decider of
+/// the reaction has read the server config and is held; another instance changes the server config; the decider goes
+/// on and its write conflicts. The run reads again from the event, once, and the configuration of the template is
+/// advertised.
+#[tokio::test]
+async fn test_the_run_of_the_reaction_applies_an_event_again_after_a_conflict() {
+    use architecturekit::eventsourcingdb::event::EventCandidate;
+    use architecturekit::{CancellationToken, ProjectionOptions, Revisioned as _, Store, Subjects};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    const SOURCE: &str = "https://unicore.test";
+    let database = Database::start().await;
+    let hold = Arc::new(Hold::new(2));
+    let mut services = fixed_services(&ManualClock::default());
+    services.hold = Some(Arc::clone(&hold));
+    let issuance = Arc::new(start_with(&database, services).await);
+    let other = start(&database).await;
+
+    let TemplateEvent::Created(template) = created("my-template", "My Credential", None, Status::Published) else {
+        unreachable!()
+    };
+    let written = database
+        .client()
+        .write_events(
+            vec![EventCandidate::builder()
+                .source(SOURCE.to_string())
+                .subject("/library/template/my-template".to_string())
+                .ty("com.impierce.unicore.library.template.created".to_string())
+                .data(serde_json::to_value(&template).unwrap())
+                .build()],
+            vec![],
+        )
+        .await
+        .unwrap();
+    let event_id: Revision = written[0].id().parse().unwrap();
+
+    let reaction = Arc::new(TemplateReaction::new(Arc::clone(&issuance), None));
+    reaction.begin().await;
+    let progress = reaction.progress();
+    let reconnects = Arc::new(AtomicUsize::new(0));
+    let store = Store::builder(database.client(), SOURCE)
+        .reconnect_delays(Duration::from_millis(10), Duration::from_millis(10))
+        .reconnect_observer({
+            let reconnects = Arc::clone(&reconnects);
+            move |_| {
+                reconnects.fetch_add(1, Ordering::SeqCst);
+            }
+        })
+        .build();
+    let token = CancellationToken::new();
+    let run = store.start_projection(
+        Subjects::tree(TEMPLATES.root()),
+        reaction,
+        token.clone(),
+        ProjectionOptions::named(crate::template_reaction::PROJECTION_NAME),
+    );
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while hold.left() > 1 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the decider of the reaction reads the server config");
+    configure(&other, "of-no-template", false).await;
+    hold.arrive().await;
+
+    tokio::time::timeout(Duration::from_secs(10), progress.wait_for(event_id))
+        .await
+        .expect("the run applies the event again")
+        .unwrap();
+    assert_eq!(reconnects.load(Ordering::SeqCst), 1);
+    let advertised = issuance.server_config().await.unwrap().credential_configurations;
+    assert!(advertised.contains_key("my-template") && advertised.contains_key("of-no-template"));
+
+    token.cancel();
+    run.done().await;
+    assert!(run.error().is_none());
 }

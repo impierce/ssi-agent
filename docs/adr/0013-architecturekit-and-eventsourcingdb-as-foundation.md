@@ -55,7 +55,7 @@ events and the `event_store` section, which the start now refuses.
   - Every instance observes everything: server-sent events are complete on each instance, and a publisher delivers
     once per running instance.
 - **Licence.** EventSourcingDB runs on its free tier, an evaluation licence of at most 25,000 events, which every
-  context shares.
+  context shares. UniCore runs on the free tier for now; unlimited use requires a licence of EventSourcingDB.
 
 ---
 

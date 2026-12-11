@@ -33,7 +33,7 @@ Changing the configuration at runtime via the API is currently **not supported**
 
 ## Inspecting the current configuration
 
-UniCore serves its configuration at the `/v0/configuration` endpoint. Sensitive values are redacted. In case you're interested in all provisioned values, a `?provisioned=true` query parameter can be added to the URL.
+UniCore serves its configuration at the `/v0/configuration` endpoint. Sensitive values are redacted: secrets are shown as `<REDACTED>`, and the username, the password and the query values of a URL as `REDACTED`. In case you're interested in all provisioned values, a `?provisioned=true` query parameter can be added to the URL.
 
 ## Configuration options
 
@@ -286,14 +286,19 @@ UniCore refuses to start while the configuration file or the environment still s
 ### EventSourcingDB
 
 Every context runs on [EventSourcingDB](https://www.eventsourcingdb.io)
-([ADR 0013](../adr/0013-architecturekit-and-eventsourcingdb-as-foundation.md)). This section is required: without it, UniCore does not start, and its error names the settings it needs. Neither
+([ADR 0013](../adr/0013-architecturekit-and-eventsourcingdb-as-foundation.md)): one database holds the events of all of
+them. This section is required: without it, UniCore does not start, and its error names the settings it needs. Neither
 profile sets it.
 
-UniCore is tested against EventSourcingDB 1.3.0 (image `thenativeweb/eventsourcingdb:1.3.0`). It runs on
-EventSourcingDB's free tier, without a licence. That tier is an evaluation licence, which, according to the vendor's
-documentation of its limits, allows at most 25,000 events; EventSourcingDB logs it at start
-(`evaluation license has limited capacity`). Every receipt, acceptance, credential and presentation of the holder
-writes one or more events.
+UniCore is tested against EventSourcingDB 1.3.0 (image `thenativeweb/eventsourcingdb:1.3.0`). UniCore runs on the free
+tier of EventSourcingDB for now, without a licence. Unlimited use requires a licence of EventSourcingDB. The free tier
+is an evaluation licence, which, according to the vendor's documentation of its limits, allows at most 25,000 events;
+EventSourcingDB logs it at start (`evaluation license has limited capacity`). Every context writes events, and all of
+them count towards that one limit: what the holder receives, accepts and presents, the offers, credential requests and
+status list entries of issuance, the requests, codes and tokens of the authorization server, the requests and responses
+of verification, and every change of a template, a catalog, a key, the profile, a DID document, a service, a connection
+or an event publisher. The migration guide of each context says how many events its requests write. See
+[Running without a licence](#running-without-a-licence) for what happens at the limit.
 
 | Environment variable                         | `config.yaml`                      |
 | -------------------------------------------- | ---------------------------------- |
@@ -315,41 +320,125 @@ configuration](#inspecting-the-current-configuration) and in the log.
 
 ##### `source`
 
-The source every holder event is written with. Defaults to `public_url`.
+The source every event of every context is written with. Defaults to `public_url`.
 
 ##### `start_timeout_ms`
 
-How long startup waits, in milliseconds, for the holder's read models to catch up with the events. Defaults to
-`300000` (5 minutes). If they have not caught up by then, UniCore does not start, and says so.
+How long the start of one context may take, in milliseconds, until its read models have caught up with the events.
+Defaults to `300000` (5 minutes). If a context has not caught up by then, UniCore does not start, and its error names
+the context and this setting.
+
+The contexts start one after another: holder, verification, library, issuance, authorization, identity, key
+management (with the `kms` feature flag) and event publishing. Each has the whole time to itself, so the setting does
+not bound the start of UniCore as a whole: the waits for the read models can add up to eight times the value, seven
+times without key management, which is 40 or 35 minutes with the default. On top of that, UniCore waits up to
+30 seconds for the credential configurations to follow the templates and then goes on in any case, and what the
+identity context does at start to bring the profile and the documents in line with the configuration is not bounded
+by the setting.
 
 #### Behaviour
 
-- At startup, UniCore registers the schemas of the holder's event types, then rebuilds the holder's read models in
-  memory from all of its events, and only serves requests once they have caught up. Startup takes longer as the events
-  grow. UniCore does not start if EventSourcingDB cannot be reached or refuses a schema.
+- At startup, each context registers the schemas of its event types, then rebuilds its read models in memory from all
+  of its events. UniCore opens its port, and so serves requests and probes, only once every context has caught up (see
+  [Monitoring](../deployment/monitoring.md#probes)). Startup takes longer as the events grow. UniCore does not start if
+  EventSourcingDB cannot be reached or refuses a schema.
 - The read models are kept in memory by each instance. An instance does not see what another one writes until its own
   read models have read it, so run one instance of UniCore against one EventSourcingDB.
 - After a command, a request waits up to 5 seconds for the read models to show it, so that a query right after it
   sees it. If they do not, the command still succeeds, a warning is logged, and a query may not see it yet.
-- If EventSourcingDB cannot be reached while UniCore runs, the read models stop changing and reconnect with a delay of
-  up to a minute, logging each attempt; every command then waits the full 5 seconds. `/readyz` does not show this.
-- The holder's events written by earlier versions, which kept the holder context in the event store, are not carried
-  over to EventSourcingDB: offers, credentials and presentations received before the update are no longer listed.
-  UniCore no longer opens the event store they stay in.
-- Likewise the identity context's events of earlier versions: the profile, the documents, the services and the
-  connections are created anew from the configuration at the first start after the update, and what was changed at
-  runtime is gone; see
-  [Migrating the identity context to EventSourcingDB](../migration-guides/Migrating%20the%20identity%20context%20to%20EventSourcingDB.md).
+- While EventSourcingDB cannot be reached, a command fails with `500`
+  ([`persistence#database-connection-error`](../problem-details/persistence.md#database-connection-error), or
+  [`persistence#outcome-unknown`](../problem-details/persistence.md#outcome-unknown) if the connection broke during
+  the write), the queries served from the read models answer from them as they were, and the read models try to
+  reconnect with a delay of up to a minute, logging each attempt. `/readyz` keeps answering `200` meanwhile. Once the
+  database is back, a command may wait the full 5 seconds until the read models have reconnected. Measured on
+  2026-12-10, commands were written at once after the database was back, and the read models followed 0.9 seconds
+  after it for an outage of up to 2 seconds, 1.9 seconds for one of 5 seconds, 4.9 for one of 10 and 10.9 for one of
+  20: they try again 1, 3, 7, 15, 31, 63 and 123 seconds after the connection was lost, so after an outage of more
+  than about a minute they follow at most 60 seconds after the database is back.
+- No context's events of earlier versions, which kept them in the event store, are carried over to EventSourcingDB,
+  and UniCore no longer opens the event store they stay in. What was received, issued, requested or set up at runtime
+  before the update is no longer listed, and what the configuration describes is created anew at the first start
+  after it. The guide of each context says what is lost and what to set up again:
+  [holder](../migration-guides/Migrating%20the%20holder%20context%20to%20EventSourcingDB.md),
+  [library](../migration-guides/Migrating%20the%20library%20context%20to%20EventSourcingDB.md),
+  [key management](../migration-guides/Migrating%20the%20key%20management%20context%20to%20EventSourcingDB.md),
+  [identity](../migration-guides/Migrating%20the%20identity%20context%20to%20EventSourcingDB.md),
+  [authorization](../migration-guides/Migrating%20the%20authorization%20context%20to%20EventSourcingDB.md),
+  [verification](../migration-guides/Migrating%20the%20verification%20context%20to%20EventSourcingDB.md),
+  [issuance](../migration-guides/Migrating%20the%20issuance%20context%20to%20EventSourcingDB.md) and
+  [event publishing](../migration-guides/Migrating%20event%20publishing%20to%20EventSourcingDB.md).
 - At start, the identity context brings the profile in line with the first `display`, the documents with `did_methods`
   and `signing_algorithms_supported`, and maintains the services, deciding from its events: a start that finds nothing
   to change writes nothing. It also starts the hourly maintenance, the retry of signing keys that cannot be had and
   its projections; its integration events reach the publishers through the integration event stream.
-- The holder routes answer as they did on the previous event store, with the exceptions listed in `model/BEHAVIOUR-CHANGES.md`
-  of the repository: a few new problem types ([holder](../problem-details/holder.md),
+- The routes answer as they did on the previous event store, with the exceptions listed in the repository:
+  `model/BEHAVIOUR-CHANGES.md` for the holder, `model/<context>/BEHAVIOUR-CHANGES.md` for every other context. For the
+  holder routes these are a few new problem types ([holder](../problem-details/holder.md),
   [persistence](../problem-details/persistence.md)); refusals of accepting an offer that has been rejected or
   completed, that offers several credential configurations, or one the issuer does not list; and refusals of a
   credential or presentation too large for an event of EventSourcingDB, 64 KiB, which means a credential of about
   40 KiB.
+
+#### Running without a licence
+
+UniCore runs on the free tier of EventSourcingDB for now. Unlimited use requires a licence of EventSourcingDB.
+
+Measured on 2026-12-10 and 2026-12-11 against EventSourcingDB 1.3.0, without a licence:
+
+- The database accepts 25,000 events in total, over all contexts. It refuses a further write, and a batch that would
+  go beyond the limit as a whole; reads keep working. The schemas UniCore registers do not count. The limit does not
+  reset, and the database offers no way to remove events.
+- The database's health check, `GET /api/v2/system/health` with the API token, reports `store:eventCount`,
+  `store:eventCapacity` and `license:remaining`. Without a licence, `license:remaining` counts down from the start
+  of the database process: from 365 days on a data directory (`--data-directory`), from 48 hours on a temporary one
+  (`--data-directory-temporary`). What the database does when it reaches zero was not tested.
+
+What UniCore does at the limit, observed with UniCore on a database filled to 25,000 events, on 2026-12-11 for the
+answers and log lines of a refused write and for the first start, on 2026-12-10 for the rest:
+
+- A route that writes answers `500`. `POST /v0/create-new-template` and `POST /v0/credentials` answer with the problem
+  type [`persistence#capacity-exceeded`](../problem-details/persistence.md#capacity-exceeded), the title
+  `Capacity Exceeded` and the detail
+  `The event capacity of the database is reached. The database accepts no further events.`; by the code, so does every
+  other management route that writes. `POST /openid4vci/nonce` answers `500` with the problem type
+  `https://httpstatuses.com/500` and the title `Internal Server Error`; by the code, so do the other protocol routes
+  of the credential issuer and of the authorization server. A refused write is not tried again within the request.
+- A write the database refuses because its licence is not valid (its code `license-invalid`) is answered in the same
+  way, on the management routes with the problem type
+  [`persistence#license-invalid`](../problem-details/persistence.md#license-invalid), the title `License Invalid` and
+  the detail `The licence of the database is not valid. The database accepts no further events.`. This was tested
+  against a server that answers with that code, not with a database.
+- The routes that read answer `200` with what was written before the limit: `GET /v0/list-all-templates`,
+  `GET /v0/get-template-by-id/<id>` and `GET /.well-known/openid-credential-issuer` did.
+- `/readyz`, `/livez` and `/healthz` answer `200`. UniCore does not count events, and `/readyz` does not reflect the
+  limit. Watch the health check of the database.
+- Each refused command is logged once at `error`, as `Database accepts no further events`, with the ID of the
+  aggregate, the operation, the cause (`cause="capacity-exceeded"`, or `cause="license-invalid"`) and the answer of
+  the database. As for every `500`, the response is logged at `error` as `Request failed`, with the status, the
+  problem type and the title. Nothing is logged when the limit is reached, by UniCore or by the database, and nothing
+  at a start that has nothing to write.
+- A first start writes events of its own: 11 with the defaults of the `development` profile, one of the issuance
+  context, one of the authorization context and nine of the identity context.
+- A UniCore that has started on the database before starts again on the full database, since its start finds nothing
+  to change and writes nothing. It serves the routes that read, and every write is refused as above.
+- A UniCore that starts for the first time on a full database does not start. The process ends with exit code 1 at
+  the first event its start has to write, with the message
+  `Failed to prepare the server config of the issuance context: the database accepts no further events: the event capacity of the database is reached: transient failure: writing "/issuance/server-config/SERVER-CONFIG-001": The DB returned the error https://docs.eventsourcingdb.io/errors/capacity-exceeded with status 200 OK: capacity is exceeded: the events would take the store beyond the number of events its license permits`.
+  On a database with room for exactly the 11 events of its first start, it starts, and every write after them is
+  refused.
+
+#### Operating the database
+
+- The data directory of EventSourcingDB (`--data-directory`) holds everything UniCore stores in it: the events of
+  every context, from which UniCore rebuilds its read models at every start.
+- Keep the data directory in a volume, as the Compose files of the [quick start](../introduction/quick-start.md) and of
+  [Migrating the holder context to EventSourcingDB](../migration-guides/Migrating%20the%20holder%20context%20to%20EventSourcingDB.md)
+  do, and back it up. A data directory that is kept requires an API token of at least 32 characters.
+- Restart UniCore after the data directory was emptied or replaced, so that it builds its read models from what the
+  database holds.
+- UniCore sends the API token with every request to EventSourcingDB. Reach EventSourcingDB over `https` wherever the
+  connection leaves a network you trust; the `http` of the examples is for a container next to UniCore.
 
 #### Example
 

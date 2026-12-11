@@ -179,6 +179,7 @@ impl From<SigningKey> for SigningKeyDto {
         (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the DID document is too large to be kept: an event of it would exceed 64 KiB"),
         (status = 501, description = "The key exists, but this instance can't sign with it"),
         (status = 502, description = "The key can't be had now, such as when its key provider doesn't answer"),
+        (status = 503, description = crate::error::AGGREGATE_CONFLICT_RESPONSE),
     )
 )]
 #[axum_macros::debug_handler]
@@ -216,6 +217,7 @@ pub(crate) async fn post_add_key_to_document(
         (status = 401, description = "Authentication required"),
         (status = 403, description = "Operation forbidden"),
         (status = 409, description = "The key is the selected signing key, not an added key, or there is no enabled `did:web` document"),
+        (status = 503, description = crate::error::AGGREGATE_CONFLICT_RESPONSE),
     )
 )]
 #[axum_macros::debug_handler]
@@ -250,6 +252,7 @@ pub(crate) async fn post_remove_key_from_document(
         (status = 403, description = "Operation forbidden"),
         (status = 404, description = "No DID document has the verification method"),
         (status = 409, description = "The verification method's key is not available to sign with"),
+        (status = 503, description = crate::error::AGGREGATE_CONFLICT_RESPONSE),
     )
 )]
 #[axum_macros::debug_handler]
@@ -282,6 +285,7 @@ pub(crate) async fn post_select_signing_key(
         (status = 401, description = "Authentication required"),
         (status = 403, description = "Operation forbidden"),
         (status = 409, description = "There is no enabled `did:web` document"),
+        (status = 503, description = crate::error::AGGREGATE_CONFLICT_RESPONSE),
     )
 )]
 #[axum_macros::debug_handler]

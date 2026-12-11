@@ -23,8 +23,10 @@ list too), and every change of a template's configuration one.
 
 The events the context recorded before the update, in the aggregate types `offer`, `credential`, `status_list`,
 `nonce`, `public_offer`, `reissuance` and `server_config` of the event store, are **not carried over**. They stay in the
-event store, unread; the check of persisted events at start accepts them without reading them. After the update the
-instance knows nothing it issued before:
+event store, unread; the check of persisted events at start accepts them without reading them, until the release that
+removes the event store, which no longer opens it
+([Removing the previous event store](./Removing%20the%20previous%20event%20store.md)). After the update the instance
+knows nothing it issued before:
 
 - **Offers and public offers** of before are unknown: `GET /openid4vci/credential-offer/<id>` answers `404`, the token
   endpoint answers `invalid_grant` for their pre-authorized codes, and the credential endpoint answers
@@ -91,7 +93,9 @@ entries in `model/issuance/BEHAVIOUR-CHANGES.md`:
   `issuance-status-lists`, `issuance-credentials`, `issuance-offers`, `issuance-server-configs`), the reaction to template
   events (`issuance-template-reaction`) or the bridge of its integration events (`event-bus-issuance-offer-bridge`,
   `event-bus-issuance-credential-bridge`, `event-bus-issuance-reissuance-bridge`) has not caught up or has stopped
-  (S-B-31).
+  (S-B-31). The bridge is gone since the release that moved event publishing: `/readyz` then answers `503` while the
+  integration event stream has not caught up or has stopped
+  ([Migrating event publishing to EventSourcingDB](./Migrating%20event%20publishing%20to%20EventSourcingDB.md), section 5).
 - The context logs `Issuance context runs on EventSourcingDB` at `info` at start. The log lines of its commands name an
   offer, nonce or public offer by the hashed segment of its subject, never by its ID; a refused command is logged once,
   on `Command rejected`, its detail only with `dev.log_sensitive_values` (S-B-17).
@@ -103,6 +107,8 @@ entries in `model/issuance/BEHAVIOUR-CHANGES.md`:
   every offer with its codes, every public offer, reissuance and status list, and the server config. They are rebuilt
   from all events at start, so the start takes longer the more credentials were issued; the bridge reads the events of
   offers, credentials and reissuances a second time, and the application waits up to 30 seconds for it before it serves.
+  Since the release that moved event publishing there is no bridge and no second read; the application waits up to
+  30 seconds for the reaction to template events only.
 - With several instances on one database, the lists and the metadata of another instance than the one that wrote can
   show the state of before until its read models have read the events (S-B-23, S-B-24). The decisions read the events
   of their subject and do not lag.
@@ -110,7 +116,10 @@ entries in `model/issuance/BEHAVIOUR-CHANGES.md`:
   its start: an event written but not yet bridged when a process stops is published by no instance, and with several
   instances on one database each publishes every event to its own event bus. With the event store MongoDB, they no
   longer come from its change stream, and the catch-up of server-sent events from MongoDB no longer includes them
-  (S-B-26).
+  (S-B-26). Superseded by the release that moved event publishing: there is no bridge and no event bus, the `id` of
+  an event is the position of its stored event, a decimal number, and the catch-up of server-sent events holds the
+  issuance events with every configuration
+  ([Migrating event publishing to EventSourcingDB](./Migrating%20event%20publishing%20to%20EventSourcingDB.md), sections 3 and 4).
 - The configuration is unchanged; `external_server_response_timeout_ms` bounds the wait of the credential endpoint as
   before.
 
@@ -122,3 +131,4 @@ entries in `model/issuance/BEHAVIOUR-CHANGES.md`:
   facade.
 - The integration event types (`IssuanceIntegrationEvent`) moved to `bc_issuance::integration_events`, with the same
   types and payloads.
+- `agent_application` no longer re-exports `SERVER_CONFIG_ID`; it is `bc_issuance::subjects::SERVER_CONFIG_ID`.

@@ -35,8 +35,9 @@ Create a new `compose.yaml` file with the following content:
 name: ssi-agent
 
 services:
-  # UniCore runs on EventSourcingDB, in evaluation mode without a licence. Its data is kept in
-  # the volume `eventsourcingdb`, which requires an API token of at least 32 characters; replace the placeholder.
+  # UniCore runs on the free tier of EventSourcingDB for now, without a licence; unlimited use requires a licence
+  # of EventSourcingDB. Its data is kept in the volume `eventsourcingdb`, which requires an API token of at least
+  # 32 characters; replace the placeholder.
   eventsourcingdb:
     image: thenativeweb/eventsourcingdb:1.3.0
     restart: always

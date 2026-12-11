@@ -43,6 +43,14 @@ pub struct EventsState {
     pub event_publishing: Option<Arc<EventPublishing>>,
 }
 
+/// How the OpenAPI documents describe the `503` of an operation that changes an event publisher: the conflict of its
+/// write, as [`AGGREGATE_CONFLICT_RESPONSE`](crate::error::AGGREGATE_CONFLICT_RESPONSE) describes it, or an
+/// application without the event publishing context ([`EventsState::event_publishing`]).
+pub(crate) const EVENT_PUBLISHER_UNAVAILABLE_RESPONSE: &str =
+    "A write of the request conflicted with another write recorded at the same time \
+     (`persistence#aggregate-conflict`), or the event publishing service is not configured \
+     (`events#event-publishing-unavailable`)";
+
 impl EventsState {
     #[must_use]
     pub fn new(
@@ -201,7 +209,8 @@ pub fn sse_router(state: Arc<EventsState>) -> Router {
 /// # Note on delivery guarantee
 ///
 /// This is a **live feed, not a source of truth.** Catch-up is bounded, and a reconnecting subscriber could
-/// miss events. Gaps are signalled where detectable (`lagged`, `truncated`), not prevented.
+/// miss events. Gaps are signalled where detectable (`lagged`, `truncated`), not prevented. The response ends after a
+/// `truncated` frame whose `id` is a cursor; a reconnect with that `id` as `Last-Event-ID` reads on from the cut.
 ///
 /// This endpoint is suitable for a UI activity feed and external subscribers. Projections, syncs and audit consumers must reconcile against
 /// the REST endpoints. Full detail in `problem-details/events`.
@@ -318,6 +327,7 @@ pub async fn events_sse_handler(
 
     // 4a. The catch-up stopped on the limit, or on the number of stored events it reads, so events between the last one
     // above and the live stream are in neither.
+    let ends_at_the_cut = catch_up.truncated && catch_up.resume_after.is_some();
     if catch_up.truncated {
         let mut frame = sse::Event::default().event("truncated").data(
             json!({
@@ -328,7 +338,7 @@ pub async fn events_sse_handler(
             .to_string(),
         );
 
-        // A browser `EventSource` takes its next `Last-Event-ID` from the frame's `id` and never
+        // A browser `EventSource` takes its next `Last-Event-ID` from the last frame's `id` and never
         // from the payload, so without this a reconnect repeats the query that truncated.
         if let Some(resume_after) = catch_up.resume_after.as_deref() {
             frame = frame.id(encode_event_id(resume_after));
@@ -340,8 +350,8 @@ pub async fn events_sse_handler(
     let catchup_stream = futures::stream::iter(catchup_items);
 
     // 5. The live events after the catch-up: one in the range of the catch-up, at or before the last event stored when it
-    // was asked, is skipped, by comparing the IDs, which are positions in the database, also when the catch-up was cut
-    // before it, so that no live frame moves a client's `Last-Event-ID` past a cut.
+    // was asked, is skipped, by comparing the IDs, which are positions in the database, also when the catch-up asked
+    // for no events or was cut without a cursor.
     let up_to: Option<u64> = catch_up.up_to.as_deref().and_then(|id| id.parse().ok());
     let live_stream = live_subscription
         .filter(move |result| {
@@ -366,7 +376,14 @@ pub async fn events_sse_handler(
             }
         });
 
-    // 6. Chain historical catch-up stream with real-time live stream.
+    // 6. Chain historical catch-up stream with real-time live stream. After a `truncated` frame with a cursor the
+    // response ends instead: the cursor stays the last `id` the client received, and the reconnect with it reads on
+    // from the cut. A live frame would move the client's `Last-Event-ID` past the events that were cut.
+    let live_stream = if ends_at_the_cut {
+        futures::stream::empty().left_stream()
+    } else {
+        live_stream.right_stream()
+    };
     let sse_stream = catchup_stream.chain(live_stream);
 
     Ok(Sse::new(sse_stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))))

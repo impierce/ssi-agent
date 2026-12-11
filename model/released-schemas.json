@@ -1,0 +1,4182 @@
+{
+  "com.impierce.unicore.authorization.access-token.issued": {
+    "type": "object",
+    "properties": {
+      "access_token_id": {
+        "type": "string"
+      },
+      "user_id": {
+        "type": "string"
+      },
+      "client_id": {
+        "type": "string"
+      },
+      "scopes": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "issued_at": {
+        "type": [
+          "integer",
+          "string"
+        ],
+        "description": "Unix time in seconds; a placeholder in scenarios."
+      },
+      "access_token_expires_at": {
+        "type": [
+          "integer",
+          "string"
+        ],
+        "description": "Unix time in seconds; a placeholder in scenarios."
+      },
+      "refresh_token_expires_at": {
+        "type": [
+          "integer",
+          "string",
+          "null"
+        ],
+        "description": "Unix time in seconds; a placeholder in scenarios."
+      },
+      "issuer_state": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "access_token_id",
+      "user_id",
+      "client_id",
+      "scopes",
+      "issued_at",
+      "access_token_expires_at",
+      "refresh_token_expires_at",
+      "issuer_state"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.authorization.authorization-code.created": {
+    "type": "object",
+    "properties": {
+      "authorization_code_id": {
+        "type": "string",
+        "description": "The code."
+      },
+      "client_id": {
+        "type": "string"
+      },
+      "redirect_uri": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "code_challenge": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "code_challenge_method": {
+        "enum": [
+          "S256",
+          "plain",
+          null
+        ]
+      },
+      "issuer_state": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "expires_at": {
+        "type": [
+          "integer",
+          "string"
+        ],
+        "description": "Unix time in seconds; a placeholder in scenarios."
+      }
+    },
+    "required": [
+      "authorization_code_id",
+      "client_id",
+      "redirect_uri",
+      "code_challenge",
+      "code_challenge_method",
+      "issuer_state",
+      "expires_at"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.authorization.authorization-code.redeemed": {
+    "type": "object",
+    "properties": {
+      "authorization_code_id": {
+        "type": "string"
+      },
+      "redeemed": {
+        "const": true
+      }
+    },
+    "required": [
+      "authorization_code_id",
+      "redeemed"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.authorization.client.registered": {
+    "type": "object",
+    "properties": {
+      "client_id": {
+        "type": "string"
+      },
+      "client_secret": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "client_name": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "logo_uri": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "policy_uri": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "tos_uri": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "redirect_uris": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "grant_types": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "response_types": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "token_endpoint_auth_method": {
+        "type": "string"
+      },
+      "require_pkce": {
+        "type": "boolean"
+      },
+      "code_challenge_methods_supported": {
+        "type": "array",
+        "items": {
+          "enum": [
+            "S256",
+            "plain"
+          ]
+        }
+      },
+      "require_pushed_authorization_request": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "client_id",
+      "client_secret",
+      "client_name",
+      "logo_uri",
+      "policy_uri",
+      "tos_uri",
+      "redirect_uris",
+      "grant_types",
+      "response_types",
+      "token_endpoint_auth_method",
+      "require_pkce",
+      "code_challenge_methods_supported",
+      "require_pushed_authorization_request"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.authorization.oauth2-authorization-request.consent-granted": {
+    "type": "object",
+    "properties": {
+      "oauth2_authorization_request_id": {
+        "type": "string"
+      },
+      "consent_status": {
+        "const": "Granted"
+      }
+    },
+    "required": [
+      "oauth2_authorization_request_id",
+      "consent_status"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.authorization.oauth2-authorization-request.consent-rejected": {
+    "type": "object",
+    "properties": {
+      "oauth2_authorization_request_id": {
+        "type": "string"
+      },
+      "consent_status": {
+        "const": "Rejected"
+      }
+    },
+    "required": [
+      "oauth2_authorization_request_id",
+      "consent_status"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.authorization.oauth2-authorization-request.created": {
+    "type": "object",
+    "properties": {
+      "oauth2_authorization_request_id": {
+        "type": "string"
+      },
+      "response_type": {
+        "type": "string"
+      },
+      "state": {
+        "type": "string",
+        "description": "The `state` of the request; the empty string without one."
+      },
+      "client_id": {
+        "type": "string"
+      },
+      "redirect_uri": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "scope": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "issuer_state": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "authorization_details": {
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "openid_credential"
+            },
+            "credential_configuration_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "credential_configuration_id"
+          ]
+        }
+      },
+      "code_challenge": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "code_challenge_method": {
+        "enum": [
+          "S256",
+          "plain",
+          null
+        ]
+      },
+      "expires_at": {
+        "type": "integer",
+        "description": "Unix time in seconds."
+      },
+      "openid4vp_request": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "description": "The OpenID4VP request of an interactive request."
+      },
+      "presentation_request_state": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "The `state` of the OpenID4VP request of an interactive request, a UUID the facade generates; `null` for a pushed request."
+      }
+    },
+    "required": [
+      "oauth2_authorization_request_id",
+      "response_type",
+      "state",
+      "client_id",
+      "redirect_uri",
+      "scope",
+      "issuer_state",
+      "authorization_details",
+      "code_challenge",
+      "code_challenge_method",
+      "expires_at",
+      "openid4vp_request",
+      "presentation_request_state"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.authorization.oauth2-authorization-request.expired": {
+    "type": "object",
+    "properties": {
+      "oauth2_authorization_request_id": {
+        "type": "string"
+      },
+      "consent_status": {
+        "const": "Expired"
+      }
+    },
+    "required": [
+      "oauth2_authorization_request_id",
+      "consent_status"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.event-publishing.event-publisher.activated": {
+    "type": "object",
+    "properties": {
+      "filter": {
+        "type": "object",
+        "properties": {
+          "types": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "types"
+        ],
+        "additionalProperties": false
+      },
+      "config": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "http"
+              },
+              "targetUrl": {
+                "type": "string"
+              },
+              "headers": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "type",
+              "targetUrl"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "nats"
+              },
+              "natsUrl": {
+                "type": "string"
+              },
+              "subject": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "natsUrl",
+              "subject"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "occurred_at": {
+        "type": "string",
+        "description": "RFC 3339; a placeholder in scenarios."
+      }
+    },
+    "required": [
+      "filter",
+      "config",
+      "occurred_at"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.event-publishing.event-publisher.created": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string",
+        "description": "Equal to the aggregate ID."
+      },
+      "name": {
+        "type": "string"
+      },
+      "description": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "enabled": {
+        "type": "boolean"
+      },
+      "filter": {
+        "type": "object",
+        "properties": {
+          "types": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "types"
+        ],
+        "additionalProperties": false
+      },
+      "config": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "http"
+              },
+              "targetUrl": {
+                "type": "string"
+              },
+              "headers": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "type",
+              "targetUrl"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "nats"
+              },
+              "natsUrl": {
+                "type": "string"
+              },
+              "subject": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "natsUrl",
+              "subject"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "occurred_at": {
+        "type": "string",
+        "description": "RFC 3339; a placeholder in scenarios."
+      }
+    },
+    "required": [
+      "id",
+      "name",
+      "description",
+      "enabled",
+      "filter",
+      "config",
+      "occurred_at"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.event-publishing.event-publisher.deactivated": {
+    "type": "object",
+    "properties": {
+      "occurred_at": {
+        "type": "string",
+        "description": "RFC 3339; a placeholder in scenarios."
+      }
+    },
+    "required": [
+      "occurred_at"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.event-publishing.event-publisher.deleted": {
+    "type": "object",
+    "properties": {
+      "occurred_at": {
+        "type": "string",
+        "description": "RFC 3339; a placeholder in scenarios."
+      }
+    },
+    "required": [
+      "occurred_at"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.event-publishing.event-publisher.updated": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string"
+      },
+      "description": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "enabled": {
+        "type": "boolean"
+      },
+      "filter": {
+        "type": "object",
+        "properties": {
+          "types": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "types"
+        ],
+        "additionalProperties": false
+      },
+      "config": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "http"
+              },
+              "targetUrl": {
+                "type": "string"
+              },
+              "headers": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "type",
+              "targetUrl"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "nats"
+              },
+              "natsUrl": {
+                "type": "string"
+              },
+              "subject": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "natsUrl",
+              "subject"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "occurred_at": {
+        "type": "string",
+        "description": "RFC 3339; a placeholder in scenarios."
+      }
+    },
+    "required": [
+      "name",
+      "description",
+      "enabled",
+      "filter",
+      "config",
+      "occurred_at"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.holder.holder-credential.credential-added": {
+    "type": "object",
+    "properties": {
+      "holder_credential_id": {
+        "type": "string"
+      },
+      "received_offer_id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "credential": {
+        "type": "string"
+      },
+      "data": {
+        "type": "object",
+        "properties": {
+          "raw": {}
+        },
+        "additionalProperties": false,
+        "required": [
+          "raw"
+        ]
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "holder_credential_id",
+      "received_offer_id",
+      "credential",
+      "data"
+    ]
+  },
+  "com.impierce.unicore.holder.presentation.created": {
+    "type": "object",
+    "properties": {
+      "presentation_id": {
+        "type": "string"
+      },
+      "signed_presentation": {
+        "type": "string"
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "presentation_id",
+      "signed_presentation"
+    ]
+  },
+  "com.impierce.unicore.holder.received-offer.credential-offer-accepted": {
+    "type": "object",
+    "properties": {
+      "received_offer_id": {
+        "type": "string"
+      },
+      "status": {
+        "const": "Accepted"
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "received_offer_id",
+      "status"
+    ]
+  },
+  "com.impierce.unicore.holder.received-offer.credential-offer-received": {
+    "type": "object",
+    "properties": {
+      "received_offer_id": {
+        "type": "string"
+      },
+      "credential_offer": {
+        "type": "object",
+        "properties": {
+          "credential_issuer": {
+            "type": "string"
+          },
+          "credential_configuration_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "grants": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "credential_issuer",
+          "credential_configuration_ids"
+        ]
+      },
+      "credential_configurations": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "object"
+        }
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "received_offer_id",
+      "credential_offer",
+      "credential_configurations"
+    ]
+  },
+  "com.impierce.unicore.holder.received-offer.credential-offer-rejected": {
+    "type": "object",
+    "properties": {
+      "received_offer_id": {
+        "type": "string"
+      },
+      "status": {
+        "const": "Rejected"
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "received_offer_id",
+      "status"
+    ]
+  },
+  "com.impierce.unicore.holder.received-offer.credential-response-received": {
+    "type": "object",
+    "properties": {
+      "received_offer_id": {
+        "type": "string"
+      },
+      "status": {
+        "const": "CredentialsReceived"
+      },
+      "credentials": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "holder_credential_id": {
+              "type": "string"
+            },
+            "credential": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "holder_credential_id",
+            "credential"
+          ]
+        }
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "received_offer_id",
+      "status",
+      "credentials"
+    ]
+  },
+  "com.impierce.unicore.holder.received-offer.token-response-received": {
+    "type": "object",
+    "properties": {
+      "received_offer_id": {
+        "type": "string"
+      },
+      "token_response": {
+        "type": "object",
+        "properties": {
+          "access_token": {
+            "type": "string"
+          },
+          "token_type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "access_token",
+          "token_type"
+        ]
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "received_offer_id",
+      "token_response"
+    ]
+  },
+  "com.impierce.unicore.identity.connection.added": {
+    "type": "object",
+    "properties": {
+      "connection_id": {
+        "type": "string"
+      },
+      "display": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "description": "The first display of the issuer metadata: its `name`, `locale` and `logo`. `null` without a display or without a name in it.",
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "locale": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "logo": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "uri": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "alt_text": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "uri",
+              "alt_text"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "name",
+          "locale",
+          "logo"
+        ],
+        "additionalProperties": false
+      },
+      "url": {
+        "type": "string"
+      },
+      "dids": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "first_interacted_at": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "An RFC 3339 date and time."
+      },
+      "last_interacted_at": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "An RFC 3339 date and time."
+      },
+      "validations": {
+        "type": "array",
+        "description": "The outcome of validating the linkage of the URL's domain to each DID its DID configuration names, or one outcome for the domain without DID, followed by the outcome of each presentation those DIDs link.",
+        "items": {
+          "type": "object",
+          "properties": {
+            "DomainLinkage": {
+              "type": "object",
+              "properties": {
+                "domain": {
+                  "type": "string"
+                },
+                "did": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "result": {
+                  "type": "object"
+                }
+              },
+              "required": [
+                "domain",
+                "did",
+                "result"
+              ]
+            },
+            "LinkedVp": {
+              "type": "object",
+              "properties": {
+                "url": {
+                  "type": "string"
+                },
+                "did": {
+                  "type": "string"
+                },
+                "domain_linkage_valid": {
+                  "type": "boolean"
+                },
+                "result": {
+                  "type": "object"
+                },
+                "credentials": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "credential": {
+                        "description": "The credential decoded from the JWT, left out if it cannot be."
+                      },
+                      "credential_v2": {
+                        "description": "The credential of a VCDM 2.0 presentation, left out if none."
+                      },
+                      "jwt": {
+                        "type": "string"
+                      },
+                      "result": {
+                        "type": "object"
+                      }
+                    },
+                    "required": [
+                      "jwt",
+                      "result"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "url",
+                "did",
+                "domain_linkage_valid",
+                "result",
+                "credentials"
+              ]
+            }
+          },
+          "minProperties": 1,
+          "maxProperties": 1
+        }
+      }
+    },
+    "required": [
+      "connection_id",
+      "display",
+      "url",
+      "dids",
+      "first_interacted_at",
+      "last_interacted_at",
+      "validations"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.connection.changes-accepted": {
+    "type": "object",
+    "properties": {
+      "connection_id": {
+        "type": "string"
+      },
+      "display": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "description": "The first display of the issuer metadata: its `name`, `locale` and `logo`. `null` without a display or without a name in it.",
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "locale": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "logo": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "uri": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "alt_text": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "uri",
+              "alt_text"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "name",
+          "locale",
+          "logo"
+        ],
+        "additionalProperties": false
+      },
+      "dids": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "last_interacted_at": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "An RFC 3339 date and time."
+      },
+      "pending_changes": {
+        "type": "null"
+      }
+    },
+    "required": [
+      "connection_id",
+      "display",
+      "dids",
+      "last_interacted_at",
+      "pending_changes"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.connection.removed": {
+    "type": "object",
+    "properties": {
+      "connection_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "connection_id"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.connection.synced": {
+    "type": "object",
+    "properties": {
+      "connection_id": {
+        "type": "string"
+      },
+      "validations": {
+        "type": "array",
+        "description": "The outcome of validating the linkage of the URL's domain to each DID its DID configuration names, or one outcome for the domain without DID, followed by the outcome of each presentation those DIDs link.",
+        "items": {
+          "type": "object",
+          "properties": {
+            "DomainLinkage": {
+              "type": "object",
+              "properties": {
+                "domain": {
+                  "type": "string"
+                },
+                "did": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "result": {
+                  "type": "object"
+                }
+              },
+              "required": [
+                "domain",
+                "did",
+                "result"
+              ]
+            },
+            "LinkedVp": {
+              "type": "object",
+              "properties": {
+                "url": {
+                  "type": "string"
+                },
+                "did": {
+                  "type": "string"
+                },
+                "domain_linkage_valid": {
+                  "type": "boolean"
+                },
+                "result": {
+                  "type": "object"
+                },
+                "credentials": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "credential": {
+                        "description": "The credential decoded from the JWT, left out if it cannot be."
+                      },
+                      "credential_v2": {
+                        "description": "The credential of a VCDM 2.0 presentation, left out if none."
+                      },
+                      "jwt": {
+                        "type": "string"
+                      },
+                      "result": {
+                        "type": "object"
+                      }
+                    },
+                    "required": [
+                      "jwt",
+                      "result"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "url",
+                "did",
+                "domain_linkage_valid",
+                "result",
+                "credentials"
+              ]
+            }
+          },
+          "minProperties": 1,
+          "maxProperties": 1
+        }
+      },
+      "pending_changes": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "description": "The display and DIDs the sync found, when they differ from the connection's.",
+        "properties": {
+          "dids": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "display": {
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "dids",
+          "display"
+        ],
+        "additionalProperties": false
+      },
+      "last_interacted_at": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "An RFC 3339 date and time."
+      }
+    },
+    "required": [
+      "connection_id",
+      "validations",
+      "pending_changes",
+      "last_interacted_at"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.document.created": {
+    "type": "object",
+    "properties": {
+      "document_id": {
+        "type": "string"
+      },
+      "did_method": {
+        "enum": [
+          "did:jwk",
+          "did:key",
+          "did:web"
+        ]
+      },
+      "status": {
+        "enum": [
+          "SignAndValidate",
+          "Disabled"
+        ]
+      },
+      "document": {
+        "type": "object",
+        "description": "The whole DID document after the change, in the JSON of DID Core: `@context` for `did:web`, `id`, the verification methods with every relationship, and the services.",
+        "properties": {
+          "@context": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "verificationMethod": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "service": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "with_fixed_algorithm": {
+        "enum": [
+          "ES256",
+          "EdDSA",
+          null
+        ]
+      }
+    },
+    "required": [
+      "document_id",
+      "did_method",
+      "status",
+      "document",
+      "with_fixed_algorithm"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.document.did-web-overwritten": {
+    "type": "object",
+    "properties": {
+      "document_id": {
+        "type": "string"
+      },
+      "previous_did": {
+        "type": "string"
+      },
+      "document": {
+        "type": "object",
+        "description": "The whole DID document after the change, in the JSON of DID Core: `@context` for `did:web`, `id`, the verification methods with every relationship, and the services.",
+        "properties": {
+          "@context": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "verificationMethod": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "service": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    "required": [
+      "document_id",
+      "previous_did",
+      "document"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.document.public-key-added": {
+    "type": "object",
+    "properties": {
+      "document_id": {
+        "type": "string"
+      },
+      "verification_method_id": {
+        "type": "string"
+      },
+      "key_id": {
+        "type": "string"
+      },
+      "document": {
+        "type": "object",
+        "description": "The whole DID document after the change, in the JSON of DID Core: `@context` for `did:web`, `id`, the verification methods with every relationship, and the services.",
+        "properties": {
+          "@context": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "verificationMethod": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "service": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    "required": [
+      "document_id",
+      "verification_method_id",
+      "key_id",
+      "document"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.document.public-key-removed": {
+    "type": "object",
+    "properties": {
+      "document_id": {
+        "type": "string"
+      },
+      "verification_method_id": {
+        "type": "string"
+      },
+      "document": {
+        "type": "object",
+        "description": "The whole DID document after the change, in the JSON of DID Core: `@context` for `did:web`, `id`, the verification methods with every relationship, and the services.",
+        "properties": {
+          "@context": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "verificationMethod": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "service": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    "required": [
+      "document_id",
+      "verification_method_id",
+      "document"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.document.public-key-updated": {
+    "type": "object",
+    "properties": {
+      "document_id": {
+        "type": "string"
+      },
+      "document": {
+        "type": "object",
+        "description": "The whole DID document after the change, in the JSON of DID Core: `@context` for `did:web`, `id`, the verification methods with every relationship, and the services.",
+        "properties": {
+          "@context": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "verificationMethod": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "service": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    "required": [
+      "document_id",
+      "document"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.document.service-added": {
+    "type": "object",
+    "properties": {
+      "document_id": {
+        "type": "string"
+      },
+      "document": {
+        "type": "object",
+        "description": "The whole DID document after the change, in the JSON of DID Core: `@context` for `did:web`, `id`, the verification methods with every relationship, and the services.",
+        "properties": {
+          "@context": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "verificationMethod": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "service": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    "required": [
+      "document_id",
+      "document"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.document.service-removed": {
+    "type": "object",
+    "properties": {
+      "document_id": {
+        "type": "string"
+      },
+      "document": {
+        "type": "object",
+        "description": "The whole DID document after the change, in the JSON of DID Core: `@context` for `did:web`, `id`, the verification methods with every relationship, and the services.",
+        "properties": {
+          "@context": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "verificationMethod": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "service": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    "required": [
+      "document_id",
+      "document"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.document.signing-key-deselected": {
+    "type": "object",
+    "properties": {
+      "document_id": {
+        "type": "string"
+      },
+      "algorithm": {
+        "enum": [
+          "ES256",
+          "EdDSA",
+          "RS256",
+          "HS256",
+          "ES384",
+          "PS256"
+        ]
+      }
+    },
+    "required": [
+      "document_id",
+      "algorithm"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.document.signing-key-selected": {
+    "type": "object",
+    "properties": {
+      "document_id": {
+        "type": "string"
+      },
+      "algorithm": {
+        "enum": [
+          "ES256",
+          "EdDSA"
+        ]
+      },
+      "verification_method_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "document_id",
+      "algorithm",
+      "verification_method_id"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.document.status-updated": {
+    "type": "object",
+    "properties": {
+      "document_id": {
+        "type": "string",
+        "description": "Empty for a document never created."
+      },
+      "status": {
+        "enum": [
+          "SignAndValidate",
+          "Disabled"
+        ]
+      }
+    },
+    "required": [
+      "document_id",
+      "status"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.profile.country-updated": {
+    "type": "object",
+    "properties": {
+      "country": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "source": {
+        "enum": [
+          "Provisioned",
+          "Default",
+          "Runtime",
+          "None"
+        ]
+      }
+    },
+    "required": [
+      "country",
+      "source"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.profile.created": {
+    "type": "object",
+    "properties": {
+      "profile_id": {
+        "type": "string"
+      },
+      "display_name": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "description": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "logo": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "uri": {
+            "type": "string",
+            "description": "A URL; a `data:` URI is taken as well."
+          },
+          "alt_text": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "country": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "source": {
+        "enum": [
+          "Provisioned",
+          "Default",
+          "Runtime",
+          "None"
+        ]
+      }
+    },
+    "required": [
+      "profile_id",
+      "display_name",
+      "description",
+      "logo",
+      "country",
+      "source"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.profile.description-updated": {
+    "type": "object",
+    "properties": {
+      "description": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "source": {
+        "enum": [
+          "Provisioned",
+          "Default",
+          "Runtime",
+          "None"
+        ]
+      }
+    },
+    "required": [
+      "description",
+      "source"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.profile.display-name-updated": {
+    "type": "object",
+    "properties": {
+      "display_name": {
+        "type": "string"
+      },
+      "source": {
+        "enum": [
+          "Provisioned",
+          "Default",
+          "Runtime",
+          "None"
+        ]
+      }
+    },
+    "required": [
+      "display_name",
+      "source"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.profile.logo-updated": {
+    "type": "object",
+    "properties": {
+      "logo": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "uri": {
+            "type": "string",
+            "description": "A URL; a `data:` URI is taken as well."
+          },
+          "alt_text": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "source": {
+        "enum": [
+          "Provisioned",
+          "Default",
+          "Runtime",
+          "None"
+        ]
+      }
+    },
+    "required": [
+      "logo",
+      "source"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.profile.source-updated": {
+    "type": "object",
+    "properties": {
+      "source": {
+        "enum": [
+          "Provisioned",
+          "Default",
+          "Runtime",
+          "None"
+        ]
+      }
+    },
+    "required": [
+      "source"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.service.linked-domains-added": {
+    "type": "object",
+    "properties": {
+      "service_id": {
+        "type": "string"
+      },
+      "service": {
+        "type": "object",
+        "description": "The `LinkedDomains` entry for the documents, under the ID `did:place:holder#<service ID>`; its endpoint is the one origin as a string, or `{ origins: [...] }` for several.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "serviceEndpoint": {
+            "type": [
+              "string",
+              "object"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "serviceEndpoint"
+        ]
+      },
+      "resource": {
+        "type": "object",
+        "description": "The DID configuration resource with every Domain Linkage Credential, a JWT each.",
+        "properties": {
+          "LinkedDomains": {
+            "type": "object",
+            "properties": {
+              "@context": {
+                "type": "string"
+              },
+              "linked_dids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "@context",
+              "linked_dids"
+            ]
+          }
+        },
+        "required": [
+          "LinkedDomains"
+        ]
+      },
+      "is_deleted": {
+        "const": false
+      },
+      "origins": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "service_id",
+      "service",
+      "resource",
+      "is_deleted",
+      "origins"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.service.linked-domains-credentials-renewed": {
+    "type": "object",
+    "properties": {
+      "service_id": {
+        "type": "string"
+      },
+      "service": {
+        "type": "object",
+        "description": "The `LinkedDomains` entry for the documents, under the ID `did:place:holder#<service ID>`; its endpoint is the one origin as a string, or `{ origins: [...] }` for several.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "serviceEndpoint": {
+            "type": [
+              "string",
+              "object"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "serviceEndpoint"
+        ]
+      },
+      "resource": {
+        "type": "object",
+        "description": "The DID configuration resource with every Domain Linkage Credential, a JWT each.",
+        "properties": {
+          "LinkedDomains": {
+            "type": "object",
+            "properties": {
+              "@context": {
+                "type": "string"
+              },
+              "linked_dids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "@context",
+              "linked_dids"
+            ]
+          }
+        },
+        "required": [
+          "LinkedDomains"
+        ]
+      },
+      "is_deleted": {
+        "const": false
+      },
+      "origins": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "service_id",
+      "service",
+      "resource",
+      "is_deleted",
+      "origins"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.service.linked-domains-removed": {
+    "type": "object",
+    "properties": {
+      "service_id": {
+        "type": "string"
+      },
+      "service": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "description": "The `LinkedDomains` entry for the documents, under the ID `did:place:holder#<service ID>`; its endpoint is the one origin as a string, or `{ origins: [...] }` for several.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "serviceEndpoint": {
+            "type": [
+              "string",
+              "object"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "serviceEndpoint"
+        ]
+      },
+      "resource": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "description": "The DID configuration resource with every Domain Linkage Credential, a JWT each.",
+        "properties": {
+          "LinkedDomains": {
+            "type": "object",
+            "properties": {
+              "@context": {
+                "type": "string"
+              },
+              "linked_dids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "@context",
+              "linked_dids"
+            ]
+          }
+        },
+        "required": [
+          "LinkedDomains"
+        ]
+      },
+      "is_deleted": {
+        "type": "boolean"
+      },
+      "origins": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "service_id",
+      "service",
+      "resource",
+      "is_deleted",
+      "origins"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.service.linked-verifiable-presentations-added": {
+    "type": "object",
+    "properties": {
+      "service_id": {
+        "const": "linked-verifiable-presentation-service"
+      },
+      "presentations": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "presentation_id": {
+              "type": "string"
+            },
+            "holder": {
+              "type": "string",
+              "description": "The DID that signed the presentation."
+            },
+            "url": {
+              "type": "string",
+              "description": "Where the presentation is published."
+            }
+          },
+          "required": [
+            "presentation_id",
+            "holder",
+            "url"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "required": [
+      "service_id",
+      "presentations"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.service.linked-verifiable-presentations-removed": {
+    "type": "object",
+    "properties": {
+      "service_id": {
+        "const": "linked-verifiable-presentation-service"
+      },
+      "presentation_ids": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "service_id",
+      "presentation_ids"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.issuance.credential.notification-received": {
+    "additionalProperties": false,
+    "properties": {
+      "credential_id": {
+        "type": "string"
+      },
+      "notification": {
+        "description": "An OpenID4VCI notification request.",
+        "properties": {
+          "event": {
+            "enum": [
+              "credential_accepted",
+              "credential_failure",
+              "credential_deleted"
+            ]
+          },
+          "event_description": {
+            "type": "string"
+          },
+          "notification_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "notification_id",
+          "event"
+        ],
+        "type": "object"
+      }
+    },
+    "required": [
+      "credential_id",
+      "notification"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.credential.signed": {
+    "additionalProperties": false,
+    "properties": {
+      "credential_id": {
+        "type": "string"
+      },
+      "credential_status": {
+        "properties": {
+          "index": {
+            "type": "integer"
+          },
+          "status": {
+            "type": [
+              "string",
+              "integer"
+            ]
+          },
+          "status_list_url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "index",
+          "status",
+          "status_list_url"
+        ],
+        "type": "object"
+      },
+      "signed_credential": {
+        "description": "A JWT or an SD-JWT; a placeholder in scenarios.",
+        "type": "string"
+      },
+      "status": {
+        "const": "Issued"
+      }
+    },
+    "required": [
+      "credential_id",
+      "signed_credential",
+      "credential_status",
+      "status"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.credential.signed-credential-created": {
+    "additionalProperties": false,
+    "properties": {
+      "credential_id": {
+        "type": "string"
+      },
+      "notification_id": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "signed_credential": {
+        "description": "The signed credential as the API client gave it; a placeholder in scenarios.",
+        "type": "string"
+      },
+      "template_id": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "credential_id",
+      "template_id",
+      "signed_credential",
+      "notification_id"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.credential.status-updated": {
+    "additionalProperties": false,
+    "properties": {
+      "credential_id": {
+        "type": "string"
+      },
+      "credential_status": {
+        "properties": {
+          "index": {
+            "type": "integer"
+          },
+          "status": {
+            "type": [
+              "string",
+              "integer"
+            ]
+          },
+          "status_list_url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "index",
+          "status",
+          "status_list_url"
+        ],
+        "type": "object"
+      }
+    },
+    "required": [
+      "credential_id",
+      "credential_status"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.credential.unsigned-credential-created": {
+    "additionalProperties": false,
+    "properties": {
+      "created_at": {
+        "description": "RFC 3339; a placeholder in scenarios.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "credential_configuration": {
+        "description": "The `credential_configurations_supported` object of the template's configuration.",
+        "properties": {
+          "format": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "format"
+        ],
+        "type": "object"
+      },
+      "credential_id": {
+        "type": "string"
+      },
+      "data": {
+        "description": "The credential as it will be signed, under `raw`.",
+        "properties": {
+          "raw": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "raw"
+        ],
+        "type": "object"
+      },
+      "expires_at": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "notification_id": {
+        "description": "64 hexadecimal characters of 32 random bytes; a placeholder in scenarios.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "template_id": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "credential_id",
+      "template_id",
+      "data",
+      "notification_id",
+      "credential_configuration",
+      "created_at",
+      "expires_at"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.nonce.generated": {
+    "additionalProperties": false,
+    "properties": {
+      "c_nonce": {
+        "type": "string"
+      },
+      "is_redeemed": {
+        "const": false,
+        "description": "Always `false`."
+      }
+    },
+    "required": [
+      "c_nonce",
+      "is_redeemed"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.nonce.redeemed": {
+    "additionalProperties": false,
+    "properties": {
+      "c_nonce": {
+        "description": "The nonce, as generated.",
+        "type": "string"
+      },
+      "is_redeemed": {
+        "const": true,
+        "description": "Always `true`."
+      }
+    },
+    "required": [
+      "c_nonce",
+      "is_redeemed"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.offer.credential-offer-created": {
+    "additionalProperties": false,
+    "properties": {
+      "credential_offer": {
+        "description": "The credential offer by value, under `credential_offer`.",
+        "type": "object"
+      },
+      "credential_offer_uri": {
+        "description": "The `credential_offer_uri` of the offer, as an object.",
+        "type": "object"
+      },
+      "delivery_options": {
+        "properties": {
+          "recipient_email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": [
+          "object",
+          "null"
+        ]
+      },
+      "grant_types": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "offer_id": {
+        "type": "string"
+      },
+      "pre_authorized_code": {
+        "description": "64 hexadecimal characters of 32 random bytes; a placeholder in scenarios.",
+        "type": "string"
+      },
+      "status": {
+        "const": "Created"
+      },
+      "tx_code": {
+        "description": "A random transaction code; a placeholder in scenarios.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "offer_id",
+      "grant_types",
+      "credential_offer",
+      "credential_offer_uri",
+      "pre_authorized_code",
+      "status",
+      "tx_code",
+      "delivery_options"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.offer.credential-offer-email-sent": {
+    "additionalProperties": false,
+    "properties": {
+      "form_url_encoded_credential_offer": {
+        "type": "string"
+      },
+      "offer_id": {
+        "type": "string"
+      },
+      "offer_link": {
+        "type": "string"
+      },
+      "recipient_email": {
+        "type": "string"
+      },
+      "status": {
+        "const": "Pending"
+      }
+    },
+    "required": [
+      "offer_id",
+      "recipient_email",
+      "form_url_encoded_credential_offer",
+      "offer_link",
+      "status"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.offer.credential-offer-sent": {
+    "additionalProperties": false,
+    "properties": {
+      "offer_id": {
+        "type": "string"
+      },
+      "status": {
+        "const": "Pending"
+      },
+      "target_url": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "offer_id",
+      "target_url",
+      "status"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.offer.credential-request-verified": {
+    "additionalProperties": false,
+    "properties": {
+      "offer_id": {
+        "type": "string"
+      },
+      "subject_id": {
+        "description": "The holder's DID; a placeholder in scenarios.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "offer_id",
+      "subject_id"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.offer.credential-response-created": {
+    "additionalProperties": false,
+    "properties": {
+      "credential_response": {
+        "properties": {
+          "credentials": {
+            "items": {
+              "properties": {
+                "credential": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "notification_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "credentials"
+        ],
+        "type": "object"
+      },
+      "offer_id": {
+        "type": "string"
+      },
+      "status": {
+        "const": "Issued"
+      }
+    },
+    "required": [
+      "offer_id",
+      "credential_response",
+      "status"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.offer.credentials-added": {
+    "additionalProperties": false,
+    "properties": {
+      "credential_ids": {
+        "description": "The credentials of the command only.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "credential_offer": {
+        "description": "The credential offer by value, under `credential_offer`.",
+        "type": "object"
+      },
+      "offer_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "offer_id",
+      "credential_ids",
+      "credential_offer"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.offer.form-url-encoded-credential-offer-created": {
+    "additionalProperties": false,
+    "properties": {
+      "form_url_encoded_credential_offer": {
+        "type": "string"
+      },
+      "offer_id": {
+        "type": "string"
+      },
+      "status": {
+        "const": "Pending"
+      }
+    },
+    "required": [
+      "offer_id",
+      "form_url_encoded_credential_offer",
+      "status"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.offer.tx-code-generated": {
+    "additionalProperties": false,
+    "properties": {
+      "delivery_options": {
+        "type": [
+          "object",
+          "null"
+        ]
+      },
+      "offer_id": {
+        "type": "string"
+      },
+      "tx_code": {
+        "description": "A placeholder in scenarios.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "offer_id",
+      "tx_code",
+      "delivery_options"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.public-offer.created": {
+    "additionalProperties": false,
+    "properties": {
+      "created_at": {
+        "description": "RFC 3339, the time of the command; a placeholder in scenarios.",
+        "type": "string"
+      },
+      "offer_id": {
+        "description": "The ID of the offer, which names the subject.",
+        "type": "string"
+      },
+      "template_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "offer_id",
+      "template_id",
+      "created_at"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.public-offer.deleted": {
+    "additionalProperties": false,
+    "properties": {
+      "offer_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "offer_id"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.public-offer.taken-offline": {
+    "additionalProperties": false,
+    "properties": {
+      "offer_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "offer_id"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.public-offer.taken-online": {
+    "additionalProperties": false,
+    "properties": {
+      "offer_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "offer_id"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.reissuance.created": {
+    "additionalProperties": false,
+    "properties": {
+      "created_at": {
+        "description": "RFC 3339, the time of the command, by the clock of the context (`agent_issuance` records `2010-01-01T00:00:00Z` under its feature `test_utils`). A placeholder in scenarios.",
+        "type": "string"
+      },
+      "credential_configuration_id": {
+        "description": "The ID of the template of the new credential.",
+        "type": "string"
+      },
+      "new_credential_id": {
+        "type": "string"
+      },
+      "offer_id": {
+        "type": "string"
+      },
+      "original_credential_id": {
+        "type": "string"
+      },
+      "reason": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "reissuance_id": {
+        "type": "string"
+      },
+      "trigger_type": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "triggered_by": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "reissuance_id",
+      "original_credential_id",
+      "new_credential_id",
+      "offer_id",
+      "credential_configuration_id",
+      "reason",
+      "trigger_type",
+      "triggered_by",
+      "created_at"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.server-config.credential-configuration-removed": {
+    "additionalProperties": false,
+    "properties": {
+      "credential_configuration_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "credential_configuration_id"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.server-config.credential-configuration-updated": {
+    "additionalProperties": false,
+    "properties": {
+      "authorization": {
+        "properties": {
+          "pre_authorized": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "pre_authorized"
+        ],
+        "type": "object"
+      },
+      "credential_configuration": {
+        "description": "The `credential_configurations_supported` object of the configuration; fields without value are left out.",
+        "type": "object"
+      },
+      "credential_configuration_id": {
+        "type": "string"
+      },
+      "provisioned": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "credential_configuration_id",
+      "provisioned",
+      "credential_configuration",
+      "authorization"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.server-config.cryptographic-binding-methods-updated": {
+    "additionalProperties": false,
+    "properties": {
+      "cryptographic_binding_methods_supported": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "cryptographic_binding_methods_supported"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.server-config.issuer-display-updated": {
+    "additionalProperties": false,
+    "properties": {
+      "display": {
+        "items": {
+          "type": "object"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "display"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.server-config.issuer-url-updated": {
+    "additionalProperties": false,
+    "properties": {
+      "url": {
+        "description": "The URL.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "url"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.server-config.server-metadata-initialized": {
+    "additionalProperties": false,
+    "properties": {
+      "authorization_server_metadata": {
+        "description": "RFC 8414 authorization server metadata; fields without value are left out.",
+        "properties": {
+          "issuer": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "issuer"
+        ],
+        "type": "object"
+      },
+      "credential_issuer_metadata": {
+        "description": "OpenID4VCI credential issuer metadata, with `credential_configurations_supported`; fields without value are left out.",
+        "properties": {
+          "credential_configurations_supported": {
+            "type": "object"
+          },
+          "credential_endpoint": {
+            "type": "string"
+          },
+          "credential_issuer": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "credential_issuer",
+          "credential_endpoint",
+          "credential_configurations_supported"
+        ],
+        "type": "object"
+      },
+      "cryptographic_binding_methods_supported": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "signing_algorithms_supported": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "authorization_server_metadata",
+      "credential_issuer_metadata",
+      "cryptographic_binding_methods_supported",
+      "signing_algorithms_supported"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.server-config.signing-algorithms-updated": {
+    "additionalProperties": false,
+    "properties": {
+      "credential_signing_alg_values_supported": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "signing_algorithms_supported": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "signing_algorithms_supported",
+      "credential_signing_alg_values_supported"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.status-list.created": {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "status_list": {
+        "description": "The whole list: `bits` and the ZLIB-compressed entries, base64url-encoded, as `lst`; a placeholder in scenarios.",
+        "properties": {
+          "bits": {
+            "const": 2
+          },
+          "lst": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "bits",
+          "lst"
+        ],
+        "type": "object"
+      },
+      "used_indices": {
+        "items": {
+          "type": "integer"
+        },
+        "maxItems": 0,
+        "type": "array"
+      }
+    },
+    "required": [
+      "id",
+      "status_list",
+      "used_indices"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.status-list.index-added": {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "index": {
+        "type": "integer"
+      },
+      "status": {
+        "description": "`VALID`, `INVALID` or `SUSPENDED`, or the number of the status otherwise.",
+        "type": [
+          "string",
+          "integer"
+        ]
+      },
+      "status_list": {
+        "description": "The whole list after the change; a placeholder in scenarios.",
+        "type": "object"
+      },
+      "used_indices": {
+        "description": "Every index in use, in the order they were added, this one last; a placeholder in scenarios.",
+        "items": {
+          "type": "integer"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "id",
+      "status_list",
+      "used_indices",
+      "index",
+      "status"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.issuance.status-list.index-updated": {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "index": {
+        "type": "integer"
+      },
+      "status": {
+        "description": "`VALID`, `INVALID` or `SUSPENDED`, or the number of the status otherwise.",
+        "type": [
+          "string",
+          "integer"
+        ]
+      },
+      "status_list": {
+        "description": "The whole list after the change; a placeholder in scenarios.",
+        "type": "object"
+      }
+    },
+    "required": [
+      "id",
+      "status_list",
+      "index",
+      "status"
+    ],
+    "type": "object"
+  },
+  "com.impierce.unicore.key-management.key-providers.added": {
+    "type": "object",
+    "properties": {
+      "provider_type": {
+        "enum": [
+          "in_memory",
+          "aws_kms_ambient",
+          "stackit_kms"
+        ]
+      },
+      "name": {
+        "type": "string",
+        "description": "Trimmed, of any length."
+      },
+      "settings": {
+        "type": "object",
+        "description": "Left out for a provider type without settings, and in events stored before providers had settings.",
+        "properties": {
+          "projectId": {
+            "type": "string"
+          },
+          "region": {
+            "enum": [
+              "eu01"
+            ]
+          },
+          "keyRingId": {
+            "type": "string"
+          },
+          "serviceAccountEmail": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "projectId",
+          "region",
+          "keyRingId",
+          "serviceAccountEmail"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "required": [
+      "provider_type",
+      "name"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.key-management.key-providers.removed": {
+    "type": "object",
+    "properties": {
+      "provider_type": {
+        "enum": [
+          "in_memory",
+          "aws_kms_ambient",
+          "stackit_kms"
+        ]
+      }
+    },
+    "required": [
+      "provider_type"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.key-management.key.adopted": {
+    "type": "object",
+    "properties": {
+      "reference": {
+        "type": "object",
+        "properties": {
+          "provider_type": {
+            "enum": [
+              "in_memory",
+              "aws_kms_ambient",
+              "stackit_kms"
+            ]
+          },
+          "settings": {
+            "type": "object",
+            "description": "The settings the provider had when the key was recorded, which say where the key is. Left out for a provider type without settings.",
+            "properties": {
+              "projectId": {
+                "type": "string"
+              },
+              "region": {
+                "enum": [
+                  "eu01"
+                ]
+              },
+              "keyRingId": {
+                "type": "string"
+              },
+              "serviceAccountEmail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "projectId",
+              "region",
+              "keyRingId",
+              "serviceAccountEmail"
+            ],
+            "additionalProperties": false
+          },
+          "provider_key_id": {
+            "type": "string",
+            "description": "The provider's ID that names the key for good."
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The label that named the key when it was recorded."
+          },
+          "algorithm": {
+            "enum": [
+              "ES256",
+              "EdDSA"
+            ],
+            "description": "The one algorithm the key signs with."
+          },
+          "public_key": {
+            "type": "object",
+            "description": "The public key as a JWK, P-256 for ES256 and Ed25519 for EdDSA.",
+            "properties": {
+              "kty": {
+                "enum": [
+                  "EC",
+                  "OKP"
+                ]
+              },
+              "crv": {
+                "enum": [
+                  "P-256",
+                  "Ed25519"
+                ]
+              },
+              "x": {
+                "type": "string"
+              },
+              "y": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kty",
+              "crv",
+              "x"
+            ]
+          }
+        },
+        "required": [
+          "provider_type",
+          "provider_key_id",
+          "label",
+          "algorithm",
+          "public_key"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "required": [
+      "reference"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.key-management.key.created": {
+    "type": "object",
+    "properties": {
+      "reference": {
+        "type": "object",
+        "properties": {
+          "provider_type": {
+            "enum": [
+              "in_memory",
+              "aws_kms_ambient",
+              "stackit_kms"
+            ]
+          },
+          "settings": {
+            "type": "object",
+            "description": "The settings the provider had when the key was recorded, which say where the key is. Left out for a provider type without settings.",
+            "properties": {
+              "projectId": {
+                "type": "string"
+              },
+              "region": {
+                "enum": [
+                  "eu01"
+                ]
+              },
+              "keyRingId": {
+                "type": "string"
+              },
+              "serviceAccountEmail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "projectId",
+              "region",
+              "keyRingId",
+              "serviceAccountEmail"
+            ],
+            "additionalProperties": false
+          },
+          "provider_key_id": {
+            "type": "string",
+            "description": "The provider's ID that names the key for good."
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The label that named the key when it was recorded."
+          },
+          "algorithm": {
+            "enum": [
+              "ES256",
+              "EdDSA"
+            ],
+            "description": "The one algorithm the key signs with."
+          },
+          "public_key": {
+            "type": "object",
+            "description": "The public key as a JWK, P-256 for ES256 and Ed25519 for EdDSA.",
+            "properties": {
+              "kty": {
+                "enum": [
+                  "EC",
+                  "OKP"
+                ]
+              },
+              "crv": {
+                "enum": [
+                  "P-256",
+                  "Ed25519"
+                ]
+              },
+              "x": {
+                "type": "string"
+              },
+              "y": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kty",
+              "crv",
+              "x"
+            ]
+          }
+        },
+        "required": [
+          "provider_type",
+          "provider_key_id",
+          "label",
+          "algorithm",
+          "public_key"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "required": [
+      "reference"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.key-management.key.deleted": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.library.catalog.appearance-changed": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "display": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "icon": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "description",
+          "icon"
+        ]
+      }
+    },
+    "required": [
+      "id",
+      "display"
+    ]
+  },
+  "com.impierce.unicore.library.catalog.created": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "display": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "icon": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Stored as given; any string, a `data:` URI included."
+          }
+        },
+        "required": [
+          "name",
+          "description",
+          "icon"
+        ]
+      },
+      "visibility": {
+        "enum": [
+          "Public",
+          "Private"
+        ]
+      }
+    },
+    "required": [
+      "id",
+      "display",
+      "visibility"
+    ]
+  },
+  "com.impierce.unicore.library.catalog.deleted": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "id"
+    ]
+  },
+  "com.impierce.unicore.library.catalog.made-private": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "visibility": {
+        "const": "Private"
+      }
+    },
+    "required": [
+      "id",
+      "visibility"
+    ]
+  },
+  "com.impierce.unicore.library.catalog.made-public": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "visibility": {
+        "const": "Public"
+      }
+    },
+    "required": [
+      "id",
+      "visibility"
+    ]
+  },
+  "com.impierce.unicore.library.catalog.template-ids-added": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "template_ids": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "minItems": 1
+      }
+    },
+    "required": [
+      "id",
+      "template_ids"
+    ]
+  },
+  "com.impierce.unicore.library.catalog.template-ids-removed": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "template_ids": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "minItems": 1
+      }
+    },
+    "required": [
+      "id",
+      "template_ids"
+    ]
+  },
+  "com.impierce.unicore.library.template.created": {
+    "type": "object",
+    "properties": {
+      "template_id": {
+        "type": "string"
+      },
+      "source_template_id": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "title": {
+        "type": "string"
+      },
+      "display": {
+        "oneOf": [
+          {
+            "type": "null"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "Empty means: the title."
+              },
+              "logo": {
+                "type": "object",
+                "properties": {
+                  "uri": {
+                    "type": "string",
+                    "description": "Stored as given; any string, a `data:` URI included."
+                  },
+                  "alt_text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "uri"
+                ]
+              }
+            },
+            "required": [
+              "name"
+            ]
+          }
+        ]
+      },
+      "data_model": {
+        "enum": [
+          "w3c_vc_data_model_v1-1",
+          "w3c_vc_data_model_v2-0",
+          "open_badges_3-0",
+          "european_learning_model_v3-3"
+        ]
+      },
+      "holder_type": {
+        "enum": [
+          "individual",
+          "organization"
+        ]
+      },
+      "tags": {
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "type": "string"
+        },
+        "minItems": 1
+      },
+      "status": {
+        "enum": [
+          "draft",
+          "published"
+        ]
+      },
+      "visibility": {
+        "enum": [
+          "private",
+          "public"
+        ]
+      },
+      "credential_expiration": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "never"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "duration"
+              },
+              "value": {
+                "type": "string",
+                "description": "An ISO 8601 duration."
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "date-time"
+              },
+              "value": {
+                "type": "string",
+                "description": "An RFC 3339 date and time."
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ]
+          }
+        ]
+      },
+      "description": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "type": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "schema": {
+        "description": "A JSON Schema of the claims, stored as given but for the normalization of Open Badges 3.0."
+      },
+      "schema_properties_attributes": {
+        "oneOf": [
+          {
+            "type": "null"
+          },
+          {
+            "type": "object",
+            "description": "By JSON Pointer of a property of the schema.",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "selectivelyDisclosable": {
+                  "type": "boolean"
+                },
+                "nonRemovable": {
+                  "type": "boolean"
+                },
+                "type": {
+                  "enum": [
+                    "country",
+                    "skill"
+                  ],
+                  "description": "A rendering hint, stored as given."
+                }
+              },
+              "required": [
+                "selectivelyDisclosable",
+                "nonRemovable"
+              ]
+            }
+          }
+        ]
+      },
+      "holder_authorization": {
+        "type": "object",
+        "properties": {
+          "pre_authorized": {
+            "type": "boolean"
+          },
+          "tx_code_constraints": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "pre_authorized"
+        ]
+      },
+      "origin": {
+        "type": "object",
+        "properties": {
+          "publisherUri": {
+            "type": "string"
+          },
+          "sourceTemplateId": {
+            "type": "string"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "checkForUpdates": {
+            "type": "boolean",
+            "description": "Absent means `true`."
+          }
+        },
+        "required": [
+          "publisherUri",
+          "sourceTemplateId",
+          "digest",
+          "checkForUpdates"
+        ]
+      }
+    },
+    "required": [
+      "template_id",
+      "source_template_id",
+      "title",
+      "display",
+      "data_model",
+      "holder_type",
+      "tags",
+      "status",
+      "visibility",
+      "credential_expiration",
+      "description",
+      "type",
+      "schema",
+      "schema_properties_attributes",
+      "holder_authorization"
+    ]
+  },
+  "com.impierce.unicore.library.template.credential-expiration-updated": {
+    "type": "object",
+    "properties": {
+      "template_id": {
+        "type": "string"
+      },
+      "credential_expiration": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "never"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "duration"
+              },
+              "value": {
+                "type": "string",
+                "description": "An ISO 8601 duration."
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "date-time"
+              },
+              "value": {
+                "type": "string",
+                "description": "An RFC 3339 date and time."
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ]
+          }
+        ]
+      }
+    },
+    "required": [
+      "template_id",
+      "credential_expiration"
+    ]
+  },
+  "com.impierce.unicore.library.template.deleted": {
+    "type": "object",
+    "properties": {
+      "template_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "template_id"
+    ]
+  },
+  "com.impierce.unicore.library.template.description-updated": {
+    "type": "object",
+    "properties": {
+      "template_id": {
+        "type": "string"
+      },
+      "description": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "template_id",
+      "description"
+    ]
+  },
+  "com.impierce.unicore.library.template.display-updated": {
+    "type": "object",
+    "properties": {
+      "template_id": {
+        "type": "string"
+      },
+      "display": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Empty means: the title."
+          },
+          "logo": {
+            "type": "object",
+            "properties": {
+              "uri": {
+                "type": "string",
+                "description": "Stored as given; any string, a `data:` URI included."
+              },
+              "alt_text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "uri"
+            ]
+          }
+        },
+        "required": [
+          "name"
+        ]
+      }
+    },
+    "required": [
+      "template_id",
+      "display"
+    ]
+  },
+  "com.impierce.unicore.library.template.holder-authorization-updated": {
+    "type": "object",
+    "properties": {
+      "template_id": {
+        "type": "string"
+      },
+      "holder_authorization": {
+        "type": "object",
+        "properties": {
+          "pre_authorized": {
+            "type": "boolean"
+          },
+          "tx_code_constraints": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "pre_authorized"
+        ]
+      }
+    },
+    "required": [
+      "template_id",
+      "holder_authorization"
+    ]
+  },
+  "com.impierce.unicore.library.template.origin-updated": {
+    "type": "object",
+    "properties": {
+      "template_id": {
+        "type": "string"
+      },
+      "origin": {
+        "oneOf": [
+          {
+            "type": "null"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "publisherUri": {
+                "type": "string"
+              },
+              "sourceTemplateId": {
+                "type": "string"
+              },
+              "digest": {
+                "type": "string"
+              },
+              "checkForUpdates": {
+                "type": "boolean",
+                "description": "Absent means `true`."
+              }
+            },
+            "required": [
+              "publisherUri",
+              "sourceTemplateId",
+              "digest",
+              "checkForUpdates"
+            ]
+          }
+        ]
+      }
+    },
+    "required": [
+      "template_id",
+      "origin"
+    ]
+  },
+  "com.impierce.unicore.library.template.schema-properties-attributes-updated": {
+    "type": "object",
+    "properties": {
+      "template_id": {
+        "type": "string"
+      },
+      "schema_properties_attributes": {
+        "type": "object",
+        "description": "By JSON Pointer of a property of the schema.",
+        "additionalProperties": {
+          "type": "object",
+          "properties": {
+            "selectivelyDisclosable": {
+              "type": "boolean"
+            },
+            "nonRemovable": {
+              "type": "boolean"
+            },
+            "type": {
+              "enum": [
+                "country",
+                "skill"
+              ],
+              "description": "A rendering hint, stored as given."
+            }
+          },
+          "required": [
+            "selectivelyDisclosable",
+            "nonRemovable"
+          ]
+        }
+      }
+    },
+    "required": [
+      "template_id",
+      "schema_properties_attributes"
+    ]
+  },
+  "com.impierce.unicore.library.template.schema-updated": {
+    "type": "object",
+    "properties": {
+      "template_id": {
+        "type": "string"
+      },
+      "schema": {
+        "description": "A JSON Schema of the claims, stored as given but for the normalization of Open Badges 3.0."
+      }
+    },
+    "required": [
+      "template_id",
+      "schema"
+    ]
+  },
+  "com.impierce.unicore.library.template.status-updated": {
+    "type": "object",
+    "properties": {
+      "template_id": {
+        "type": "string"
+      },
+      "status": {
+        "enum": [
+          "draft",
+          "published",
+          "archived",
+          "deleted"
+        ]
+      }
+    },
+    "required": [
+      "template_id",
+      "status"
+    ]
+  },
+  "com.impierce.unicore.library.template.tags-updated": {
+    "type": "object",
+    "properties": {
+      "template_id": {
+        "type": "string"
+      },
+      "tags": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "template_id",
+      "tags"
+    ]
+  },
+  "com.impierce.unicore.library.template.title-updated": {
+    "type": "object",
+    "properties": {
+      "template_id": {
+        "type": "string"
+      },
+      "title": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "template_id",
+      "title"
+    ]
+  },
+  "com.impierce.unicore.library.template.type-updated": {
+    "type": "object",
+    "properties": {
+      "template_id": {
+        "type": "string"
+      },
+      "type": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "template_id",
+      "type"
+    ]
+  },
+  "com.impierce.unicore.library.template.visibility-updated": {
+    "type": "object",
+    "properties": {
+      "template_id": {
+        "type": "string"
+      },
+      "visibility": {
+        "enum": [
+          "private",
+          "public"
+        ]
+      }
+    },
+    "required": [
+      "template_id",
+      "visibility"
+    ]
+  },
+  "com.impierce.unicore.verification.authorization-request.created": {
+    "type": "object",
+    "properties": {
+      "authorization_request": {
+        "description": "The request: SIOPv2 with `response_type` `id_token` and a `redirect_uri`, or OpenID4VP with `response_type` `vp_token`, a `response_uri` and the DCQL query. Fields the protocol types leave empty are left out.",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "redirect_uri": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string"
+              },
+              "response_type": {
+                "const": "id_token"
+              },
+              "scope": {
+                "type": "string"
+              },
+              "response_mode": {
+                "type": "string"
+              },
+              "nonce": {
+                "type": "string"
+              },
+              "client_metadata": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "client_id",
+              "redirect_uri",
+              "state",
+              "response_type",
+              "scope",
+              "nonce",
+              "client_metadata"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "response_uri": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string"
+              },
+              "response_type": {
+                "const": "vp_token"
+              },
+              "dcql_query": {
+                "type": "object"
+              },
+              "response_mode": {
+                "type": "string"
+              },
+              "scope": {
+                "type": "string"
+              },
+              "nonce": {
+                "type": "string"
+              },
+              "client_metadata": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "client_id",
+              "response_uri",
+              "state",
+              "response_type",
+              "dcql_query",
+              "response_mode",
+              "nonce",
+              "client_metadata"
+            ]
+          }
+        ]
+      }
+    },
+    "required": [
+      "authorization_request"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.verification.authorization-request.form-url-encoded-created": {
+    "type": "object",
+    "properties": {
+      "form_url_encoded_authorization_request": {
+        "type": "string",
+        "description": "`openid://?client_id=<client ID>&request_uri=<request URI>`, both percent-encoded."
+      }
+    },
+    "required": [
+      "form_url_encoded_authorization_request"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.verification.authorization-request.object-signed": {
+    "type": "object",
+    "properties": {
+      "signed_authorization_request_object": {
+        "type": "string",
+        "description": "A compact JWS; a placeholder in scenarios."
+      }
+    },
+    "required": [
+      "signed_authorization_request_object"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.verification.authorization-request.oid4vp-authorization-response-verified": {
+    "type": "object",
+    "properties": {
+      "vp_token": {
+        "type": "object",
+        "description": "The decoded VP token: for each credential query answered, the decoded credentials of its presentations, with all their claims.",
+        "additionalProperties": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object"
+          }
+        }
+      },
+      "state": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "validated": {
+        "type": "boolean",
+        "description": "Always `true`."
+      }
+    },
+    "required": [
+      "vp_token",
+      "state",
+      "validated"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.verification.authorization-request.siopv2-authorization-response-verified": {
+    "type": "object",
+    "properties": {
+      "id_token": {
+        "type": "string",
+        "description": "The ID token as the wallet sent it; a placeholder in scenarios."
+      },
+      "state": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "validated": {
+        "type": "boolean",
+        "description": "Always `true`."
+      }
+    },
+    "required": [
+      "id_token",
+      "state",
+      "validated"
+    ],
+    "additionalProperties": false
+  }
+}

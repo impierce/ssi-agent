@@ -1,5 +1,6 @@
 use crate::DOCUMENTATION_URL;
 use agent_shared::handlers::QueryHandlerError;
+use eventsourcingdb::WriteRefusal;
 use http_api_problem::ApiError;
 use hyper::StatusCode;
 use shared_kernel::authorization::AuthorizationError;
@@ -38,6 +39,11 @@ impl IntoApiErrorExt for AuthorizationError {
 
 type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
 
+/// How the OpenAPI documents describe [`aggregate_conflict`] on an operation that has no description of its own for
+/// it.
+pub(crate) const AGGREGATE_CONFLICT_RESPONSE: &str =
+    "A write of the request conflicted with another write recorded at the same time (`persistence#aggregate-conflict`)";
+
 /// A command lost a race with another write to its aggregate.
 pub(crate) fn aggregate_conflict() -> ApiError {
     ApiError::builder(StatusCode::SERVICE_UNAVAILABLE)
@@ -53,6 +59,26 @@ pub(crate) fn database_connection_error(error: BoxError) -> ApiError {
         .title("Database Connection Error")
         .type_url(type_url("persistence#database-connection-error"))
         .source_in_a_box(error)
+        .finish()
+}
+
+/// The database refused a write because it accepts no further events: `500`, with a problem type, a title and a detail
+/// that name the cause. The detail is a fixed text.
+pub(crate) fn writes_refused(cause: WriteRefusal) -> ApiError {
+    let (title, detail) = match cause {
+        WriteRefusal::CapacityExceeded => (
+            "Capacity Exceeded",
+            "The event capacity of the database is reached. The database accepts no further events.",
+        ),
+        WriteRefusal::LicenseInvalid => (
+            "License Invalid",
+            "The licence of the database is not valid. The database accepts no further events.",
+        ),
+    };
+    ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
+        .title(title)
+        .type_url(type_url(&format!("persistence#{}", cause.as_str())))
+        .message(detail)
         .finish()
 }
 
@@ -157,6 +183,26 @@ pub mod tests {
                 "title": "Database Connection Error",
                 "status": 500,
                 "detail": "A problem occurred while connecting to the database"
+            }),
+        );
+
+        assert_eq!(
+            into_json_value(writes_refused(WriteRefusal::CapacityExceeded).into_axum_response()).await,
+            json!({
+                "type": format!("{DOCUMENTATION_URL}problem-details/persistence#capacity-exceeded"),
+                "title": "Capacity Exceeded",
+                "status": 500,
+                "detail": "The event capacity of the database is reached. The database accepts no further events."
+            }),
+        );
+
+        assert_eq!(
+            into_json_value(writes_refused(WriteRefusal::LicenseInvalid).into_axum_response()).await,
+            json!({
+                "type": format!("{DOCUMENTATION_URL}problem-details/persistence#license-invalid"),
+                "title": "License Invalid",
+                "status": 500,
+                "detail": "The licence of the database is not valid. The database accepts no further events."
             }),
         );
 
