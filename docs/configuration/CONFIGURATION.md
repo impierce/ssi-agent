@@ -290,14 +290,14 @@ Every context runs on [EventSourcingDB](https://www.eventsourcingdb.io)
 them. This section is required: without it, UniCore does not start, and its error names the settings it needs. Neither
 profile sets it.
 
-UniCore is tested against EventSourcingDB 1.3.0 (image `thenativeweb/eventsourcingdb:1.3.0`). It runs on
-EventSourcingDB's free tier, without a licence. That tier is an evaluation licence, which, according to the vendor's
-documentation of its limits, allows at most 25,000 events; EventSourcingDB logs it at start
-(`evaluation license has limited capacity`). Every context writes events, and all of them count towards that one
-limit: what the holder receives, accepts and presents, the offers, credential requests and status list entries of
-issuance, the requests, codes and tokens of the authorization server, the requests and responses of verification, and
-every change of a template, a catalog, a key, the profile, a DID document, a service, a connection or an event
-publisher. The migration guide of each context says how many events its requests write. See
+UniCore is tested against EventSourcingDB 1.3.0 (image `thenativeweb/eventsourcingdb:1.3.0`). UniCore runs on the free
+tier of EventSourcingDB for now, without a licence. Unlimited use requires a licence of EventSourcingDB. The free tier
+is an evaluation licence, which, according to the vendor's documentation of its limits, allows at most 25,000 events;
+EventSourcingDB logs it at start (`evaluation license has limited capacity`). Every context writes events, and all of
+them count towards that one limit: what the holder receives, accepts and presents, the offers, credential requests and
+status list entries of issuance, the requests, codes and tokens of the authorization server, the requests and responses
+of verification, and every change of a template, a catalog, a key, the profile, a DID document, a service, a connection
+or an event publisher. The migration guide of each context says how many events its requests write. See
 [Running without a licence](#running-without-a-licence) for what happens at the limit.
 
 | Environment variable                         | `config.yaml`                      |
@@ -382,40 +382,49 @@ by the setting.
 
 #### Running without a licence
 
-Measured on 2026-12-10 against EventSourcingDB 1.3.0, without a licence:
+UniCore runs on the free tier of EventSourcingDB for now. Unlimited use requires a licence of EventSourcingDB.
+
+Measured on 2026-12-10 and 2026-12-11 against EventSourcingDB 1.3.0, without a licence:
 
 - The database accepts 25,000 events in total, over all contexts. It refuses a further write, and a batch that would
   go beyond the limit as a whole; reads keep working. The schemas UniCore registers do not count. The limit does not
   reset, and the database offers no way to remove events.
 - The database's health check, `GET /api/v2/system/health` with the API token, reports `store:eventCount`,
-  `store:eventCapacity` and `license:remaining`. Without a licence, `license:remaining` starts at 48 hours when the
-  database process starts and counts down. What the database does when it reaches zero was not tested.
+  `store:eventCapacity` and `license:remaining`. Without a licence, `license:remaining` counts down from the start
+  of the database process: from 365 days on a data directory (`--data-directory`), from 48 hours on a temporary one
+  (`--data-directory-temporary`). What the database does when it reaches zero was not tested.
 
-What UniCore does at the limit, observed on 2026-12-10 with UniCore on a database filled to 25,000 events:
+What UniCore does at the limit, observed with UniCore on a database filled to 25,000 events, on 2026-12-11 for the
+answers and log lines of a refused write and for the first start, on 2026-12-10 for the rest:
 
 - A route that writes answers `500`. `POST /v0/create-new-template` and `POST /v0/credentials` answer with the problem
-  type [`persistence#database-connection-error`](../problem-details/persistence.md#database-connection-error), the
-  title `Database Connection Error` and the detail `transient failure: writing "<subject>"`, as while the database
-  cannot be reached: ArchitectureKit sorts a write the database refuses for this reason (`capacity-exceeded`) with the
-  failures of a database that is not available for now. The answer does not name the limit. `POST /openid4vci/nonce`
-  answers `500` with the problem type `https://httpstatuses.com/500` and the title `Internal Server Error`; by the
-  code, so do the other protocol routes of the credential issuer and of the authorization server. A refused write is
-  not tried again within the request.
+  type [`persistence#capacity-exceeded`](../problem-details/persistence.md#capacity-exceeded), the title
+  `Capacity Exceeded` and the detail
+  `The event capacity of the database is reached. The database accepts no further events.`; by the code, so does every
+  other management route that writes. `POST /openid4vci/nonce` answers `500` with the problem type
+  `https://httpstatuses.com/500` and the title `Internal Server Error`; by the code, so do the other protocol routes
+  of the credential issuer and of the authorization server. A refused write is not tried again within the request.
+- A write the database refuses because its licence is not valid (its code `license-invalid`) is answered in the same
+  way, on the management routes with the problem type
+  [`persistence#license-invalid`](../problem-details/persistence.md#license-invalid), the title `License Invalid` and
+  the detail `The licence of the database is not valid. The database accepts no further events.`. This was tested
+  against a server that answers with that code, not with a database.
 - The routes that read answer `200` with what was written before the limit: `GET /v0/list-all-templates`,
   `GET /v0/get-template-by-id/<id>` and `GET /.well-known/openid-credential-issuer` did.
 - `/readyz`, `/livez` and `/healthz` answer `200`. UniCore does not count events, and `/readyz` does not reflect the
   limit. Watch the health check of the database.
-- Each refused write is logged with two lines at `error`: `Command failed`, with the ID of the aggregate and the
-  answer of the database, which names `capacity-exceeded`, and `Request failed`, with the status, the problem type and
-  the title. Nothing is logged when the limit is reached, by UniCore or by the database, and nothing at a start that
-  has nothing to write.
+- Each refused command is logged once at `error`, as `Database accepts no further events`, with the ID of the
+  aggregate, the operation, the cause (`cause="capacity-exceeded"`, or `cause="license-invalid"`) and the answer of
+  the database. As for every `500`, the response is logged at `error` as `Request failed`, with the status, the
+  problem type and the title. Nothing is logged when the limit is reached, by UniCore or by the database, and nothing
+  at a start that has nothing to write.
 - A first start writes events of its own: 11 with the defaults of the `development` profile, one of the issuance
   context, one of the authorization context and nine of the identity context.
 - A UniCore that has started on the database before starts again on the full database, since its start finds nothing
   to change and writes nothing. It serves the routes that read, and every write is refused as above.
 - A UniCore that starts for the first time on a full database does not start. The process ends with exit code 1 at
   the first event its start has to write, with the message
-  `Failed to prepare the server config of the issuance context: transient failure: writing "/issuance/server-config/SERVER-CONFIG-001": The DB returned the error https://docs.eventsourcingdb.io/errors/capacity-exceeded with status 200 OK: capacity is exceeded: the events would take the store beyond the number of events its license permits`.
+  `Failed to prepare the server config of the issuance context: the database accepts no further events: the event capacity of the database is reached: transient failure: writing "/issuance/server-config/SERVER-CONFIG-001": The DB returned the error https://docs.eventsourcingdb.io/errors/capacity-exceeded with status 200 OK: capacity is exceeded: the events would take the store beyond the number of events its license permits`.
   On a database with room for exactly the 11 events of its first start, it starts, and every write after them is
   refused.
 
