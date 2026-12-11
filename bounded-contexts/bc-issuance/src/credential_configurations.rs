@@ -38,15 +38,16 @@ pub struct CredentialConfigurationFailure {
     cause: StoreFailure,
 }
 
-/// A conflict and a database that cannot be reached may pass. So may a write whose outcome is unknown: the command is
-/// decided again on the server config as it is then, and its decider writes nothing for a change that is there. Any
-/// other failure will not pass.
+/// A conflict and a database that cannot be reached may pass, and so may a database that accepts no further events,
+/// as `ArchitectureKit` sorts it. So may a write whose outcome is unknown: the command is decided again on the server
+/// config as it is then, and its decider writes nothing for a change that is there. Any other failure will not pass.
 impl Categorized for CredentialConfigurationFailure {
     fn category(&self) -> Option<Category> {
         match self.cause {
-            StoreFailure::Conflict | StoreFailure::Unavailable(_) | StoreFailure::OutcomeUnknown(_) => {
-                Some(Category::Transient)
-            }
+            StoreFailure::Conflict
+            | StoreFailure::Unavailable(_)
+            | StoreFailure::WritesRefused { .. }
+            | StoreFailure::OutcomeUnknown(_) => Some(Category::Transient),
             StoreFailure::Unverified(_) | StoreFailure::Unexpected(_) => Some(Category::Permanent),
         }
     }
@@ -519,9 +520,10 @@ fn has_only_type(schema: &serde_json::Value, expected: &str) -> bool {
 mod tests {
     use super::*;
     use bc_library::values::Logo;
+    use eventsourcingdb::WriteRefusal;
 
-    /// A conflict and a write whose outcome is unknown may pass, so the run of the reaction applies the event again;
-    /// a failure that will not pass ends the run.
+    /// A conflict, a database that accepts no further events and a write whose outcome is unknown may pass, so the run
+    /// of the reaction applies the event again; a failure that will not pass ends the run.
     #[test]
     fn a_store_failure_has_the_category_the_run_of_the_reaction_acts_on() {
         let failure = |cause| CredentialConfigurationFailure {
@@ -529,6 +531,16 @@ mod tests {
             cause,
         };
         assert_eq!(failure(StoreFailure::Conflict).category(), Some(Category::Transient));
+        for cause in [WriteRefusal::CapacityExceeded, WriteRefusal::LicenseInvalid] {
+            assert_eq!(
+                failure(StoreFailure::WritesRefused {
+                    cause,
+                    source: "the database refused the write".into()
+                })
+                .category(),
+                Some(Category::Transient)
+            );
+        }
         assert_eq!(
             failure(StoreFailure::OutcomeUnknown("the database did not answer".to_string())).category(),
             Some(Category::Transient)

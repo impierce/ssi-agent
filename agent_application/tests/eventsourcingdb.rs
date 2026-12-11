@@ -337,6 +337,101 @@ async fn the_application_does_not_start_without_an_eventsourcingdb_section() {
 /// published over HTTP is advertised by the issuer as soon as the request is answered, and its integration event
 /// reaches a subscriber of the stream. A new start on the same database advertises it again from its events, publishes
 /// none of the events before the start, and gives the later events the IDs of their stored events, in their order.
+/// The event capacity of an EventSourcingDB without a licence.
+const UNLICENSED_CAPACITY: u64 = 25_000;
+
+/// Runs only with `EVENTSOURCINGDB_BINARY`, on a database whose health check reports the capacity of one without a
+/// licence. Once the database is filled to its capacity with raw batch writes, a management route that writes answers
+/// `500` with the problem type `persistence#capacity-exceeded`, a protocol route that writes answers `500` as for any
+/// other failure of the store, and the routes that read and `/readyz` answer as before.
+#[tokio::test]
+#[serial]
+async fn the_application_names_the_cause_once_its_eventsourcingdb_accepts_no_further_events() {
+    let database = Database::start().await;
+    if !database.is_process() {
+        return;
+    }
+    if database
+        .event_capacity()
+        .await
+        .is_none_or(|capacity| capacity.capacity != UNLICENSED_CAPACITY)
+    {
+        return;
+    }
+    config_mut().eventsourcingdb = Some(EventSourcingDbConfig {
+        url: database.url().clone(),
+        api_token: database.api_token().to_string(),
+        source: Some(SOURCE.to_string()),
+        start_timeout_ms: None,
+    });
+    let state = state_with_holder_services(Arc::new(Subject::test_subject().await), HolderServices::default().await)
+        .await
+        .unwrap();
+    state.mark_ready();
+    let app = router(state);
+    let create = async |title: &str| {
+        post(
+            &app,
+            "/v0/create-new-template",
+            json!({ "title": title, "status": "published", "dataModel": "w3c_vc_data_model_v2-0" }),
+        )
+        .await
+    };
+    let advertised = async |template_id: &str| {
+        let (status, metadata) = get(&app, "/.well-known/openid-credential-issuer").await;
+        assert_eq!(status, StatusCode::OK);
+        metadata["credential_configurations_supported"]
+            .get(template_id)
+            .is_some()
+    };
+
+    let (status, before) = create("Before").await;
+    assert_eq!(status, StatusCode::CREATED, "{before}");
+    let before = before["id"].as_str().unwrap().to_string();
+    // The reaction of the issuance context has written its event for the template.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !advertised(&before).await {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the issuer metadata shows the template");
+    let (status, nonce) = post(&app, "/openid4vci/nonce", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{nonce}");
+
+    let capacity = database.event_capacity().await.unwrap();
+    database.fill(capacity.room()).await;
+    assert_eq!(database.event_capacity().await.unwrap().room(), 0);
+
+    let (status, problem) = create("At the limit").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        problem,
+        json!({
+            "type": "https://beta.docs.impierce.com/unicore/problem-details/persistence#capacity-exceeded",
+            "status": 500,
+            "title": "Capacity Exceeded",
+            "detail": "The event capacity of the database is reached. The database accepts no further events."
+        })
+    );
+    let (status, nonce) = post(&app, "/openid4vci/nonce", json!({})).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        nonce,
+        json!({ "type": "https://httpstatuses.com/500", "status": 500, "title": "Internal Server Error" })
+    );
+
+    let (status, template) = get(&app, &format!("/v0/get-template-by-id/{before}")).await;
+    assert_eq!((status, &template["title"]), (StatusCode::OK, &json!("Before")));
+    let (status, templates) = get(&app, "/v0/list-all-templates").await;
+    assert_eq!((status, templates.as_array().map(Vec::len)), (StatusCode::OK, Some(1)));
+    assert!(advertised(&before).await);
+    for probe in ["/readyz", "/livez", "/healthz"] {
+        let (status, _) = get(&app, probe).await;
+        assert_eq!(status, StatusCode::OK, "{probe}");
+    }
+}
+
 #[tokio::test]
 #[serial]
 async fn the_application_runs_the_library_context_on_eventsourcingdb() {

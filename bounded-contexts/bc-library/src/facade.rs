@@ -112,7 +112,9 @@ impl Categorized for LibraryError {
     fn category(&self) -> Option<Category> {
         match self {
             Self::Authorization(_) | Self::Template(_) | Self::Catalog(_) => Some(Category::Domain),
-            Self::Store(StoreFailure::Conflict | StoreFailure::Unavailable(_)) => Some(Category::Transient),
+            Self::Store(StoreFailure::Conflict | StoreFailure::Unavailable(_) | StoreFailure::WritesRefused { .. }) => {
+                Some(Category::Transient)
+            }
             Self::Store(StoreFailure::Unverified(_) | StoreFailure::Unexpected(_)) => Some(Category::Permanent),
             Self::Store(StoreFailure::OutcomeUnknown(_)) => None,
         }

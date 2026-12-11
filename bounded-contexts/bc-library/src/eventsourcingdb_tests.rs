@@ -1101,3 +1101,22 @@ async fn adding_more_template_ids_than_an_event_holds_is_refused_before_reading_
         "{refused:?}"
     );
 }
+
+/// A database that accepts no further events may pass, as `ArchitectureKit` sorts it, like a conflict.
+#[test]
+fn a_database_that_accepts_no_further_events_is_a_failure_that_may_pass() {
+    use architecturekit::{Categorized as _, Category};
+    use eventsourcingdb::WriteRefusal;
+
+    for cause in [WriteRefusal::CapacityExceeded, WriteRefusal::LicenseInvalid] {
+        let refused = LibraryError::Store(StoreFailure::WritesRefused {
+            cause,
+            source: "the database refused the write".into(),
+        });
+        assert_eq!(refused.category(), Some(Category::Transient));
+    }
+    assert_eq!(
+        LibraryError::Store(StoreFailure::Conflict).category(),
+        Some(Category::Transient)
+    );
+}

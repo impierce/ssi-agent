@@ -21,6 +21,34 @@ It can be caused by network issues, misconfigured database settings, or downtime
 
 Verify the database connection settings and ensure that the database server is operational. Consult system logs for additional details to diagnose and resolve connection issues.
 
+## Capacity Exceeded
+
+The database refused to write the events of a request because it stores as many events as it accepts. An EventSourcingDB
+without a licence accepts 25,000 events in total (see
+[Running without a licence](../configuration/CONFIGURATION.md#running-without-a-licence)). The system returns a
+`500 Internal Server Error`. Nothing was written. Requests that only read are answered as before.
+
+UniCore logs each refused command at `error`, as `Database accepts no further events` with
+`cause="capacity-exceeded"`.
+
+### Resolution
+
+Retrying does not help while the database stores as many events as it accepts. The health check of the database
+reports both numbers (`store:eventCount`, `store:eventCapacity`). Unlimited use requires a licence of EventSourcingDB.
+
+## License Invalid
+
+The database refused to write the events of a request because its licence is not valid, for example because it has
+expired. UniCore tells this from the code of the database's answer, `license-invalid`. The system returns a
+`500 Internal Server Error`. Nothing was written.
+
+UniCore logs each refused command at `error`, as `Database accepts no further events` with `cause="license-invalid"`.
+
+### Resolution
+
+Check the licence of the database and what the database logged at its start. The health check of the database reports
+the time its licence has left (`license:remaining`).
+
 ## Event Verification Failed
 
 An event read from the database does not match its hash. This

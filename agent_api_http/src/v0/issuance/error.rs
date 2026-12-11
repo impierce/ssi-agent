@@ -558,6 +558,7 @@ pub mod tests {
     use crate::error::tests::{assert_problems, into_json_value};
     use crate::DOCUMENTATION_URL;
     use axum::response::IntoResponse as _;
+    use eventsourcingdb::WriteRefusal;
     use serde_json::{json, Value};
 
     const UNEXPECTED: Option<&str> = Some("unexpected#unexpected-error");
@@ -872,6 +873,16 @@ pub mod tests {
 
         let (status, _) = public_response(CredentialEndpointError::Store(StoreFailure::Conflict).into()).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+
+        // A database that accepts no further events is answered as any other failure of the store: `500` without body.
+        for cause in [WriteRefusal::CapacityExceeded, WriteRefusal::LicenseInvalid] {
+            let refused = StoreFailure::WritesRefused {
+                cause,
+                source: "refused".into(),
+            };
+            let (status, body) = public_response(CredentialEndpointError::Store(refused).into()).await;
+            assert_eq!((status, body), (StatusCode::INTERNAL_SERVER_ERROR, Value::Null));
+        }
     }
 
     #[tokio::test]

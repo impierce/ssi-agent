@@ -47,6 +47,7 @@ where
         Ok(error) => decider(error),
         Err(StoreFailure::Conflict) => HolderError::Store(StoreError::Conflict),
         Err(StoreFailure::Unavailable(error)) => HolderError::Store(StoreError::Unavailable(Box::new(error))),
+        Err(StoreFailure::WritesRefused { cause, .. }) => HolderError::Store(StoreError::WritesRefused(cause)),
         Err(StoreFailure::Unverified(error)) => HolderError::Store(StoreError::Unverified(Box::new(error))),
         Err(StoreFailure::Unexpected(error)) => HolderError::Store(StoreError::Unexpected(error)),
         Err(StoreFailure::OutcomeUnknown(chain)) => HolderError::Store(StoreError::OutcomeUnknown(chain.into())),

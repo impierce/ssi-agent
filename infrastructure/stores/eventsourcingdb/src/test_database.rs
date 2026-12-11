@@ -7,10 +7,14 @@
 //! ([`Database::stop`], [`Database::start_again`]). Otherwise it runs in a Docker container of the image `thenativeweb/eventsourcingdb`, with the tag that
 //! `EVENTSOURCINGDB_IMAGE_TAG` names, as `architecturekit::testing::Database` does.
 //!
+//! For the tests of a database that accepts no further events, [`Database::event_capacity`] reads how many events the
+//! database stores and accepts from its health check, and [`Database::fill`] writes events of no context to it.
+//!
 //! `architecturekit::testing::Database` would start the container, but its feature `testcontainers` needs
 //! `testcontainers` 0.28, which cannot share the workspace with `testcontainers-modules` 0.15 (`testcontainers`
 //! 0.27): their `bollard` versions pin different `bollard-stubs` 1.x versions exactly. It cannot run a binary either.
 
+use architecturekit::eventsourcingdb::event::EventCandidate;
 use architecturekit::eventsourcingdb::Client;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -33,6 +37,25 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(1);
 const PORT_ATTEMPTS: usize = 5;
 /// What `EventSourcingDB` logs when its port is taken.
 const PORT_TAKEN: &str = "address already in use";
+/// How many events [`Database::fill`] writes with one request.
+const FILL_BATCH: u64 = 5_000;
+
+/// How many events a database stores, and how many it accepts at most, as its health check reports them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EventCapacity {
+    /// `store:eventCount`.
+    pub stored: u64,
+    /// `store:eventCapacity`.
+    pub capacity: u64,
+}
+
+impl EventCapacity {
+    /// How many events the database accepts before it stores as many as its capacity.
+    #[must_use]
+    pub fn room(&self) -> u64 {
+        self.capacity.saturating_sub(self.stored)
+    }
+}
 
 enum Running {
     Process {
@@ -329,6 +352,60 @@ impl Database {
     #[must_use]
     pub fn client(&self) -> Client {
         Client::new(self.url.clone(), self.api_token.clone())
+    }
+
+    /// The number of events the database stores and the number it accepts at most, from its health check
+    /// (`GET /api/v2/system/health`); `None` if the health check reports no capacity.
+    ///
+    /// # Panics
+    ///
+    /// If the health check does not answer.
+    pub async fn event_capacity(&self) -> Option<EventCapacity> {
+        let health: serde_json::Value = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("building a client for the health check")
+            .get(self.url.join("api/v2/system/health").unwrap())
+            .bearer_auth(&self.api_token)
+            .send()
+            .await
+            .expect("asking the health check of the database")
+            .json()
+            .await
+            .expect("reading the health check of the database");
+        let observed = |check: &str| health["checks"][check][0]["observedValue"].as_u64();
+        Some(EventCapacity {
+            stored: observed("store:eventCount")?,
+            capacity: observed("store:eventCapacity")?,
+        })
+    }
+
+    /// Writes `events` events of a type of no context to the subject `/filler`, with raw batch writes.
+    ///
+    /// # Panics
+    ///
+    /// If the database refuses a write.
+    pub async fn fill(&self, events: u64) {
+        let client = self.client();
+        let mut left = events;
+        while left > 0 {
+            let batch = left.min(FILL_BATCH);
+            let candidates = (0..batch)
+                .map(|_| {
+                    EventCandidate::builder()
+                        .source("https://unicore.test".to_string())
+                        .subject("/filler".to_string())
+                        .ty("com.impierce.unicore.test.filler".to_string())
+                        .data(serde_json::json!({}))
+                        .build()
+                })
+                .collect();
+            client
+                .write_events(candidates, vec![])
+                .await
+                .expect("writing filler events");
+            left -= batch;
+        }
     }
 }
 
