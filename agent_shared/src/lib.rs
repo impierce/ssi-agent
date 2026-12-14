@@ -6,6 +6,7 @@ pub mod custom_queries;
 pub mod error;
 pub mod generic_query;
 pub mod handlers;
+pub mod policy_verification;
 pub mod profile;
 pub mod sd_jwt_json;
 pub mod sensitive_logging;
