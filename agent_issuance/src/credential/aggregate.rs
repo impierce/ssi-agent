@@ -1733,6 +1733,59 @@ pub mod credential_tests {
 
     #[serial_test::serial]
     #[tokio::test]
+    async fn a_credential_signed_before_is_signed_again_under_the_entry_in_force_at_redemption() {
+        use agent_shared::config::TEST_STATUS_LIST_ID;
+
+        let (issuer, _keys) = issuer_with_keys(&[JwsAlgorithm::ES256, JwsAlgorithm::MlDsa65]).await;
+        let created = CredentialEvent::UnsignedCredentialCreated {
+            credential_id: credential_id(),
+            template_id: Some("template".to_string()),
+            data: Data {
+                raw: UNSIGNED_VC2_SD_JWT_CREDENTIAL.clone(),
+            },
+            credential_configuration: Box::new(VC2_SD_JWT_CREDENTIAL_CONFIGURATION.clone()),
+            notification_id: None,
+            created_at: Some(created_at()),
+            expires_at: None,
+        };
+        let algorithm = |events: &[CredentialEvent]| {
+            let jwt = signed_credential(events).split('~').next().unwrap().to_string();
+            identity_kit::jose::CompactJws::decode(&jwt).unwrap().alg()
+        };
+
+        let signed_at_creation = with_policies(
+            policies_for_template(&[JwsAlgorithm::ES256]),
+            sign_credential(
+                issuer.clone(),
+                VC2_SD_JWT_CREDENTIAL_CONFIGURATION.clone(),
+                UNSIGNED_VC2_SD_JWT_CREDENTIAL.clone(),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(algorithm(&signed_at_creation), JwsAlgorithm::ES256);
+
+        let signed_at_redemption = with_policies(policies_for_template(&[JwsAlgorithm::MlDsa65]), async {
+            CredentialTestFramework::with(Arc::new(IssuanceServices::new(issuer)))
+                .given(vec![created, signed_at_creation[0].clone()])
+                .when_async(CredentialCommand::SignCredential {
+                    credential_id: credential_id(),
+                    subject_id: None,
+                    overwrite: true,
+                    proofs: None,
+                    status_list_id: TEST_STATUS_LIST_ID.to_string(),
+                    index: TESTINDEX,
+                })
+                .await
+                .inspect_result()
+                .unwrap()
+        })
+        .await;
+        assert_eq!(algorithm(&signed_at_redemption), JwsAlgorithm::MlDsa65);
+    }
+
+    #[serial_test::serial]
+    #[tokio::test]
     async fn a_credential_whose_algorithm_has_no_key_is_not_issued() {
         let result = with_policies(
             policies_for_template(&[JwsAlgorithm::ES256, JwsAlgorithm::MlDsa65]),
