@@ -196,9 +196,24 @@ async fn a_fresh_deployment_is_seeded_and_signs_with_es256() {
         json!([{ "effectiveFrom": T0, "algorithms": ["ES256", "EdDSA"] }])
     );
 
+    // The configuration of the tests prefers EdDSA, which the policies ignore.
     let template_id = template(app, "Diploma").await;
     let credential = issue(&application, &template_id, "offer").await;
     assert_eq!(compact_algorithm(app, &credential).await, JwsAlgorithm::ES256);
+
+    let issuer_signed_jwt = CompactJws::decode(credential.split('~').next().unwrap()).unwrap();
+    let claims: Value = serde_json::from_slice(issuer_signed_jwt.payload()).unwrap();
+    let status_list: axum::http::Uri = claims["status"]["status_list"]["uri"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let request = Request::get(status_list.path()).body(Body::empty()).unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let status_list_token = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let status_list_token = CompactJws::decode(std::str::from_utf8(&status_list_token).unwrap()).unwrap();
+    assert_eq!(status_list_token.alg(), JwsAlgorithm::ES256);
 
     let metadata = get(app, "/.well-known/openid-credential-issuer").await;
     assert_eq!(
