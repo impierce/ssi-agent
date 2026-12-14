@@ -64,6 +64,7 @@ impl Aggregate for Credential {
                             .map_err(|error| match error {
                                 SdJwtCredentialError::UnsupportedFormat(_) => CredentialDecodingError,
                                 SdJwtCredentialError::Invalid(reason) => InvalidCredential(reason),
+                                SdJwtCredentialError::PoliciesUnavailable(error) => PoliciesUnavailable(error),
                             })?;
                         let raw = serde_json::to_value(verified.credential()).map_err(|_| CredentialDecodingError)?;
                         let status = verified
@@ -221,6 +222,52 @@ pub mod credential_tests {
             .inspect_result()
             .unwrap_err();
         assert!(matches!(error, CredentialError::InvalidCredential(_)), "{error:?}");
+    }
+
+    /// While policies decide, a `vc+sd-jwt` credential is stored only when its issuer signature is in an accepted
+    /// algorithm, and not at all when the policies can't be read.
+    #[rstest]
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn test_add_vc_sd_jwt_credential_by_policy(holder_credential_id: String) {
+        use agent_shared::policy_verification::test_utils::{PoliciesGuard, UnavailablePolicies};
+        use identity_kit::jose::JwsAlgorithm;
+
+        async fn add(holder_credential_id: &str) -> Result<Vec<CredentialEvent>, CredentialError> {
+            let services = HolderServices::default().await;
+            let sd_jwt = issue_vc_sd_jwt(&services.holder, chrono::Utc::now() + chrono::Days::new(1)).await;
+            CredentialTestFramework::with(services)
+                .given_no_previous_events()
+                .when_async(CredentialCommand::AddCredential {
+                    holder_credential_id: holder_credential_id.to_string(),
+                    received_offer_id: None,
+                    credential: SignedCredential::SdJwt(sd_jwt),
+                })
+                .await
+                .inspect_result()
+        }
+
+        {
+            let _policies = PoliciesGuard::accepting(&[JwsAlgorithm::ES256, JwsAlgorithm::EdDSA]);
+            let events = add(&holder_credential_id).await.unwrap();
+            assert!(matches!(events.as_slice(), [CredentialEvent::CredentialAdded { .. }]));
+        }
+        {
+            let _policies = PoliciesGuard::accepting(&[JwsAlgorithm::ES256]);
+            let error = add(&holder_credential_id).await.unwrap_err();
+            let CredentialError::InvalidCredential(reason) = error else {
+                panic!("invalid, not {error:?}");
+            };
+            assert!(
+                reason.contains("it is signed with EdDSA, accepted are ES256"),
+                "{reason}"
+            );
+        }
+        {
+            let _policies = PoliciesGuard::install(Arc::new(UnavailablePolicies));
+            let error = add(&holder_credential_id).await.unwrap_err();
+            assert!(matches!(error, CredentialError::PoliciesUnavailable(_)), "{error:?}");
+        }
     }
 
     /// An SD-JWT VC (`dc+sd-jwt`) is not stored.

@@ -1,7 +1,8 @@
 use super::{command::PresentationCommand, error::PresentationError, event::PresentationEvent};
 use crate::credential::signed::SignedCredential;
 use crate::services::HolderServices;
-use agent_shared::config::{get_preferred_did_method, get_preferred_signing_algorithm};
+use agent_shared::algorithm_policies::protocol_signing_algorithm;
+use agent_shared::config::get_preferred_did_method;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use cqrs_es::{event_sink::EventSink, Aggregate};
 #[allow(deprecated, reason = "VCDM 1.1 JWT profile")]
@@ -47,11 +48,9 @@ impl Aggregate for Presentation {
                 signed_credentials,
             } => {
                 let holder = &services.holder;
+                let signing_algorithm = protocol_signing_algorithm();
                 let subject_did = holder
-                    .identifier(
-                        get_preferred_did_method().to_string().as_ref(),
-                        get_preferred_signing_algorithm(),
-                    )
+                    .identifier(get_preferred_did_method().to_string().as_ref(), signing_algorithm)
                     .await
                     .map_err(|err| MissingIdentifierError(err.to_string()))?;
 
@@ -78,16 +77,13 @@ impl Aggregate for Presentation {
                 // It is the same lookup `identifier` above makes, kept whole instead of truncated
                 // to its DID.
                 let kid = holder
-                    .key_id(
-                        get_preferred_did_method().to_string().as_ref(),
-                        get_preferred_signing_algorithm(),
-                    )
+                    .key_id(get_preferred_did_method().to_string().as_ref(), signing_algorithm)
                     .await
                     .ok_or(KeyIdError)?;
 
                 // Compose JWT
                 let header = Header {
-                    alg: get_preferred_signing_algorithm(),
+                    alg: signing_algorithm,
                     typ: Some(typ.to_string()),
                     kid: Some(kid),
                     ..Default::default()
@@ -104,7 +100,7 @@ impl Aggregate for Presentation {
                     &**holder,
                     &message,
                     get_preferred_did_method().to_string().as_ref(),
-                    get_preferred_signing_algorithm(),
+                    signing_algorithm,
                 )
                 .await
                 .map_err(|err| SigningError(err.to_string()))?;
@@ -266,6 +262,64 @@ pub mod presentation_tests {
             decoded.credentials[0].credential().subject().unwrap().properties["name"],
             "Example LLC"
         );
+    }
+
+    /// While policies decide, a presentation is signed with ES256, with the key of that algorithm, whatever the
+    /// preferred signing algorithm is.
+    #[rstest]
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn test_create_presentation_when_policies_decide(
+        presentation_id: String,
+        signed_credentials: Vec<OfferCredential>,
+    ) {
+        use agent_shared::config::get_preferred_signing_algorithm;
+        use agent_shared::policy_verification::test_utils::PoliciesGuard;
+        use identity_kit::jose::{CompactJws, DefaultVerifier, JwsAlgorithm};
+        use identity_kit::vc::validation::{KeyReference, KeyResolver as _, KeyRole};
+
+        assert_eq!(get_preferred_signing_algorithm(), jsonwebtoken::Algorithm::EdDSA);
+        let _policies = PoliciesGuard::accepting(&[JwsAlgorithm::EdDSA]);
+        let services = HolderServices::default().await;
+        let method = get_preferred_did_method().to_string();
+        let holder = services
+            .holder
+            .identifier(&method, jsonwebtoken::Algorithm::ES256)
+            .await
+            .unwrap();
+        let kid = services
+            .holder
+            .key_id(&method, jsonwebtoken::Algorithm::ES256)
+            .await
+            .unwrap();
+        let key = services
+            .holder
+            .resolve_key(&KeyReference::DidUrl(kid.parse().unwrap()), KeyRole::Subject)
+            .await
+            .unwrap();
+
+        let events = PresentationTestFramework::with(services)
+            .given_no_previous_events()
+            .when_async(PresentationCommand::CreatePresentation {
+                presentation_id,
+                signed_credentials: signed_credentials.into_iter().map(|c| c.credential).collect(),
+            })
+            .await
+            .inspect_result()
+            .unwrap();
+        let [PresentationEvent::PresentationCreated {
+            signed_presentation, ..
+        }] = events.as_slice()
+        else {
+            panic!("one presentation created");
+        };
+
+        let jws = CompactJws::decode(signed_presentation.as_str()).unwrap();
+        assert_eq!(jws.alg(), JwsAlgorithm::ES256);
+        assert_eq!(jws.kid(), Some(kid.as_str()));
+        jws.verify(&DefaultVerifier, &key).unwrap();
+        let claims: serde_json::Value = serde_json::from_slice(jws.payload()).unwrap();
+        assert_eq!(claims["iss"], holder);
     }
 
     #[rstest]
