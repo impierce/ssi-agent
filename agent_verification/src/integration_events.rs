@@ -82,6 +82,7 @@ impl TryFrom<(&AuthorizationRequestEvent, &str)> for VerificationIntegrationEven
                 vp_token,
                 state,
                 validated,
+                ..
             } => {
                 if *validated {
                     Ok(Self::PresentationVerified {
@@ -168,6 +169,7 @@ mod tests {
 
         let event = AuthorizationRequestEvent::OID4VPAuthorizationResponseVerified {
             vp_token: vp_token.clone(),
+            credential_signatures: None,
             state: Some("state-123".to_string()),
             validated: true,
         };
