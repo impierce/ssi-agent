@@ -10,7 +10,7 @@ use utoipa::ToSchema;
 /// The least time between the starts of two entries.
 pub const MINIMUM_GAP_SECONDS: i64 = 60;
 
-/// One entry of a Schedule: the algorithms that apply from `effective_from` until the next entry starts.
+/// One entry of a Schedule: the algorithms that apply from its start until the next entry starts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduleEntry {

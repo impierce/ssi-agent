@@ -981,9 +981,9 @@ pub async fn get_signing_algorithms(state: &KmsState, caller: Caller) -> Result<
 ///
 /// # Errors
 ///
-/// Fails when the caller isn't authorized or the policy can't be loaded.
+/// Fails when the caller isn't authorized, the policy isn't seeded yet, or it can't be loaded.
 pub async fn get_verification_policy(state: &KmsState, caller: Caller) -> Result<VerificationPolicy, PolicyError> {
-    Ok(query_handler(
+    query_handler(
         state.authorization_checker.clone(),
         caller,
         VerificationPolicy::ID,
@@ -991,7 +991,8 @@ pub async fn get_verification_policy(state: &KmsState, caller: Caller) -> Result
         &state.query.verification_policy,
     )
     .await?
-    .unwrap_or_default())
+    .filter(|policy| !policy.schedule.is_empty())
+    .ok_or(PolicyError::NotSeeded)
 }
 
 /// Changes the Schedule of the Default Verification Policy: `schedule` holds the entries from now on.
@@ -1208,6 +1209,23 @@ mod tests {
         assert_eq!(policies[0].name, "Default");
         assert_eq!(policies[0].schedule, [entry(T0, &[ES256])]);
         assert_eq!(verification.schedule, [entry(T0, &[ES256, EdDSA])]);
+    }
+
+    #[tokio::test]
+    async fn the_verification_policy_is_not_read_before_it_is_seeded() {
+        let state = kms_state(
+            &InMemory,
+            &EventBusHandle::default(),
+            true,
+            KeyProviderAdapters::default(),
+            Arc::new(Unused),
+            PolicyPorts::default(),
+        )
+        .await;
+
+        let result = get_verification_policy(&state, user()).await;
+
+        assert!(matches!(result, Err(PolicyError::NotSeeded)), "{result:?}");
     }
 
     #[tokio::test]
