@@ -6,6 +6,7 @@
 pub mod adapter;
 pub mod key;
 pub mod key_provider;
+pub mod policy;
 pub mod state;
 
 pub use state::{kms_state, KmsState};

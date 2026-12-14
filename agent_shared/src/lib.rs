@@ -1,3 +1,4 @@
+pub mod algorithm_policies;
 pub mod application_state;
 pub mod config;
 pub mod credential_status_checker;

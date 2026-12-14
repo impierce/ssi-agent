@@ -70,6 +70,7 @@ mod tests {
             true,
             adapters,
             Arc::new(agent_kms::key::usage::Unused),
+            agent_kms::policy::ports::PolicyPorts::default(),
         )
         .await;
 

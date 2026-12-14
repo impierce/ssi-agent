@@ -20,7 +20,9 @@ use agent_kms::{
     adapter::{InMemoryKeyStore, KeyProviderAdapter, KeyProviderAdapters},
     key::usage::KeyUsage,
     key_provider::aggregate::KeyProviderType,
-    kms_state, KmsState,
+    kms_state,
+    policy::ports::PolicyPorts,
+    KmsState,
 };
 use agent_secret_manager::{service::Service as _, subject::Subject};
 use agent_shared::{
@@ -461,7 +463,15 @@ async fn kms_state_if_enabled<CCB: CqrsComponentBuilder>(
     let development_providers_allowed = matches!(ApplicationProfile::load(), ApplicationProfile::Development);
 
     Ok(Some(Arc::new(
-        kms_state(builder, event_bus, development_providers_allowed, adapters, key_usage).await,
+        kms_state(
+            builder,
+            event_bus,
+            development_providers_allowed,
+            adapters,
+            key_usage,
+            PolicyPorts::default(),
+        )
+        .await,
     )))
 }
 

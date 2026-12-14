@@ -341,6 +341,7 @@ dependencies = [
  "agent_shared",
  "agent_store",
  "async-trait",
+ "chrono",
  "cqrs-es",
  "identity-kit",
  "indexmap 2.14.2",
