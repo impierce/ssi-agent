@@ -3741,6 +3741,22 @@ components:
           - object
           - 'null'
           description: 'TODO: Replace this generic object schema with schemas for the supported OpenID authorization request types.'
+        credential_signatures:
+          type:
+          - object
+          - 'null'
+          description: |-
+            What the Default Verification Policy decided about the issuer's signatures of each presented SD-JWT: per
+            credential query ID, one list of signatures per presentation, in the order of the VP token. Only present for
+            a response verified while policies decide (`kms` feature flag).
+          additionalProperties:
+            type: array
+            items:
+              type: array
+              items:
+                $ref: '#/components/schemas/SignatureResult'
+          propertyNames:
+            type: string
         form_url_encoded_authorization_request:
           type:
           - string
@@ -7291,6 +7307,34 @@ components:
           summary:
             $ref: '#/components/schemas/PolicySummary'
       description: A Signature Policy with its summary.
+    SignatureResult:
+      type: object
+      description: One signature of a credential, as the evaluation found it.
+      required:
+      - algorithm
+      - kid
+      - status
+      properties:
+        algorithm:
+          type: string
+          description: The algorithm as the protected header names it, also when this instance doesn't know it.
+        kid:
+          type: string
+          description: The `kid` of the protected header.
+        reason:
+          type:
+          - string
+          - 'null'
+          description: Why the signature failed or was ignored.
+        status:
+          $ref: '#/components/schemas/SignatureStatus'
+    SignatureStatus:
+      type: string
+      description: What the evaluation decided about one signature.
+      enum:
+      - verified
+      - failed
+      - ignored
     SignedCredential:
       oneOf:
       - $ref: '#/components/schemas/Jwt'

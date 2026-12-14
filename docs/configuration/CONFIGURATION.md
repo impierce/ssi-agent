@@ -374,7 +374,19 @@ With the flag enabled, policies decide which algorithms sign and verify credenti
   No other algorithm signs instead. `did:key` and `did:jwk` issuers sign with ES256 or EdDSA only, and never with two
   algorithms. `get-signing-algorithms` tells which algorithms are ready.
 - The **Default Verification Policy** names the algorithms accepted when credentials and presentations are verified,
-  as a Schedule too.
+  as a Schedule too. The entry in force when a response is verified decides, also when its request advertised other
+  algorithms. It holds for the issuer's signature of a credential, for the holder's signature of a presentation and
+  for a Key Binding JWT. The verifier metadata and the wallet's key proofs name the algorithms in force that the
+  OpenID libraries know, so ML-DSA is accepted but not advertised.
+- A credential signed more than once is verified signature by signature: a signature in an algorithm that is not
+  accepted is ignored, every signature in an accepted algorithm must verify, at least one must be in an accepted
+  algorithm, and the `kid` of every signature must be a DID URL of the credential's issuer. A verified authorization
+  response lists what was decided about each signature (`credential_signatures`: algorithm, `kid`, and `verified`,
+  `failed` or `ignored` with the reason).
+- A verifier takes a credential in JWS General JSON Serialization as a JSON object or as its string in the VP token,
+  for `dc+sd-jwt` queries and for `vc+sd-jwt` queries without cryptographic holder binding. A presentation signed by
+  the holder as a W3C Verifiable Presentation carries compact credentials only. The wallet of UniCore verifies a
+  received credential in this serialization, but does not store or present it.
 - The issuer metadata names the algorithms in force when it is read.
 - Authorization requests, access tokens, status list tokens and Domain Linkage Credentials are signed with ES256,
   whatever the policies say. A Domain Linkage Credential is only issued for an ES256 verification method.
