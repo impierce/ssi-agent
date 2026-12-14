@@ -181,6 +181,86 @@ pub fn issuer_document_algorithms() -> Vec<jsonwebtoken::Algorithm> {
     }
 }
 
+/// Fixed policies for tests of the code that signs and verifies.
+#[cfg(feature = "test_utils")]
+pub mod test_utils {
+    use super::{
+        async_trait, install_algorithm_policies, remove_algorithm_policies, AlgorithmPolicies, Arc, JwsAlgorithm,
+        PoliciesUnavailable,
+    };
+    use crate::config::set_config;
+    use std::collections::HashMap;
+    use std::future::Future;
+
+    /// Policies that don't change: what signs per template, what signs for every other template, and what is
+    /// accepted. With `unavailable`, they can't be read.
+    #[derive(Debug, Clone, Default)]
+    pub struct FixedPolicies {
+        pub by_template: HashMap<String, Vec<JwsAlgorithm>>,
+        pub default: Vec<JwsAlgorithm>,
+        pub accepted: Vec<JwsAlgorithm>,
+        pub unavailable: bool,
+    }
+
+    impl FixedPolicies {
+        /// Policies that sign every credential with `default` and accept `accepted`.
+        #[must_use]
+        pub fn new(default: &[JwsAlgorithm], accepted: &[JwsAlgorithm]) -> Self {
+            Self {
+                default: default.to_vec(),
+                accepted: accepted.to_vec(),
+                ..Self::default()
+            }
+        }
+
+        /// These policies, with the credentials of `template_id` signed with `algorithms`.
+        #[must_use]
+        pub fn with_template(mut self, template_id: &str, algorithms: &[JwsAlgorithm]) -> Self {
+            self.by_template.insert(template_id.to_string(), algorithms.to_vec());
+            self
+        }
+
+        fn checked(&self) -> Result<(), PoliciesUnavailable> {
+            if self.unavailable {
+                return Err(PoliciesUnavailable("the policies are not seeded".to_string()));
+            }
+            Ok(())
+        }
+    }
+
+    #[async_trait]
+    impl AlgorithmPolicies for FixedPolicies {
+        async fn credential_signing_algorithms(
+            &self,
+            template_id: Option<&str>,
+        ) -> Result<Vec<JwsAlgorithm>, PoliciesUnavailable> {
+            self.checked()?;
+            Ok(template_id
+                .and_then(|template_id| self.by_template.get(template_id))
+                .unwrap_or(&self.default)
+                .clone())
+        }
+
+        async fn accepted_algorithms(&self) -> Result<Vec<JwsAlgorithm>, PoliciesUnavailable> {
+            self.checked()?;
+            Ok(self.accepted.clone())
+        }
+    }
+
+    /// Runs `test` with the `kms` feature flag enabled and `policies` installed, then restores the flag and removes
+    /// the policies. Both are global: mark the test `#[serial_test::serial]`.
+    pub async fn with_policies<F: Future>(policies: FixedPolicies, test: F) -> F::Output {
+        let before = std::mem::replace(&mut set_config().feature.kms, true);
+        install_algorithm_policies(Arc::new(policies));
+
+        let output = test.await;
+
+        remove_algorithm_policies();
+        set_config().feature.kms = before;
+        output
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

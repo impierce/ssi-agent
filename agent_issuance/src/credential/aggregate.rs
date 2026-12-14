@@ -7,11 +7,13 @@ use crate::services::IssuanceServices;
 use agent_library::json_schema_validation::{CredentialType, JsonSchemaError};
 use agent_secret_manager::signer::SubjectSigner;
 use agent_secret_manager::subject::Subject;
-use agent_shared::config::{config, get_preferred_did_method, get_preferred_signing_algorithm};
+use agent_shared::algorithm_policies::{credential_signing_algorithms, CredentialSigningAlgorithmsError};
+use agent_shared::config::{config, get_preferred_did_method};
+use agent_shared::sd_jwt_json::SdJwtJson;
 use agent_shared::serde_json_value_ext::SerdeJsonValueExt;
 use chrono::{DateTime, Utc};
 use cqrs_es::{event_sink::EventSink, Aggregate};
-use identity_kit::jose::{JwsAlgorithm, JwsError, JwsHeader, Signer as _};
+use identity_kit::jose::{encode_compact, CompactJws, JwsAlgorithm, JwsError, JwsHeader, Signer as _};
 use identity_kit::sd_jwt_vc::{
     Confirmation, SdJwtBuilder, SdJwtCredentialV2, SdJwtError, SdJwtVcBuilder, SdJwtVcClaims, SdJwtVcError,
 };
@@ -268,7 +270,11 @@ impl Aggregate for Credential {
                     .expect("Could not parse issuance_date")
                     .timestamp();
 
-                let signer = self.signer(&services.issuer).await?;
+                // The algorithms in force now sign, whatever was in force when the credential was created or offered.
+                let signers = self.signers(&services.issuer).await?;
+                let (signer, further_signers) = signers
+                    .split_first()
+                    .ok_or(SigningPoliciesUnavailable("no algorithm is in force".to_string()))?;
 
                 // iss is set to the issuer DID
                 let iss: Url = signer
@@ -360,6 +366,9 @@ impl Aggregate for Credential {
                         vc_jwt_object.insert("status".to_string(), json!(status_claim));
 
                         let algorithm = jwt_vc_json_algorithm(signer.alg())?;
+                        if !further_signers.is_empty() {
+                            return Err(DualSigningUnsupportedForFormat { format: "jwt_vc_json" });
+                        }
                         let did_method = get_preferred_did_method().to_string();
                         // `jwt::encode` looks the key identifier up again and fails as a whole, so a missing one is
                         // told apart here: past this check, a failure is the key's.
@@ -378,8 +387,8 @@ impl Aggregate for Credential {
                         .map_err(|error| CredentialError::SigningError(error.to_string()))?)
                     }
                     CredentialFormats::DcSdJwt(_) => {
-                        sign_dc_sd_jwt(
-                            &signer,
+                        let sd_jwt = sign_dc_sd_jwt(
+                            signer,
                             credential_data,
                             jti,
                             iss,
@@ -388,7 +397,9 @@ impl Aggregate for Credential {
                             self.expires_at,
                             holder_kid,
                         )
-                        .await?
+                        .await?;
+
+                        json!(with_further_signatures(sd_jwt, further_signers).await?)
                     }
                     CredentialFormats::VcSdJwt(_) => {
                         let credential_data = build_signed_w3c_credential_data(
@@ -433,9 +444,9 @@ impl Aggregate for Credential {
                         let mut header = JwsHeader::new(signer.alg()).with_typ(SdJwtCredentialV2::TYP);
                         header.kid = signer.kid().map(str::to_owned);
 
-                        let vc_sd_jwt_credential = builder.sign(&header, &signer).await.map_err(sd_jwt_error)?;
+                        let vc_sd_jwt_credential = builder.sign(&header, signer).await.map_err(sd_jwt_error)?;
 
-                        serde_json::json!(vc_sd_jwt_credential.to_string())
+                        json!(with_further_signatures(vc_sd_jwt_credential.to_string(), further_signers).await?)
                     }
                     _ => {
                         return Err(UnsupportedCredentialFormat(serde_json::json!(
@@ -939,16 +950,35 @@ fn build_unsigned_w3c_credential_data(
 }
 
 impl Credential {
-    /// The signer of this credential: the issuer's key of the preferred DID method for the preferred signing algorithm.
-    /// Nothing else signs when the document has no key for the algorithm.
-    async fn signer(&self, issuer: &Arc<Subject>) -> Result<SubjectSigner, CredentialError> {
-        let preferred = get_preferred_signing_algorithm();
-        let algorithm =
-            JwsAlgorithm::try_from(preferred).map_err(|_| UnsupportedPreferredSigningAlgorithm(preferred))?;
-        let did_method = get_preferred_did_method();
-        SubjectSigner::new(issuer.clone(), did_method, algorithm)
+    /// The signers of this credential, one per algorithm its credentials are signed with now: those of the Signature
+    /// Policy entry in force for its template, or the preferred signing algorithm when no policy decides. Each is the
+    /// issuer's key of the preferred DID method for that algorithm, and all of them sign for the same issuer DID.
+    /// Nothing else signs when the document has no key for an algorithm.
+    async fn signers(&self, issuer: &Arc<Subject>) -> Result<Vec<SubjectSigner>, CredentialError> {
+        let algorithms = credential_signing_algorithms(self.template_id.as_deref())
             .await
-            .ok_or(NoSigningKeyForAlgorithm { algorithm, did_method })
+            .map_err(|error| match error {
+                CredentialSigningAlgorithmsError::UnsupportedPreferred(preferred) => {
+                    UnsupportedPreferredSigningAlgorithm(preferred)
+                }
+                CredentialSigningAlgorithmsError::Unavailable(error) => SigningPoliciesUnavailable(error.to_string()),
+            })?;
+        let did_method = get_preferred_did_method();
+
+        let mut signers: Vec<SubjectSigner> = Vec::with_capacity(algorithms.len());
+        for algorithm in algorithms {
+            let signer = SubjectSigner::new(issuer.clone(), did_method, algorithm)
+                .await
+                // A DID method with one DID per key has no key of a second algorithm for the DID of the first.
+                .filter(|signer| {
+                    signers
+                        .first()
+                        .is_none_or(|first| first.method().did() == signer.method().did())
+                })
+                .ok_or(NoSigningKeyForAlgorithm { algorithm, did_method })?;
+            signers.push(signer);
+        }
+        Ok(signers)
     }
 }
 
@@ -970,6 +1000,43 @@ fn sd_jwt_error(error: SdJwtError) -> CredentialError {
     }
 }
 
+/// Adds the signature of each of `signers` to the compact SD-JWT `sd_jwt`: over the same payload, with the same
+/// header but for the algorithm and the key. Without further signers the SD-JWT stays compact; with them, the result
+/// is one SD-JWT in JWS General JSON Serialization, as a string.
+async fn with_further_signatures(sd_jwt: String, signers: &[SubjectSigner]) -> Result<String, CredentialError> {
+    if signers.is_empty() {
+        return Ok(sd_jwt);
+    }
+
+    let build_error = |error: &dyn std::fmt::Display| {
+        BuildCredentialError(format!("Failed to add a signature to the SD-JWT credential: {error}"))
+    };
+    let (jwt, disclosures) = sd_jwt
+        .split_once('~')
+        .ok_or_else(|| build_error(&"not a compact SD-JWT"))?;
+    let first = CompactJws::decode(jwt).map_err(|error| build_error(&error))?;
+
+    let mut signed = vec![sd_jwt.clone()];
+    for signer in signers {
+        let mut header = first.header().clone();
+        header.alg = signer.alg();
+        header.kid = signer.kid().map(str::to_owned);
+
+        let jwt = encode_compact(&header, first.payload(), signer)
+            .await
+            .map_err(|error| match error {
+                JwsError::Signer(error) => SigningError(error.to_string()),
+                error => build_error(&error),
+            })?;
+        signed.push(format!("{jwt}~{disclosures}"));
+    }
+
+    let signed: Vec<&str> = signed.iter().map(String::as_str).collect();
+    SdJwtJson::from_compact(&signed)
+        .map(|sd_jwt| sd_jwt.to_string())
+        .map_err(|error| build_error(&error))
+}
+
 /// Signs an IETF Digital Credentials SD-JWT (DC SD-JWT) credential.
 #[allow(clippy::too_many_arguments)]
 async fn sign_dc_sd_jwt(
@@ -981,7 +1048,7 @@ async fn sign_dc_sd_jwt(
     status_claim: identity_kit::status_list::Status,
     expires_at: Option<DateTime<Utc>>,
     holder_kid: Option<String>,
-) -> Result<serde_json::Value, CredentialError> {
+) -> Result<String, CredentialError> {
     let timestamp = |time: DateTime<Utc>| {
         Timestamp::from_unix_seconds(time.timestamp())
             .ok_or_else(|| BuildCredentialError(format!("Timestamp out of range: {time}")))
@@ -1019,7 +1086,7 @@ async fn sign_dc_sd_jwt(
         error => BuildCredentialError(format!("Failed to build SD-JWT credential: {error}")),
     })?;
 
-    Ok(serde_json::json!(sd_jwt_credential.to_string()))
+    Ok(sd_jwt_credential.to_string())
 }
 
 /// Helper to filter schema errors for fields which are set during signing (SignCredential),
@@ -1065,6 +1132,7 @@ pub mod credential_tests {
     use super::test_utils::*;
     use super::*;
 
+    use agent_shared::algorithm_policies::test_utils::{with_policies, FixedPolicies};
     use agent_shared::config::TESTINDEX;
     use jsonwebtoken::Algorithm;
 
@@ -1521,6 +1589,242 @@ pub mod credential_tests {
         );
     }
 
+    /// The test issuer, with a key of each of `algorithms` signing for the preferred DID method as a verification
+    /// method of `did:web:example.org`, and those keys.
+    async fn issuer_with_keys(
+        algorithms: &[JwsAlgorithm],
+    ) -> (
+        Arc<IssuerSubject>,
+        Vec<identity_kit::keys::KeySigner<Arc<dyn identity_kit::keys::KeyStore>>>,
+    ) {
+        use agent_secret_manager::subject::{MethodKey, StorageKey};
+        use identity_kit::jose::KeyType;
+        use identity_kit::keys::{InMemoryKeyStore, KeySigner, KeySpec, KeyStore};
+
+        let issuer = IssuerSubject::test_subject().await;
+        let store: Arc<dyn KeyStore> = Arc::new(InMemoryKeyStore::new());
+        let mut keys = vec![];
+        for algorithm in algorithms {
+            let key_type = KeyType::for_algorithm(*algorithm).unwrap();
+            let key = store.generate(KeySpec::new(key_type, *algorithm)).await.unwrap();
+            let key = KeySigner::new(store.clone(), key, *algorithm).await.unwrap();
+            let method: identity_kit::did::DidUrl = format!("did:web:example.org#{algorithm}").parse().unwrap();
+            issuer
+                .insert_verification_method_id(StorageKey::new(get_preferred_did_method(), *algorithm), method.clone())
+                .await
+                .unwrap();
+            issuer
+                .set_method_key(method, MethodKey::Available(Box::new(key.clone())))
+                .await;
+            keys.push(key);
+        }
+        (Arc::new(issuer), keys)
+    }
+
+    /// The signed credential of the `CredentialSigned` event in `events`.
+    fn signed_credential(events: &[CredentialEvent]) -> &str {
+        let [CredentialEvent::CredentialSigned { signed_credential, .. }] = events else {
+            panic!("expected one `CredentialSigned` event, got {events:?}");
+        };
+        signed_credential.as_str().unwrap()
+    }
+
+    /// Policies that sign the credentials of `template` with `algorithms`, and every other credential with ES256.
+    fn policies_for_template(algorithms: &[JwsAlgorithm]) -> FixedPolicies {
+        FixedPolicies::new(&[JwsAlgorithm::ES256], &[JwsAlgorithm::ES256]).with_template("template", algorithms)
+    }
+
+    #[rstest]
+    #[case::vc_sd_jwt(
+        VC2_SD_JWT_CREDENTIAL_CONFIGURATION.clone(),
+        UNSIGNED_VC2_SD_JWT_CREDENTIAL.clone(),
+        "vc+sd-jwt"
+    )]
+    #[case::dc_sd_jwt(
+        DC_SD_JWT_CREDENTIAL_CONFIGURATION.clone(),
+        UNSIGNED_DC_SD_JWT_CREDENTIAL.clone(),
+        "dc+sd-jwt"
+    )]
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn a_policy_entry_with_two_algorithms_signs_one_credential_twice(
+        #[case] credential_configuration: CredentialConfigurationsSupportedObject,
+        #[case] unsigned_credential: serde_json::Value,
+        #[case] typ: &str,
+    ) {
+        use identity_kit::jose::{CompactJws, DefaultVerifier};
+
+        let algorithms = [JwsAlgorithm::ES256, JwsAlgorithm::MlDsa65];
+        let (issuer, keys) = issuer_with_keys(&algorithms).await;
+
+        let events = with_policies(
+            policies_for_template(&algorithms),
+            sign_credential(issuer, credential_configuration, unsigned_credential),
+        )
+        .await
+        .unwrap();
+
+        // One credential in JWS General JSON Serialization, with a signature per algorithm over the same payload.
+        let sd_jwt = SdJwtJson::parse(signed_credential(&events)).unwrap();
+        assert_eq!(sd_jwt.algorithms(), algorithms.map(Some));
+        assert!(!sd_jwt.disclosures().is_empty());
+        for (index, key) in keys.iter().enumerate() {
+            let jws = CompactJws::decode(&sd_jwt.compact_jwt(index).unwrap()).unwrap();
+            assert_eq!(jws.header().typ.as_deref(), Some(typ));
+            assert_eq!(
+                jws.kid(),
+                Some(format!("did:web:example.org#{}", algorithms[index]).as_str())
+            );
+            assert!(jws.verify(&DefaultVerifier, key.public_jwk()).is_ok());
+        }
+        // Both signatures are the issuer's: the payload names the DID of both keys.
+        let payload = decode_segment(&sd_jwt.payload);
+        assert_eq!(payload["iss"], "did:web:example.org");
+    }
+
+    /// The test configuration prefers `EdDSA`, which the policies ignore.
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn a_policy_entry_with_one_algorithm_signs_a_compact_credential() {
+        let (issuer, _keys) = issuer_with_keys(&[JwsAlgorithm::MlDsa65]).await;
+
+        let (of_template, of_default) = with_policies(policies_for_template(&[JwsAlgorithm::MlDsa65]), async {
+            let of_template = sign_credential(
+                issuer.clone(),
+                VC2_SD_JWT_CREDENTIAL_CONFIGURATION.clone(),
+                UNSIGNED_VC2_SD_JWT_CREDENTIAL.clone(),
+            )
+            .await
+            .unwrap();
+            let of_default = CredentialTestFramework::with(Arc::new(IssuanceServices::new(issuer)))
+                .given(vec![CredentialEvent::UnsignedCredentialCreated {
+                    credential_id: credential_id(),
+                    template_id: Some("another-template".to_string()),
+                    data: Data {
+                        raw: UNSIGNED_VC2_SD_JWT_CREDENTIAL.clone(),
+                    },
+                    credential_configuration: Box::new(VC2_SD_JWT_CREDENTIAL_CONFIGURATION.clone()),
+                    notification_id: None,
+                    created_at: Some(created_at()),
+                    expires_at: None,
+                }])
+                .when_async(CredentialCommand::SignCredential {
+                    credential_id: credential_id(),
+                    subject_id: None,
+                    overwrite: false,
+                    proofs: None,
+                    status_list_id: agent_shared::config::TEST_STATUS_LIST_ID.to_string(),
+                    index: TESTINDEX,
+                })
+                .await
+                .inspect_result()
+                .unwrap();
+            (of_template, of_default)
+        })
+        .await;
+
+        let algorithm = |events: &[CredentialEvent]| {
+            let jwt = signed_credential(events).split('~').next().unwrap().to_string();
+            identity_kit::jose::CompactJws::decode(&jwt).unwrap().alg()
+        };
+        assert_eq!(algorithm(&of_template), JwsAlgorithm::MlDsa65);
+        assert_eq!(algorithm(&of_default), JwsAlgorithm::ES256);
+    }
+
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn a_credential_whose_algorithm_has_no_key_is_not_issued() {
+        let result = with_policies(
+            policies_for_template(&[JwsAlgorithm::ES256, JwsAlgorithm::MlDsa65]),
+            sign_credential(
+                Arc::new(IssuerSubject::test_subject().await),
+                VC2_SD_JWT_CREDENTIAL_CONFIGURATION.clone(),
+                UNSIGNED_VC2_SD_JWT_CREDENTIAL.clone(),
+            ),
+        )
+        .await;
+
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            format!(
+                "The `{}` document has no signing key for ML-DSA-65",
+                get_preferred_did_method()
+            )
+        );
+    }
+
+    /// The keys of the test issuer are of DID methods with one DID per key, so its `EdDSA` key signs for another DID
+    /// than its ES256 key.
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn two_algorithms_do_not_sign_for_different_issuer_dids() {
+        let result = with_policies(
+            policies_for_template(&[JwsAlgorithm::ES256, JwsAlgorithm::EdDSA]),
+            sign_credential(
+                Arc::new(IssuerSubject::test_subject().await),
+                VC2_SD_JWT_CREDENTIAL_CONFIGURATION.clone(),
+                UNSIGNED_VC2_SD_JWT_CREDENTIAL.clone(),
+            ),
+        )
+        .await;
+
+        assert!(matches!(
+            result,
+            Err(CredentialError::NoSigningKeyForAlgorithm {
+                algorithm: JwsAlgorithm::EdDSA,
+                ..
+            })
+        ));
+    }
+
+    #[rstest]
+    #[case::two_algorithms(
+        &[JwsAlgorithm::ES256, JwsAlgorithm::MlDsa65],
+        "A `jwt_vc_json` credential can't be signed with two algorithms"
+    )]
+    #[case::ml_dsa(&[JwsAlgorithm::MlDsa65], "A `jwt_vc_json` credential can't be signed with ML-DSA-65")]
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn jwt_vc_json_is_signed_with_one_algorithm_other_than_ml_dsa(
+        #[case] algorithms: &[JwsAlgorithm],
+        #[case] refusal: &str,
+    ) {
+        let (issuer, _keys) = issuer_with_keys(algorithms).await;
+
+        let result = with_policies(
+            policies_for_template(algorithms),
+            sign_credential(
+                issuer,
+                JWT_VC_JSON_VC1_1_CREDENTIAL_CONFIGURATION.clone(),
+                UNSIGNED_VC1_1_CREDENTIAL.clone(),
+            ),
+        )
+        .await;
+
+        assert_eq!(result.unwrap_err().to_string(), refusal);
+    }
+
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn nothing_is_signed_when_the_policies_cannot_be_read() {
+        let policies = FixedPolicies {
+            unavailable: true,
+            ..FixedPolicies::default()
+        };
+
+        let result = with_policies(
+            policies,
+            sign_credential(
+                Arc::new(IssuerSubject::test_subject().await),
+                VC2_SD_JWT_CREDENTIAL_CONFIGURATION.clone(),
+                UNSIGNED_VC2_SD_JWT_CREDENTIAL.clone(),
+            ),
+        )
+        .await;
+
+        assert!(matches!(result, Err(CredentialError::SigningPoliciesUnavailable(_))));
+    }
+
     /// Decodes a base64url-encoded JSON segment of an SD-JWT.
     fn decode_segment(segment: &str) -> serde_json::Value {
         use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
@@ -1727,7 +2031,8 @@ pub mod credential_tests {
     #[tokio::test]
     async fn test_sign_dc_sd_jwt_registered_claims_not_concealed() {
         let issuer = Arc::new(agent_secret_manager::subject::Subject::test_subject().await);
-        let signer = Credential::default().signer(&issuer).await.unwrap();
+        let signers = Credential::default().signers(&issuer).await.unwrap();
+        let signer = &signers[0];
         let credential_data = serde_json::json!({
             "vct": "http://localhost:3033/vct/U0QtSldU/0",
             "first_name": "Ferris",
@@ -1744,7 +2049,7 @@ pub mod credential_tests {
         let holder_kid = "did:example:holder#key-1".to_string();
 
         let result = sign_dc_sd_jwt(
-            &signer,
+            signer,
             credential_data,
             jti.clone(),
             iss,
@@ -1756,8 +2061,7 @@ pub mod credential_tests {
         .await
         .unwrap();
 
-        let credential = SdJwtVc::parse(result.as_str().expect("Expected JSON string output"))
-            .expect("Failed to parse string into SdJwtVc");
+        let credential = SdJwtVc::parse(&result).expect("Failed to parse string into SdJwtVc");
         let claims = credential.claims();
 
         assert_eq!(credential.header().typ.as_deref(), Some("dc+sd-jwt"));

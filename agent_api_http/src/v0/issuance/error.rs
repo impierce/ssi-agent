@@ -72,11 +72,13 @@ impl IntoApiErrorExt for CredentialError {
                 .type_url(type_url("issuance#no-signing-key-for-algorithm"))
                 .source(self)
                 .finish(),
-            UnsupportedSigningAlgorithmForFormat { .. } => ApiError::builder(StatusCode::UNPROCESSABLE_ENTITY)
-                .title("Unsupported Signing Algorithm For Format")
-                .type_url(type_url("issuance#unsupported-signing-algorithm-for-format"))
-                .source(self)
-                .finish(),
+            UnsupportedSigningAlgorithmForFormat { .. } | DualSigningUnsupportedForFormat { .. } => {
+                ApiError::builder(StatusCode::UNPROCESSABLE_ENTITY)
+                    .title("Unsupported Signing Algorithm For Format")
+                    .type_url(type_url("issuance#unsupported-signing-algorithm-for-format"))
+                    .source(self)
+                    .finish()
+            }
             SigningError(_) => ApiError::builder(StatusCode::SERVICE_UNAVAILABLE)
                 .title("Signing Key Failed")
                 .type_url(type_url("identity#signing-key-failed"))
@@ -88,7 +90,9 @@ impl IntoApiErrorExt for CredentialError {
             // `/openid4vci/credential` endpoint
             InvalidCredentialDataError => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
             InvalidIssuerDidError => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
-            KeyIdError | UnsupportedPreferredSigningAlgorithm(_) => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
+            KeyIdError | UnsupportedPreferredSigningAlgorithm(_) | SigningPoliciesUnavailable(_) => {
+                ApiError::new(StatusCode::INTERNAL_SERVER_ERROR)
+            }
         }
     }
 }
@@ -403,7 +407,9 @@ impl IntoPublicError for CredentialError {
             | SigningError(_)
             | UnsupportedPreferredSigningAlgorithm(_)
             | NoSigningKeyForAlgorithm { .. }
-            | UnsupportedSigningAlgorithmForFormat { .. } => PublicError::InternalServerError,
+            | UnsupportedSigningAlgorithmForFormat { .. }
+            | DualSigningUnsupportedForFormat { .. }
+            | SigningPoliciesUnavailable(_) => PublicError::InternalServerError,
             NoStatusListEntry => PublicError::InternalServerError,
         }
     }

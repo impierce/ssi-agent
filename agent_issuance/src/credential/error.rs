@@ -47,4 +47,11 @@ pub enum CredentialError {
         algorithm: JwsAlgorithm,
         format: &'static str,
     },
+    /// The credential's format can't carry the two signatures of Dual Signing, such as `jwt_vc_json`; nothing is
+    /// signed, and no single algorithm signs instead.
+    #[error("A `{format}` credential can't be signed with two algorithms")]
+    DualSigningUnsupportedForFormat { format: &'static str },
+    /// The Signature Policies could not be read, so nothing is signed.
+    #[error("The algorithms to sign the credential with are unknown: {0}")]
+    SigningPoliciesUnavailable(String),
 }
