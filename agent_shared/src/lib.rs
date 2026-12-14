@@ -7,6 +7,8 @@ pub mod error;
 pub mod generic_query;
 pub mod handlers;
 pub mod profile;
+pub mod sd_jwt_json;
+pub mod sd_jwt_json;
 pub mod sensitive_logging;
 pub mod serde_json_value_ext;
 pub mod signed_credential_format;
