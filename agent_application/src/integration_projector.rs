@@ -3,6 +3,7 @@ use agent_issuance::{
     credential::aggregate::Credential as IssuanceCredential, offer::aggregate::Offer as IssuanceOffer,
     reissuance::aggregate::Reissuance,
 };
+use agent_kms::policy::{signature::aggregate::SignaturePolicies, verification::aggregate::VerificationPolicy};
 use agent_library::template::aggregate::Template;
 use agent_verification::authorization_request::aggregate::AuthorizationRequest;
 pub use shared_kernel::{EventProjector, IntegrationEventGroupDoc};
@@ -14,7 +15,7 @@ use std::sync::LazyLock;
 /// Used by persistent event sources (e.g. MongoDB Change Streams and catch-up queries)
 /// to deserialize stored domain events into `cqrs_es::EventEnvelope<A>` and project them
 /// into public `CloudEvent`s.
-static CORE_EVENT_PROJECTORS: LazyLock<[EventProjector; 6]> = LazyLock::new(|| {
+static CORE_EVENT_PROJECTORS: LazyLock<[EventProjector; 8]> = LazyLock::new(|| {
     [
         EventProjector::for_aggregate::<IssuanceOffer>(),
         EventProjector::for_aggregate::<IssuanceCredential>(),
@@ -22,6 +23,8 @@ static CORE_EVENT_PROJECTORS: LazyLock<[EventProjector; 6]> = LazyLock::new(|| {
         EventProjector::for_aggregate::<AuthorizationRequest>(),
         EventProjector::for_aggregate::<Connection>(),
         EventProjector::for_aggregate::<Template>(),
+        EventProjector::for_aggregate::<SignaturePolicies>(),
+        EventProjector::for_aggregate::<VerificationPolicy>(),
     ]
 });
 
