@@ -257,7 +257,6 @@ fn credential_configuration_from_template(template: &Template) -> CredentialConf
         type_,
         credential_metadata: CredentialMetadata { display, claims },
         authorization: template.holder_authorization.clone(),
-        signing_algorithm: template.signing_algorithm,
     }
 }
 

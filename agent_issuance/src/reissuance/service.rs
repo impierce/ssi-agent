@@ -202,7 +202,6 @@ where
             },
             credential_configuration: Box::new(credential_configuration),
             expires_at,
-            signing_algorithm: template.signing_algorithm,
         };
 
         command_handler(
@@ -439,7 +438,6 @@ mod tests {
                 data: Data { raw: credential },
                 credential_configuration: Box::new(credential_configuration),
                 expires_at: CredentialExpiry::Never,
-                signing_algorithm: None,
             },
         )
         .await
@@ -765,7 +763,6 @@ mod tests {
                 },
                 credential_configuration: Box::new(configuration),
                 expires_at: CredentialExpiry::Never,
-                signing_algorithm: None,
             },
         )
         .await

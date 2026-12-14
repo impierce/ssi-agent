@@ -274,7 +274,6 @@ mod tests {
                 },
                 credential_configuration: Box::new(credential_configuration),
                 expires_at: CredentialExpiry::Never,
-                signing_algorithm: None,
             },
         )
         .await

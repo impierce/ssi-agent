@@ -285,11 +285,11 @@ This error occurs when a template is used for a public offer but its schema cont
 
 ## No Signing Key For Algorithm
 
-This error occurs when a credential is issued from a template whose signing algorithm, or the preferred signing algorithm when the template names none, has no signing key in the organisation's DID document for the preferred DID method. The message names the algorithm and the DID method. No credential is issued. Add a key of that algorithm to the document with `add-key-to-document` and select it with `select-signing-key`, or change the template's signing algorithm.
+This error occurs when a credential is issued and the algorithm it is signed with, the preferred signing algorithm, has no signing key in the organisation's DID document for the preferred DID method. The message names the algorithm and the DID method. No credential is issued. Add a key of that algorithm to the document with `add-key-to-document` and select it with `select-signing-key`.
 
 ## Unsupported Signing Algorithm For Format
 
-This error occurs when a credential is issued from a template whose signing algorithm its credential format can't be signed with, such as a `jwt_vc_json` credential with an ML-DSA algorithm. The message names the algorithm and the format. No credential is issued. Use a template that issues SD-JWT VCs, or change the template's signing algorithm.
+This error occurs when a credential is issued and its credential format can't be signed with the algorithm it is signed with, such as a `jwt_vc_json` credential with an ML-DSA algorithm. The message names the algorithm and the format. No credential is issued. Use a template that issues SD-JWT VCs.
 
 ## No Status List Entry
 

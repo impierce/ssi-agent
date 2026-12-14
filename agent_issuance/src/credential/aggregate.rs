@@ -9,7 +9,6 @@ use agent_secret_manager::signer::SubjectSigner;
 use agent_secret_manager::subject::Subject;
 use agent_shared::config::{config, get_preferred_did_method, get_preferred_signing_algorithm};
 use agent_shared::serde_json_value_ext::SerdeJsonValueExt;
-use agent_shared::signing_algorithms::credential_signing_algorithm_schema;
 use chrono::{DateTime, Utc};
 use cqrs_es::{event_sink::EventSink, Aggregate};
 use identity_kit::jose::{JwsAlgorithm, JwsError, JwsHeader, Signer as _};
@@ -109,11 +108,6 @@ pub struct Credential {
     pub created_at: Option<DateTime<Utc>>,
     #[schema(value_type = Option<String>)]
     pub expires_at: Option<DateTime<Utc>>,
-    /// The algorithm the credential is signed with, its template's. Absent: the preferred signing algorithm at the time
-    /// it is signed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schema(schema_with = credential_signing_algorithm_schema)]
-    pub signing_algorithm: Option<JwsAlgorithm>,
 }
 
 impl Aggregate for Credential {
@@ -141,7 +135,6 @@ impl Aggregate for Credential {
                 data,
                 credential_configuration,
                 expires_at,
-                signing_algorithm,
             } => {
                 #[cfg(feature = "test_utils")]
                 let notification_id = test_utils::notification_id();
@@ -172,11 +165,6 @@ impl Aggregate for Credential {
                                 ..
                             },
                     }) => {
-                        // Refused before anything is stored. Without an algorithm, the preferred one signs, which always can.
-                        if let Some(algorithm) = signing_algorithm {
-                            jwt_vc_json_algorithm(algorithm)?;
-                        }
-
                         // Set the type to the original credential configuration type. // TODO: More enforcement that the credential adheres to the credential_configuration which has been offered to the receiving party.
                         credential_data
                             .insert_at_path(&["type"], json!(type_))
@@ -236,7 +224,6 @@ impl Aggregate for Credential {
                     credential_configuration,
                     created_at: Some(created_at),
                     expires_at,
-                    signing_algorithm,
                 }])
             }
 
@@ -525,7 +512,6 @@ impl Aggregate for Credential {
                 notification_id,
                 created_at,
                 expires_at,
-                signing_algorithm,
             } => {
                 self.credential_id = credential_id;
                 self.template_id = template_id;
@@ -534,7 +520,6 @@ impl Aggregate for Credential {
                 self.notification_id = notification_id;
                 self.created_at = created_at;
                 self.expires_at = expires_at;
-                self.signing_algorithm = signing_algorithm;
             }
             SignedCredentialCreated {
                 credential_id,
@@ -954,16 +939,12 @@ fn build_unsigned_w3c_credential_data(
 }
 
 impl Credential {
-    /// The signer of this credential: the issuer's key of the preferred DID method for its signing algorithm, or for the
-    /// preferred signing algorithm without one. Nothing else signs when the document has no key for the algorithm.
+    /// The signer of this credential: the issuer's key of the preferred DID method for the preferred signing algorithm.
+    /// Nothing else signs when the document has no key for the algorithm.
     async fn signer(&self, issuer: &Arc<Subject>) -> Result<SubjectSigner, CredentialError> {
-        let algorithm = match self.signing_algorithm {
-            Some(algorithm) => algorithm,
-            None => {
-                let preferred = get_preferred_signing_algorithm();
-                JwsAlgorithm::try_from(preferred).map_err(|_| UnsupportedPreferredSigningAlgorithm(preferred))?
-            }
-        };
+        let preferred = get_preferred_signing_algorithm();
+        let algorithm =
+            JwsAlgorithm::try_from(preferred).map_err(|_| UnsupportedPreferredSigningAlgorithm(preferred))?;
         let did_method = get_preferred_did_method();
         SubjectSigner::new(issuer.clone(), did_method, algorithm)
             .await
@@ -1159,7 +1140,6 @@ pub mod credential_tests {
                 },
                 credential_configuration: Box::new(credential_configuration.clone()),
                 expires_at: CredentialExpiry::Never,
-                signing_algorithm: None,
             })
             .await
             .then_expect_events(vec![CredentialEvent::UnsignedCredentialCreated {
@@ -1172,7 +1152,6 @@ pub mod credential_tests {
                 credential_configuration: Box::new(credential_configuration),
                 created_at: Some(created_at),
                 expires_at: None,
-                signing_algorithm: None,
             }])
     }
 
@@ -1223,7 +1202,6 @@ pub mod credential_tests {
                 notification_id: None,
                 created_at: Some(created_at),
                 expires_at: None,
-                signing_algorithm: None,
             }])
             .when_async(CredentialCommand::SignCredential {
                 credential_id: credential_id.clone(),
@@ -1344,7 +1322,6 @@ pub mod credential_tests {
                     notification_id: None,
                     created_at: Some(created_at),
                     expires_at: None,
-                    signing_algorithm: None,
                 },
                 CredentialEvent::CredentialSigned {
                     credential_id: credential_id.clone(),
@@ -1420,7 +1397,6 @@ pub mod credential_tests {
                 notification_id: None,
                 created_at: Some(created_at),
                 expires_at: None,
-                signing_algorithm: None,
             }])
             .when_async(CredentialCommand::SignCredential {
                 credential_id,
@@ -1468,7 +1444,6 @@ pub mod credential_tests {
                 notification_id: None,
                 created_at: Some(created_at),
                 expires_at: None,
-                signing_algorithm: None,
             }])
             .when_async(CredentialCommand::SignCredential {
                 credential_id,
@@ -1484,13 +1459,11 @@ pub mod credential_tests {
         assert!(matches!(result, Err(CredentialError::SigningError(_))));
     }
 
-    /// Signs an unsigned credential of `credential_configuration` whose template signs with `signing_algorithm`, as
-    /// redeeming its offer does.
+    /// Signs an unsigned credential of `credential_configuration`, as redeeming its offer does.
     async fn sign_credential(
         issuer: Arc<IssuerSubject>,
         credential_configuration: CredentialConfigurationsSupportedObject,
         unsigned_credential: serde_json::Value,
-        signing_algorithm: Option<JwsAlgorithm>,
     ) -> Result<Vec<CredentialEvent>, CredentialError> {
         use agent_shared::config::TEST_STATUS_LIST_ID;
 
@@ -1505,7 +1478,6 @@ pub mod credential_tests {
                 notification_id: None,
                 created_at: Some(created_at()),
                 expires_at: None,
-                signing_algorithm,
             }])
             .when_async(CredentialCommand::SignCredential {
                 credential_id: credential_id(),
@@ -1517,125 +1489,6 @@ pub mod credential_tests {
             })
             .await
             .inspect_result()
-    }
-
-    /// The signed credential of the events of [`sign_credential`].
-    fn signed_credential(events: &[CredentialEvent]) -> &str {
-        let [CredentialEvent::CredentialSigned { signed_credential, .. }] = events else {
-            panic!("unexpected events: {events:?}");
-        };
-        signed_credential.as_str().unwrap()
-    }
-
-    /// The test issuer, with a key of `algorithm` signing for the preferred DID method, and that key.
-    async fn issuer_with_key(
-        algorithm: JwsAlgorithm,
-    ) -> (
-        Arc<IssuerSubject>,
-        identity_kit::keys::KeySigner<Arc<dyn identity_kit::keys::KeyStore>>,
-    ) {
-        use agent_secret_manager::subject::{MethodKey, StorageKey};
-        use identity_kit::jose::KeyType;
-        use identity_kit::keys::{InMemoryKeyStore, KeySigner, KeySpec, KeyStore};
-
-        let issuer = IssuerSubject::test_subject().await;
-        let store: Arc<dyn KeyStore> = Arc::new(InMemoryKeyStore::new());
-        let key_type = KeyType::for_algorithm(algorithm).unwrap();
-        let key = store.generate(KeySpec::new(key_type, algorithm)).await.unwrap();
-        let key = KeySigner::new(store, key, algorithm).await.unwrap();
-        let method: identity_kit::did::DidUrl = "did:web:example.org#added-key".parse().unwrap();
-        issuer
-            .insert_verification_method_id(StorageKey::new(get_preferred_did_method(), algorithm), method.clone())
-            .await
-            .unwrap();
-        issuer
-            .set_method_key(method, MethodKey::Available(Box::new(key.clone())))
-            .await;
-        (Arc::new(issuer), key)
-    }
-
-    #[serial_test::serial]
-    #[tokio::test]
-    async fn jwt_vc_json_refuses_an_ml_dsa_algorithm() {
-        let result = CredentialTestFramework::with(IssuanceServices::default().await)
-            .given_no_previous_events()
-            .when_async(CredentialCommand::CreateUnsignedCredential {
-                credential_id: credential_id(),
-                template_id: Some("template".to_string()),
-                data: Data {
-                    raw: BASIC_CREDENTIAL_SUBJECT.clone(),
-                },
-                credential_configuration: Box::new(JWT_VC_JSON_VC1_1_CREDENTIAL_CONFIGURATION.clone()),
-                expires_at: CredentialExpiry::Never,
-                signing_algorithm: Some(JwsAlgorithm::MlDsa65),
-            })
-            .await
-            .inspect_result();
-
-        assert_eq!(
-            result.unwrap_err().to_string(),
-            "A `jwt_vc_json` credential can't be signed with ML-DSA-65"
-        );
-    }
-
-    #[serial_test::serial]
-    #[tokio::test]
-    async fn sd_jwt_vc_is_signed_with_the_templates_algorithm() {
-        let (issuer, key) = issuer_with_key(JwsAlgorithm::MlDsa65).await;
-
-        let events = sign_credential(
-            issuer,
-            VC2_SD_JWT_CREDENTIAL_CONFIGURATION.clone(),
-            UNSIGNED_VC2_SD_JWT_CREDENTIAL.clone(),
-            Some(JwsAlgorithm::MlDsa65),
-        )
-        .await
-        .unwrap();
-
-        let issuer_signed_jwt = signed_credential(&events).split('~').next().unwrap();
-        let jws = identity_kit::jose::CompactJws::decode(issuer_signed_jwt).unwrap();
-        assert!(jws
-            .verify(&identity_kit::jose::DefaultVerifier, key.public_jwk())
-            .is_ok());
-    }
-
-    /// The test configuration prefers EdDSA, so this template's ES256 is not the preferred algorithm.
-    #[serial_test::serial]
-    #[tokio::test]
-    async fn jwt_vc_json_is_signed_with_the_templates_algorithm() {
-        let (issuer, _key) = issuer_with_key(JwsAlgorithm::ES256).await;
-
-        let events = sign_credential(
-            issuer,
-            JWT_VC_JSON_VC1_1_CREDENTIAL_CONFIGURATION.clone(),
-            UNSIGNED_VC1_1_CREDENTIAL.clone(),
-            Some(JwsAlgorithm::ES256),
-        )
-        .await
-        .unwrap();
-
-        let header = jsonwebtoken::decode_header(signed_credential(&events)).unwrap();
-        assert_eq!(header.alg, jsonwebtoken::Algorithm::ES256);
-    }
-
-    #[serial_test::serial]
-    #[tokio::test]
-    async fn a_credential_whose_algorithm_has_no_key_is_not_issued() {
-        let result = sign_credential(
-            Arc::new(IssuerSubject::test_subject().await),
-            VC2_SD_JWT_CREDENTIAL_CONFIGURATION.clone(),
-            UNSIGNED_VC2_SD_JWT_CREDENTIAL.clone(),
-            Some(JwsAlgorithm::MlDsa65),
-        )
-        .await;
-
-        assert_eq!(
-            result.unwrap_err().to_string(),
-            format!(
-                "The `{}` document has no signing key for ML-DSA-65",
-                get_preferred_did_method()
-            )
-        );
     }
 
     #[rstest]
@@ -1653,9 +1506,19 @@ pub mod credential_tests {
         let mut issuer = IssuerSubject::test_subject().await;
         issuer.key_store = Arc::new(InMemoryKeyStore::new());
 
-        let result = sign_credential(Arc::new(issuer), credential_configuration, unsigned_credential, None).await;
+        let result = sign_credential(Arc::new(issuer), credential_configuration, unsigned_credential).await;
 
         assert!(matches!(result, Err(CredentialError::SigningError(_))));
+    }
+
+    #[test]
+    fn jwt_vc_json_algorithm_refuses_ml_dsa() {
+        let error = jwt_vc_json_algorithm(JwsAlgorithm::MlDsa65).unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "A `jwt_vc_json` credential can't be signed with ML-DSA-65"
+        );
     }
 
     /// Decodes a base64url-encoded JSON segment of an SD-JWT.
@@ -1714,7 +1577,6 @@ pub mod credential_tests {
                 notification_id: None,
                 created_at: Some(created_at),
                 expires_at: None,
-                signing_algorithm: None,
             }])
             .when_async(CredentialCommand::SignCredential {
                 credential_id: credential_id.clone(),
@@ -1819,7 +1681,6 @@ pub mod credential_tests {
                 notification_id: None,
                 created_at: Some(created_at()),
                 expires_at: None,
-                signing_algorithm: None,
             }
         };
 

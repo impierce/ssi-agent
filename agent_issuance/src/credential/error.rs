@@ -36,8 +36,8 @@ pub enum CredentialError {
         algorithm: JwsAlgorithm,
         did_method: SupportedDidMethod,
     },
-    /// The configured preferred signing algorithm, which signs credentials whose template names no algorithm, is one
-    /// UniCore can't sign credentials with, such as HS256: a configuration error.
+    /// The configured preferred signing algorithm, which signs credentials, is one UniCore can't sign credentials with,
+    /// such as HS256: a configuration error.
     #[error("The preferred signing algorithm {0:?} can't sign credentials")]
     UnsupportedPreferredSigningAlgorithm(jsonwebtoken::Algorithm),
     /// The credential's format can't be signed with its algorithm, such as `jwt_vc_json` with ML-DSA; nothing is signed
