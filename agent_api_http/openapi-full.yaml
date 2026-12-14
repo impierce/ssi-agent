@@ -4292,16 +4292,6 @@ components:
             $ref: '#/components/schemas/PropertyAttribute'
           propertyNames:
             type: string
-        signingAlgorithm:
-          oneOf:
-          - type: string
-            enum:
-            - ES256
-            - EdDSA
-            - ML-DSA-44
-            - ML-DSA-65
-            - ML-DSA-87
-          - type: 'null'
         status:
           type: string
           default: draft
@@ -4445,14 +4435,6 @@ components:
           - string
           - 'null'
         signed: {}
-        signing_algorithm:
-          type: string
-          enum:
-          - ES256
-          - EdDSA
-          - ML-DSA-44
-          - ML-DSA-65
-          - ML-DSA-87
         status:
           type: string
           enum:
@@ -6970,16 +6952,6 @@ components:
             $ref: '#/components/schemas/PropertyAttribute'
           propertyNames:
             type: string
-        signingAlgorithm:
-          oneOf:
-          - type: string
-            enum:
-            - ES256
-            - EdDSA
-            - ML-DSA-44
-            - ML-DSA-65
-            - ML-DSA-87
-          - type: 'null'
         status:
           type: string
           enum:
@@ -7271,16 +7243,6 @@ components:
             $ref: '#/components/schemas/PropertyAttribute'
           propertyNames:
             type: string
-        signingAlgorithm:
-          oneOf:
-          - type: string
-            enum:
-            - ES256
-            - EdDSA
-            - ML-DSA-44
-            - ML-DSA-65
-            - ML-DSA-87
-          - type: 'null'
         status:
           oneOf:
           - type: string
