@@ -494,7 +494,6 @@ impl Query<Template> for CredentialConfigurationProjection {
                     status,
                     visibility,
                     credential_expiration,
-                    signing_algorithm,
                     description,
                     r#type,
                     schema,
@@ -519,7 +518,6 @@ impl Query<Template> for CredentialConfigurationProjection {
                         status: status.clone(),
                         visibility: visibility.clone(),
                         credential_expiration: credential_expiration.clone(),
-                        signing_algorithm: *signing_algorithm,
                         description: description.clone(),
                         r#type: r#type.clone(),
                         schema: schema.clone(),
@@ -554,8 +552,7 @@ impl Query<Template> for CredentialConfigurationProjection {
                 | TypeUpdated { template_id, .. }
                 | SchemaUpdated { template_id, .. }
                 | SchemaPropertiesAttributesUpdated { template_id, .. }
-                | HolderAuthorizationUpdated { template_id, .. }
-                | SigningAlgorithmUpdated { template_id, .. } => {
+                | HolderAuthorizationUpdated { template_id, .. } => {
                     self.sync_from_view(template_id).await;
                 }
 

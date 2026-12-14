@@ -131,11 +131,6 @@ impl IntoApiErrorExt for TemplateError {
                 .type_url(type_url("library#holder-type-immutable"))
                 .source(self)
                 .finish(),
-            TemplateError::UnsupportedSigningAlgorithm(_) => ApiError::builder(StatusCode::BAD_REQUEST)
-                .title("Unsupported Signing Algorithm")
-                .type_url(type_url("library#unsupported-signing-algorithm"))
-                .source(self)
-                .finish(),
         }
     }
 }
@@ -504,11 +499,6 @@ mod tests {
                 TemplateNotFound(error()),
                 StatusCode::NOT_FOUND,
                 Some("library#template-not-found"),
-            ),
-            (
-                UnsupportedSigningAlgorithm(identity_kit::jose::JwsAlgorithm::RS256),
-                StatusCode::BAD_REQUEST,
-                Some("library#unsupported-signing-algorithm"),
             ),
         ]);
     }
