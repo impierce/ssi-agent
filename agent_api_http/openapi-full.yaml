@@ -828,6 +828,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '500':
+          description: 'The catalog was changed, but could not be read back: `Changed Resource Unavailable`, with its ID in `resourceId`. Don''t retry'
   /v0/adopt-key:
     post:
       tags:
@@ -966,6 +968,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '500':
+          description: 'The catalog was changed, but could not be read back: `Changed Resource Unavailable`, with its ID in `resourceId`. Don''t retry'
   /v0/configuration:
     get:
       tags:
@@ -2496,6 +2500,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '500':
+          description: 'The catalog was changed, but could not be read back: `Changed Resource Unavailable`, with its ID in `resourceId`. Don''t retry'
   /v0/make-catalog-public:
     post:
       tags:
@@ -2527,6 +2533,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '500':
+          description: 'The catalog was changed, but could not be read back: `Changed Resource Unavailable`, with its ID in `resourceId`. Don''t retry'
   /v0/offers:
     get:
       tags:
@@ -2911,6 +2919,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '500':
+          description: 'The catalog was changed, but could not be read back: `Changed Resource Unavailable`, with its ID in `resourceId`. Don''t retry'
   /v0/select-signing-key:
     post:
       tags:

@@ -70,7 +70,7 @@ impl IntoApiErrorExt for AuthorizationError {
 
 /// A create succeeded, but the new resource could not be read back for the response. Never answered as a temporary
 /// failure: the resource exists, so a retry would create another one.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[error("resource `{resource_id}` was created, but could not be read back")]
 pub struct CreatedResourceUnavailable {
     /// The new resource's ID, answered in the extension member `resourceId`.
@@ -100,6 +100,48 @@ pub fn created_resource<T>(
         Err(error) => warn!(resource_id, %error, "Could not read back a created resource"),
     }
     Err(CreatedResourceUnavailable {
+        resource_id: resource_id.to_string(),
+    })
+}
+
+/// A change was saved, but the changed resource could not be read back for the response. Never answered as a
+/// temporary failure: the change was made, so a retry would make it again.
+///
+/// Its wire shape is a contract that other adapters emit too: `500`, type `persistence#changed-resource-unavailable`,
+/// title `Changed Resource Unavailable` and the resource's ID in the extension member `resourceId`.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error("resource `{resource_id}` was changed, but could not be read back")]
+pub struct ChangedResourceUnavailable {
+    /// The changed resource's ID, answered in the extension member `resourceId`.
+    pub resource_id: String,
+}
+
+impl IntoApiErrorExt for ChangedResourceUnavailable {
+    fn into_api_error(self) -> ApiError {
+        ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
+            .title("Changed Resource Unavailable")
+            .type_url(type_url("persistence#changed-resource-unavailable"))
+            .message(
+                "The resource was changed, but could not be read back. Don't retry: a retry makes the change again.",
+            )
+            .field("resourceId", self.resource_id)
+            .finish()
+    }
+}
+
+/// The resource `resource_id` that a change was just saved to, as `read` read it back for the response. A read that
+/// fails or finds nothing (e.g. the resource was deleted right after the change) is logged and fails as
+/// [`ChangedResourceUnavailable`].
+pub fn changed_resource<T>(
+    resource_id: &str,
+    read: Result<Option<T>, QueryHandlerError>,
+) -> Result<T, ChangedResourceUnavailable> {
+    match read {
+        Ok(Some(resource)) => return Ok(resource),
+        Ok(None) => warn!(resource_id, "A changed resource was not found when read back"),
+        Err(error) => warn!(resource_id, %error, "Could not read back a changed resource"),
+    }
+    Err(ChangedResourceUnavailable {
         resource_id: resource_id.to_string(),
     })
 }
@@ -265,6 +307,48 @@ pub mod tests {
             StatusCode::INTERNAL_SERVER_ERROR,
             Some("persistence#created-resource-unavailable"),
         )]);
+    }
+
+    #[test]
+    fn a_created_resource_that_is_not_found_when_read_back_is_unavailable() {
+        let read_back = created_resource::<()>("resource-1", Ok(None));
+
+        assert_eq!(
+            read_back,
+            Err(CreatedResourceUnavailable {
+                resource_id: "resource-1".to_string(),
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_changed_resource_that_cannot_be_read_back_answers_with_its_id() {
+        let error = ChangedResourceUnavailable {
+            resource_id: "resource-1".to_string(),
+        };
+
+        assert_eq!(
+            into_json_value(error.into_api_error().into_axum_response()).await,
+            json!({
+                "type": format!("{DOCUMENTATION_URL}problem-details/persistence#changed-resource-unavailable"),
+                "title": "Changed Resource Unavailable",
+                "status": 500,
+                "detail": "The resource was changed, but could not be read back. Don't retry: a retry makes the change again.",
+                "resourceId": "resource-1"
+            }),
+        );
+    }
+
+    #[test]
+    fn a_changed_resource_that_is_not_found_when_read_back_is_unavailable() {
+        let read_back = changed_resource::<()>("resource-1", Ok(None));
+
+        assert_eq!(
+            read_back,
+            Err(ChangedResourceUnavailable {
+                resource_id: "resource-1".to_string(),
+            })
+        );
     }
 
     #[test]

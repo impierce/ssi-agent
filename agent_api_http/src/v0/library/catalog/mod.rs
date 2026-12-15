@@ -1,6 +1,6 @@
 pub mod openapi;
 pub mod queries;
-use crate::error::{created_resource, IntoApiErrorExt};
+use crate::error::{changed_resource, created_resource, IntoApiErrorExt};
 use crate::extractors::{JsonBody, RequestActor};
 use crate::handlers::{authorize_command, caller, command_handler};
 use crate::API_VERSION;
@@ -144,6 +144,7 @@ pub struct AddTemplatesRequest {
         (status = 400, description = "Malformed JSON request body"),
         (status = 404, description = "Catalog not found"),
         (status = 422, description = "Request body does not match the expected schema"),
+        (status = 500, description = "The catalog was changed, but could not be read back: `Changed Resource Unavailable`, with its ID in `resourceId`. Don't retry"),
     )
     )]
 #[axum_macros::debug_handler]
@@ -193,12 +194,12 @@ pub(crate) async fn add_templates_to_catalog(
     .await?;
 
     // Return the updated catalog
-    get_changed_catalog(&state, caller(actor), &catalog_id)
-        .await
-        .map_err(IntoApiErrorExt::into_api_error)?
-        .map(|catalog_view| (StatusCode::OK, Json(CatalogDto::from(catalog_view))).into_response())
-        // Deleted by a concurrent request after the command was accepted.
-        .ok_or_else(|| CatalogError::CatalogNotFound(catalog_id).into_api_error())
+    let catalog_view = changed_resource(
+        &catalog_id,
+        get_changed_catalog(&state, caller(actor), &catalog_id).await,
+    )
+    .map_err(IntoApiErrorExt::into_api_error)?;
+    Ok((StatusCode::OK, Json(CatalogDto::from(catalog_view))).into_response())
 }
 
 #[derive(Deserialize, Serialize, Default, utoipa::ToSchema)]
@@ -224,6 +225,7 @@ pub struct RemoveTemplatesRequest {
         (status = 400, description = "Malformed JSON request body"),
         (status = 404, description = "Catalog not found"),
         (status = 422, description = "Request body does not match the expected schema"),
+        (status = 500, description = "The catalog was changed, but could not be read back: `Changed Resource Unavailable`, with its ID in `resourceId`. Don't retry"),
     )
     )]
 #[axum_macros::debug_handler]
@@ -255,12 +257,12 @@ pub(crate) async fn remove_templates_from_catalog(
     .await?;
 
     // Return the updated catalog
-    get_changed_catalog(&state, caller(actor), &catalog_id)
-        .await
-        .map_err(IntoApiErrorExt::into_api_error)?
-        .map(|catalog_view| (StatusCode::OK, Json(CatalogDto::from(catalog_view))).into_response())
-        // Deleted by a concurrent request after the command was accepted.
-        .ok_or_else(|| CatalogError::CatalogNotFound(catalog_id).into_api_error())
+    let catalog_view = changed_resource(
+        &catalog_id,
+        get_changed_catalog(&state, caller(actor), &catalog_id).await,
+    )
+    .map_err(IntoApiErrorExt::into_api_error)?;
+    Ok((StatusCode::OK, Json(CatalogDto::from(catalog_view))).into_response())
 }
 
 #[derive(Deserialize, Serialize, Default, utoipa::ToSchema)]
@@ -287,6 +289,7 @@ pub struct ChangeCatalogAppearanceRequest {
         (status = 400, description = "Malformed JSON request body"),
         (status = 404, description = "Catalog not found"),
         (status = 422, description = "Request body does not match the expected schema"),
+        (status = 500, description = "The catalog was changed, but could not be read back: `Changed Resource Unavailable`, with its ID in `resourceId`. Don't retry"),
     )
     )]
 #[axum_macros::debug_handler]
@@ -315,12 +318,12 @@ pub(crate) async fn change_catalog_appearance(
     .await?;
 
     // Return the updated catalog
-    get_catalog(&state, caller(actor.clone()), &catalog_id)
-        .await
-        .map_err(IntoApiErrorExt::into_api_error)?
-        .map(|catalog_view| (StatusCode::OK, Json(CatalogDto::from(catalog_view))).into_response())
-        // Deleted by a concurrent request after the command was accepted.
-        .ok_or_else(|| CatalogError::CatalogNotFound(catalog_id).into_api_error())
+    let catalog_view = changed_resource(
+        &catalog_id,
+        get_changed_catalog(&state, caller(actor), &catalog_id).await,
+    )
+    .map_err(IntoApiErrorExt::into_api_error)?;
+    Ok((StatusCode::OK, Json(CatalogDto::from(catalog_view))).into_response())
 }
 
 #[derive(Deserialize, Serialize, Default, utoipa::ToSchema)]
@@ -345,6 +348,7 @@ pub struct MakeCatalogPublicRequest {
         (status = 400, description = "Malformed JSON request body"),
         (status = 404, description = "Catalog not found"),
         (status = 422, description = "Request body does not match the expected schema"),
+        (status = 500, description = "The catalog was changed, but could not be read back: `Changed Resource Unavailable`, with its ID in `resourceId`. Don't retry"),
     )
     )]
 #[axum_macros::debug_handler]
@@ -372,12 +376,12 @@ pub(crate) async fn make_catalog_public(
     .await?;
 
     // Return the updated catalog
-    get_catalog(&state, caller(actor.clone()), &catalog_id)
-        .await
-        .map_err(IntoApiErrorExt::into_api_error)?
-        .map(|catalog_view| (StatusCode::OK, Json(CatalogDto::from(catalog_view))).into_response())
-        // Deleted by a concurrent request after the command was accepted.
-        .ok_or_else(|| CatalogError::CatalogNotFound(catalog_id).into_api_error())
+    let catalog_view = changed_resource(
+        &catalog_id,
+        get_changed_catalog(&state, caller(actor), &catalog_id).await,
+    )
+    .map_err(IntoApiErrorExt::into_api_error)?;
+    Ok((StatusCode::OK, Json(CatalogDto::from(catalog_view))).into_response())
 }
 
 #[derive(Deserialize, Serialize, Default, utoipa::ToSchema)]
@@ -402,6 +406,7 @@ pub struct MakeCatalogPrivateRequest {
         (status = 400, description = "Malformed JSON request body"),
         (status = 404, description = "Catalog not found"),
         (status = 422, description = "Request body does not match the expected schema"),
+        (status = 500, description = "The catalog was changed, but could not be read back: `Changed Resource Unavailable`, with its ID in `resourceId`. Don't retry"),
     )
     )]
 #[axum_macros::debug_handler]
@@ -429,12 +434,12 @@ pub(crate) async fn make_catalog_private(
     .await?;
 
     // Return the updated catalog
-    get_catalog(&state, caller(actor.clone()), &catalog_id)
-        .await
-        .map_err(IntoApiErrorExt::into_api_error)?
-        .map(|catalog_view| (StatusCode::OK, Json(CatalogDto::from(catalog_view))).into_response())
-        // Deleted by a concurrent request after the command was accepted.
-        .ok_or_else(|| CatalogError::CatalogNotFound(catalog_id).into_api_error())
+    let catalog_view = changed_resource(
+        &catalog_id,
+        get_changed_catalog(&state, caller(actor), &catalog_id).await,
+    )
+    .map_err(IntoApiErrorExt::into_api_error)?;
+    Ok((StatusCode::OK, Json(CatalogDto::from(catalog_view))).into_response())
 }
 
 #[derive(Deserialize, Serialize, Default, utoipa::ToSchema)]
@@ -493,10 +498,12 @@ mod tests {
     use crate::handlers::public_command_handler;
     use agent_library::library_state;
     use agent_store::in_memory::InMemory;
+    use serde_json::json;
     use shared_kernel::{
         async_trait,
         authorization::{
             Actor, AuthorizationChecker, AuthorizationError, AuthorizationOperation, AuthorizationRequest, Caller,
+            FilteredRead, QueryOperation,
         },
     };
     use std::sync::Mutex;
@@ -659,6 +666,68 @@ mod tests {
         assert_eq!(
             (error.status(), error.title()),
             (StatusCode::FORBIDDEN, Some("Forbidden"))
+        );
+    }
+
+    /// Allows everything, but can't decide reads of catalogs it is asked to filter.
+    struct CannotFilterCatalogs;
+
+    #[async_trait]
+    impl AuthorizationChecker for CannotFilterCatalogs {
+        async fn is_authorized(&self, _request: &AuthorizationRequest) -> Result<(), AuthorizationError> {
+            Ok(())
+        }
+
+        async fn filter_reads(
+            &self,
+            _caller: &Caller,
+            reads: &mut [FilteredRead<'_>],
+        ) -> Result<(), AuthorizationError> {
+            if reads
+                .iter()
+                .any(|filtered| filtered.read.operation_name == CatalogView::OPERATION_NAME)
+            {
+                return Err(AuthorizationError::Unavailable);
+            }
+            Ok(())
+        }
+    }
+
+    /// The change is saved before the catalog is read back, so a failed read-back must not ask for a retry. It is
+    /// filtered, not authorized, so a catalog the change hides from its writer is still answered.
+    #[rstest::rstest]
+    #[case::add_templates("/add-templates-to-catalog", json!({ "catalogId": "catalog-1", "templateIds": [] }))]
+    #[case::remove_templates("/remove-templates-from-catalog", json!({ "catalogId": "catalog-1", "templateIds": [] }))]
+    #[case::change_appearance(
+        "/change-catalog-appearance",
+        json!({ "catalogId": "catalog-1", "display": { "name": "Renamed", "description": "" } })
+    )]
+    #[case::make_public("/make-catalog-public", json!({ "catalogId": "catalog-1" }))]
+    #[case::make_private("/make-catalog-private", json!({ "catalogId": "catalog-1" }))]
+    #[tokio::test]
+    async fn a_changed_catalog_that_cannot_be_read_back_answers_with_its_id(
+        #[case] path: &str,
+        #[case] body: serde_json::Value,
+    ) {
+        let mut state = (*catalog_state(Arc::default(), "catalog-1").await).clone();
+        state.authorization_checker = Arc::new(CannotFilterCatalogs);
+        let app = crate::v0::library::router(Arc::new(state));
+        let request = axum::extract::Request::post(format!("{API_VERSION}{path}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap();
+
+        let response = tower::ServiceExt::oneshot(app, request).await.unwrap();
+
+        let status = response.status();
+        let problem = crate::error::tests::into_json_value(response).await;
+        assert_eq!(
+            (status, &problem["title"], &problem["resourceId"]),
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &json!("Changed Resource Unavailable"),
+                &json!("catalog-1")
+            )
         );
     }
 
