@@ -22,7 +22,7 @@ Verify that the underlying database cluster is healthy, accessible, and properly
 
 This error is returned when an event subscription request provides a resume position this event store can't read. A `Last-Event-ID` that starts with `position.` is refused this way when what follows isn't an even number of hex digits, or when it has the wrong length for this event store, such as a position from another kind of store. The system returns a `400 Bad Request` error.
 
-A well-formed position this store can't place is not refused: one from an earlier process or another database, one whose following events were evicted, or one not yet issued gets a `lagged` frame and the latest events, as an unknown event id does.
+A well-formed position is not refused. MongoDB resumes after the stored event it names, wherever it came from, without a `lagged` frame. The in-memory history answers a position from an earlier process, one whose following events were evicted, or one not yet issued with a `lagged` frame and the latest events, as it does an unknown event id.
 
 ### Resolution
 
