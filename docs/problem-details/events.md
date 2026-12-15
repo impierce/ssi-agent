@@ -8,7 +8,7 @@ This error occurs when an event consumer or subscriber falls behind the real-tim
 
 ### Resolution
 
-For Server-Sent Events (SSE) connections, reconnecting with the latest acknowledged `Last-Event-ID` will replay historical events from persistent storage. If the gap cannot be filled (e.g., evicted from retention), clients maintaining cached projections should trigger a full state refresh against the primary REST API endpoints before resuming stream consumption.
+For Server-Sent Events (SSE) connections, reconnecting with the latest acknowledged `Last-Event-ID` will replay historical events from persistent storage. An event id the caller doesn't receive is answered exactly like an unknown one, with a `lagged` frame. If the gap cannot be filled (e.g., evicted from retention), clients maintaining cached projections should trigger a full state refresh against the primary REST API endpoints before resuming stream consumption.
 
 ## Event Source Error
 
@@ -20,7 +20,9 @@ Verify that the underlying database cluster is healthy, accessible, and properly
 
 ## Unsupported Position
 
-This error is returned when an event subscription request provides a resume position or format that is not supported by the configured event store adapter — a resume token that does not decode, or one issued by a different adapter. A `Last-Event-ID` that starts with `position.` but isn't a position of this event store is refused this way, rather than answered with a `lagged` frame as an unknown event id is. The system returns a `400 Bad Request` error.
+This error is returned when an event subscription request provides a resume position this event store can't read. A `Last-Event-ID` that starts with `position.` is refused this way when what follows isn't an even number of hex digits, or when it has the wrong length for this event store, such as a position from another kind of store. The system returns a `400 Bad Request` error.
+
+A well-formed position this store can't place is not refused: one from an earlier process or another database, one whose following events were evicted, or one not yet issued gets a `lagged` frame and the latest events, as an unknown event id does.
 
 ### Resolution
 

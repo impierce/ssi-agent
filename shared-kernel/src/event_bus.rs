@@ -329,6 +329,14 @@ pub trait EventHistoryReader: Send + Sync + 'static {
         resume: Option<&ResumeAfter>,
         limit: Option<usize>,
     ) -> Result<HistoryAscendingResult, EventBusError>;
+
+    /// The stored event with id `event_id`, or `None` if there is none. Found exactly as
+    /// [`EventHistoryReader::history_ascending`] finds the event of a [`ResumeAfter::Event`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EventBusError::Source`] when the store fails.
+    async fn event(&self, event_id: &str) -> Result<Option<CloudEvent>, EventBusError>;
 }
 
 use std::collections::{HashSet, VecDeque};
@@ -522,16 +530,17 @@ impl Default for EventBusHandle {
 /// Result of querying historical events in ascending order.
 ///
 /// Contains the list of matching [`CloudEvent`]s plus two independent gap signals:
-/// `gap_detected` (the requested `last_event_id` was absent from memory/storage) and
+/// `gap_detected` (the events right after the requested [`ResumeAfter`] are not in memory/storage) and
 /// `truncated` (catch-up stopped before all matching events were read).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct HistoryAscendingResult {
     pub events: Vec<CloudEvent>,
-    /// Set to `true` if `last_event_id` was specified but could not be found in retained history.
+    /// Set to `true` if a [`ResumeAfter`] was given, but the events right after it are not in retained history: its
+    /// event is unknown, or its position was evicted, not yet issued, or of an earlier process.
     pub gap_detected: bool,
     /// Set when the reader stopped on a limit rather than on exhausting matching events.
     ///
-    /// Returning fewer than the requested number of *latest* events (no `last_event_id`) is not
+    /// Returning fewer than the requested number of *latest* events (no [`ResumeAfter`]) is not
     /// truncation — that is the caller's own limit.
     pub truncated: bool,
     /// Where a truncated catch-up continues: right after the last event returned, or after the last one examined
@@ -612,18 +621,10 @@ impl EventBusHandle {
         resume: Option<&ResumeAfter>,
         limit: Option<usize>,
     ) -> Result<HistoryAscendingResult, EventBusError> {
-        let reader = {
-            let lock = match self.history_reader.read() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            lock.clone()
-        };
-
         // 1. Delegate to persistent storage reader (e.g. MongoDB) if configured.
         // Storage errors are propagated immediately (fail-closed) to ensure clients are not
         // silently served an incomplete catch-up stream that masks database issues.
-        if let Some(reader) = reader {
+        if let Some(reader) = self.history_reader() {
             return reader.history_ascending(filter, resume, limit).await;
         }
 
@@ -676,6 +677,38 @@ impl EventBusHandle {
         }
 
         Ok(result)
+    }
+
+    /// The event with id `event_id` in history, or `None` if history doesn't hold it. Looked up where, and as,
+    /// [`Self::history_ascending`] looks up the event of a [`ResumeAfter::Event`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`EventBusError`] if the underlying [`EventHistoryReader`] fails.
+    pub async fn event(&self, event_id: &str) -> Result<Option<CloudEvent>, EventBusError> {
+        if let Some(reader) = self.history_reader() {
+            return reader.event(event_id).await;
+        }
+
+        let lock = match self.history.read() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        Ok(lock
+            .events
+            .iter()
+            .map(|(_, event)| event)
+            .find(|event| event.id == event_id)
+            .cloned())
+    }
+
+    /// The persistent history reader, if one is set.
+    fn history_reader(&self) -> Option<Arc<dyn EventHistoryReader>> {
+        let lock = match self.history_reader.read() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        lock.clone()
     }
 
     /// Attaches an external [`EventSource`] (such as a database Change Stream) to feed the bus in a background task.
@@ -1002,6 +1035,10 @@ mod tests {
             ) -> Result<HistoryAscendingResult, EventBusError> {
                 Err(EventBusError::Source("connection timeout".to_string()))
             }
+
+            async fn event(&self, _event_id: &str) -> Result<Option<CloudEvent>, EventBusError> {
+                unreachable!("this test looks up no event")
+            }
         }
 
         let handle = EventBusHandle::new(16);
@@ -1025,6 +1062,10 @@ mod tests {
                 _limit: Option<usize>,
             ) -> Result<HistoryAscendingResult, EventBusError> {
                 Ok(HistoryAscendingResult::default())
+            }
+
+            async fn event(&self, _event_id: &str) -> Result<Option<CloudEvent>, EventBusError> {
+                unreachable!("this test looks up no event")
             }
         }
 
@@ -1612,6 +1653,61 @@ mod tests {
     fn a_position_with_a_character_that_is_not_ascii_is_unsupported() {
         assert!(matches!(
             ResumeAfter::parse("position.a\u{e9}b"),
+            Err(EventBusError::UnsupportedPosition)
+        ));
+    }
+
+    /// In-memory history after `count` events were pushed, so it issued sequence numbers `0..count`.
+    fn retained_history(count: usize) -> RetainedHistory {
+        let mut history = RetainedHistory::new();
+        for sequence in 0..count {
+            history.push(sample_cloud_event(
+                "credential",
+                "cred-1",
+                sequence,
+                "com.impierce.unicore.issuance.credential.issued",
+                serde_json::json!({}),
+                None,
+            ));
+        }
+        history
+    }
+
+    #[test]
+    fn a_position_whose_next_event_was_evicted_is_a_gap() {
+        // Two past capacity, so sequences 0 and 1 are evicted and the event after sequence 0 is gone.
+        let history = retained_history(HISTORY_CAPACITY + 2);
+
+        let start = history
+            .index_after(&ResumeAfter::Position(history.position(0)))
+            .unwrap();
+
+        assert_eq!(start, None);
+    }
+
+    #[test]
+    fn a_position_not_yet_issued_is_a_gap() {
+        let history = retained_history(1);
+
+        let start = history
+            .index_after(&ResumeAfter::Position(history.position(1)))
+            .unwrap();
+
+        assert_eq!(start, None);
+    }
+
+    #[test]
+    fn a_position_without_hex_digits_is_unsupported() {
+        assert!(matches!(
+            ResumeAfter::parse("position."),
+            Err(EventBusError::UnsupportedPosition)
+        ));
+    }
+
+    #[test]
+    fn a_position_with_an_odd_number_of_hex_digits_is_unsupported() {
+        assert!(matches!(
+            ResumeAfter::parse("position.abc"),
             Err(EventBusError::UnsupportedPosition)
         ));
     }
