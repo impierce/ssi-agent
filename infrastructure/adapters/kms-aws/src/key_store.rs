@@ -85,11 +85,6 @@ impl AwsKmsAmbientKeyProvider {
         }
     }
 
-    /// The algorithm `key` signs with.
-    async fn algorithm(&self, key: &KeyId) -> Result<JwsAlgorithm, KeyStoreError> {
-        Ok(self.resolved(key).await?.1)
-    }
-
     /// The key `key` names right now, by an id that keeps naming it, and the algorithm it signs with. A key ID or key
     /// ARN names itself; a key's spec never changes in AWS KMS, so its algorithm is looked up once. An alias can be
     /// pointed at another key, so it is looked up every time, and the key it names is returned by its ARN.
@@ -220,12 +215,18 @@ impl KeyStore for AwsKmsAmbientKeyProvider {
 
     async fn public_jwk(&self, key: &KeyId) -> Result<Jwk, KeyStoreError> {
         self.bounded(async {
-            let alg = self.algorithm(key).await?;
+            let (resolved, alg) = self.resolved(key).await?;
+            // The public key of an ML-DSA key is read from the key its algorithm was read from, named by its ARN: an
+            // alias could be pointed at a key of another parameter set in between.
+            let fetched = match alg {
+                JwsAlgorithm::MlDsa44 | JwsAlgorithm::MlDsa65 | JwsAlgorithm::MlDsa87 => &resolved,
+                _ => key,
+            };
             let output = match self
                 .client()
                 .await
                 .get_public_key()
-                .key_id(self.aws_key_id(key))
+                .key_id(self.aws_key_id(fetched))
                 .send()
                 .await
             {
@@ -709,6 +710,29 @@ mod tests {
         let public_key = store.public_jwk(&key).await.unwrap();
 
         assert_eq!((public_key.kty(), public_key.alg()), ("AKP", Some("ML-DSA-65")));
+    }
+
+    #[tokio::test]
+    async fn ml_dsa_public_key_is_the_one_of_the_key_its_algorithm_was_read_from() {
+        let kms = FakeKms::start().await;
+        let store = kms.provider();
+        let label = store.generate(ml_dsa_65().with_label("issuer")).await.unwrap();
+        let named = store.public_jwk(&label).await.unwrap();
+        let other = store
+            .generate(KeySpec::new(KeyType::Akp, JwsAlgorithm::MlDsa44))
+            .await
+            .unwrap();
+        // The alias is pointed at a key of another parameter set while the description of the one it named is on its
+        // way.
+        kms.delay("DescribeKey", Duration::from_millis(200));
+        let retargeted = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            kms.point_alias("alias/issuer", other.as_str());
+        };
+
+        let (public_key, ()) = tokio::join!(store.public_jwk(&label), retargeted);
+
+        assert_eq!(public_key.unwrap(), named);
     }
 
     #[tokio::test]
