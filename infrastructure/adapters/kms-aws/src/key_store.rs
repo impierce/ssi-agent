@@ -85,9 +85,15 @@ impl AwsKmsAmbientKeyProvider {
         }
     }
 
-    /// The algorithm `key` signs with. A key's spec never changes in AWS KMS, so it is looked up once for a key ID or
-    /// key ARN. An alias can be pointed at another key, so it is looked up every time.
+    /// The algorithm `key` signs with.
     async fn algorithm(&self, key: &KeyId) -> Result<JwsAlgorithm, KeyStoreError> {
+        Ok(self.resolved(key).await?.1)
+    }
+
+    /// The key `key` names right now, by an id that keeps naming it, and the algorithm it signs with. A key ID or key
+    /// ARN names itself; a key's spec never changes in AWS KMS, so its algorithm is looked up once. An alias can be
+    /// pointed at another key, so it is looked up every time, and the key it names is returned by its ARN.
+    async fn resolved(&self, key: &KeyId) -> Result<(KeyId, JwsAlgorithm), KeyStoreError> {
         let cacheable = self.names_one_key(key);
         if let Some(alg) = cacheable
             .then(|| {
@@ -99,7 +105,7 @@ impl AwsKmsAmbientKeyProvider {
             })
             .flatten()
         {
-            return Ok(alg);
+            return Ok((key.clone(), alg));
         }
         let metadata = self
             .metadata(key)
@@ -116,18 +122,17 @@ impl AwsKmsAmbientKeyProvider {
             };
             KeyStoreError::invalid_key(key.clone(), reason)
         })?;
-        if cacheable {
-            self.algorithms
-                .write()
-                .expect("lock poisoned")
-                .insert(key.as_str().to_string(), alg);
-        }
-        Ok(alg)
+        let named = if cacheable { key.clone() } else { arn(&metadata) };
+        self.algorithms
+            .write()
+            .expect("lock poisoned")
+            .insert(named.as_str().to_string(), alg);
+        Ok((named, alg))
     }
 
     /// The public key of `key` for signing: cached when a key ID or key ARN names it, as fetching it does (and so
     /// creating or adopting the key), otherwise fetched from AWS KMS. An alias can be pointed at another key, so its
-    /// public key is fetched every time.
+    /// public key is never cached: signing resolves it to a key ARN first.
     async fn signing_public_key(&self, key: &KeyId) -> Result<Jwk, KeyStoreError> {
         let cached = self
             .public_keys
@@ -250,7 +255,7 @@ impl KeyStore for AwsKmsAmbientKeyProvider {
 
     async fn sign(&self, key: &KeyId, alg: JwsAlgorithm, data: &[u8]) -> Result<Vec<u8>, KeyStoreError> {
         self.bounded(async {
-            let key_alg = self.algorithm(key).await?;
+            let (resolved, key_alg) = self.resolved(key).await?;
             if key_alg != alg {
                 return Err(KeyStoreError::AlgorithmMismatch {
                     key: key.clone(),
@@ -258,6 +263,7 @@ impl KeyStore for AwsKmsAmbientKeyProvider {
                     requested: alg,
                 });
             }
+            let mut signing_key = key;
 
             // ES256 signs a digest, and ML-DSA its external μ, computed here from the public key, so any size works.
             // Ed25519 signs the whole message, and AWS KMS accepts at most 4096 bytes of it; its prehashed variant
@@ -276,7 +282,10 @@ impl KeyStore for AwsKmsAmbientKeyProvider {
                 }
                 JwsAlgorithm::EdDSA => (data.to_vec(), MessageType::Raw, SigningAlgorithmSpec::Ed25519Sha512),
                 JwsAlgorithm::MlDsa44 | JwsAlgorithm::MlDsa65 | JwsAlgorithm::MlDsa87 => {
-                    let public_key = self.signing_public_key(key).await?;
+                    // AWS KMS signs the μ as it is given. Only the key it was computed for signs it validly, so that
+                    // key is named by its ARN from here on: an alias could be pointed at another key in between.
+                    signing_key = &resolved;
+                    let public_key = self.signing_public_key(signing_key).await?;
                     let mu = ml_dsa_external_mu(&public_key, data).map_err(|error| KeyStoreError::InvalidKey {
                         key: key.clone(),
                         reason: "the public key from AWS KMS is no ML-DSA key".to_string(),
@@ -295,7 +304,7 @@ impl KeyStore for AwsKmsAmbientKeyProvider {
                 .client()
                 .await
                 .sign()
-                .key_id(self.aws_key_id(key))
+                .key_id(self.aws_key_id(signing_key))
                 .message(Blob::new(message))
                 .message_type(message_type)
                 .signing_algorithm(algorithm)
@@ -627,6 +636,68 @@ mod tests {
         store.sign(&key, JwsAlgorithm::MlDsa65, b"signing input").await.unwrap();
 
         assert_eq!(kms.requests("GetPublicKey").await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn ml_dsa_signs_with_the_key_its_mu_was_computed_for() {
+        let kms = FakeKms::start().await;
+        let store = kms.provider();
+        let label = store.generate(ml_dsa_65().with_label("issuer")).await.unwrap();
+        let named = store.public_jwk(&label).await.unwrap();
+        let other = store.generate(ml_dsa_65()).await.unwrap();
+        // The alias is pointed at another key while the public key of the one it named is on its way.
+        kms.delay("GetPublicKey", Duration::from_millis(200));
+        let retargeted = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            kms.point_alias("alias/issuer", other.as_str());
+        };
+
+        let (signature, ()) = tokio::join!(store.sign(&label, JwsAlgorithm::MlDsa65, b"signing input"), retargeted);
+
+        assert!(DefaultVerifier
+            .verify(JwsAlgorithm::MlDsa65, b"signing input", &signature.unwrap(), &named)
+            .is_ok());
+    }
+
+    #[tokio::test]
+    async fn ml_dsa_signs_with_a_labelled_key_without_fetching_its_public_key_again() {
+        let kms = FakeKms::start().await;
+        let store = kms.provider();
+        let label = store.generate(ml_dsa_65().with_label("issuer")).await.unwrap();
+
+        store
+            .sign(&label, JwsAlgorithm::MlDsa65, b"signing input")
+            .await
+            .unwrap();
+        store
+            .sign(&label, JwsAlgorithm::MlDsa65, b"signing input")
+            .await
+            .unwrap();
+
+        assert_eq!(kms.requests("GetPublicKey").await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn ml_dsa_signs_with_the_key_an_alias_now_points_at() {
+        let kms = FakeKms::start().await;
+        let store = kms.provider();
+        let label = store.generate(ml_dsa_65().with_label("issuer")).await.unwrap();
+        store
+            .sign(&label, JwsAlgorithm::MlDsa65, b"signing input")
+            .await
+            .unwrap();
+        let other = store.generate(ml_dsa_65()).await.unwrap();
+        kms.point_alias("alias/issuer", other.as_str());
+
+        let signature = store
+            .sign(&label, JwsAlgorithm::MlDsa65, b"signing input")
+            .await
+            .unwrap();
+
+        let public_key = store.public_jwk(&other).await.unwrap();
+        assert!(DefaultVerifier
+            .verify(JwsAlgorithm::MlDsa65, b"signing input", &signature, &public_key)
+            .is_ok());
     }
 
     #[tokio::test]

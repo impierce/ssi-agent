@@ -377,7 +377,7 @@ The IAM role or user UniCore runs as needs these actions:
 | Signing                                           | `kms:GetPublicKey`, `kms:Sign`                                                     |
 | Deleting keys                                     | `kms:DescribeKey`, `kms:ScheduleKeyDeletion`, `kms:ListAliases`, `kms:DeleteAlias` |
 
-`kms:CreateAlias` is checked on both the key and the alias, so it needs `alias/<alias>/*` as a resource too. A key that could not be named after it was created is scheduled for deletion again, which also needs `kms:ScheduleKeyDeletion`. Keys the role may not describe are left out of key listings. ML-DSA keys need no other actions: signing with one reads its public key with `kms:GetPublicKey` to compute the μ it signs.
+`kms:CreateAlias` is checked on both the key and the alias, so it needs `alias/<alias>/*` as a resource too. A key that could not be named after it was created is scheduled for deletion again, which also needs `kms:ScheduleKeyDeletion`. Keys the role may not describe are left out of key listings. ML-DSA keys need no other actions: signing with one reads its public key with `kms:GetPublicKey` to compute the μ it signs. Both requests name the key by its ARN, also when a label names it, so a policy condition on `kms:RequestAlias` doesn't match them.
 
 #### Example
 
