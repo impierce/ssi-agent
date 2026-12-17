@@ -94,7 +94,7 @@ This error occurs when a template's content is replaced with content of another 
 
 ## Unsupported Signing Algorithm
 
-This error occurs when a template's `signingAlgorithm` is one UniCore doesn't sign credentials with. Use `ES256`, `EdDSA`, `ML-DSA-44`, `ML-DSA-65` or `ML-DSA-87`, or leave it out to sign with the preferred signing algorithm.
+This error occurs when a template's `signingAlgorithm` is one UniCore doesn't sign credentials with. Use `ES256`, `EdDSA`, `ML-DSA-44`, `ML-DSA-65` or `ML-DSA-87`. To sign with the preferred signing algorithm, leave it out when creating a template, and send `"signingAlgorithm": null` when updating one: an update without it keeps the template's algorithm.
 
 # Catalogs
 
