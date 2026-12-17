@@ -284,6 +284,17 @@ impl FakeKms {
             .collect()
     }
 
+    /// Waits until `count` requests for `operation` have been answered. A delayed response is then still on its way.
+    pub async fn answered(&self, operation: &str, count: usize) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while self.requests(operation).await.len() < count {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("expected {count} {operation} requests"));
+    }
+
     /// The state of every key, in the order they were created.
     pub fn key_states(&self) -> Vec<&'static str> {
         self.state.lock().unwrap().keys.values().map(|key| key.state).collect()

@@ -647,9 +647,10 @@ mod tests {
         let named = store.public_jwk(&label).await.unwrap();
         let other = store.generate(ml_dsa_65()).await.unwrap();
         // The alias is pointed at another key while the public key of the one it named is on its way.
+        let fetched = kms.requests("GetPublicKey").await.len();
         kms.delay("GetPublicKey", Duration::from_millis(200));
         let retargeted = async {
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            kms.answered("GetPublicKey", fetched + 1).await;
             kms.point_alias("alias/issuer", other.as_str());
         };
 
@@ -724,9 +725,10 @@ mod tests {
             .unwrap();
         // The alias is pointed at a key of another parameter set while the description of the one it named is on its
         // way.
+        let described = kms.requests("DescribeKey").await.len();
         kms.delay("DescribeKey", Duration::from_millis(200));
         let retargeted = async {
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            kms.answered("DescribeKey", described + 1).await;
             kms.point_alias("alias/issuer", other.as_str());
         };
 
