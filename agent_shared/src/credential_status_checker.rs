@@ -14,7 +14,7 @@ use jsonwebtoken::{decode, decode_header, DecodingKey, Validation};
 use reqwest::{header, redirect::Policy, Client, ClientBuilder};
 use std::{
     io::Read,
-    net::{IpAddr, SocketAddr},
+    net::{IpAddr, Ipv6Addr, SocketAddr},
     sync::Arc,
     time::{Duration, SystemTime},
 };
@@ -54,7 +54,9 @@ impl PublicAddressGuard {
 
 impl AddressGuard for PublicAddressGuard {
     fn permits(&self, scheme: &str, ip: IpAddr) -> bool {
-        if is_globally_routable(ip) {
+        if is_metadata_endpoint(ip) {
+            false
+        } else if is_globally_routable(ip) {
             scheme == "https"
         } else {
             self.allow_local_network && is_local_network(ip)
@@ -82,6 +84,8 @@ fn is_globally_routable(ip: IpAddr) -> bool {
                 || (a == 100 && (b & 0xc0) == 0x40)
                 // 192.0.0.0/24 (IETF protocol assignments)
                 || (a == 192 && b == 0 && c == 0)
+                // 198.18.0.0/15 (benchmarking)
+                || (a == 198 && (b & 0xfe) == 18)
                 // 240.0.0.0/4 (reserved)
                 || a >= 240)
         }
@@ -92,9 +96,12 @@ fn is_globally_routable(ip: IpAddr) -> bool {
             if let Some(ipv4) = ip.to_ipv4() {
                 return is_globally_routable(IpAddr::V4(ipv4));
             }
-            let first = ip.segments()[0];
+            let [first, second, ..] = ip.segments();
             !(ip.is_multicast()
                 || ip.is_unspecified()
+                // 2001:db8::/32 and 3fff::/20 (documentation)
+                || (first == 0x2001 && second == 0x0db8)
+                || (first == 0x3fff && (second & 0xf000) == 0)
                 // fc00::/7 (unique local)
                 || (first & 0xfe00) == 0xfc00
                 // fec0::/10 (deprecated site-local)
@@ -103,6 +110,14 @@ fn is_globally_routable(ip: IpAddr) -> bool {
                 || (first & 0xffc0) == 0xfe80)
         }
     }
+}
+
+/// Whether `ip` is a cloud provider's instance metadata endpoint inside a range [`is_local_network`] permits, such as
+/// AWS's IPv6 endpoint in `fd00::/8`. The IPv4 endpoints are link-local or carrier-grade NAT, refused anyway.
+fn is_metadata_endpoint(ip: IpAddr) -> bool {
+    const AWS_IPV6_METADATA: Ipv6Addr = Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254);
+
+    matches!(ip, IpAddr::V6(ip) if ip == AWS_IPV6_METADATA)
 }
 
 /// Whether `ip` is on the local machine or a private network.
@@ -474,11 +489,25 @@ mod tests {
         let private: IpAddr = "10.0.0.1".parse().unwrap();
         let metadata: IpAddr = "169.254.169.254".parse().unwrap();
         let mapped_loopback: IpAddr = "::ffff:127.0.0.1".parse().unwrap();
+        let ipv6_metadata: IpAddr = "fd00:ec2::254".parse().unwrap();
+        let benchmarking: IpAddr = "198.18.0.1".parse().unwrap();
+        let ipv6_documentation: IpAddr = "2001:db8::1".parse().unwrap();
+        let ipv6_documentation_3fff: IpAddr = "3fff::1".parse().unwrap();
 
         let production = PublicAddressGuard::new(false);
         assert!(production.permits("https", public));
+        assert!(production.permits("https", "2606:4700::1111".parse().unwrap()));
         assert!(!production.permits("http", public));
-        for ip in [loopback, private, metadata, mapped_loopback] {
+        for ip in [
+            loopback,
+            private,
+            metadata,
+            mapped_loopback,
+            ipv6_metadata,
+            benchmarking,
+            ipv6_documentation,
+            ipv6_documentation_3fff,
+        ] {
             assert!(!production.permits("https", ip), "{ip}");
         }
 
@@ -486,7 +515,10 @@ mod tests {
         assert!(local.permits("http", loopback));
         assert!(local.permits("http", private));
         assert!(local.permits("http", mapped_loopback));
-        assert!(!local.permits("http", metadata));
+        assert!(local.permits("http", "fd00:ec2::253".parse().unwrap()));
+        for ip in [metadata, ipv6_metadata, benchmarking, ipv6_documentation] {
+            assert!(!local.permits("http", ip), "{ip}");
+        }
     }
 
     #[tokio::test]
