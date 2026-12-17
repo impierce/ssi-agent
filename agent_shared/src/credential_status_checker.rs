@@ -112,12 +112,18 @@ fn is_globally_routable(ip: IpAddr) -> bool {
     }
 }
 
-/// Whether `ip` is a cloud provider's instance metadata endpoint inside a range [`is_local_network`] permits, such as
-/// AWS's IPv6 endpoint in `fd00::/8`. The IPv4 endpoints are link-local or carrier-grade NAT, refused anyway.
+/// Whether `ip` is a cloud provider's instance metadata endpoint inside a range [`is_local_network`] permits: the IPv6
+/// endpoints of AWS and Google Cloud are unique local. The IPv4 endpoints are link-local or carrier-grade NAT, refused
+/// anyway.
 fn is_metadata_endpoint(ip: IpAddr) -> bool {
-    const AWS_IPV6_METADATA: Ipv6Addr = Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254);
+    const IPV6_METADATA_ENDPOINTS: [Ipv6Addr; 2] = [
+        // AWS
+        Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254),
+        // Google Cloud
+        Ipv6Addr::new(0xfd20, 0x00ce, 0, 0, 0, 0, 0, 0x0254),
+    ];
 
-    matches!(ip, IpAddr::V6(ip) if ip == AWS_IPV6_METADATA)
+    matches!(ip, IpAddr::V6(ip) if IPV6_METADATA_ENDPOINTS.contains(&ip))
 }
 
 /// Whether `ip` is on the local machine or a private network.
@@ -490,6 +496,7 @@ mod tests {
         let metadata: IpAddr = "169.254.169.254".parse().unwrap();
         let mapped_loopback: IpAddr = "::ffff:127.0.0.1".parse().unwrap();
         let ipv6_metadata: IpAddr = "fd00:ec2::254".parse().unwrap();
+        let google_ipv6_metadata: IpAddr = "fd20:ce::254".parse().unwrap();
         let benchmarking: IpAddr = "198.18.0.1".parse().unwrap();
         let ipv6_documentation: IpAddr = "2001:db8::1".parse().unwrap();
         let ipv6_documentation_3fff: IpAddr = "3fff::1".parse().unwrap();
@@ -504,6 +511,7 @@ mod tests {
             metadata,
             mapped_loopback,
             ipv6_metadata,
+            google_ipv6_metadata,
             benchmarking,
             ipv6_documentation,
             ipv6_documentation_3fff,
@@ -516,7 +524,14 @@ mod tests {
         assert!(local.permits("http", private));
         assert!(local.permits("http", mapped_loopback));
         assert!(local.permits("http", "fd00:ec2::253".parse().unwrap()));
-        for ip in [metadata, ipv6_metadata, benchmarking, ipv6_documentation] {
+        assert!(local.permits("http", "fd20:ce::253".parse().unwrap()));
+        for ip in [
+            metadata,
+            ipv6_metadata,
+            google_ipv6_metadata,
+            benchmarking,
+            ipv6_documentation,
+        ] {
             assert!(!local.permits("http", ip), "{ip}");
         }
     }
@@ -575,6 +590,14 @@ mod tests {
             ),
             "{result:?}"
         );
+        let status_list_requests = mock_server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|request| request.url.path() == "/status_list")
+            .count();
+        assert_eq!(status_list_requests, 1, "the redirect is not followed");
     }
 
     fn status_list_token(sub: &str, iat: chrono::DateTime<chrono::Utc>) -> StatusListToken {
