@@ -99,8 +99,8 @@ fn is_globally_routable(ip: IpAddr) -> bool {
             let [first, second, third, fourth, ..] = ip.segments();
             !(ip.is_multicast()
                 || ip.is_unspecified()
-                // 100::/64 (discard-only)
-                || (first == 0x0100 && second == 0 && third == 0 && fourth == 0)
+                // 100::/64 (discard-only) and 100:0:0:1::/64 (dummy prefix)
+                || (first == 0x0100 && second == 0 && third == 0 && fourth <= 1)
                 // 2001:db8::/32 and 3fff::/20 (documentation)
                 || (first == 0x2001 && second == 0x0db8)
                 || (first == 0x3fff && (second & 0xf000) == 0)
@@ -503,6 +503,7 @@ mod tests {
         let ipv6_documentation: IpAddr = "2001:db8::1".parse().unwrap();
         let ipv6_documentation_3fff: IpAddr = "3fff::1".parse().unwrap();
         let ipv6_discard: IpAddr = "100::1".parse().unwrap();
+        let ipv6_dummy: IpAddr = "100:0:0:1::1".parse().unwrap();
 
         let production = PublicAddressGuard::new(false);
         assert!(production.permits("https", public));
@@ -519,6 +520,7 @@ mod tests {
             ipv6_documentation,
             ipv6_documentation_3fff,
             ipv6_discard,
+            ipv6_dummy,
         ] {
             assert!(!production.permits("https", ip), "{ip}");
         }
