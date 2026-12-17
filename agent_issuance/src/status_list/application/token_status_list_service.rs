@@ -3,7 +3,7 @@ use agent_shared::{
     config::{get_preferred_did_method, get_preferred_signing_algorithm},
     handlers::public_query_handler,
 };
-use identity_kit::status_list::StatusListToken;
+use identity_kit::{status_list::StatusListToken, vc::Timestamp};
 
 use crate::{credential::aggregate::get_status_list_url, state::IssuanceState, status_list::error::StatusListError};
 
@@ -27,7 +27,7 @@ impl TokenStatusListService {
 
         let sub_url = get_status_list_url(status_list_id).map_err(|_| StatusListError::StatusListUrlParsingError)?;
 
-        let status_list_token = StatusListToken::new(sub_url.to_string(), chrono::Utc::now(), status_list.list);
+        let status_list_token = StatusListToken::new(sub_url.to_string(), Timestamp::now(), status_list.list);
 
         let signer = SubjectSigner::new(
             state.subject.clone(),
