@@ -67,13 +67,28 @@ impl IntoApiErrorExt for CredentialError {
                 ))
                 .source(self)
                 .finish(),
+            NoSigningKeyForAlgorithm { .. } => ApiError::builder(StatusCode::UNPROCESSABLE_ENTITY)
+                .title("No Signing Key For Algorithm")
+                .type_url(type_url("issuance#no-signing-key-for-algorithm"))
+                .source(self)
+                .finish(),
+            UnsupportedSigningAlgorithmForFormat { .. } => ApiError::builder(StatusCode::UNPROCESSABLE_ENTITY)
+                .title("Unsupported Signing Algorithm For Format")
+                .type_url(type_url("issuance#unsupported-signing-algorithm-for-format"))
+                .source(self)
+                .finish(),
+            SigningError(_) => ApiError::builder(StatusCode::SERVICE_UNAVAILABLE)
+                .title("Signing Key Failed")
+                .type_url(type_url("identity#signing-key-failed"))
+                .source(self)
+                .finish(),
 
             // Public API Errors
 
             // `/openid4vci/credential` endpoint
             InvalidCredentialDataError => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
             InvalidIssuerDidError => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
-            KeyIdError | SigningError(_) => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
+            KeyIdError | UnsupportedPreferredSigningAlgorithm(_) => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
         }
     }
 }
@@ -384,7 +399,11 @@ impl IntoPublicError for CredentialError {
             InvalidCredentialStatus => PublicError::InternalServerError,
             BuildCredentialError(_) => PublicError::InternalServerError,
             InvalidIssuerDidError => PublicError::InternalServerError,
-            KeyIdError | SigningError(_) => PublicError::InternalServerError,
+            KeyIdError
+            | SigningError(_)
+            | UnsupportedPreferredSigningAlgorithm(_)
+            | NoSigningKeyForAlgorithm { .. }
+            | UnsupportedSigningAlgorithmForFormat { .. } => PublicError::InternalServerError,
             NoStatusListEntry => PublicError::InternalServerError,
         }
     }
@@ -589,11 +608,44 @@ pub mod tests {
             ),
             (CredentialError::KeyIdError, StatusCode::INTERNAL_SERVER_ERROR, None),
             (
-                CredentialError::SigningError("error".to_string()),
+                CredentialError::UnsupportedPreferredSigningAlgorithm(jsonwebtoken::Algorithm::HS256),
                 StatusCode::INTERNAL_SERVER_ERROR,
                 None,
             ),
+            (
+                CredentialError::SigningError("error".to_string()),
+                StatusCode::SERVICE_UNAVAILABLE,
+                Some("identity#signing-key-failed"),
+            ),
+            (
+                CredentialError::UnsupportedSigningAlgorithmForFormat {
+                    algorithm: identity_kit::jose::JwsAlgorithm::MlDsa65,
+                    format: "jwt_vc_json",
+                },
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Some("issuance#unsupported-signing-algorithm-for-format"),
+            ),
         ]);
+    }
+
+    #[tokio::test]
+    async fn no_signing_key_for_algorithm_is_its_problem_type() {
+        let error = CredentialError::NoSigningKeyForAlgorithm {
+            algorithm: identity_kit::jose::JwsAlgorithm::MlDsa65,
+            did_method: agent_shared::config::SupportedDidMethod::Web,
+        };
+
+        let problem = into_json_value(error.into_api_error().into_axum_response()).await;
+
+        assert_eq!(
+            problem,
+            json!({
+                "type": type_url("issuance#no-signing-key-for-algorithm"),
+                "title": "No Signing Key For Algorithm",
+                "status": 422,
+                "detail": "The `did:web` document has no signing key for ML-DSA-65"
+            })
+        );
     }
 
     #[test]
@@ -761,6 +813,15 @@ pub mod tests {
                 CredentialError::InvalidIssuerDidError,
                 CredentialError::KeyIdError,
                 CredentialError::SigningError("error".to_string()),
+                CredentialError::UnsupportedPreferredSigningAlgorithm(jsonwebtoken::Algorithm::HS256),
+                CredentialError::NoSigningKeyForAlgorithm {
+                    algorithm: identity_kit::jose::JwsAlgorithm::MlDsa65,
+                    did_method: agent_shared::config::SupportedDidMethod::Web,
+                },
+                CredentialError::UnsupportedSigningAlgorithmForFormat {
+                    algorithm: identity_kit::jose::JwsAlgorithm::MlDsa65,
+                    format: "jwt_vc_json",
+                },
             ]
             .map(|error| (error, StatusCode::INTERNAL_SERVER_ERROR, None))
             .into(),

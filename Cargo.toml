@@ -53,6 +53,7 @@ identity-kit = { version = "0.7", default-features = false, features = [
     "did-web",
     "domain-linkage",
     "linked-vp",
+    "ml-dsa",
     "reqwest",
     "sd-jwt",
     "utoipa",

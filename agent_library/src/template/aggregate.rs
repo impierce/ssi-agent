@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 
 use agent_shared::config::Authorization;
+use agent_shared::signing_algorithms::{CREDENTIAL_SIGNING_ALGORITHMS, JWT_VC_JSON_SIGNING_ALGORITHMS};
 use cqrs_es::{event_sink::EventSink, Aggregate};
+use identity_kit::jose::JwsAlgorithm;
 use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
 
@@ -203,6 +205,10 @@ pub struct Template {
     pub status: Status,
     pub visibility: Visibility,
     pub credential_expiration: Expiration,
+    /// The algorithm credentials of this template are signed with. Without one, they are signed with the preferred
+    /// signing algorithm.
+    #[serde(default)]
+    pub signing_algorithm: Option<JwsAlgorithm>,
     pub description: Option<String>,
     pub r#type: Vec<String>,
     /// JSON schema which defines the structure of the actual content of the credential.
@@ -251,6 +257,7 @@ impl Aggregate for Template {
                 status,
                 visibility,
                 credential_expiration,
+                signing_algorithm,
                 description,
                 r#type,
                 schema,
@@ -269,6 +276,7 @@ impl Aggregate for Template {
                 self.status = status;
                 self.visibility = visibility;
                 self.credential_expiration = credential_expiration;
+                self.signing_algorithm = signing_algorithm;
                 self.description = description;
                 self.r#type = r#type;
                 self.schema = schema;
@@ -368,6 +376,14 @@ impl Aggregate for Template {
                 modified_at,
             } => {
                 self.holder_authorization = holder_authorization;
+                self.modified_at.replace(modified_at);
+            }
+            SigningAlgorithmUpdated {
+                template_id: _,
+                signing_algorithm,
+                modified_at,
+            } => {
+                self.signing_algorithm = signing_algorithm;
                 self.modified_at.replace(modified_at);
             }
             OriginUpdated {
@@ -662,6 +678,7 @@ impl Template {
                 status,
                 visibility,
                 credential_expiration,
+                signing_algorithm,
                 description,
                 r#type,
                 schema,
@@ -697,6 +714,10 @@ impl Template {
                 // Validate the credential expiration value if provided.
                 let credential_expiration = credential_expiration.unwrap_or_default();
                 validate_expiration(&credential_expiration)?;
+
+                if let Some(signing_algorithm) = signing_algorithm {
+                    validate_signing_algorithm(signing_algorithm, &data_model, &holder_type)?;
+                }
 
                 if let Some(ref origin) = origin {
                     origin.validate()?;
@@ -784,6 +805,7 @@ impl Template {
                     status,
                     visibility,
                     credential_expiration,
+                    signing_algorithm,
                     description,
                     r#type,
                     schema,
@@ -1104,6 +1126,31 @@ impl Template {
                     modified_at,
                 }])
             }
+            UpdateSigningAlgorithm {
+                template_id,
+                signing_algorithm,
+            } => {
+                ensure_template_editable(&self.status)?;
+
+                if let Some(signing_algorithm) = signing_algorithm {
+                    validate_signing_algorithm(signing_algorithm, &self.data_model, &self.holder_type)?;
+                }
+
+                if self.signing_algorithm == signing_algorithm {
+                    return Ok(vec![]);
+                }
+
+                #[cfg(not(test))]
+                let modified_at = chrono::Utc::now().to_rfc3339();
+                #[cfg(test)]
+                let modified_at = test_utils::modified_at();
+
+                Ok(vec![SigningAlgorithmUpdated {
+                    template_id,
+                    signing_algorithm,
+                    modified_at,
+                }])
+            }
             ReplaceContent {
                 template_id,
                 content,
@@ -1175,6 +1222,31 @@ fn status_name(status: &Status) -> &'static str {
         Status::Archived => "archived",
         Status::Deleted => "deleted",
     }
+}
+
+/// Whether the credentials of a template of `data_model` for holders of `holder_type` are issued as `jwt_vc_json`.
+/// Neither changes during a template's life.
+pub fn issues_jwt_vc_json(data_model: &DataModel, holder_type: &HolderType) -> bool {
+    *data_model == DataModel::W3CVcDataModelV1_1 || *holder_type == HolderType::Organization
+}
+
+/// Refuses an algorithm UniCore doesn't sign credentials with, or not in the format the template's credentials are
+/// issued in. Whether a key signs with it is checked when a credential is created.
+fn validate_signing_algorithm(
+    signing_algorithm: JwsAlgorithm,
+    data_model: &DataModel,
+    holder_type: &HolderType,
+) -> Result<(), TemplateError> {
+    if !CREDENTIAL_SIGNING_ALGORITHMS.contains(&signing_algorithm) {
+        return Err(TemplateError::UnsupportedSigningAlgorithm(signing_algorithm));
+    }
+    if issues_jwt_vc_json(data_model, holder_type) && !JWT_VC_JSON_SIGNING_ALGORITHMS.contains(&signing_algorithm) {
+        return Err(TemplateError::UnsupportedSigningAlgorithmForFormat {
+            algorithm: signing_algorithm,
+            format: "jwt_vc_json",
+        });
+    }
+    Ok(())
 }
 
 fn validate_expiration(expiration: &Expiration) -> Result<(), TemplateError> {

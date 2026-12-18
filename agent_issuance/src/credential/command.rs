@@ -1,3 +1,4 @@
+use identity_kit::jose::JwsAlgorithm;
 use oid4vci::{
     credential_issuer::credential_configurations_supported::CredentialConfigurationsSupportedObject,
     notification_request::NotificationRequest, proofs::Proofs,
@@ -18,6 +19,10 @@ pub enum CredentialCommand {
         data: Data,
         credential_configuration: Box<CredentialConfigurationsSupportedObject>,
         expires_at: CredentialExpiry,
+        /// The algorithm the credential is signed with, its template's; without one, the preferred signing algorithm
+        /// at the time it is signed.
+        #[serde(default)]
+        signing_algorithm: Option<JwsAlgorithm>,
     },
     CreateSignedCredential {
         credential_id: String,

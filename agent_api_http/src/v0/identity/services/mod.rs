@@ -132,7 +132,7 @@ mod tests {
     use identity_kit::{
         did::{Did, DidDocument, DidUrl, Uri},
         domain_linkage::{DomainLinkageConfiguration, DomainLinkageValidator},
-        jose::{DefaultVerifier, Jwk},
+        jose::{DefaultVerifier, Jwk, JwsAlgorithm},
         linked_vp::LinkedPresentationBuilder,
         resolver::{KeyReference, KeyResolutionError, KeyResolver, KeyRole},
         vc::{
@@ -359,7 +359,7 @@ mod tests {
             }
             let kid: DidUrl = subject.key_id(&method, algorithm).await.unwrap().parse().unwrap();
             let signed_presentation = presentation
-                .sign(&kid, &subject.issuer_signer(algorithm).await.unwrap())
+                .sign(&kid, &subject.issuer_signer(JwsAlgorithm::EdDSA).await.unwrap())
                 .await
                 .unwrap();
             self.presentations
@@ -564,7 +564,7 @@ mod tests {
             .state
             .services
             .subject
-            .get_verification_method_id(StorageKey::new(SupportedDidMethod::Web, jsonwebtoken::Algorithm::EdDSA))
+            .get_verification_method_id(StorageKey::new(SupportedDidMethod::Web, JwsAlgorithm::EdDSA))
             .await
             .is_some());
 

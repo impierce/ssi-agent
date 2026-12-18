@@ -274,6 +274,7 @@ mod tests {
                 },
                 credential_configuration: Box::new(credential_configuration),
                 expires_at: CredentialExpiry::Never,
+                signing_algorithm: None,
             },
         )
         .await
@@ -316,6 +317,7 @@ mod tests {
                 schema: Box::new(None),
                 schema_properties_attributes: None,
                 holder_authorization: Default::default(),
+                signing_algorithm: None,
                 origin: None,
             },
         )

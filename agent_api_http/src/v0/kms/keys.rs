@@ -4,6 +4,7 @@ use crate::handlers::caller;
 use agent_kms::key::service::{self, RecordedKey};
 use agent_kms::key_provider::{aggregate::KeyProviderType, settings::KeyProviderSettings};
 use agent_kms::KmsState;
+use agent_shared::signing_algorithms::credential_signing_algorithm_schema;
 use axum::{
     extract::State,
     response::{IntoResponse, Response},
@@ -26,6 +27,7 @@ pub struct KeyDto {
     pub provider_key_id: String,
     /// The label the key was created with, which also names it in the provider unless it is moved to another key.
     pub label: Option<String>,
+    #[schema(schema_with = credential_signing_algorithm_schema)]
     pub algorithm: JwsAlgorithm,
     pub public_key: Jwk,
     /// The settings the provider had when the key was recorded, which say where in the provider the key is.
@@ -47,11 +49,18 @@ impl From<RecordedKey> for KeyDto {
     }
 }
 
-/// The algorithms a key can be created for.
+/// The algorithms a key can be created for. A provider may still refuse one, such as STACKIT KMS every algorithm but
+/// `ES256`.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, utoipa::ToSchema)]
 pub enum CreateKeyAlgorithm {
     ES256,
     EdDSA,
+    #[serde(rename = "ML-DSA-44")]
+    MlDsa44,
+    #[serde(rename = "ML-DSA-65")]
+    MlDsa65,
+    #[serde(rename = "ML-DSA-87")]
+    MlDsa87,
 }
 
 impl From<CreateKeyAlgorithm> for JwsAlgorithm {
@@ -59,6 +68,9 @@ impl From<CreateKeyAlgorithm> for JwsAlgorithm {
         match algorithm {
             CreateKeyAlgorithm::ES256 => JwsAlgorithm::ES256,
             CreateKeyAlgorithm::EdDSA => JwsAlgorithm::EdDSA,
+            CreateKeyAlgorithm::MlDsa44 => JwsAlgorithm::MlDsa44,
+            CreateKeyAlgorithm::MlDsa65 => JwsAlgorithm::MlDsa65,
+            CreateKeyAlgorithm::MlDsa87 => JwsAlgorithm::MlDsa87,
         }
     }
 }

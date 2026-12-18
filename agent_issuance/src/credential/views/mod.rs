@@ -17,6 +17,7 @@ impl View<Credential> for Credential {
                 notification_id,
                 created_at,
                 expires_at,
+                signing_algorithm,
             } => {
                 self.credential_id.clone_from(credential_id);
                 self.template_id.clone_from(template_id);
@@ -25,6 +26,7 @@ impl View<Credential> for Credential {
                 self.notification_id.clone_from(notification_id);
                 self.created_at.clone_from(created_at);
                 self.expires_at.clone_from(expires_at);
+                self.signing_algorithm = *signing_algorithm;
             }
             CredentialEvent::SignedCredentialCreated {
                 credential_id,

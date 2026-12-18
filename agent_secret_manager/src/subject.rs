@@ -88,13 +88,11 @@ fn resolver_with(client: ReqwestClient) -> identity_kit::resolver::Resolver {
         .build()
 }
 
-/// The configured issuer key that signs with `algorithm`.
-fn issuer_key(algorithm: Algorithm) -> anyhow::Result<(KeyId, JwsAlgorithm)> {
-    let alg = JwsAlgorithm::try_from(algorithm)?;
-
+/// The configured issuer key that signs with `alg`.
+fn issuer_key(alg: JwsAlgorithm) -> anyhow::Result<KeyId> {
     issuer_keys()
         .into_iter()
-        .find(|(_, key_alg)| *key_alg == alg)
+        .find_map(|(key, key_alg)| (key_alg == alg).then_some(key))
         .ok_or_else(|| anyhow!("No issuer key signs with {alg}"))
 }
 
@@ -110,11 +108,9 @@ impl Subject {
         }
     }
 
-    /// IdentityKit's signer with the configured issuer key for `algorithm`.
-    pub async fn issuer_signer(&self, algorithm: Algorithm) -> anyhow::Result<KeySigner<Arc<dyn KeyStore>>> {
-        let (key, alg) = issuer_key(algorithm)?;
-
-        Ok(KeySigner::new(Arc::clone(&self.key_store), key, alg).await?)
+    /// IdentityKit's signer with the configured issuer key for `alg`.
+    pub async fn issuer_signer(&self, alg: JwsAlgorithm) -> anyhow::Result<KeySigner<Arc<dyn KeyStore>>> {
+        Ok(KeySigner::new(Arc::clone(&self.key_store), issuer_key(alg)?, alg).await?)
     }
 
     /// Gives `method` its own key from now on, instead of the configured issuer key. Only an available key signs.
@@ -139,21 +135,16 @@ impl Subject {
     }
 
     /// Signs `message` for the verification method `method`: with its own key if it has one, else with the configured
-    /// issuer key for `algorithm`.
+    /// issuer key for `alg`.
     ///
     /// # Errors
     ///
     /// Fails, naming `method`, when its key isn't available or fails to sign; then nothing else signs for it. A key that
     /// fails to sign becomes [`MethodKey::Unavailable`], naming the failure, and [`Subject::key_failures`] is notified.
-    pub async fn sign_for_method(
-        &self,
-        method: &DidUrl,
-        algorithm: Algorithm,
-        message: &[u8],
-    ) -> anyhow::Result<Vec<u8>> {
+    pub async fn sign_for_method(&self, method: &DidUrl, alg: JwsAlgorithm, message: &[u8]) -> anyhow::Result<Vec<u8>> {
         let key = self.method_keys.lock().await.get(method).cloned();
         let signer = match key {
-            None => return Ok(self.issuer_signer(algorithm).await?.sign(message).await?),
+            None => return Ok(self.issuer_signer(alg).await?.sign(message).await?),
             Some(MethodKey::Unavailable(reason) | MethodKey::Gone(reason)) => {
                 bail!("The key of `{method}` can't sign: {reason}")
             }
@@ -188,15 +179,17 @@ impl Subject {
     }
 
     /// Points the signing cache of `did_method` at `methods`, the verification method that signs for each algorithm.
-    /// Algorithms not in `methods` keep their method.
+    /// Algorithms not in `methods` have no method for `did_method` anymore, so `methods` covers every document of
+    /// `did_method`, not only one.
     pub async fn set_signing_methods(
         &self,
         did_method: SupportedDidMethod,
-        methods: impl IntoIterator<Item = (Algorithm, DidUrl)>,
+        methods: impl IntoIterator<Item = (JwsAlgorithm, DidUrl)>,
     ) {
         let mut cache = self.verification_method_ids.lock().await;
-        for (algorithm, method) in methods {
-            cache.insert(StorageKey::new(did_method, algorithm), method);
+        cache.retain(|key, _| key.did_method != did_method);
+        for (alg, method) in methods {
+            cache.insert(StorageKey::new(did_method, alg), method);
         }
     }
 
@@ -279,19 +272,19 @@ mod default_subject {
         pub async fn test_subject() -> Self {
             let verification_method_ids = Arc::new(Mutex::new(HashMap::from_iter(vec![
                 (
-                    StorageKey::new(SupportedDidMethod::Key, Algorithm::ES256),
+                    StorageKey::new(SupportedDidMethod::Key, JwsAlgorithm::ES256),
                     Self::DID_KEY_ES256_VERIFICATION_METHOD_ID.parse().unwrap(),
                 ),
                 (
-                    StorageKey::new(SupportedDidMethod::Key, Algorithm::EdDSA),
+                    StorageKey::new(SupportedDidMethod::Key, JwsAlgorithm::EdDSA),
                     Self::DID_KEY_EDDSA_VERIFICATION_METHOD_ID.parse().unwrap(),
                 ),
                 (
-                    StorageKey::new(SupportedDidMethod::Jwk, Algorithm::ES256),
+                    StorageKey::new(SupportedDidMethod::Jwk, JwsAlgorithm::ES256),
                     Self::DID_JWK_ES256_VERIFICATION_METHOD_ID.parse().unwrap(),
                 ),
                 (
-                    StorageKey::new(SupportedDidMethod::Jwk, Algorithm::EdDSA),
+                    StorageKey::new(SupportedDidMethod::Jwk, JwsAlgorithm::EdDSA),
                     Self::DID_JWK_EDDSA_VERIFICATION_METHOD_ID.parse().unwrap(),
                 ),
             ])));
@@ -320,12 +313,13 @@ impl Verify for Subject {
     }
 }
 
+/// OID4VC names algorithms as `jsonwebtoken` does; one IdentityKit can't sign with has no key here.
 #[async_trait]
 impl Sign for Subject {
     async fn key_id(&self, subject_syntax_type: &str, algorithm: Algorithm) -> Option<String> {
         let method = SupportedDidMethod::from_str(subject_syntax_type).ok()?;
 
-        self.get_verification_method_id(StorageKey::new(method, algorithm))
+        self.get_verification_method_id(StorageKey::new(method, JwsAlgorithm::try_from(algorithm).ok()?))
             .await
             .as_ref()
             .map(ToString::to_string)
@@ -334,12 +328,10 @@ impl Sign for Subject {
     /// Signs for the verification method the signing cache names for `subject_syntax_type` and `algorithm`, or with the
     /// configured issuer key when it names none.
     async fn sign(&self, message: &str, subject_syntax_type: &str, algorithm: Algorithm) -> anyhow::Result<Vec<u8>> {
+        let alg = JwsAlgorithm::try_from(algorithm)?;
         match self.key_id(subject_syntax_type, algorithm).await {
-            Some(method) => {
-                self.sign_for_method(&method.parse()?, algorithm, message.as_bytes())
-                    .await
-            }
-            None => Ok(self.issuer_signer(algorithm).await?.sign(message.as_bytes()).await?),
+            Some(method) => self.sign_for_method(&method.parse()?, alg, message.as_bytes()).await,
+            None => Ok(self.issuer_signer(alg).await?.sign(message.as_bytes()).await?),
         }
     }
 
@@ -354,7 +346,7 @@ impl oid4vc_core::Subject for Subject {
         let method = SupportedDidMethod::from_str(subject_syntax_type)
             .map_err(|e| anyhow!("Failed to parse SupportedDidMethod from string: {}", e))?;
 
-        self.get_verification_method_id(StorageKey::new(method, algorithm))
+        self.get_verification_method_id(StorageKey::new(method, JwsAlgorithm::try_from(algorithm)?))
             .await
             .as_ref()
             .map(DidUrl::did)
@@ -363,14 +355,16 @@ impl oid4vc_core::Subject for Subject {
     }
 }
 
+/// Names an entry of the signing cache: the verification method that signs for `did_method` with `algorithm`.
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct StorageKey {
     pub did_method: SupportedDidMethod,
-    pub algorithm: Algorithm,
+    pub algorithm: JwsAlgorithm,
 }
 
 impl StorageKey {
-    pub fn new(did_method: SupportedDidMethod, algorithm: Algorithm) -> Self {
+    /// The entry of `did_method` and `algorithm`.
+    pub fn new(did_method: SupportedDidMethod, algorithm: JwsAlgorithm) -> Self {
         Self { did_method, algorithm }
     }
 }
@@ -427,7 +421,7 @@ mod tests {
         let subject = Subject::test_subject().await;
         let key = own_key().await;
         subject
-            .insert_verification_method_id(StorageKey::new(SupportedDidMethod::Web, Algorithm::ES256), method())
+            .insert_verification_method_id(StorageKey::new(SupportedDidMethod::Web, JwsAlgorithm::ES256), method())
             .await
             .unwrap();
         subject
@@ -465,7 +459,7 @@ mod tests {
     async fn signs_for_a_verification_method_without_its_own_key_with_the_configured_issuer_key() {
         let subject = Subject::test_subject().await;
         subject
-            .insert_verification_method_id(StorageKey::new(SupportedDidMethod::Web, Algorithm::ES256), method())
+            .insert_verification_method_id(StorageKey::new(SupportedDidMethod::Web, JwsAlgorithm::ES256), method())
             .await
             .unwrap();
 
@@ -494,7 +488,7 @@ mod tests {
             .await;
 
         let signature = subject
-            .sign_for_method(&method(), Algorithm::ES256, b"message")
+            .sign_for_method(&method(), JwsAlgorithm::ES256, b"message")
             .await
             .unwrap();
 
@@ -518,7 +512,7 @@ mod tests {
             .await;
 
         let error = subject
-            .sign_for_method(&method(), Algorithm::ES256, b"message")
+            .sign_for_method(&method(), JwsAlgorithm::ES256, b"message")
             .await
             .unwrap_err();
 
@@ -534,7 +528,9 @@ mod tests {
             .set_method_key(method(), MethodKey::Available(Box::new(key)))
             .await;
 
-        let _ = subject.sign_for_method(&method(), Algorithm::ES256, b"message").await;
+        let _ = subject
+            .sign_for_method(&method(), JwsAlgorithm::ES256, b"message")
+            .await;
 
         assert!(matches!(
             subject.method_key(&method()).await,
@@ -550,7 +546,9 @@ mod tests {
         subject
             .set_method_key(method(), MethodKey::Available(Box::new(key)))
             .await;
-        let _ = subject.sign_for_method(&method(), Algorithm::ES256, b"message").await;
+        let _ = subject
+            .sign_for_method(&method(), JwsAlgorithm::ES256, b"message")
+            .await;
 
         let reported = tokio::time::timeout(std::time::Duration::from_secs(1), subject.key_failures().notified()).await;
 
@@ -568,7 +566,7 @@ mod tests {
             .await;
 
         let error = subject
-            .sign_for_method(&method(), Algorithm::ES256, b"message")
+            .sign_for_method(&method(), JwsAlgorithm::ES256, b"message")
             .await
             .unwrap_err();
 
