@@ -1,3 +1,4 @@
+pub mod algorithm_policies;
 pub mod application_state;
 pub mod config;
 pub mod credential_status_checker;
@@ -5,7 +6,9 @@ pub mod custom_queries;
 pub mod error;
 pub mod generic_query;
 pub mod handlers;
+pub mod policy_verification;
 pub mod profile;
+pub mod sd_jwt_json;
 pub mod sensitive_logging;
 pub mod serde_json_value_ext;
 pub mod signed_credential_format;

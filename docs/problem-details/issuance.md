@@ -285,11 +285,18 @@ This error occurs when a template is used for a public offer but its schema cont
 
 ## No Signing Key For Algorithm
 
-This error occurs when a credential is created from a template whose signing algorithm has no signing key in the organisation's DID document for the preferred DID method. It also occurs when a credential is signed and its algorithm, or the preferred signing algorithm when its template named none, has no such key anymore. The message names the algorithm and the DID method. No credential is created or issued. Add a key of that algorithm to the document with `add-key-to-document` and select it with `select-signing-key`, or change the template's signing algorithm. A credential keeps the algorithm its template had when it was created.
+This error occurs when a credential is issued and an algorithm it is signed with has no signing key in the organisation's DID document for the preferred DID method. The message names the algorithm and the DID method. No credential is issued, and no other algorithm signs instead.
+
+The algorithm is the preferred signing algorithm. With the `kms` feature flag, it is each algorithm of the entry in force of the Signature Policy that covers the credential's template. Two algorithms sign for one issuer DID, so an entry with two algorithms also has this result when their keys belong to different DIDs, as with `did:key` and `did:jwk`.
+
+### Resolution
+
+- Add a key of that algorithm to the document with `add-key-to-document` and select it with `select-signing-key`.
+- With the `kms` feature flag, `get-signing-algorithms` tells which algorithms are ready, and `update-signature-policy` changes the algorithms of a template.
 
 ## Unsupported Signing Algorithm For Format
 
-This error occurs when a credential is issued from a template whose signing algorithm its credential format can't be signed with, such as a `jwt_vc_json` credential with an ML-DSA algorithm. The message names the algorithm and the format. No credential is issued. Use a template that issues SD-JWT VCs, or change the template's signing algorithm.
+This error occurs when a credential is issued and its credential format can't be signed with the algorithms it is signed with: a `jwt_vc_json` credential with an ML-DSA algorithm, or with two algorithms. The message names the algorithm, or that there are two, and the format. No credential is issued. Use a template that issues SD-JWT VCs.
 
 ## No Status List Entry
 

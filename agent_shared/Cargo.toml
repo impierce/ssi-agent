@@ -50,4 +50,4 @@ wiremock.workspace = true
 
 [features]
 local_development = []
-test_utils = []
+test_utils = ["identity-kit/in-memory"]

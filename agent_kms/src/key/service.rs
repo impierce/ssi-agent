@@ -390,6 +390,7 @@ mod tests {
     use crate::key_provider::settings::tests::stackit;
     use crate::key_provider::{aggregate::KeyProviders, command::KeyProviderCommand};
     use crate::kms_state;
+    use crate::policy::ports::PolicyPorts;
     use crate::state::tests::{add_stackit, stackit_state};
     use agent_shared::application_state::Command;
     use agent_store::in_memory::InMemory;
@@ -517,7 +518,15 @@ mod tests {
             provider.clone() as Arc<dyn KeyProviderAdapter>,
         )]
         .into();
-        let state = kms_state(&InMemory, &EventBusHandle::default(), true, adapters, Arc::new(Unused)).await;
+        let state = kms_state(
+            &InMemory,
+            &EventBusHandle::default(),
+            true,
+            adapters,
+            Arc::new(Unused),
+            PolicyPorts::default(),
+        )
+        .await;
         command_handler(
             state.authorization_checker.clone(),
             Caller::Internal,

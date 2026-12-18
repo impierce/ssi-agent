@@ -1,3 +1,4 @@
+use agent_shared::algorithm_policies::PoliciesUnavailable;
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -12,4 +13,7 @@ pub enum AuthorizationRequestError {
     InvalidSIOPv2AuthorizationResponse(#[source] anyhow::Error),
     #[error("Invalid OID4VP Authorization Response: {0}")]
     InvalidOID4VPAuthorizationResponse(#[source] anyhow::Error),
+    /// Nothing is advertised or accepted without the policies that decide about it.
+    #[error(transparent)]
+    PoliciesUnavailable(#[from] PoliciesUnavailable),
 }

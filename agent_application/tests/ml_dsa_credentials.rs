@@ -1,4 +1,4 @@
-//! Credentials signed with ML-DSA by a key of the Key Management System, from a template that asks for it.
+//! Credentials signed with ML-DSA by a key of the Key Management System, for a template whose Signature Policy names it.
 
 use agent_application::{router, state};
 use agent_issuance::application::signing_at_creation::sign_at_creation;
@@ -85,8 +85,16 @@ async fn issues_an_ml_dsa_credential_with_an_in_memory_kms_key() {
             "dataModel": "w3c_vc_data_model_v2-0",
             "holderType": "individual",
             "status": "published",
-            "signingAlgorithm": "ML-DSA-65",
             "schema": { "type": "object", "properties": { "name": { "type": "string" } } }
+        }),
+    )
+    .await;
+    post(
+        &app,
+        "/v0/create-signature-policy",
+        json!({
+            "templateIds": [template["id"]],
+            "schedule": [{ "effectiveFrom": "now", "algorithms": ["ML-DSA-65"] }]
         }),
     )
     .await;

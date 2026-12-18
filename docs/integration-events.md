@@ -336,18 +336,6 @@ Credential template holder authorization settings updated.
 | :--- | :--- | :--- | :--- |
 | `template_id` | `String` | Yes | Unique identifier of the updated template. |
 
-#### `com.impierce.unicore.template.signing_algorithm_updated`
-
-Credential template signing algorithm updated.
-
-- **Variant**: `TemplateIntegrationEvent::SigningAlgorithmUpdated`
-- **CloudEvent `source`**: `/services/template`
-- **CloudEvent `subject`**: `template_id`
-
-| Field | Type | Required | Description |
-| :--- | :--- | :--- | :--- |
-| `template_id` | `String` | Yes | Unique identifier of the updated template. |
-
 #### `com.impierce.unicore.template.origin_updated`
 
 Credential template origin metadata updated.
@@ -371,4 +359,95 @@ Credential template deleted from library.
 | Field | Type | Required | Description |
 | :--- | :--- | :--- | :--- |
 | `template_id` | `String` | Yes | Unique identifier of the deleted template. |
+
+### `SignaturePolicyIntegrationEvent` (`/services/signature-policy`)
+
+Public integration events emitted when Signature Policies change. A Signature Policy names the algorithms the
+credentials of a set of templates are signed with, as a Schedule.
+
+#### `com.impierce.unicore.signature_policy.seeded`
+
+Default Signature Policy created with its first Schedule entry.
+
+- **Variant**: `SignaturePolicyIntegrationEvent::DefaultSignaturePolicySeeded`
+- **CloudEvent `source`**: `/services/signature-policy`
+- **CloudEvent `subject`**: `policy_id`
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| `policy_id` | `String` | Yes | Unique identifier of the policy: `default`. |
+| `schedule` | `Vec<ScheduleEntry>` | Yes | Schedule of the policy: entries of `effectiveFrom` (RFC 3339, UTC) and `algorithms`. |
+
+#### `com.impierce.unicore.signature_policy.created`
+
+Signature Policy created.
+
+- **Variant**: `SignaturePolicyIntegrationEvent::SignaturePolicyCreated`
+- **CloudEvent `source`**: `/services/signature-policy`
+- **CloudEvent `subject`**: `policy_id`
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| `policy_id` | `String` | Yes | Unique identifier of the created policy. |
+| `name` | `String` | No | Name given to the policy. Absent for a policy shown with a generated name. |
+| `template_ids` | `Vec<String>` | Yes | Identifiers of the templates the policy names. |
+| `schedule` | `Vec<ScheduleEntry>` | Yes | Schedule of the policy: entries of `effectiveFrom` (RFC 3339, UTC) and `algorithms`. |
+
+#### `com.impierce.unicore.signature_policy.updated`
+
+Signature Policy updated. Carries the policy as it is from now on.
+
+- **Variant**: `SignaturePolicyIntegrationEvent::SignaturePolicyUpdated`
+- **CloudEvent `source`**: `/services/signature-policy`
+- **CloudEvent `subject`**: `policy_id`
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| `policy_id` | `String` | Yes | Unique identifier of the updated policy; `default` for the Default Signature Policy. |
+| `name` | `String` | No | Name given to the policy. Absent for a policy shown with a generated name, and for the Default. |
+| `template_ids` | `Vec<String>` | Yes | Identifiers of the templates the policy names. Empty for the Default. |
+| `schedule` | `Vec<ScheduleEntry>` | Yes | Schedule of the policy: entries of `effectiveFrom` (RFC 3339, UTC) and `algorithms`. |
+
+#### `com.impierce.unicore.signature_policy.deleted`
+
+Signature Policy deleted.
+
+- **Variant**: `SignaturePolicyIntegrationEvent::SignaturePolicyDeleted`
+- **CloudEvent `source`**: `/services/signature-policy`
+- **CloudEvent `subject`**: `policy_id`
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| `policy_id` | `String` | Yes | Unique identifier of the deleted policy. |
+
+### `VerificationPolicyIntegrationEvent` (`/services/verification-policy`)
+
+Public integration events emitted when the Default Verification Policy changes: the Schedule of algorithms
+accepted for the issuer's signature of a credential and the holder's signature of a presentation.
+
+#### `com.impierce.unicore.verification_policy.seeded`
+
+Default Verification Policy created with its first Schedule entry.
+
+- **Variant**: `VerificationPolicyIntegrationEvent::VerificationPolicySeeded`
+- **CloudEvent `source`**: `/services/verification-policy`
+- **CloudEvent `subject`**: `policy_id`
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| `policy_id` | `String` | Yes | Unique identifier of the policy: `default`. |
+| `schedule` | `Vec<ScheduleEntry>` | Yes | Schedule of the policy: entries of `effectiveFrom` (RFC 3339, UTC) and `algorithms`. |
+
+#### `com.impierce.unicore.verification_policy.updated`
+
+Default Verification Policy updated. Carries the Schedule as it is from now on.
+
+- **Variant**: `VerificationPolicyIntegrationEvent::VerificationPolicyUpdated`
+- **CloudEvent `source`**: `/services/verification-policy`
+- **CloudEvent `subject`**: `policy_id`
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| `policy_id` | `String` | Yes | Unique identifier of the policy: `default`. |
+| `schedule` | `Vec<ScheduleEntry>` | Yes | Schedule of the policy: entries of `effectiveFrom` (RFC 3339, UTC) and `algorithms`. |
 

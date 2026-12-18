@@ -1,5 +1,5 @@
 use agent_issuance::{
-    server_config::views::ServerConfigView,
+    server_config::{advertised::advertised_now, views::ServerConfigView},
     state::{IssuanceState, SERVER_CONFIG_ID},
 };
 use agent_shared::config::config;
@@ -12,6 +12,7 @@ use http_api_problem::ApiError;
 use oid4vci::credential_issuer::credential_issuer_metadata::CredentialIssuerMetadata;
 use serde_json::json;
 use std::sync::Arc;
+use tracing::error;
 
 use crate::handlers::public_query_handler;
 use crate::v0::openapi::PROTOCOL_TAG;
@@ -40,6 +41,11 @@ pub(crate) async fn openid_credential_issuer(State(state): State<Arc<IssuanceSta
             // TODO: remove this once the Identity Bounded Context is the single source of truth for display data.
             // This is a temporary workaround to ensure the credential issuer metadata has the correct display information.
             credential_issuer_metadata.display = Some(config().display.clone().into_iter().map(|x| json!(x)).collect());
+
+            let credential_issuer_metadata = advertised_now(credential_issuer_metadata).await.map_err(|error| {
+                error!(error = %error, "Failed to resolve the algorithms of the credential issuer metadata");
+                ApiError::new(StatusCode::INTERNAL_SERVER_ERROR)
+            })?;
 
             Ok((StatusCode::OK, Json(credential_issuer_metadata)).into_response())
         }

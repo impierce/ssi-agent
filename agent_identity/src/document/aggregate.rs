@@ -2,8 +2,9 @@ use super::{command::DocumentCommand, error::DocumentError, event::DocumentEvent
 use crate::document::openapi::algorithm;
 use crate::services::IdentityServices;
 use agent_secret_manager::subject::StorageKey;
+use agent_shared::algorithm_policies::issuer_document_algorithms;
+use agent_shared::config::config;
 use agent_shared::config::SupportedDidMethod;
-use agent_shared::config::{config, get_all_enabled_signing_algorithms_supported};
 use agent_shared::signing_algorithms::CREDENTIAL_SIGNING_ALGORITHMS;
 use cqrs_es::{event_sink::EventSink, Aggregate};
 use identity_kit::did::{
@@ -154,7 +155,7 @@ impl Aggregate for Document {
                 for signing_algorithm in self
                     .with_fixed_algorithm
                     .map(|signing_algorithm| vec![signing_algorithm])
-                    .unwrap_or_else(get_all_enabled_signing_algorithms_supported)
+                    .unwrap_or_else(issuer_document_algorithms)
                 {
                     let (key_id, alg) = match signing_algorithm {
                         Algorithm::EdDSA => (config().secret_manager.issuer_eddsa_key_id.clone(), JwsAlgorithm::EdDSA),

@@ -29,7 +29,6 @@ impl View<Template> for Template {
                 schema,
                 schema_properties_attributes,
                 holder_authorization,
-                signing_algorithm,
                 origin,
             } => {
                 self.template_id.clone_from(template_id);
@@ -43,7 +42,6 @@ impl View<Template> for Template {
                 self.status.clone_from(status);
                 self.visibility.clone_from(visibility);
                 self.credential_expiration = credential_expiration.clone();
-                self.signing_algorithm = *signing_algorithm;
                 self.description.clone_from(description);
                 self.r#type.clone_from(r#type);
                 self.schema.clone_from(schema);
@@ -146,14 +144,6 @@ impl View<Template> for Template {
                 self.holder_authorization = holder_authorization.clone();
                 self.modified_at.replace(modified_at.clone());
             }
-            SigningAlgorithmUpdated {
-                template_id: _,
-                signing_algorithm,
-                modified_at,
-            } => {
-                self.signing_algorithm = *signing_algorithm;
-                self.modified_at.replace(modified_at.clone());
-            }
             OriginUpdated {
                 template_id: _,
                 origin,
@@ -210,7 +200,6 @@ mod tests {
             schema: Box::new(None),
             schema_properties_attributes: None,
             holder_authorization: agent_shared::config::Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         })
     }

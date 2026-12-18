@@ -1,4 +1,9 @@
-use super::{command::AuthorizationRequestCommand, error::AuthorizationRequestError, event::AuthorizationRequestEvent};
+use super::{
+    command::AuthorizationRequestCommand,
+    error::AuthorizationRequestError,
+    event::AuthorizationRequestEvent,
+    policy::{self, CredentialSignatures},
+};
 use crate::{
     generic_oid4vc::{
         GenericAuthorizationRequest, GenericAuthorizationResponse, OID4VPAuthorizationRequest,
@@ -6,7 +11,11 @@ use crate::{
     },
     services::VerificationServices,
 };
-use agent_shared::config::{config, get_preferred_signing_algorithm};
+use agent_shared::{
+    algorithm_policies::{accepted_algorithms, advertised_algorithms, policies_decide, protocol_signing_algorithm},
+    config::config,
+    policy_verification::PolicyVerification,
+};
 use cqrs_es::{event_sink::EventSink, Aggregate};
 use oid4vc_core::{authorization_request::ByReference, scope::Scope};
 use oid4vc_core::{client_metadata::ClientMetadataResource, Subject as _};
@@ -23,6 +32,10 @@ pub struct AuthorizationRequest {
     pub signed_authorization_request_object: Option<String>,
     pub id_token: Option<String>,
     pub vp_token: Option<DecodedVpToken>,
+    /// What the Default Verification Policy decided about the signatures of the presented credentials. Only present
+    /// when policies decided about the response.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_signatures: Option<CredentialSignatures>,
     pub state: Option<String>,
     pub validated: bool,
 }
@@ -55,9 +68,15 @@ impl Aggregate for AuthorizationRequest {
                 let default_subject_syntax_type = services.relying_party.default_subject_syntax_type().to_string();
                 let verifier = &services.verifier;
                 let verifier_did = verifier
-                    .identifier(&default_subject_syntax_type, get_preferred_signing_algorithm())
+                    .identifier(&default_subject_syntax_type, protocol_signing_algorithm())
                     .await
                     .unwrap();
+                // When policies decide, the request advertises what the Default Verification Policy accepts now.
+                let advertised_algorithms = if policies_decide() {
+                    Some(advertised_algorithms().await?)
+                } else {
+                    None
+                };
 
                 let mut request_uri = config().request_uri.clone();
                 if let Ok(mut path_segments) = request_uri.path_segments_mut() {
@@ -70,6 +89,9 @@ impl Aggregate for AuthorizationRequest {
 
                 let authorization_request = Box::new(if let Some(dcql_query) = dcql_query {
                     let mut oid4vp_client_metadata = services.oid4vp_client_metadata.clone();
+                    if let Some(advertised_algorithms) = &advertised_algorithms {
+                        policy::advertise_vp_format_algorithms(&mut oid4vp_client_metadata, advertised_algorithms);
+                    }
                     if let ClientMetadataResource::ClientMetadata {
                         ref mut client_name,
                         ref mut logo_uri,
@@ -107,6 +129,9 @@ impl Aggregate for AuthorizationRequest {
                     ))
                 } else {
                     let mut siopv2_client_metadata = services.siopv2_client_metadata.clone();
+                    if let Some(advertised_algorithms) = &advertised_algorithms {
+                        policy::advertise_id_token_algorithms(&mut siopv2_client_metadata, advertised_algorithms);
+                    }
                     if let ClientMetadataResource::ClientMetadata {
                         ref mut client_name,
                         ref mut logo_uri,
@@ -161,20 +186,34 @@ impl Aggregate for AuthorizationRequest {
 
                 // TODO(oid4vc): This functionality should be moved to the `oid4vc-manager` crate.
                 let authorization_request = self.authorization_request.as_ref().ok_or(MissingAuthorizationRequest)?;
+                // When policies decide, the request object is signed as everything that is not a credential is.
+                let signing_algorithm = policies_decide().then(protocol_signing_algorithm);
                 let signed_authorization_request_object = if let Some(siopv2_authorization_request) =
                     authorization_request.as_siopv2_authorization_request()
                 {
-                    relying_party
-                        .encode(siopv2_authorization_request)
-                        .await
-                        .map_err(AuthorizationRequestSigningError)?
+                    match signing_algorithm {
+                        Some(signing_algorithm) => {
+                            relying_party
+                                .relying_party
+                                .encode(siopv2_authorization_request, signing_algorithm)
+                                .await
+                        }
+                        None => relying_party.encode(siopv2_authorization_request).await,
+                    }
+                    .map_err(AuthorizationRequestSigningError)?
                 } else if let Some(oid4vp_authorization_request) =
                     authorization_request.as_oid4vp_authorization_request()
                 {
-                    relying_party
-                        .encode(oid4vp_authorization_request)
-                        .await
-                        .map_err(AuthorizationRequestSigningError)?
+                    match signing_algorithm {
+                        Some(signing_algorithm) => {
+                            relying_party
+                                .relying_party
+                                .encode(oid4vp_authorization_request, signing_algorithm)
+                                .await
+                        }
+                        None => relying_party.encode(oid4vp_authorization_request).await,
+                    }
+                    .map_err(AuthorizationRequestSigningError)?
                 } else {
                     unreachable!("`GenericAuthorizationRequest` cannot be `None`")
                 };
@@ -192,8 +231,17 @@ impl Aggregate for AuthorizationRequest {
                     ));
                 }
 
+                // The entry of the Default Verification Policy in force now decides, once for the whole response.
+                let policy_verification = accepted_algorithms().await?.map(PolicyVerification::new);
+
                 match authorization_response {
                     GenericAuthorizationResponse::SIOPv2(authorization_response) => {
+                        if let Some(policy_verification) = &policy_verification {
+                            policy_verification
+                                .check_algorithm(&authorization_response.extension.id_token)
+                                .map_err(|error| InvalidSIOPv2AuthorizationResponse(error.into()))?;
+                        }
+
                         #[allow(deprecated)]
                         let _ = relying_party
                             .validate_response(&authorization_response)
@@ -219,16 +267,35 @@ impl Aggregate for AuthorizationRequest {
                             let nonce = &authorization_request.body.extension.nonce;
                             let client_id = &authorization_request.body.client_id;
 
-                            let decoded_vp_token = VpTokenValidator::new(
-                                services.verifier.clone(),
-                                services.credential_status_checker.clone(),
-                            )
-                            .validate_vp_token(dcql_query, vp_token, client_id, nonce)
-                            .await
-                            .map_err(|e| InvalidOID4VPAuthorizationResponse(e.into()))?;
+                            let (decoded_vp_token, credential_signatures) = match policy_verification {
+                                Some(policy_verification) => policy::validate_vp_token(
+                                    policy_verification,
+                                    services,
+                                    dcql_query,
+                                    vp_token,
+                                    client_id,
+                                    nonce,
+                                )
+                                .await
+                                .map(|(decoded_vp_token, credential_signatures)| {
+                                    (decoded_vp_token, Some(credential_signatures))
+                                })
+                                .map_err(InvalidOID4VPAuthorizationResponse)?,
+                                None => (
+                                    VpTokenValidator::new(
+                                        services.verifier.clone(),
+                                        services.credential_status_checker.clone(),
+                                    )
+                                    .validate_vp_token(dcql_query, vp_token, client_id, nonce)
+                                    .await
+                                    .map_err(|e| InvalidOID4VPAuthorizationResponse(e.into()))?,
+                                    None,
+                                ),
+                            };
 
                             Ok(vec![OID4VPAuthorizationResponseVerified {
                                 vp_token: decoded_vp_token,
+                                credential_signatures,
                                 state: oid4vp_authorization_response.state,
                                 validated: true,
                             }])
@@ -279,10 +346,12 @@ impl Aggregate for AuthorizationRequest {
             }
             OID4VPAuthorizationResponseVerified {
                 vp_token,
+                credential_signatures,
                 state,
                 validated,
             } => {
                 self.vp_token.replace(vp_token);
+                self.credential_signatures = credential_signatures;
                 self.state = state;
                 self.validated = validated;
             }
@@ -512,6 +581,7 @@ pub mod tests {
             .await
             .then_expect_events(vec![AuthorizationRequestEvent::OID4VPAuthorizationResponseVerified {
                 vp_token: decoded_vp_token,
+                credential_signatures: None,
                 state: Some("state".to_string()),
                 validated: true,
             }]);
@@ -562,7 +632,7 @@ pub mod tests {
             );
     }
 
-    async fn authorization_response(
+    pub async fn authorization_response(
         provider_did_method: &str,
         authorization_request: &GenericAuthorizationRequest,
         nonce: &str,

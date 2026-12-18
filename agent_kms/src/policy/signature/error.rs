@@ -1,0 +1,21 @@
+use crate::policy::finding::{messages, Finding};
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum SignaturePolicyError {
+    #[error("No Signature Policy `{0}` exists")]
+    NotFound(String),
+    #[error("A Signature Policy `{0}` already exists")]
+    AlreadyExists(String),
+    #[error("The Default Signature Policy can't be deleted")]
+    DefaultNotDeletable,
+    /// The policy isn't saved, for every reason listed.
+    #[error("The Signature Policy is refused: {}", messages(.0))]
+    Refused(Vec<Finding>),
+}
+
+impl PartialEq for SignaturePolicyError {
+    fn eq(&self, other: &Self) -> bool {
+        self.to_string() == other.to_string()
+    }
+}
