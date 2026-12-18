@@ -136,6 +136,13 @@ impl IntoApiErrorExt for TemplateError {
                 .type_url(type_url("library#unsupported-signing-algorithm"))
                 .source(self)
                 .finish(),
+            TemplateError::UnsupportedSigningAlgorithmForFormat { .. } => {
+                ApiError::builder(StatusCode::UNPROCESSABLE_ENTITY)
+                    .title("Unsupported Signing Algorithm For Format")
+                    .type_url(type_url("library#unsupported-signing-algorithm-for-format"))
+                    .source(self)
+                    .finish()
+            }
         }
     }
 }
@@ -509,6 +516,14 @@ mod tests {
                 UnsupportedSigningAlgorithm(identity_kit::jose::JwsAlgorithm::RS256),
                 StatusCode::BAD_REQUEST,
                 Some("library#unsupported-signing-algorithm"),
+            ),
+            (
+                UnsupportedSigningAlgorithmForFormat {
+                    algorithm: identity_kit::jose::JwsAlgorithm::MlDsa65,
+                    format: "jwt_vc_json",
+                },
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Some("library#unsupported-signing-algorithm-for-format"),
             ),
         ]);
     }

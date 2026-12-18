@@ -228,6 +228,12 @@ impl Aggregate for Credential {
                     }
                 };
 
+                // Refused before anything is stored: without a key, the credential could only fail once its offer is
+                // redeemed. Without an algorithm, the preferred one signs, whose key is looked up on signing as before.
+                if let Some(algorithm) = signing_algorithm {
+                    signer_for(&services.issuer, algorithm).await?;
+                }
+
                 Ok(vec![UnsignedCredentialCreated {
                     credential_id,
                     template_id,
@@ -964,11 +970,16 @@ impl Credential {
                 JwsAlgorithm::try_from(preferred).map_err(|_| UnsupportedPreferredSigningAlgorithm(preferred))?
             }
         };
-        let did_method = get_preferred_did_method();
-        SubjectSigner::new(issuer.clone(), did_method, algorithm)
-            .await
-            .ok_or(NoSigningKeyForAlgorithm { algorithm, did_method })
+        signer_for(issuer, algorithm).await
     }
+}
+
+/// The signer of the issuer's key of the preferred DID method for `algorithm`.
+async fn signer_for(issuer: &Arc<Subject>, algorithm: JwsAlgorithm) -> Result<SubjectSigner, CredentialError> {
+    let did_method = get_preferred_did_method();
+    SubjectSigner::new(issuer.clone(), did_method, algorithm)
+        .await
+        .ok_or(CredentialError::NoSigningKeyForAlgorithm { algorithm, did_method })
 }
 
 /// The `jsonwebtoken` algorithm of a `jwt_vc_json` credential signed with `algorithm`. `jsonwebtoken` signs these
@@ -1576,6 +1587,95 @@ pub mod credential_tests {
             result.unwrap_err().to_string(),
             "A `jwt_vc_json` credential can't be signed with ML-DSA-65"
         );
+    }
+
+    /// The result of creating an unsigned SD-JWT VC whose template signs with `signing_algorithm`.
+    async fn create_unsigned_credential(
+        issuer: Arc<IssuerSubject>,
+        signing_algorithm: Option<JwsAlgorithm>,
+    ) -> Result<Vec<CredentialEvent>, CredentialError> {
+        CredentialTestFramework::with(Arc::new(IssuanceServices::new(issuer)))
+            .given_no_previous_events()
+            .when_async(CredentialCommand::CreateUnsignedCredential {
+                credential_id: credential_id(),
+                template_id: Some("template".to_string()),
+                data: Data {
+                    raw: BASIC_CREDENTIAL_SUBJECT.clone(),
+                },
+                credential_configuration: Box::new(VC2_SD_JWT_CREDENTIAL_CONFIGURATION.clone()),
+                expires_at: CredentialExpiry::Never,
+                signing_algorithm,
+            })
+            .await
+            .inspect_result()
+    }
+
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn a_credential_whose_templates_algorithm_has_no_key_is_not_created() {
+        let result = create_unsigned_credential(
+            Arc::new(IssuerSubject::test_subject().await),
+            Some(JwsAlgorithm::MlDsa65),
+        )
+        .await;
+
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            format!(
+                "The `{}` document has no signing key for ML-DSA-65",
+                get_preferred_did_method()
+            )
+        );
+    }
+
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn a_credential_whose_templates_algorithm_has_a_key_is_created() {
+        let (issuer, _key) = issuer_with_key(JwsAlgorithm::MlDsa65).await;
+
+        let events = create_unsigned_credential(issuer, Some(JwsAlgorithm::MlDsa65))
+            .await
+            .unwrap();
+
+        assert!(matches!(
+            &events[..],
+            [CredentialEvent::UnsignedCredentialCreated {
+                signing_algorithm: Some(JwsAlgorithm::MlDsa65),
+                ..
+            }]
+        ));
+    }
+
+    /// The key of the preferred algorithm is looked up when the credential is signed, not when it is created.
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn a_credential_of_a_template_without_an_algorithm_is_created_without_a_key_lookup() {
+        // An issuer without any signing method for the preferred DID method.
+        let issuer = IssuerSubject::test_subject().await;
+        issuer.set_signing_methods(get_preferred_did_method(), []).await;
+
+        let events = create_unsigned_credential(Arc::new(issuer), None).await.unwrap();
+
+        assert!(matches!(
+            &events[..],
+            [CredentialEvent::UnsignedCredentialCreated {
+                signing_algorithm: None,
+                ..
+            }]
+        ));
+    }
+
+    #[test]
+    fn jwt_vc_json_is_signed_with_the_algorithms_templates_accept_for_it() {
+        use agent_shared::signing_algorithms::{CREDENTIAL_SIGNING_ALGORITHMS, JWT_VC_JSON_SIGNING_ALGORITHMS};
+
+        for algorithm in CREDENTIAL_SIGNING_ALGORITHMS {
+            assert_eq!(
+                jwt_vc_json_algorithm(algorithm).is_ok(),
+                JWT_VC_JSON_SIGNING_ALGORITHMS.contains(&algorithm),
+                "{algorithm}"
+            );
+        }
     }
 
     #[serial_test::serial]

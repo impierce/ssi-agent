@@ -96,6 +96,10 @@ This error occurs when a template's content is replaced with content of another 
 
 This error occurs when a template's `signingAlgorithm` is one UniCore doesn't sign credentials with. Use `ES256`, `EdDSA`, `ML-DSA-44`, `ML-DSA-65` or `ML-DSA-87`. To sign with the preferred signing algorithm, leave it out when creating a template, and send `"signingAlgorithm": null` when updating one: an update without it keeps the template's algorithm.
 
+## Unsupported Signing Algorithm For Format
+
+This error occurs when a template's `signingAlgorithm` can't sign the format its credentials are issued in. A template of the data model `w3c_vc_data_model_v1-1`, or for holders of the type `organization`, issues `jwt_vc_json` credentials, which are signed with `ES256` or `EdDSA` only. Use one of those, or no `signingAlgorithm` to sign with the preferred signing algorithm.
+
 # Catalogs
 
 ## Catalog Template Not Found

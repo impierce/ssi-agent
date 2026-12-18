@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use agent_shared::config::Authorization;
-use agent_shared::signing_algorithms::CREDENTIAL_SIGNING_ALGORITHMS;
+use agent_shared::signing_algorithms::{CREDENTIAL_SIGNING_ALGORITHMS, JWT_VC_JSON_SIGNING_ALGORITHMS};
 use cqrs_es::{event_sink::EventSink, Aggregate};
 use identity_kit::jose::JwsAlgorithm;
 use serde::{Deserialize, Serialize};
@@ -716,7 +716,7 @@ impl Template {
                 validate_expiration(&credential_expiration)?;
 
                 if let Some(signing_algorithm) = signing_algorithm {
-                    validate_signing_algorithm(signing_algorithm)?;
+                    validate_signing_algorithm(signing_algorithm, &data_model, &holder_type)?;
                 }
 
                 if let Some(ref origin) = origin {
@@ -1133,7 +1133,7 @@ impl Template {
                 ensure_template_editable(&self.status)?;
 
                 if let Some(signing_algorithm) = signing_algorithm {
-                    validate_signing_algorithm(signing_algorithm)?;
+                    validate_signing_algorithm(signing_algorithm, &self.data_model, &self.holder_type)?;
                 }
 
                 if self.signing_algorithm == signing_algorithm {
@@ -1224,13 +1224,29 @@ fn status_name(status: &Status) -> &'static str {
     }
 }
 
-/// Refuses an algorithm UniCore doesn't sign credentials with. Whether a key signs with it is only known on issuance.
-fn validate_signing_algorithm(signing_algorithm: JwsAlgorithm) -> Result<(), TemplateError> {
-    if CREDENTIAL_SIGNING_ALGORITHMS.contains(&signing_algorithm) {
-        Ok(())
-    } else {
-        Err(TemplateError::UnsupportedSigningAlgorithm(signing_algorithm))
+/// Whether the credentials of a template of `data_model` for holders of `holder_type` are issued as `jwt_vc_json`.
+/// Neither changes during a template's life.
+pub fn issues_jwt_vc_json(data_model: &DataModel, holder_type: &HolderType) -> bool {
+    *data_model == DataModel::W3CVcDataModelV1_1 || *holder_type == HolderType::Organization
+}
+
+/// Refuses an algorithm UniCore doesn't sign credentials with, or not in the format the template's credentials are
+/// issued in. Whether a key signs with it is checked when a credential is created.
+fn validate_signing_algorithm(
+    signing_algorithm: JwsAlgorithm,
+    data_model: &DataModel,
+    holder_type: &HolderType,
+) -> Result<(), TemplateError> {
+    if !CREDENTIAL_SIGNING_ALGORITHMS.contains(&signing_algorithm) {
+        return Err(TemplateError::UnsupportedSigningAlgorithm(signing_algorithm));
     }
+    if issues_jwt_vc_json(data_model, holder_type) && !JWT_VC_JSON_SIGNING_ALGORITHMS.contains(&signing_algorithm) {
+        return Err(TemplateError::UnsupportedSigningAlgorithmForFormat {
+            algorithm: signing_algorithm,
+            format: "jwt_vc_json",
+        });
+    }
+    Ok(())
 }
 
 fn validate_expiration(expiration: &Expiration) -> Result<(), TemplateError> {

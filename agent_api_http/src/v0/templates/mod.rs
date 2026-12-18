@@ -101,8 +101,9 @@ pub struct CreateNewTemplateRequestBody {
     pub visibility: Visibility,
     pub credential_expiration: Option<Expiration>,
     /// The algorithm the template's credentials are signed with. Without one, they are signed with the preferred
-    /// signing algorithm. A template is saved with any of them; issuing fails while the organisation's DID document has
-    /// no signing key for it.
+    /// signing algorithm. A template of the data model `w3c_vc_data_model_v1-1`, or for holders of the type
+    /// `organization`, issues `jwt_vc_json` credentials and takes `ES256` and `EdDSA` only. Creating a credential fails
+    /// while the organisation's DID document has no signing key for the template's algorithm.
     #[schema(schema_with = signing_algorithm_schema)]
     pub signing_algorithm: Option<JwsAlgorithm>,
     pub description: Option<String>,
