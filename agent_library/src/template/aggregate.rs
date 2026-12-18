@@ -1177,6 +1177,12 @@ fn status_name(status: &Status) -> &'static str {
     }
 }
 
+/// Whether the credentials of a template of `data_model` for holders of `holder_type` are issued as `jwt_vc_json`.
+/// Neither changes during a template's life.
+pub fn issues_jwt_vc_json(data_model: &DataModel, holder_type: &HolderType) -> bool {
+    *data_model == DataModel::W3CVcDataModelV1_1 || *holder_type == HolderType::Organization
+}
+
 fn validate_expiration(expiration: &Expiration) -> Result<(), TemplateError> {
     match expiration {
         Expiration::Never => Ok(()),

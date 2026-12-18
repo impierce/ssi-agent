@@ -11,14 +11,16 @@ use identity_kit::{
     },
 };
 use jsonwebtoken::{decode, decode_header, DecodingKey, Validation};
-use reqwest::{header, redirect::Policy, Client};
+use reqwest::{header, redirect::Policy, Client, ClientBuilder};
 use std::{
     io::Read,
+    net::{IpAddr, Ipv6Addr, SocketAddr},
     sync::Arc,
     time::{Duration, SystemTime},
 };
 use thiserror::Error;
 use tracing::{debug, warn};
+use url::{Host, Url};
 
 /// The largest status list token, compressed or not, the checker reads. The status list URI comes from the credential,
 /// so its server decides how much it sends. This is the body limit of IdentityKit's `ReqwestClient`.
@@ -27,6 +29,120 @@ const MAX_STATUS_LIST_TOKEN_SIZE: usize = 1 << 20;
 /// The clock skew tolerated between the status list issuer and this verifier for `iat` and `exp`, the default leeway of
 /// the `jsonwebtoken` crate.
 const CLOCK_SKEW_LEEWAY: chrono::TimeDelta = chrono::TimeDelta::seconds(60);
+
+/// How long fetching a status list token takes at most, an estimate of how long a status list request should take.
+const STATUS_LIST_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Decides which addresses a status list token may be fetched from.
+pub trait AddressGuard: Send + Sync {
+    /// Whether a status list token at a URI with `scheme` may be fetched from `ip`.
+    fn permits(&self, scheme: &str, ip: IpAddr) -> bool;
+}
+
+/// Permits public addresses over `https`, and with `allow_local_network` also the local machine and private networks
+/// over any scheme. Link-local, metadata and reserved addresses are never permitted.
+#[derive(Debug, Clone, Copy)]
+pub struct PublicAddressGuard {
+    allow_local_network: bool,
+}
+
+impl PublicAddressGuard {
+    pub fn new(allow_local_network: bool) -> Self {
+        Self { allow_local_network }
+    }
+}
+
+impl AddressGuard for PublicAddressGuard {
+    fn permits(&self, scheme: &str, ip: IpAddr) -> bool {
+        if is_metadata_endpoint(ip) {
+            false
+        } else if is_globally_routable(ip) {
+            scheme == "https"
+        } else {
+            self.allow_local_network && is_local_network(ip)
+        }
+    }
+}
+
+/// Whether `ip` is a public address, i.e. not one that could reach the agent's own host or network.
+///
+/// Hand-rolled because `IpAddr::is_global` is still unstable.
+fn is_globally_routable(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            let [a, b, c, _] = ip.octets();
+            !(ip.is_private()
+                || ip.is_loopback()
+                || ip.is_link_local()
+                || ip.is_broadcast()
+                || ip.is_documentation()
+                || ip.is_multicast()
+                || ip.is_unspecified()
+                // 0.0.0.0/8 (current network)
+                || a == 0
+                // 100.64.0.0/10 (carrier-grade NAT)
+                || (a == 100 && (b & 0xc0) == 0x40)
+                // 192.0.0.0/24 (IETF protocol assignments)
+                || (a == 192 && b == 0 && c == 0)
+                // 198.18.0.0/15 (benchmarking)
+                || (a == 198 && (b & 0xfe) == 18)
+                // 240.0.0.0/4 (reserved)
+                || a >= 240)
+        }
+        IpAddr::V6(ip) => {
+            if ip.is_loopback() {
+                return false;
+            }
+            if let Some(ipv4) = ip.to_ipv4() {
+                return is_globally_routable(IpAddr::V4(ipv4));
+            }
+            let [first, second, third, fourth, ..] = ip.segments();
+            !(ip.is_multicast()
+                || ip.is_unspecified()
+                // 100::/64 (discard-only) and 100:0:0:1::/64 (dummy prefix)
+                || (first == 0x0100 && second == 0 && third == 0 && fourth <= 1)
+                // 2001:db8::/32 and 3fff::/20 (documentation)
+                || (first == 0x2001 && second == 0x0db8)
+                || (first == 0x3fff && (second & 0xf000) == 0)
+                // fc00::/7 (unique local)
+                || (first & 0xfe00) == 0xfc00
+                // fec0::/10 (deprecated site-local)
+                || (first & 0xffc0) == 0xfec0
+                // fe80::/10 (link-local)
+                || (first & 0xffc0) == 0xfe80)
+        }
+    }
+}
+
+/// Whether `ip` is a cloud provider's instance metadata endpoint inside a range [`is_local_network`] permits: the IPv6
+/// endpoints of AWS and Google Cloud are unique local. The IPv4 endpoints are link-local or carrier-grade NAT, refused
+/// anyway.
+fn is_metadata_endpoint(ip: IpAddr) -> bool {
+    const IPV6_METADATA_ENDPOINTS: [Ipv6Addr; 2] = [
+        // AWS
+        Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254),
+        // Google Cloud
+        Ipv6Addr::new(0xfd20, 0x00ce, 0, 0, 0, 0, 0, 0x0254),
+    ];
+
+    matches!(ip, IpAddr::V6(ip) if IPV6_METADATA_ENDPOINTS.contains(&ip))
+}
+
+/// Whether `ip` is on the local machine or a private network.
+fn is_local_network(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => ip.is_loopback() || ip.is_private(),
+        IpAddr::V6(ip) => {
+            if ip.is_loopback() {
+                return true;
+            }
+            if let Some(ipv4) = ip.to_ipv4() {
+                return is_local_network(IpAddr::V4(ipv4));
+            }
+            (ip.segments()[0] & 0xfe00) == 0xfc00
+        }
+    }
+}
 
 #[derive(Error, Debug)]
 pub enum CredentialStatusCheckerError {
@@ -39,9 +155,27 @@ pub enum CredentialStatusCheckerError {
 pub struct CredentialStatusChecker {
     /// Resolves the key that signed a status list token.
     pub key_resolver: Arc<dyn KeyResolver>,
+    /// Vets the addresses of a status list URI before it is fetched. Without a guard, any address is fetched from and
+    /// redirects are followed.
+    pub address_guard: Option<Arc<dyn AddressGuard>>,
 }
 
 impl CredentialStatusChecker {
+    /// A checker resolving status list token keys with `key_resolver`, fetching from any address.
+    pub fn new(key_resolver: Arc<dyn KeyResolver>) -> Self {
+        Self {
+            key_resolver,
+            address_guard: None,
+        }
+    }
+
+    /// This checker, fetching a status list token only from the addresses `address_guard` permits, without
+    /// following redirects or a configured proxy.
+    pub fn with_address_guard(mut self, address_guard: Arc<dyn AddressGuard>) -> Self {
+        self.address_guard = Some(address_guard);
+        self
+    }
+
     // TODO: in the future it would be nice to have a flag every time it's called or only in the config to choose between strict validation also failing on operational errors or lenient validation as is currently.
     /// Checks the status read by [`CredentialStatusChecker::status_at`]: a status other than `VALID` fails with
     /// `CredentialStatusInvalid`, while an operational error (the status list token cannot be fetched or decoded) is
@@ -95,13 +229,10 @@ impl CredentialStatusChecker {
         {
             debug!(uri = %status_list_ref.uri, index = status_list_ref.idx, "Checking credential status");
 
-            // 3xx redirects should be followed, but infinite loops are caught after 5 redirects.
-            // The timeout of 10 seconds is an estimated guess of how long a status list request should take at maximum.
-            let client = Client::builder()
-                .redirect(Policy::limited(5))
-                .timeout(Duration::from_secs(10))
-                .build()
-                .map_err(|e| CredentialStatusCheckerError::FailedToGetCredentialStatus(e.to_string()))?;
+            let client = self
+                .client_for(&status_list_ref.uri)
+                .await
+                .map_err(CredentialStatusCheckerError::FailedToGetCredentialStatus)?;
 
             // The `accept_header` parameter determines the expected response format, currently we can only process the JWT format.
             let mut response = client
@@ -112,6 +243,11 @@ impl CredentialStatusChecker {
                 .await
                 .and_then(reqwest::Response::error_for_status)
                 .map_err(|e| CredentialStatusCheckerError::FailedToGetCredentialStatus(e.to_string()))?;
+            if response.status().is_redirection() {
+                return Err(CredentialStatusCheckerError::FailedToGetCredentialStatus(
+                    "The status list server responded with a redirect, which is not followed".to_string(),
+                ));
+            }
 
             // TODO: Move this logic to IdentityKit
             let is_gzipped = response
@@ -185,6 +321,57 @@ impl CredentialStatusChecker {
             Ok(None)
         }
     }
+
+    /// The client to fetch the status list token at `uri` with. With an address guard, it reaches only the addresses
+    /// the guard permits, pinned so that they aren't resolved again, and follows no redirects.
+    async fn client_for(&self, uri: &str) -> Result<Client, String> {
+        let builder = Client::builder().timeout(STATUS_LIST_REQUEST_TIMEOUT);
+        let Some(address_guard) = &self.address_guard else {
+            // 3xx redirects should be followed, but infinite loops are caught after 5 redirects.
+            return build(builder.redirect(Policy::limited(5)));
+        };
+
+        let url = Url::parse(uri).map_err(|e| e.to_string())?;
+        if !matches!(url.scheme(), "https" | "http") {
+            return Err("The status list URI's scheme is not permitted".to_string());
+        }
+        let port = url.port_or_known_default().unwrap_or(443);
+        let addresses: Vec<SocketAddr> = match url.host() {
+            Some(Host::Domain(host)) => {
+                tokio::time::timeout(STATUS_LIST_REQUEST_TIMEOUT, tokio::net::lookup_host((host, port)))
+                    .await
+                    .map_err(|_| "Resolving the status list host timed out".to_string())?
+                    .map_err(|e| e.to_string())?
+                    .collect()
+            }
+            Some(Host::Ipv4(ip)) => vec![SocketAddr::new(IpAddr::V4(ip), port)],
+            Some(Host::Ipv6(ip)) => vec![SocketAddr::new(IpAddr::V6(ip), port)],
+            None => return Err("The status list URI has no host".to_string()),
+        };
+        if addresses.is_empty() {
+            return Err("The status list host resolves to no address".to_string());
+        }
+        if let Some(address) = addresses
+            .iter()
+            .find(|address| !address_guard.permits(url.scheme(), address.ip()))
+        {
+            warn!(target_host = url.host_str(), ip = %address.ip(), "Refused to fetch a status list token");
+            return Err(format!("The status list address {} is not permitted", address.ip()));
+        }
+
+        let mut builder = builder
+            .redirect(Policy::none())
+            // A configured proxy would resolve the host itself and bypass the vetted addresses.
+            .no_proxy();
+        if let Some(Host::Domain(host)) = url.host() {
+            builder = builder.resolve_to_addrs(host, &addresses);
+        }
+        build(builder)
+    }
+}
+
+fn build(builder: ClientBuilder) -> Result<Client, String> {
+    builder.build().map_err(|e| e.to_string())
 }
 
 /// Checks the `status` claims of the credentials in a presentation, with the same lenient handling as
@@ -291,9 +478,132 @@ mod tests {
     const SUSPENDED_INDEX: u64 = 124;
 
     fn checker() -> CredentialStatusChecker {
-        CredentialStatusChecker {
-            key_resolver: Arc::new(Resolver::builder().with(DidKey::new()).build()),
+        CredentialStatusChecker::new(Arc::new(Resolver::builder().with(DidKey::new()).build()))
+    }
+
+    /// Permits the addresses for which `permits` holds.
+    struct Guard(fn(IpAddr) -> bool);
+
+    impl AddressGuard for Guard {
+        fn permits(&self, _scheme: &str, ip: IpAddr) -> bool {
+            (self.0)(ip)
         }
+    }
+
+    #[test]
+    fn test_public_address_guard_permits_public_https_and_local_network_only_when_allowed() {
+        let public: IpAddr = "93.184.216.34".parse().unwrap();
+        let loopback: IpAddr = "127.0.0.1".parse().unwrap();
+        let private: IpAddr = "10.0.0.1".parse().unwrap();
+        let metadata: IpAddr = "169.254.169.254".parse().unwrap();
+        let mapped_loopback: IpAddr = "::ffff:127.0.0.1".parse().unwrap();
+        let ipv6_metadata: IpAddr = "fd00:ec2::254".parse().unwrap();
+        let google_ipv6_metadata: IpAddr = "fd20:ce::254".parse().unwrap();
+        let benchmarking: IpAddr = "198.18.0.1".parse().unwrap();
+        let ipv6_documentation: IpAddr = "2001:db8::1".parse().unwrap();
+        let ipv6_documentation_3fff: IpAddr = "3fff::1".parse().unwrap();
+        let ipv6_discard: IpAddr = "100::1".parse().unwrap();
+        let ipv6_dummy: IpAddr = "100:0:0:1::1".parse().unwrap();
+
+        let production = PublicAddressGuard::new(false);
+        assert!(production.permits("https", public));
+        assert!(production.permits("https", "2606:4700::1111".parse().unwrap()));
+        assert!(!production.permits("http", public));
+        for ip in [
+            loopback,
+            private,
+            metadata,
+            mapped_loopback,
+            ipv6_metadata,
+            google_ipv6_metadata,
+            benchmarking,
+            ipv6_documentation,
+            ipv6_documentation_3fff,
+            ipv6_discard,
+            ipv6_dummy,
+        ] {
+            assert!(!production.permits("https", ip), "{ip}");
+        }
+
+        let local = PublicAddressGuard::new(true);
+        assert!(local.permits("http", loopback));
+        assert!(local.permits("http", private));
+        assert!(local.permits("http", mapped_loopback));
+        assert!(local.permits("http", "fd00:ec2::253".parse().unwrap()));
+        assert!(local.permits("http", "fd20:ce::253".parse().unwrap()));
+        for ip in [
+            metadata,
+            ipv6_metadata,
+            google_ipv6_metadata,
+            benchmarking,
+            ipv6_documentation,
+        ] {
+            assert!(!local.permits("http", ip), "{ip}");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_status_list_token_at_an_address_the_guard_refuses_is_not_fetched() {
+        let (mock_server, uri) = serve(
+            sign(&status_list_token("unused", chrono::Utc::now())).into_bytes(),
+            false,
+        )
+        .await;
+        let checker = checker().with_address_guard(Arc::new(Guard(|_| false)));
+
+        let result = checker
+            .status_at(status_claim(&uri, INVALID_INDEX), chrono::Utc::now())
+            .await;
+
+        assert!(
+            matches!(
+                result,
+                Err(CredentialStatusCheckerError::FailedToGetCredentialStatus(_))
+            ),
+            "{result:?}"
+        );
+        assert!(mock_server.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_status_list_token_at_an_address_the_guard_permits_is_fetched_without_redirects() {
+        let mock_server = MockServer::start().await;
+        let uri = format!("{}/status_list", mock_server.uri());
+        let jwt = sign(&status_list_token(&uri, chrono::Utc::now()));
+        Mock::given(method("GET"))
+            .and(path("/status_list"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(jwt, StatusListToken::MEDIA_TYPE))
+            .mount(&mock_server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/moved"))
+            .respond_with(ResponseTemplate::new(302).insert_header("Location", uri.as_str()))
+            .mount(&mock_server)
+            .await;
+        let checker = checker().with_address_guard(Arc::new(Guard(|ip| ip.is_loopback())));
+
+        let result = checker.check_credential_status(status_claim(&uri, INVALID_INDEX)).await;
+        assert!(result.is_err(), "the status list token is fetched and checked");
+
+        let moved = format!("{}/moved", mock_server.uri());
+        let result = checker
+            .status_at(status_claim(&moved, INVALID_INDEX), chrono::Utc::now())
+            .await;
+        assert!(
+            matches!(
+                result,
+                Err(CredentialStatusCheckerError::FailedToGetCredentialStatus(_))
+            ),
+            "{result:?}"
+        );
+        let status_list_requests = mock_server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|request| request.url.path() == "/status_list")
+            .count();
+        assert_eq!(status_list_requests, 1, "the redirect is not followed");
     }
 
     fn status_list_token(sub: &str, iat: chrono::DateTime<chrono::Utc>) -> StatusListToken {

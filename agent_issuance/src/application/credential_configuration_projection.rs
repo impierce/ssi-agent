@@ -3,7 +3,7 @@ use crate::server_config::views::ServerConfigView;
 use crate::state::{IssuanceState, SERVER_CONFIG_ID};
 use agent_library::state::LibraryState;
 use agent_library::template::aggregate::{
-    is_array_schema, is_open_badges_standard_property, DataModel, Display, FormFieldType, HolderType,
+    is_array_schema, is_open_badges_standard_property, issues_jwt_vc_json, DataModel, Display, FormFieldType,
     PropertyAttribute, Template,
 };
 use agent_library::template::views::TemplateView;
@@ -205,10 +205,10 @@ pub async fn resync_credential_configurations(issuance_state: Arc<IssuanceState>
 /// The `credential_definition.type` array prefers the template's explicit `type` values.
 /// Narrow fallbacks are only used when the template does not yet provide any type values.
 fn credential_configuration_from_template(template: &Template) -> CredentialConfiguration {
-    let format = match template.data_model {
-        DataModel::W3CVcDataModelV1_1 => "jwt_vc_json",
-        _ if template.holder_type == HolderType::Organization => "jwt_vc_json",
-        _ => "vc+sd-jwt",
+    let format = if issues_jwt_vc_json(&template.data_model, &template.holder_type) {
+        "jwt_vc_json"
+    } else {
+        "vc+sd-jwt"
     }
     .to_string();
 
@@ -570,7 +570,7 @@ impl Query<Template> for CredentialConfigurationProjection {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_library::template::aggregate::{DataModel, Display, Logo};
+    use agent_library::template::aggregate::{DataModel, Display, HolderType, Logo};
 
     #[test]
     fn test_v1_data_model_produces_jwt_vc_json_format() {
