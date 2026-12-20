@@ -40,6 +40,8 @@ Wait for the service to finish restarting and reconnect.
 
 This is not an error response but an SSE `truncated` event frame, emitted when historical catch-up stopped early because more events matched than could be sent. The connection continues into the live stream, so events between the last one replayed and the moment the subscription opened were not delivered.
 
+Only events the caller receives count toward `limit`, and the frame is sent only when such events were left out. One catch-up checks at most 2000 events, twice the largest `limit`. When it stops there before it can tell, it sends the frame too, resuming after the last event it checked.
+
 The frame carries a `resume_after` cursor, both in its payload and as the frame's own `id`. The cursor is a position in the event store's order, written `position.` followed by hex digits, not an event id. Treat it as opaque. It never names an item or an event, so a stream never names an event it didn't send you. It may reveal when events were stored and how many were stored in between. With MongoDB it is the stored document's `_id`, which carries the second the event was stored. With several UniCore instances writing, `_id` order is only roughly the order events were stored in, so resuming from a position can skip an event stored at about the same moment by another instance. Resuming after an event id has the same limit.
 
 ### Resolution
@@ -48,11 +50,16 @@ Reconnect using `resume_after` as the `Last-Event-ID` to continue from that poin
 
 ## Delivery Undecided
 
-This is not an error response but an SSE `error` frame that ends the stream. Each event is delivered only if the caller may receive it at that moment, as the authorization checker decides. When that can't be decided, for example because the state the decision needs could not be read, the stream sends `{"error":"Authorization unavailable"}` and closes rather than skip the event.
+This is not an error response but an SSE `error` frame that ends the stream. Each live event is delivered only if the caller may receive it at that moment, as the authorization checker decides. When the checker gives no answer, the stream closes rather than skip the event. The frame names why:
+
+- `{"error":"Authorization unavailable"}`: the state the decision needs could not be read.
+- `{"error":"Forbidden"}` or `{"error":"Unauthorized"}`: the authorization checker refused the caller instead of deciding the event, for example because it no longer lets them stream events.
+
+Catch-up events are decided before the stream opens, so there an undecidable event answers `503 Authorization Unavailable` instead (see `problem-details/authorization`).
 
 ### Resolution
 
-Reconnect later with the last received frame's `id` as `Last-Event-ID`, or with `since`. The event that could not be decided is sent again if the caller may receive it.
+After `Authorization unavailable`, reconnect later with the last received frame's `id` as `Last-Event-ID`, or with `since`. The event that could not be decided is sent again if the caller may receive it. After `Forbidden` or `Unauthorized`, a reconnect is refused the same way until the caller's access is restored.
 
 ## Delivery guarantees
 

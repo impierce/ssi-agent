@@ -25,7 +25,8 @@ use shared_kernel::{
     application_service::ApplicationContext as _,
     authorization::Caller,
     event_bus::{
-        CloudEvent, EventBus, EventBusError, EventBusHandle, EventFilter, HistoryAscendingResult, ResumeAfter,
+        CloudEvent, EventBus, EventBusError, EventBusHandle, EventFilter, HistoryAscendingResult, HistoryPosition,
+        ResumeAfter,
     },
 };
 use std::time::Duration;
@@ -155,6 +156,24 @@ const DEFAULT_CATCHUP_LIMIT: usize = 100;
 /// rejected. Catch-up is fully materialised before anything streams, so this bounds memory.
 const MAX_CATCHUP_LIMIT: usize = 1000;
 
+/// How many events one catch-up checks at most, whether the caller receives them or not: twice the largest `limit`, so
+/// a caller who receives at least half of the matching events still gets a full catch-up. Each check reads the
+/// caller's access, so this bounds what one connection costs. When catch-up stops here, its `truncated` frame resumes
+/// after the last event checked.
+const MAX_CATCHUP_CHECKS: usize = 2 * MAX_CATCHUP_LIMIT;
+
+/// How often one catch-up reads the event store at most. A read can return no events when the store's own scan stops
+/// first, so [`MAX_CATCHUP_CHECKS`] alone doesn't bound the reads. Twenty reads of the default `limit` check as many
+/// events as [`MAX_CATCHUP_CHECKS`] allows. When catch-up stops here, its `truncated` frame resumes after the last event
+/// read.
+const MAX_CATCHUP_READS: usize = 20;
+
+/// The number of catch-up events a request asks for: [`DEFAULT_CATCHUP_LIMIT`] when it names none, at most
+/// [`MAX_CATCHUP_LIMIT`].
+fn catch_up_limit(requested: Option<usize>) -> usize {
+    requested.unwrap_or(DEFAULT_CATCHUP_LIMIT).min(MAX_CATCHUP_LIMIT)
+}
+
 /// One Server-Sent Event of `GET /v0/events`: the SSE fields, with the CloudEvent serialized as JSON in `data`.
 #[derive(utoipa::ToSchema)]
 #[allow(dead_code)]
@@ -266,8 +285,10 @@ pub fn sse_router(state: Arc<EventsState>) -> Router {
 /// This is a **live feed, not a source of truth.** Catch-up is bounded, and a reconnecting subscriber could
 /// miss events. Gaps are signalled where detectable (`lagged`, `truncated`), not prevented.
 ///
-/// Each event is delivered only if the caller may receive it at that moment. When that can't be decided, an `error`
-/// frame ends the stream; reconnect with `Last-Event-ID` or `since`.
+/// Each event is delivered only if the caller may receive it at that moment. Only such events count toward `limit`, and
+/// a `truncated` frame is sent only when such events were left out, or when catch-up checked as many events as it may
+/// before it could tell. When delivery of a live event can't be decided, an `error` frame ends the stream; reconnect
+/// with `Last-Event-ID` or `since`.
 ///
 /// `Last-Event-ID` resumes after an event id, or after the position a `truncated` frame carries as its `id` and
 /// `resume_after`. A position (`position.` and hex digits) is opaque: it marks where catch-up stopped in the event
@@ -295,7 +316,7 @@ pub fn sse_router(state: Arc<EventsState>) -> Router {
         (status = 400, description = "Invalid query parameter"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
-        (status = 503, description = "Whether the caller may stream events, or receives the `Last-Event-ID` event, could not be decided: `Authorization Unavailable`")
+        (status = 503, description = "Whether the caller may stream events, or receives the `Last-Event-ID` event or a catch-up event, could not be decided: `Authorization Unavailable`")
     )
 )]
 pub async fn events_sse_handler(
@@ -357,17 +378,19 @@ pub async fn events_sse_handler(
         .transpose()
         .map_err(IntoApiErrorExt::into_api_error)?;
 
-    let limit = Some(params.limit.unwrap_or(DEFAULT_CATCHUP_LIMIT).min(MAX_CATCHUP_LIMIT));
+    let limit = catch_up_limit(params.limit);
 
     // 1. Subscribe to live events FIRST to avoid missing published events in a race condition.
     // Any events published between this subscription and the completion of history catch-up
     // will be queued in the broadcast receiver channel.
     let live_subscription = event_bus.subscribe(filter.clone());
 
-    // 2. Query historical catch-up events.
+    // 2. Query historical catch-up events the caller receives.
     // If the storage reader fails, propagate an error immediately (fail-closed) so the client
     // receives an HTTP 500 rather than an incomplete stream with missing events.
-    let catchup_result = catch_up(&state, &caller, &filter, resume.as_ref(), limit).await?;
+    let catchup_result = CatchUp::new(&state, &caller, &filter)
+        .after(resume.as_ref(), limit)
+        .await?;
 
     // 3. Catch-up events in chronological order, deduplicated against the live stream by their ids.
     let mut seen_ids = std::collections::HashSet::new();
@@ -395,48 +418,190 @@ pub async fn events_sse_handler(
     Ok(Sse::new(sse_stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))))
 }
 
-/// The catch-up after `resume` for `caller`. A resume event the caller may not receive answers exactly like an
-/// unknown one, with the latest events and a gap, so a guessed `Last-Event-ID` can't tell whether a withheld event
-/// exists. Fails if that can't be decided.
-async fn catch_up(
-    state: &EventsState,
-    caller: &Caller,
-    filter: &EventFilter,
-    resume: Option<&ResumeAfter>,
-    limit: Option<usize>,
-) -> Result<HistoryAscendingResult, ApiError> {
-    if let Some(ResumeAfter::Event(event_id)) = resume {
-        let receivable = match state
-            .event_bus
-            .event(event_id)
-            .await
-            .map_err(|error| error.into_api_error())?
-        {
-            Some(event) => state
-                .authorization_checker
-                .may_receive_event(caller, &event)
-                .await
-                .map_err(|error| error.into_api_error())?,
-            None => false,
-        };
-        if !receivable {
-            let latest = state
-                .event_bus
-                .history_ascending(filter, None, limit)
-                .await
-                .map_err(|error| error.into_api_error())?;
-            return Ok(HistoryAscendingResult {
-                gap_detected: true,
-                ..latest
-            });
+/// One catch-up for one caller: the matching events after a resume point that the caller receives, at most `limit`
+/// of them. Only events the caller receives count toward `limit`, and `truncated` is set only when such events were
+/// left out, or when [`MAX_CATCHUP_CHECKS`] or [`MAX_CATCHUP_READS`] stopped the catch-up before it could tell. So
+/// withheld events never show, not even in a count or a `truncated` frame.
+struct CatchUp<'a> {
+    state: &'a EventsState,
+    caller: &'a Caller,
+    filter: &'a EventFilter,
+    reads: usize,
+    checks: usize,
+}
+
+impl<'a> CatchUp<'a> {
+    fn new(state: &'a EventsState, caller: &'a Caller, filter: &'a EventFilter) -> Self {
+        Self {
+            state,
+            caller,
+            filter,
+            reads: 0,
+            checks: 0,
         }
     }
 
-    state
-        .event_bus
-        .history_ascending(filter, resume, limit)
-        .await
-        .map_err(|error| error.into_api_error())
+    /// The catch-up after `resume`, or the latest events without it. A resume event the caller may not receive answers
+    /// exactly like an unknown one, with the latest events and a gap, so a guessed `Last-Event-ID` can't tell whether a
+    /// withheld event exists. Fails if delivery can't be decided.
+    async fn after(mut self, resume: Option<&ResumeAfter>, limit: usize) -> Result<HistoryAscendingResult, ApiError> {
+        let Some(resume) = resume else {
+            return self.latest(limit, false).await;
+        };
+        if let ResumeAfter::Event(event_id) = resume {
+            let event = self
+                .state
+                .event_bus
+                .event(event_id)
+                .await
+                .map_err(|error| error.into_api_error())?;
+            let receivable = match event {
+                Some(event) => self.receives(&event).await?,
+                None => false,
+            };
+            if !receivable {
+                return self.latest(limit, true).await;
+            }
+        }
+        if limit == 0 {
+            // Live only: nothing to decide, but a resume point no longer in history is still reported as a gap.
+            return self.read(Some(resume), 0).await;
+        }
+
+        let mut page = self.read(Some(resume), limit).await?;
+        if page.gap_detected {
+            return self.latest(limit, true).await;
+        }
+        let mut events = Vec::new();
+        loop {
+            for event in page.events {
+                if self.receives(&event).await? {
+                    events.push(event);
+                }
+            }
+            if !page.truncated {
+                return Ok(HistoryAscendingResult {
+                    events,
+                    ..HistoryAscendingResult::default()
+                });
+            }
+            let Some(position) = page.resume_after else {
+                return Ok(truncated(events, None));
+            };
+            // Each read asks for no more events than are still missing, so once `limit` is reached, the page's last
+            // event is the last one delivered, and `position` is right after it.
+            if events.len() == limit {
+                let left_out = self.receives_any_after(&position, limit).await?;
+                return Ok(if left_out {
+                    truncated(events, Some(position))
+                } else {
+                    HistoryAscendingResult {
+                        events,
+                        ..HistoryAscendingResult::default()
+                    }
+                });
+            }
+            if self.exhausted() {
+                return Ok(truncated(events, Some(position)));
+            }
+            page = self
+                .read(Some(&ResumeAfter::Position(position.clone())), limit - events.len())
+                .await?;
+            if page.gap_detected {
+                return Ok(truncated(events, Some(position)));
+            }
+        }
+    }
+
+    /// The latest `limit` matching events the caller receives, among the latest [`MAX_CATCHUP_CHECKS`] matching
+    /// events, with `gap_detected` as given. Never truncated, unless the store's own scan stopped short.
+    async fn latest(&mut self, limit: usize, gap_detected: bool) -> Result<HistoryAscendingResult, ApiError> {
+        if limit == 0 {
+            return Ok(HistoryAscendingResult {
+                gap_detected,
+                ..HistoryAscendingResult::default()
+            });
+        }
+        let window = self.read(None, MAX_CATCHUP_CHECKS).await?;
+        let mut events = Vec::new();
+        // Newest first, so that no more events are checked than needed.
+        for event in window.events.into_iter().rev() {
+            if events.len() == limit {
+                break;
+            }
+            if self.receives(&event).await? {
+                events.push(event);
+            }
+        }
+        events.reverse();
+        let truncated = window.truncated && events.len() < limit;
+        Ok(HistoryAscendingResult {
+            events,
+            gap_detected,
+            truncated,
+            resume_after: window.resume_after.filter(|_| truncated),
+        })
+    }
+
+    /// Whether a matching event after `position` reaches the caller, read `page_size` events at a time. If the
+    /// catch-up's bounds stop the search first, that can't be told, and it answers `true`.
+    async fn receives_any_after(&mut self, position: &HistoryPosition, page_size: usize) -> Result<bool, ApiError> {
+        let mut position = ResumeAfter::Position(position.clone());
+        loop {
+            if self.exhausted() {
+                return Ok(true);
+            }
+            let page = self.read(Some(&position), page_size).await?;
+            if page.gap_detected {
+                return Ok(true);
+            }
+            for event in &page.events {
+                if self.receives(event).await? {
+                    return Ok(true);
+                }
+            }
+            if !page.truncated {
+                return Ok(false);
+            }
+            let Some(next) = page.resume_after else {
+                return Ok(true);
+            };
+            position = ResumeAfter::Position(next);
+        }
+    }
+
+    /// Whether this catch-up has read or checked as much as it may.
+    fn exhausted(&self) -> bool {
+        self.reads >= MAX_CATCHUP_READS || self.checks >= MAX_CATCHUP_CHECKS
+    }
+
+    async fn read(&mut self, resume: Option<&ResumeAfter>, limit: usize) -> Result<HistoryAscendingResult, ApiError> {
+        self.reads += 1;
+        self.state
+            .event_bus
+            .history_ascending(self.filter, resume, Some(limit))
+            .await
+            .map_err(|error| error.into_api_error())
+    }
+
+    async fn receives(&mut self, event: &CloudEvent) -> Result<bool, ApiError> {
+        self.checks += 1;
+        self.state
+            .authorization_checker
+            .may_receive_event(self.caller, event)
+            .await
+            .map_err(|error| error.into_api_error())
+    }
+}
+
+/// A catch-up of `events` that left out events the caller receives, resuming at `resume_after`.
+fn truncated(events: Vec<CloudEvent>, resume_after: Option<HistoryPosition>) -> HistoryAscendingResult {
+    HistoryAscendingResult {
+        events,
+        gap_detected: false,
+        truncated: true,
+        resume_after,
+    }
 }
 
 /// One frame of `GET /v0/events` before delivery.
@@ -465,7 +630,7 @@ fn error_frame(message: &str) -> sse::Event {
 /// events not yet in `seen_ids` (which records them), and a `truncated` frame if it stopped on `limit`.
 fn catch_up_frames(
     catch_up: HistoryAscendingResult,
-    limit: Option<usize>,
+    limit: usize,
     seen_ids: &mut std::collections::HashSet<String>,
 ) -> Vec<Frame> {
     let mut frames = Vec::new();
@@ -921,26 +1086,23 @@ mod tests {
         assert_eq!(response.status(), axum::http::StatusCode::INTERNAL_SERVER_ERROR);
     }
 
-    /// Records the `limit` the handler passed down, so the clamp can be asserted via the route.
-    struct RecordingReader {
-        observed_limit: Arc<std::sync::Mutex<Option<Option<usize>>>>,
-        truncated: bool,
+    /// Answers every catch-up with no events, stopped as `truncated` at `resume_after`.
+    struct TruncatingReader {
         resume_after: Option<shared_kernel::event_bus::HistoryPosition>,
     }
 
     #[async_trait::async_trait]
-    impl shared_kernel::event_bus::EventHistoryReader for RecordingReader {
+    impl shared_kernel::event_bus::EventHistoryReader for TruncatingReader {
         async fn history_ascending(
             &self,
             _filter: &EventFilter,
             _resume: Option<&ResumeAfter>,
-            limit: Option<usize>,
+            _limit: Option<usize>,
         ) -> Result<shared_kernel::event_bus::HistoryAscendingResult, EventBusError> {
-            *self.observed_limit.lock().unwrap() = Some(limit);
             Ok(shared_kernel::event_bus::HistoryAscendingResult {
                 events: Vec::new(),
                 gap_detected: false,
-                truncated: self.truncated,
+                truncated: true,
                 resume_after: self.resume_after.clone(),
             })
         }
@@ -950,41 +1112,18 @@ mod tests {
         }
     }
 
-    async fn observe_limit(query: &str) -> Option<usize> {
-        let observed_limit = Arc::new(std::sync::Mutex::new(None));
-        let bus_handle = EventBusHandle::new(16);
-        bus_handle.set_history_reader(Arc::new(RecordingReader {
-            observed_limit: observed_limit.clone(),
-            truncated: false,
-            resume_after: None,
-        }));
-
-        let app = sse_router(Arc::new(bus_handle.into()));
-        let req = axum::http::Request::builder()
-            .uri(format!("/v0/events{query}"))
-            .body(axum::body::Body::empty())
-            .unwrap();
-        let response = tower::ServiceExt::oneshot(app, req).await.unwrap();
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
-
-        let observed = *observed_limit.lock().unwrap();
-        observed.expect("history reader was not called")
-    }
-
-    #[tokio::test]
-    async fn test_events_sse_clamps_limit() {
-        assert_eq!(observe_limit("").await, Some(DEFAULT_CATCHUP_LIMIT));
-        assert_eq!(observe_limit("?limit=5").await, Some(5));
-        assert_eq!(observe_limit("?limit=0").await, Some(0));
-        assert_eq!(observe_limit("?limit=4294967295").await, Some(MAX_CATCHUP_LIMIT));
+    #[test]
+    fn test_events_sse_clamps_limit() {
+        assert_eq!(
+            [None, Some(5), Some(0), Some(4_294_967_295)].map(catch_up_limit),
+            [DEFAULT_CATCHUP_LIMIT, 5, 0, MAX_CATCHUP_LIMIT]
+        );
     }
 
     #[tokio::test]
     async fn test_events_sse_emits_truncated_frame() {
         let bus_handle = EventBusHandle::new(16);
-        bus_handle.set_history_reader(Arc::new(RecordingReader {
-            observed_limit: Arc::new(std::sync::Mutex::new(None)),
-            truncated: true,
+        bus_handle.set_history_reader(Arc::new(TruncatingReader {
             resume_after: Some(shared_kernel::event_bus::HistoryPosition::new(vec![0x2a])),
         }));
 
@@ -1611,7 +1750,8 @@ mod tests {
         }
     }
 
-    /// Decides each event by its subject: `hidden` is withheld, `undecidable` can't be decided, others are received.
+    /// Decides each event by its subject: one starting with `hidden` is withheld, `undecidable` can't be decided, others
+    /// are received.
     struct SubjectChecker;
 
     #[async_trait::async_trait]
@@ -1629,7 +1769,7 @@ mod tests {
             event: &CloudEvent,
         ) -> Result<bool, shared_kernel::authorization::AuthorizationError> {
             match event.subject.as_deref() {
-                Some("hidden") => Ok(false),
+                Some(subject) if subject.starts_with("hidden") => Ok(false),
                 Some("undecidable") => Err(shared_kernel::authorization::AuthorizationError::Unavailable),
                 _ => Ok(true),
             }
@@ -1724,7 +1864,7 @@ mod tests {
             truncated: true,
             resume_after: Some(shared_kernel::event_bus::HistoryPosition::new(vec![0x01, 0x02])),
         };
-        let frames = catch_up_frames(catch_up, Some(1), &mut std::collections::HashSet::new());
+        let frames = catch_up_frames(catch_up, 1, &mut std::collections::HashSet::new());
 
         let received = body(Arc::new(SubjectChecker), frames).await;
 
@@ -1734,64 +1874,175 @@ mod tests {
         );
     }
 
-    /// Fewer than the four events [`catch_up_after`] holds, so the latest events differ from those after the first.
-    const CATCH_UP_LIMIT: usize = 3;
+    /// An event with id `id` about `subject`, with no data.
+    fn event_with_id(id: &str, subject: &str) -> CloudEvent {
+        event_about(subject).with_id(id)
+    }
 
-    /// The catch-up after the event `event_id`, from in-memory history holding events about `first`, `hidden`, `last`
-    /// and `undecidable`, decided by [`SubjectChecker`].
-    async fn catch_up_after(event_id: &str) -> Result<HistoryAscendingResult, ApiError> {
+    /// The catch-up of at most `limit` events after `resume` for a caller [`SubjectChecker`] decides, matching
+    /// `filter`, from in-memory history holding `history`.
+    async fn catch_up_of(
+        history: Vec<CloudEvent>,
+        filter: EventFilter,
+        resume: Option<ResumeAfter>,
+        limit: usize,
+    ) -> Result<HistoryAscendingResult, ApiError> {
         let event_bus = EventBusHandle::new(16);
-        for subject in ["first", "hidden", "last", "undecidable"] {
-            event_bus.publish(event_about(subject));
+        for event in history {
+            event_bus.publish(event);
         }
         let state = EventsState::new(event_bus, Arc::new(SubjectChecker));
         let caller = Caller::Actor(shared_kernel::authorization::Actor::user("test-user"));
 
-        catch_up(
-            &state,
-            &caller,
-            &EventFilter::default(),
-            Some(&ResumeAfter::Event(event_id.to_string())),
-            Some(CATCH_UP_LIMIT),
+        CatchUp::new(&state, &caller, &filter)
+            .after(resume.as_ref(), limit)
+            .await
+    }
+
+    /// The events about `subjects`, each with its subject as its id.
+    fn history(subjects: &[&str]) -> Vec<CloudEvent> {
+        subjects.iter().map(|subject| event_about(subject)).collect()
+    }
+
+    /// The catch-up of at most `limit` events after the event `event_id`, from `subjects`' events, unfiltered.
+    async fn catch_up_after(
+        subjects: &[&str],
+        event_id: &str,
+        limit: usize,
+    ) -> Result<HistoryAscendingResult, ApiError> {
+        catch_up_of(
+            history(subjects),
+            EventFilter::default(),
+            Some(ResumeAfter::Event(event_id.to_string())),
+            limit,
         )
         .await
     }
 
+    /// Two events after `first` reach the caller, each followed by one that doesn't.
+    const MIXED: [&str; 5] = ["first", "hidden-1", "second", "hidden-2", "third"];
+
     #[tokio::test]
-    async fn a_resume_event_the_caller_receives_is_resumed_after() {
-        let catch_up = catch_up_after("first").await.unwrap();
+    async fn only_events_the_caller_receives_count_toward_the_limit() {
+        let catch_up = catch_up_after(&MIXED, "first", 2).await.unwrap();
 
         assert_eq!(
             catch_up,
             HistoryAscendingResult {
-                events: vec![event_about("hidden"), event_about("last"), event_about("undecidable")],
+                events: vec![event_about("second"), event_about("third")],
                 ..HistoryAscendingResult::default()
             }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_catch_up_that_leaves_out_events_the_caller_receives_is_truncated() {
+        let catch_up = catch_up_after(&MIXED, "first", 1).await.unwrap();
+
+        assert_eq!(
+            (catch_up.events, catch_up.truncated),
+            (vec![event_about("second")], true)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_truncated_catch_up_resumes_right_after_its_last_event() {
+        let truncated = catch_up_after(&MIXED, "first", 1).await.unwrap();
+        let position = ResumeAfter::Position(truncated.resume_after.unwrap());
+
+        let resumed = catch_up_of(history(&MIXED), EventFilter::default(), Some(position), 1).await;
+
+        assert_eq!(resumed.unwrap().events, [event_about("third")]);
+    }
+
+    #[tokio::test]
+    async fn a_catch_up_followed_only_by_withheld_events_is_not_truncated() {
+        let catch_up = catch_up_after(&["first", "second", "hidden-1", "hidden-2"], "first", 1)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            catch_up,
+            HistoryAscendingResult {
+                events: vec![event_about("second")],
+                ..HistoryAscendingResult::default()
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_withheld_subject_catches_up_like_a_missing_one() {
+        let history = vec![
+            event_about("first"),
+            event_with_id("hidden-event-1", "hidden"),
+            event_with_id("hidden-event-2", "hidden"),
+        ];
+        let about = |subject: &str| EventFilter {
+            subject: Some(subject.to_string()),
+            ..EventFilter::default()
+        };
+        let resume = || Some(ResumeAfter::Event("first".to_string()));
+
+        let withheld = catch_up_of(history.clone(), about("hidden"), resume(), 1)
+            .await
+            .unwrap();
+
+        let missing = catch_up_of(history, about("missing"), resume(), 1).await.unwrap();
+        assert_eq!(withheld, missing);
+    }
+
+    #[tokio::test]
+    async fn a_catch_up_that_reads_too_often_stops_truncated() {
+        let mut subjects = vec!["first".to_string()];
+        subjects.extend((0..=MAX_CATCHUP_READS).map(|index| format!("hidden-{index}")));
+        subjects.push("shown".to_string());
+        let subjects: Vec<&str> = subjects.iter().map(String::as_str).collect();
+
+        let catch_up = catch_up_after(&subjects, "first", 1).await.unwrap();
+
+        assert_eq!((catch_up.events, catch_up.truncated), (Vec::new(), true));
+    }
+
+    #[tokio::test]
+    async fn latest_events_count_only_events_the_caller_receives() {
+        let catch_up = catch_up_of(
+            history(&["first", "second", "hidden-1", "hidden-2"]),
+            EventFilter::default(),
+            None,
+            2,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(catch_up.events, [event_about("first"), event_about("second")]);
+    }
+
+    #[tokio::test]
+    async fn a_catch_up_event_whose_delivery_cannot_be_decided_is_refused() {
+        let error = catch_up_after(&["first", "undecidable"], "first", 1).await.unwrap_err();
+
+        assert_eq!(
+            (error.status(), error.title()),
+            (StatusCode::SERVICE_UNAVAILABLE, Some("Authorization Unavailable"))
         );
     }
 
     #[tokio::test]
     async fn a_resume_event_the_caller_may_not_receive_answers_like_an_unknown_one() {
-        let catch_up = catch_up_after("hidden").await.unwrap();
+        let withheld = catch_up_after(&MIXED, "hidden-1", 2).await.unwrap();
 
-        assert_eq!(
-            catch_up,
-            HistoryAscendingResult {
-                events: vec![event_about("hidden"), event_about("last"), event_about("undecidable")],
-                gap_detected: true,
-                ..HistoryAscendingResult::default()
-            }
-        );
+        let unknown = catch_up_after(&MIXED, "missing", 2).await.unwrap();
+        assert_eq!(withheld, unknown);
     }
 
     #[tokio::test]
     async fn an_unknown_resume_event_answers_with_the_latest_events_and_a_gap() {
-        let catch_up = catch_up_after("missing").await.unwrap();
+        let catch_up = catch_up_after(&MIXED, "missing", 2).await.unwrap();
 
         assert_eq!(
             catch_up,
             HistoryAscendingResult {
-                events: vec![event_about("hidden"), event_about("last"), event_about("undecidable")],
+                events: vec![event_about("second"), event_about("third")],
                 gap_detected: true,
                 ..HistoryAscendingResult::default()
             }
@@ -1799,8 +2050,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_live_only_stream_answers_a_withheld_resume_event_like_an_unknown_one() {
+        let withheld = catch_up_after(&MIXED, "hidden-1", 0).await.unwrap();
+
+        let unknown = catch_up_after(&MIXED, "missing", 0).await.unwrap();
+        assert_eq!(withheld, unknown);
+    }
+
+    #[tokio::test]
     async fn a_resume_event_whose_delivery_cannot_be_decided_is_refused() {
-        let error = catch_up_after("undecidable").await.unwrap_err();
+        let error = catch_up_after(&["undecidable", "shown"], "undecidable", 1)
+            .await
+            .unwrap_err();
 
         assert_eq!(
             (error.status(), error.title()),
