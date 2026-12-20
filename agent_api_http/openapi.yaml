@@ -2214,7 +2214,7 @@ paths:
         '403':
           description: The reissuance policy does not allow this reissuance
         '404':
-          description: Original credential or credential configuration not found
+          description: Original credential, template or credential configuration not found. A template hidden from the caller answers as a missing one
         '409':
           description: A reissuance of the original credential already exists
         '413':
