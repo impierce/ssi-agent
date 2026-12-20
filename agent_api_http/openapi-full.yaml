@@ -871,6 +871,7 @@ paths:
       tags:
       - Authorization Requests
       summary: List authorization requests
+      description: Lists only the authorization requests the caller may get one by one.
       operationId: list_authorization_requests
       responses:
         '200':
@@ -881,6 +882,8 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/AuthorizationRequestResponse'
+        '503':
+          description: 'Which authorization requests the caller may get could not be decided: `Authorization Unavailable`'
     post:
       tags:
       - Authorization Requests
@@ -918,6 +921,7 @@ paths:
       tags:
       - Authorization Requests
       summary: Get an authorization request
+      description: An authorization request hidden from the caller answers exactly like one that does not exist.
       operationId: get_authorization_request
       parameters:
       - name: authorization_request_id
@@ -937,6 +941,8 @@ paths:
           description: Invalid path parameter
         '404':
           description: Authorization request not found
+        '503':
+          description: 'Whether the caller may get the authorization request could not be decided: `Authorization Unavailable`'
   /v0/change-catalog-appearance:
     post:
       tags:
@@ -1861,8 +1867,10 @@ paths:
         This is a **live feed, not a source of truth.** Catch-up is bounded, and a reconnecting subscriber could
         miss events. Gaps are signalled where detectable (`lagged`, `truncated`), not prevented.
 
-        Each event is delivered only if the caller may receive it at that moment. When that can't be decided, an `error`
-        frame ends the stream; reconnect with `Last-Event-ID` or `since`.
+        Each event is delivered only if the caller may receive it at that moment. Only such events count toward `limit`, and
+        a `truncated` frame is sent only when such events were left out, or when catch-up checked as many events as it may
+        before it could tell. When delivery of a live event can't be decided, an `error` frame ends the stream; reconnect
+        with `Last-Event-ID` or `since`.
 
         `Last-Event-ID` resumes after an event id, or after the position a `truncated` frame carries as its `id` and
         `resume_after`. A position (`position.` and hex digits) is opaque: it marks where catch-up stopped in the event
@@ -1927,7 +1935,7 @@ paths:
         '403':
           description: Forbidden
         '503':
-          description: 'Whether the caller may stream events, or receives the `Last-Event-ID` event, could not be decided: `Authorization Unavailable`'
+          description: 'Whether the caller may stream events, or receives the `Last-Event-ID` event or a catch-up event, could not be decided: `Authorization Unavailable`'
   /v0/get-all-catalogs:
     get:
       tags:
