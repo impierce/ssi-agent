@@ -17,7 +17,7 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 
-use agent_library::queries::{get_catalog, get_changed_catalog, templates_not_found, Viewed};
+use agent_library::queries::{get_catalog, get_changed_catalog, readable_template_ids, templates_not_found, Viewed};
 use agent_library::state::LibraryState;
 use http::StatusCode;
 use http_api_problem::ApiError;
@@ -211,7 +211,8 @@ pub struct RemoveTemplatesRequest {
 
 /// Remove one or more templates from a catalog
 ///
-/// Removes one or more templates from a catalog by their ID.
+/// Removes one or more templates from a catalog by their ID. Templates hidden from the caller are left in place, as
+/// removing a template that isn't in the catalog changes nothing.
 #[utoipa::path(
     post,
     path = "/remove-templates-from-catalog",
@@ -242,6 +243,10 @@ pub(crate) async fn remove_templates_from_catalog(
         .map_err(IntoApiErrorExt::into_api_error)?
         .ok_or_else(|| CatalogError::CatalogNotFound(catalog_id.clone()).into_api_error())?;
 
+    // A hidden template is answered like a missing one, and removing a missing one changes nothing.
+    let template_ids = readable_template_ids(&state, caller(actor.clone()), template_ids)
+        .await
+        .map_err(IntoApiErrorExt::into_api_error)?;
     let command = CatalogCommand::RemoveTemplateIds {
         catalog_id: catalog_id.clone(),
         template_ids,
@@ -503,7 +508,7 @@ mod tests {
         async_trait,
         authorization::{
             Actor, AuthorizationChecker, AuthorizationError, AuthorizationOperation, AuthorizationRequest, Caller,
-            FilteredRead, QueryOperation,
+            FilteredRead, QueryOperation, ReadDecision,
         },
     };
     use std::sync::Mutex;
@@ -667,6 +672,67 @@ mod tests {
             (error.status(), error.title()),
             (StatusCode::FORBIDDEN, Some("Forbidden"))
         );
+    }
+
+    /// Allows everything and hides the template with the given ID from actors.
+    struct HidingTemplateFromActors(&'static str);
+
+    #[async_trait]
+    impl AuthorizationChecker for HidingTemplateFromActors {
+        async fn is_authorized(&self, _request: &AuthorizationRequest) -> Result<(), AuthorizationError> {
+            Ok(())
+        }
+
+        async fn filter_reads(
+            &self,
+            caller: &Caller,
+            reads: &mut [FilteredRead<'_>],
+        ) -> Result<(), AuthorizationError> {
+            if !matches!(caller, Caller::Actor(_)) {
+                return Ok(());
+            }
+            for filtered in reads.iter_mut().filter(|filtered| filtered.read.resource_id == self.0) {
+                filtered.decision = ReadDecision::Hidden;
+            }
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn removing_a_hidden_template_leaves_it_in_the_catalog() {
+        let catalog_id = "catalog-1";
+        let state = catalog_state(Arc::default(), catalog_id).await;
+        let template_id = crate::v0::issuance::credentials::tests::create_test_template(&state).await;
+        public_command_handler(
+            catalog_id,
+            &state.command.catalog,
+            CatalogCommand::AddTemplateIds {
+                catalog_id: catalog_id.to_string(),
+                template_ids: vec![template_id.clone()],
+            },
+        )
+        .await
+        .unwrap();
+        let mut state = (*state).clone();
+        state.authorization_checker = Arc::new(HidingTemplateFromActors(crate::tests::TEMPLATE_ID));
+        let state = Arc::new(state);
+
+        remove_templates_from_catalog(
+            State(Arc::clone(&state)),
+            RequestActor(Some(Actor::user("user@example.test"))),
+            JsonBody(RemoveTemplatesRequest {
+                catalog_id: catalog_id.to_string(),
+                template_ids: vec![template_id],
+            }),
+        )
+        .await
+        .unwrap();
+
+        let catalog = get_catalog(&state, Caller::Internal, catalog_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(catalog.view.template_ids, [crate::tests::TEMPLATE_ID]);
     }
 
     /// Allows everything, but can't decide reads of catalogs it is asked to filter.

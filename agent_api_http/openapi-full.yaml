@@ -2894,7 +2894,9 @@ paths:
       - Library
       - Catalog
       summary: Remove one or more templates from a catalog
-      description: Removes one or more templates from a catalog by their ID.
+      description: |-
+        Removes one or more templates from a catalog by their ID. Templates hidden from the caller are left in place, as
+        removing a template that isn't in the catalog changes nothing.
       operationId: remove_templates_from_catalog
       requestBody:
         content:

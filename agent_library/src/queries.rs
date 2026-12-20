@@ -93,7 +93,7 @@ pub async fn get_catalog(
         return Ok(None);
     };
 
-    view.template_ids = readable_template_ids(state, &caller, view.template_ids).await?;
+    view.template_ids = readable_template_ids(state, caller, view.template_ids).await?;
     Ok(Some(Viewed { view, caller_access }))
 }
 
@@ -215,15 +215,16 @@ fn catalog_read(catalog_id: &str) -> ReadRequest<'_> {
     }
 }
 
-/// The templates among `template_ids` that the caller isn't hidden from, in the given order.
-async fn readable_template_ids(
+/// Returns the IDs among `template_ids` that the authorization checker doesn't hide from the caller, in the given
+/// order. Whether a template exists isn't checked, so a missing one is kept.
+pub async fn readable_template_ids(
     state: &LibraryState,
-    caller: &Caller,
+    caller: Caller,
     template_ids: Vec<String>,
 ) -> Result<Vec<String>, QueryHandlerError> {
     let decisions = read_decisions(
         state,
-        caller,
+        &caller,
         template_ids.iter().map(|template_id| template_read(template_id)),
     )
     .await?;
