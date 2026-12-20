@@ -62,7 +62,9 @@ impl IntoApiErrorExt for AuthorizationError {
             AuthorizationError::Unavailable => ApiError::builder(StatusCode::SERVICE_UNAVAILABLE)
                 .title("Authorization Unavailable")
                 .type_url(type_url("authorization#authorization-unavailable"))
-                .message("The state the authorization decision needs could not be read. Nothing was done; retry later.")
+                .message(
+                    "The state an authorization decision needs could not be read. The request stopped there; changes it made before that decision are kept.",
+                )
                 .finish(),
         }
     }
@@ -590,7 +592,7 @@ pub mod tests {
                 "type": format!("{DOCUMENTATION_URL}problem-details/authorization#authorization-unavailable"),
                 "title": "Authorization Unavailable",
                 "status": 503,
-                "detail": "The state the authorization decision needs could not be read. Nothing was done; retry later."
+                "detail": "The state an authorization decision needs could not be read. The request stopped there; changes it made before that decision are kept."
             }),
         );
     }

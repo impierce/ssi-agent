@@ -17,12 +17,14 @@ Authenticate or provide sufficient permissions for the requested management oper
 ## Authorization Unavailable
 
 This error is raised when the state an authorization decision needs could not be read, for example because the store
-that holds it is unreachable. The request was not carried out, and a list is not answered partially. The system
-returns a `503 Service Unavailable` error with the title `Authorization Unavailable`.
+that holds it is unreachable. The request stops at that decision. A request that makes several changes, such as
+updating a template field by field or issuing a batch of credentials, keeps the changes it made before it. A list is
+not answered partially. The system returns a `503 Service Unavailable` error with the title `Authorization Unavailable`.
 
 ### Resolution
 
-Retry the request later.
+Retry the request later. After a request that makes several changes, read the resource first to see which changes
+were made.
 
 Authorization checks can include both the requested operation and the target aggregate instance. This allows permission
 models to be broad, such as allowing a command type in general, or scoped to a specific credential, offer, profile, or

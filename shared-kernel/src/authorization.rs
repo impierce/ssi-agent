@@ -252,7 +252,8 @@ pub enum AuthorizationError {
     Unauthorized, // 401
     #[error("Forbidden")]
     Forbidden, // 403
-    /// The state the decision needs could not be read. Nothing was done; the caller may retry later.
+    /// The state the decision needs could not be read. The operation stops at this decision; a request that makes several
+    /// changes keeps those it made before it.
     #[error("Authorization unavailable")]
     Unavailable, // 503
 }
