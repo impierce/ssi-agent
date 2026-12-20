@@ -40,13 +40,15 @@ Wait for the service to finish restarting and reconnect.
 
 This is not an error response but an SSE `truncated` event frame, emitted when historical catch-up stopped early because more events matched than could be sent. The connection continues into the live stream, so events between the last one replayed and the moment the subscription opened were not delivered.
 
-Only events the caller receives count toward `limit`, and the frame is sent only when such events were left out. One catch-up checks at most 2000 events, twice the largest `limit`. When it stops there before it can tell, it sends the frame too, resuming after the last event it checked.
+Only events the caller receives count toward `limit`, and the frame is sent only when such events were left out. One catch-up checks at most 2000 events, twice the largest `limit`. When it stops there before it can tell, it sends the frame too, resuming after the last event it checked. When it finds an event left out after checking withheld ones, it resumes after the withheld events it checked, except those just before the found event in the same page read.
 
-The frame carries a `resume_after` cursor, both in its payload and as the frame's own `id`. The cursor is a position in the event store's order, written `position.` followed by hex digits, not an event id. Treat it as opaque. It never names an item or an event, so a stream never names an event it didn't send you. It may reveal when events were stored and how many were stored in between. With MongoDB it is the stored document's `_id`, which carries the second the event was stored. With several UniCore instances writing, `_id` order is only roughly the order events were stored in, so resuming from a position can skip an event stored at about the same moment by another instance. Resuming after an event id has the same limit.
+Without `Last-Event-ID`, or after one the caller doesn't receive, catch-up sends the latest events the caller receives, among the latest 2000 matching ones. When the caller receives fewer than `limit` of those and older matching events exist, the frame is sent without a cursor (`resume_after` is `null` and the frame has no `id`): the events left out are older than those sent, and the stream only resumes forward. The same frame, also without a cursor, is sent when the MongoDB event store stops scanning before it finds the latest `limit` matching events. To read older events, narrow the request with `until` or `subject`, or use the REST API endpoints.
+
+After a resume point, the frame carries a `resume_after` cursor, both in its payload and as the frame's own `id`. The cursor is a position in the event store's order, written `position.` followed by hex digits, not an event id. Treat it as opaque. It never names an item or an event, so a stream never names an event it didn't send you. It may reveal when events were stored and how many were stored in between. With MongoDB it is the stored document's `_id`, which carries the second the event was stored. With several UniCore instances writing, `_id` order is only roughly the order events were stored in, so resuming from a position can skip an event stored at about the same moment by another instance. Resuming after an event id has the same limit.
 
 ### Resolution
 
-Reconnect using `resume_after` as the `Last-Event-ID` to continue from that point, repeating until no `truncated` frame is emitted. A browser `EventSource` does this automatically, since the cursor is the frame's `id`. Clients maintaining cached projections should instead refresh state against the primary REST API endpoints.
+When the frame carries a cursor, reconnect using `resume_after` as the `Last-Event-ID` to continue from that point, repeating until no `truncated` frame is emitted. A browser `EventSource` does this automatically, since the cursor is the frame's `id`. Clients maintaining cached projections should instead refresh state against the primary REST API endpoints.
 
 ## Delivery Undecided
 
@@ -65,7 +67,7 @@ After `Authorization unavailable`, reconnect later with the last received frame'
 
 `GET /v0/events` is a **live feed, not a source of truth.**
 
-- Catch-up is bounded by the `limit` parameter, which defaults to 100 and is capped at 1000. A `truncated` frame tells you when more events matched than were sent, and carries a cursor to continue from.
+- Catch-up is bounded by the `limit` parameter, which defaults to 100 and is capped at 1000. A `truncated` frame tells you when more events matched than were sent, and after a resume point carries a cursor to continue from.
 - A subscriber that reconnects can miss events. Where that is detectable the stream says so, with a `lagged` or `truncated` frame, but it is not detectable in every case.
 - These guarantees assume the default MongoDB event store. On other event stores the stream is best-effort and considerably more limited, and nothing in the response distinguishes them.
 

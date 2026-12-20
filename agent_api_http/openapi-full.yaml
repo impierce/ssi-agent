@@ -1867,10 +1867,12 @@ paths:
         This is a **live feed, not a source of truth.** Catch-up is bounded, and a reconnecting subscriber could
         miss events. Gaps are signalled where detectable (`lagged`, `truncated`), not prevented.
 
-        Each event is delivered only if the caller may receive it at that moment. Only such events count toward `limit`, and
-        a `truncated` frame is sent only when such events were left out, or when catch-up checked as many events as it may
-        before it could tell. When delivery of a live event can't be decided, an `error` frame ends the stream; reconnect
-        with `Last-Event-ID` or `since`.
+        Each event is delivered only if the caller may receive it: a catch-up event when the stream opens, a live event at
+        the moment it is its turn. Only such events count toward `limit`, and a `truncated` frame is sent only when such
+        events were left out, or when catch-up checked as many events as it may before it could tell. Without a resume
+        point, catch-up checks the latest matching events, and a `truncated` frame there carries no position: what it left
+        out is older. When delivery of a live event can't be decided, an `error` frame ends the stream; reconnect with
+        `Last-Event-ID` or `since`.
 
         `Last-Event-ID` resumes after an event id, or after the position a `truncated` frame carries as its `id` and
         `resume_after`. A position (`position.` and hex digits) is opaque: it marks where catch-up stopped in the event

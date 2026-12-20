@@ -152,14 +152,14 @@ impl From<EventBusHandle> for EventsState {
 /// Number of historical catch-up events returned when the client does not ask for a `limit`.
 const DEFAULT_CATCHUP_LIMIT: usize = 100;
 
-/// Upper bound on historical catch-up events per request; a larger `limit` is clamped rather than
-/// rejected. Catch-up is fully materialised before anything streams, so this bounds memory.
+/// Upper bound on historical catch-up events delivered per request; a larger `limit` is clamped rather than rejected.
 const MAX_CATCHUP_LIMIT: usize = 1000;
 
 /// How many events one catch-up checks at most, whether the caller receives them or not: twice the largest `limit`, so
 /// a caller who receives at least half of the matching events still gets a full catch-up. Each check reads the
-/// caller's access, so this bounds what one connection costs. When catch-up stops here, its `truncated` frame resumes
-/// after the last event checked.
+/// caller's access, so this bounds what one connection costs. Catch-up is held in memory before anything streams, and
+/// no read asks for more than the checks left (plus one, for the latest events), so this also bounds memory. When
+/// catch-up after a resume point stops here, its `truncated` frame resumes after the last event checked.
 const MAX_CATCHUP_CHECKS: usize = 2 * MAX_CATCHUP_LIMIT;
 
 /// How often one catch-up reads the event store at most. A read can return no events when the store's own scan stops
@@ -285,10 +285,12 @@ pub fn sse_router(state: Arc<EventsState>) -> Router {
 /// This is a **live feed, not a source of truth.** Catch-up is bounded, and a reconnecting subscriber could
 /// miss events. Gaps are signalled where detectable (`lagged`, `truncated`), not prevented.
 ///
-/// Each event is delivered only if the caller may receive it at that moment. Only such events count toward `limit`, and
-/// a `truncated` frame is sent only when such events were left out, or when catch-up checked as many events as it may
-/// before it could tell. When delivery of a live event can't be decided, an `error` frame ends the stream; reconnect
-/// with `Last-Event-ID` or `since`.
+/// Each event is delivered only if the caller may receive it: a catch-up event when the stream opens, a live event at
+/// the moment it is its turn. Only such events count toward `limit`, and a `truncated` frame is sent only when such
+/// events were left out, or when catch-up checked as many events as it may before it could tell. Without a resume
+/// point, catch-up checks the latest matching events, and a `truncated` frame there carries no position: what it left
+/// out is older. When delivery of a live event can't be decided, an `error` frame ends the stream; reconnect with
+/// `Last-Event-ID` or `since`.
 ///
 /// `Last-Event-ID` resumes after an event id, or after the position a `truncated` frame carries as its `id` and
 /// `resume_after`. A position (`position.` and hex digits) is opaque: it marks where catch-up stopped in the event
@@ -407,8 +409,8 @@ pub async fn events_sse_handler(
         })
         .map(live_frame);
 
-    // 5. Chain historical catch-up stream with real-time live stream, delivering each event only if the caller may
-    // receive it at that moment.
+    // 5. Chain historical catch-up stream with real-time live stream, delivering each live event only if the caller may
+    // receive it at that moment. Catch-up events were decided above.
     let sse_stream = delivered(
         catchup_stream.chain(live_stream),
         state.authorization_checker.clone(),
@@ -468,7 +470,8 @@ impl<'a> CatchUp<'a> {
             return self.read(Some(resume), 0).await;
         }
 
-        let mut page = self.read(Some(resume), limit).await?;
+        let page_size = self.page_size(limit);
+        let mut page = self.read(Some(resume), page_size).await?;
         if page.gap_detected {
             return self.latest(limit, true).await;
         }
@@ -491,21 +494,20 @@ impl<'a> CatchUp<'a> {
             // Each read asks for no more events than are still missing, so once `limit` is reached, the page's last
             // event is the last one delivered, and `position` is right after it.
             if events.len() == limit {
-                let left_out = self.receives_any_after(&position, limit).await?;
-                return Ok(if left_out {
-                    truncated(events, Some(position))
-                } else {
-                    HistoryAscendingResult {
+                return Ok(match self.receivable_after(position, limit).await? {
+                    Some(resume_after) => truncated(events, Some(resume_after)),
+                    None => HistoryAscendingResult {
                         events,
                         ..HistoryAscendingResult::default()
-                    }
+                    },
                 });
             }
             if self.exhausted() {
                 return Ok(truncated(events, Some(position)));
             }
+            let page_size = self.page_size(limit - events.len());
             page = self
-                .read(Some(&ResumeAfter::Position(position.clone())), limit - events.len())
+                .read(Some(&ResumeAfter::Position(position.clone())), page_size)
                 .await?;
             if page.gap_detected {
                 return Ok(truncated(events, Some(position)));
@@ -513,8 +515,10 @@ impl<'a> CatchUp<'a> {
         }
     }
 
-    /// The latest `limit` matching events the caller receives, among the latest [`MAX_CATCHUP_CHECKS`] matching
-    /// events, with `gap_detected` as given. Never truncated, unless the store's own scan stopped short.
+    /// The latest `limit` matching events the caller receives, among as many of the latest matching events as the
+    /// checks left allow, with `gap_detected` as given. Truncated when the caller receives fewer than `limit` of them
+    /// while older matching events are left unchecked. The events left out are older than those delivered, so no
+    /// position is given: resuming after one would skip forward, not back to them.
     async fn latest(&mut self, limit: usize, gap_detected: bool) -> Result<HistoryAscendingResult, ApiError> {
         if limit == 0 {
             return Ok(HistoryAscendingResult {
@@ -522,10 +526,13 @@ impl<'a> CatchUp<'a> {
                 ..HistoryAscendingResult::default()
             });
         }
-        let window = self.read(None, MAX_CATCHUP_CHECKS).await?;
+        let checks_left = MAX_CATCHUP_CHECKS - self.checks;
+        // One more than may be checked, to tell whether older matching events are left unchecked.
+        let window = self.read(None, checks_left + 1).await?;
+        let older_left_unchecked = window.truncated || window.events.len() > checks_left;
         let mut events = Vec::new();
         // Newest first, so that no more events are checked than needed.
-        for event in window.events.into_iter().rev() {
+        for event in window.events.into_iter().rev().take(checks_left) {
             if events.len() == limit {
                 break;
             }
@@ -534,45 +541,59 @@ impl<'a> CatchUp<'a> {
             }
         }
         events.reverse();
-        let truncated = window.truncated && events.len() < limit;
+        let truncated = older_left_unchecked && events.len() < limit;
         Ok(HistoryAscendingResult {
             events,
             gap_detected,
             truncated,
-            resume_after: window.resume_after.filter(|_| truncated),
+            resume_after: None,
         })
     }
 
-    /// Whether a matching event after `position` reaches the caller, read `page_size` events at a time. If the
-    /// catch-up's bounds stop the search first, that can't be told, and it answers `true`.
-    async fn receives_any_after(&mut self, position: &HistoryPosition, page_size: usize) -> Result<bool, ApiError> {
-        let mut position = ResumeAfter::Position(position.clone());
+    /// Where to resume after `position`, if a matching event after it reaches the caller; `None` if none does. Read
+    /// `page_size` events at a time, within the catch-up's bounds. Resumes after the last page that holds no such event,
+    /// so a page of withheld events is never checked twice; only the events of the found event's own page before it
+    /// are. If the bounds stop the search first, that can't be told, and it resumes after the last event read.
+    async fn receivable_after(
+        &mut self,
+        mut position: HistoryPosition,
+        page_size: usize,
+    ) -> Result<Option<HistoryPosition>, ApiError> {
         loop {
             if self.exhausted() {
-                return Ok(true);
+                return Ok(Some(position));
             }
-            let page = self.read(Some(&position), page_size).await?;
+            let page_size = self.page_size(page_size);
+            let page = self
+                .read(Some(&ResumeAfter::Position(position.clone())), page_size)
+                .await?;
             if page.gap_detected {
-                return Ok(true);
+                return Ok(Some(position));
             }
             for event in &page.events {
                 if self.receives(event).await? {
-                    return Ok(true);
+                    return Ok(Some(position));
                 }
             }
             if !page.truncated {
-                return Ok(false);
+                return Ok(None);
             }
             let Some(next) = page.resume_after else {
-                return Ok(true);
+                return Ok(Some(position));
             };
-            position = ResumeAfter::Position(next);
+            position = next;
         }
     }
 
     /// Whether this catch-up has read or checked as much as it may.
     fn exhausted(&self) -> bool {
         self.reads >= MAX_CATCHUP_READS || self.checks >= MAX_CATCHUP_CHECKS
+    }
+
+    /// How many events the next read may ask for when `wanted` are missing: no more than the checks left, so that
+    /// checking the whole page never exceeds [`MAX_CATCHUP_CHECKS`].
+    fn page_size(&self, wanted: usize) -> usize {
+        wanted.min(MAX_CATCHUP_CHECKS - self.checks)
     }
 
     async fn read(&mut self, resume: Option<&ResumeAfter>, limit: usize) -> Result<HistoryAscendingResult, ApiError> {
@@ -606,10 +627,11 @@ fn truncated(events: Vec<CloudEvent>, resume_after: Option<HistoryPosition>) -> 
 
 /// One frame of `GET /v0/events` before delivery.
 enum Frame {
-    /// An integration event, delivered only if the caller may receive it.
+    /// A live integration event, delivered only if the caller may receive it when it is its turn.
     Event(Box<CloudEvent>),
-    /// A `lagged`, `truncated` or `error` frame, always delivered.
-    Control(sse::Event),
+    /// A frame delivered as it is: a catch-up event, which [`CatchUp`] decided before the stream opened, or a `lagged`,
+    /// `truncated` or `error` frame.
+    Decided(sse::Event),
 }
 
 /// What the `error` frame says when the event bus fails on the live stream. Driver errors carry hostnames, ports and
@@ -626,7 +648,7 @@ fn error_frame(message: &str) -> sse::Event {
         .data(json!({ "error": message }).to_string())
 }
 
-/// The frames of a catch-up, before delivery: a `lagged` frame if its resume point was no longer in history, its
+/// The frames of a catch-up, all decided already: a `lagged` frame if its resume point was no longer in history, its
 /// events not yet in `seen_ids` (which records them), and a `truncated` frame if it stopped on `limit`.
 fn catch_up_frames(
     catch_up: HistoryAscendingResult,
@@ -635,7 +657,7 @@ fn catch_up_frames(
 ) -> Vec<Frame> {
     let mut frames = Vec::new();
     if catch_up.gap_detected {
-        frames.push(Frame::Control(
+        frames.push(Frame::Decided(
             sse::Event::default()
                 .event("lagged")
                 .data(json!({ "warning": "Last-Event-ID evicted from history" }).to_string()),
@@ -647,7 +669,7 @@ fn catch_up_frames(
             .events
             .into_iter()
             .filter(|cloud_event| seen_ids.insert(cloud_event.id.clone()))
-            .map(|cloud_event| Frame::Event(Box::new(cloud_event))),
+            .map(|cloud_event| Frame::Decided(event_frame(&cloud_event))),
     );
 
     // Catch-up stopped on a limit, so events between the last one above and this subscription's start are in
@@ -669,7 +691,7 @@ fn catch_up_frames(
         if let Some(resume_after) = resume_after {
             frame = frame.id(resume_after);
         }
-        frames.push(Frame::Control(frame));
+        frames.push(Frame::Decided(frame));
     }
     frames
 }
@@ -679,21 +701,21 @@ fn catch_up_frames(
 fn live_frame(result: Result<CloudEvent, EventBusError>) -> Frame {
     match result {
         Ok(cloud_event) => Frame::Event(Box::new(cloud_event)),
-        Err(EventBusError::Lagged(dropped_count)) => Frame::Control(
+        Err(EventBusError::Lagged(dropped_count)) => Frame::Decided(
             sse::Event::default()
                 .event("lagged")
                 .data(json!({ "dropped": dropped_count }).to_string()),
         ),
         Err(error) => {
             tracing::error!(%error, "Event bus error on live SSE stream");
-            Frame::Control(error_frame(EVENT_BUS_ERROR))
+            Frame::Decided(error_frame(EVENT_BUS_ERROR))
         }
     }
 }
 
-/// `frames` as `caller` receives them: each event is delivered only if the authorization checker lets the caller
-/// receive it when it is its turn. If that can't be decided, an `error` frame ends the stream rather than skip the
-/// event; the client reconnects with `since` or `Last-Event-ID`.
+/// `frames` as `caller` receives them: each live event is delivered only if the authorization checker lets the caller
+/// receive it when it is its turn, and every other frame as it is. If a live event can't be decided, an `error` frame
+/// ends the stream rather than skip the event; the client reconnects with `since` or `Last-Event-ID`.
 fn delivered(
     frames: impl Stream<Item = Frame> + Send + 'static,
     authorization_checker: Arc<dyn AuthorizationChecker>,
@@ -707,7 +729,7 @@ fn delivered(
             let mut frames = frames?;
             loop {
                 let cloud_event = match frames.next().await? {
-                    Frame::Control(frame) => return Some((Ok(frame), Some(frames))),
+                    Frame::Decided(frame) => return Some((Ok(frame), Some(frames))),
                     Frame::Event(cloud_event) => cloud_event,
                 };
                 match authorization_checker.may_receive_event(&caller, &cloud_event).await {
@@ -1130,6 +1152,7 @@ mod tests {
         let app = sse_router(Arc::new(bus_handle.into()));
         let req = axum::http::Request::builder()
             .uri("/v0/events")
+            .header("last-event-id", "position.01")
             .body(axum::body::Body::empty())
             .unwrap();
         let response = tower::ServiceExt::oneshot(app, req).await.unwrap();
@@ -1857,9 +1880,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_truncated_frame_after_a_withheld_event_does_not_name_it() {
+    async fn a_catch_up_event_is_not_decided_again_on_delivery() {
         let catch_up = HistoryAscendingResult {
-            events: vec![event_about("hidden")],
+            events: vec![event_about("undecidable")],
+            ..HistoryAscendingResult::default()
+        };
+        let frames = catch_up_frames(catch_up, 1, &mut std::collections::HashSet::new());
+
+        let received = body(Arc::new(SubjectChecker), frames).await;
+
+        assert_eq!(received, event_frame_text("undecidable"));
+    }
+
+    #[tokio::test]
+    async fn a_truncated_frame_names_a_position_not_an_event() {
+        let catch_up = HistoryAscendingResult {
+            events: Vec::new(),
             gap_detected: false,
             truncated: true,
             resume_after: Some(shared_kernel::event_bus::HistoryPosition::new(vec![0x01, 0x02])),
@@ -2015,6 +2051,160 @@ mod tests {
         .unwrap();
 
         assert_eq!(catch_up.events, [event_about("first"), event_about("second")]);
+    }
+
+    /// History holding `events` in order, each at the position of its index, read in pages as the event store reads
+    /// them: up to `limit` events after the resume point, truncated at the last one returned when more follow, or the
+    /// latest `limit` events without a resume point.
+    struct PagedHistory(Vec<CloudEvent>);
+
+    fn position(index: usize) -> HistoryPosition {
+        HistoryPosition::new(u32::try_from(index).unwrap().to_be_bytes().to_vec())
+    }
+
+    #[async_trait::async_trait]
+    impl shared_kernel::event_bus::EventHistoryReader for PagedHistory {
+        async fn history_ascending(
+            &self,
+            _filter: &EventFilter,
+            resume: Option<&ResumeAfter>,
+            limit: Option<usize>,
+        ) -> Result<HistoryAscendingResult, EventBusError> {
+            let limit = limit.expect("catch-up always reads with a limit");
+            let start = match resume {
+                None => {
+                    let events = self.0[self.0.len().saturating_sub(limit)..].to_vec();
+                    return Ok(HistoryAscendingResult {
+                        events,
+                        ..HistoryAscendingResult::default()
+                    });
+                }
+                Some(ResumeAfter::Position(position)) => {
+                    usize::try_from(u32::from_be_bytes(position.as_bytes().try_into().unwrap())).unwrap() + 1
+                }
+                Some(ResumeAfter::Event(event_id)) => {
+                    self.0.iter().position(|event| &event.id == event_id).unwrap() + 1
+                }
+            };
+            let end = (start + limit).min(self.0.len());
+            let truncated = end < self.0.len();
+            Ok(HistoryAscendingResult {
+                events: self.0[start..end].to_vec(),
+                gap_detected: false,
+                truncated,
+                resume_after: truncated.then(|| position(end - 1)),
+            })
+        }
+
+        async fn event(&self, event_id: &str) -> Result<Option<CloudEvent>, EventBusError> {
+            Ok(self.0.iter().find(|event| event.id == event_id).cloned())
+        }
+    }
+
+    /// Decides as [`SubjectChecker`] and counts the events it decides.
+    #[derive(Default)]
+    struct CountingChecker {
+        checks: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl AuthorizationChecker for CountingChecker {
+        async fn is_authorized(
+            &self,
+            _request: &AuthorizationRequest,
+        ) -> Result<(), shared_kernel::authorization::AuthorizationError> {
+            Ok(())
+        }
+
+        async fn may_receive_event(
+            &self,
+            caller: &Caller,
+            event: &CloudEvent,
+        ) -> Result<bool, shared_kernel::authorization::AuthorizationError> {
+            self.checks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            SubjectChecker.may_receive_event(caller, event).await
+        }
+    }
+
+    /// The catch-up of at most `limit` events after `resume`, decided by `checker`, from paged history of `subjects`.
+    async fn paged_catch_up(
+        subjects: &[String],
+        checker: Arc<CountingChecker>,
+        resume: Option<ResumeAfter>,
+        limit: usize,
+    ) -> HistoryAscendingResult {
+        let event_bus = EventBusHandle::new(16);
+        event_bus.set_history_reader(Arc::new(PagedHistory(
+            subjects.iter().map(|subject| event_about(subject)).collect(),
+        )));
+        let state = EventsState::new(event_bus, checker);
+        let caller = Caller::Actor(shared_kernel::authorization::Actor::user("test-user"));
+
+        CatchUp::new(&state, &caller, &EventFilter::default())
+            .after(resume.as_ref(), limit)
+            .await
+            .unwrap()
+    }
+
+    /// `leading` followed by `hidden_count` events the caller doesn't receive.
+    fn followed_by_hidden(leading: &[&str], hidden_count: usize) -> Vec<String> {
+        let mut subjects: Vec<String> = leading.iter().map(ToString::to_string).collect();
+        subjects.extend((0..hidden_count).map(|index| format!("hidden-{index}")));
+        subjects
+    }
+
+    #[tokio::test]
+    async fn a_catch_up_checks_no_more_events_than_it_may() {
+        // Two delivered on the first page leave 998 missing, which doesn't divide the checks left.
+        let subjects = followed_by_hidden(&["first", "shown-1", "shown-2"], 2 * MAX_CATCHUP_CHECKS);
+        let checker = Arc::new(CountingChecker::default());
+
+        let catch_up = paged_catch_up(
+            &subjects,
+            checker.clone(),
+            Some(ResumeAfter::Event("first".to_string())),
+            MAX_CATCHUP_LIMIT,
+        )
+        .await;
+
+        assert_eq!(
+            (
+                checker.checks.load(std::sync::atomic::Ordering::SeqCst),
+                catch_up.truncated
+            ),
+            (MAX_CATCHUP_CHECKS, true)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_truncated_catch_up_resumes_after_the_withheld_events_it_checked() {
+        let subjects = ["first", "shown-1", "hidden-1", "hidden-2", "shown-2"].map(String::from);
+
+        let catch_up = paged_catch_up(
+            &subjects,
+            Arc::new(CountingChecker::default()),
+            Some(ResumeAfter::Event("first".to_string())),
+            1,
+        )
+        .await;
+
+        // Position 3 is `hidden-2`, the last event before the page holding `shown-2`.
+        assert_eq!(catch_up.resume_after, Some(position(3)));
+    }
+
+    #[tokio::test]
+    async fn latest_events_that_leave_older_ones_unchecked_are_truncated_without_a_position() {
+        let subjects = followed_by_hidden(&["shown"], MAX_CATCHUP_CHECKS);
+
+        let catch_up = paged_catch_up(&subjects, Arc::new(CountingChecker::default()), None, 1).await;
+
+        assert_eq!(
+            catch_up,
+            HistoryAscendingResult {
+                truncated: true,
+                ..HistoryAscendingResult::default()
+            }
+        );
     }
 
     #[tokio::test]
