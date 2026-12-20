@@ -134,7 +134,7 @@ impl CommandOperation for TemplateCommand {
     }
 
     /// The template a copy is created from.
-    fn resource_id(&self) -> Option<&str> {
+    fn source_id(&self) -> Option<&str> {
         match self {
             Self::CreateNewTemplate { source_template_id, .. } => source_template_id.as_deref(),
             _ => None,
@@ -168,6 +168,6 @@ mod tests {
             origin: None,
         };
 
-        assert_eq!(command.resource_id(), Some("source"));
+        assert_eq!(command.source_id(), Some("source"));
     }
 }

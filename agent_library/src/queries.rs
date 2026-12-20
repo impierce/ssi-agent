@@ -18,7 +18,7 @@ use tracing::error;
 pub struct Viewed<V> {
     /// The view, as the caller may see it.
     pub view: V,
-    /// What the caller may do with the resource; `None` when the authorization checker doesn't report it.
+    /// What the caller may do with the resource; `None` only when the authorization checker doesn't report it.
     pub caller_access: Option<CallerAccess>,
 }
 
@@ -31,12 +31,12 @@ impl<V> Viewed<V> {
         }
     }
 
-    /// `view` as its writer sees it right after changing it: never hidden, without caller access if `decision` hides
-    /// it.
+    /// `view` as its writer sees it right after changing it: never hidden. If `decision` hides it, the writer holds no
+    /// access to it, since every operation on a hidden resource answers as for a missing one.
     fn changed(view: V, decision: ReadDecision) -> Self {
         let caller_access = match decision {
             ReadDecision::Allowed(caller_access) => caller_access,
-            ReadDecision::Hidden => None,
+            ReadDecision::Hidden => Some(CallerAccess::none()),
         };
         Self { view, caller_access }
     }
@@ -59,9 +59,8 @@ pub async fn get_template(
 }
 
 /// Returns the template with the given ID as the caller sees it right after creating or changing it, or `None` if it
-/// doesn't exist or has been deleted. Changing it settled their right to read it, so it is never hidden; its caller
-/// access is absent when the authorization checker hides it from the caller, e.g. from a creator whose access to it
-/// isn't recorded yet.
+/// doesn't exist or has been deleted. Changing it settled their right to read it, so it is never hidden; when the
+/// authorization checker hides it from the caller, its caller access holds no attributes.
 pub async fn get_changed_template(
     state: &LibraryState,
     caller: Caller,
@@ -99,8 +98,8 @@ pub async fn get_catalog(
 
 /// Returns the catalog with the given ID as the caller sees it right after changing it, or `None` if it doesn't exist
 /// or has been deleted. Changing it settled their right to read it, so it is never hidden; only its `template_ids` are
-/// filtered, as for [`get_catalog`]. Its caller access is absent when the authorization checker hides it from the
-/// caller, e.g. from a creator whose access to it isn't recorded yet.
+/// filtered, as for [`get_catalog`]. When the authorization checker hides it from the caller, its caller access holds
+/// no attributes.
 pub async fn get_changed_catalog(
     state: &LibraryState,
     caller: Caller,
@@ -582,6 +581,30 @@ mod tests {
         let template = get_changed_template(&state, caller(), HIDDEN_TEMPLATE).await.unwrap();
 
         assert!(template.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_changed_template_hidden_from_its_writer_shows_no_caller_access() {
+        let state = library(Hiding(&[HIDDEN_TEMPLATE])).await;
+
+        let template = get_changed_template(&state, caller(), HIDDEN_TEMPLATE)
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(template.caller_access, Some(CallerAccess::none()));
+    }
+
+    #[tokio::test]
+    async fn a_changed_template_shows_caller_access_only_when_the_checker_reports_it() {
+        let state = library(Hiding(&[])).await;
+
+        let template = get_changed_template(&state, caller(), VISIBLE_TEMPLATE)
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(template.caller_access, None);
     }
 
     #[tokio::test]

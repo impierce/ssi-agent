@@ -145,9 +145,11 @@ impl Actor {
 pub trait CommandOperation {
     fn operation_name(&self) -> &'static str;
 
-    /// A resource other than the target aggregate that the command acts on or derives from, such as the source a
-    /// copy is made from. Authorization checkers receive it as the command's `resource_id`.
-    fn resource_id(&self) -> Option<&str> {
+    /// The resource the command derives its aggregate from, such as the template a copy is made from; never the
+    /// resource it acts on, which is its aggregate. Authorization checkers receive it as the command's `resource_id`,
+    /// a field that holds the resource a command acts on when an application context's `command_resource_id` names
+    /// one instead.
+    fn source_id(&self) -> Option<&str> {
         None
     }
 }
@@ -266,6 +268,14 @@ pub enum AuthorizationError {
 pub struct CallerAccess {
     /// The access attributes the caller holds on this resource, sorted.
     pub attributes: Vec<String>,
+}
+
+impl CallerAccess {
+    /// No access at all, as for a resource hidden from the caller.
+    #[must_use]
+    pub fn none() -> Self {
+        Self { attributes: Vec::new() }
+    }
 }
 
 /// A read of one resource through a per-resource read operation, such as getting one template.

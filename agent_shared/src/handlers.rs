@@ -145,7 +145,7 @@ pub async fn authorize_command<C: CommandOperation>(
         caller,
         operation: AuthorizationOperation::Command {
             aggregate_id: aggregate_id.to_string(),
-            resource_id: command.resource_id().map(str::to_owned),
+            resource_id: command.source_id().map(str::to_owned),
             operation_name: command.operation_name(),
         },
     };
