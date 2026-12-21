@@ -609,15 +609,13 @@ impl EventHistoryReader for MongoEventSource {
         })
     }
 
-    /// An event whose document has no `ObjectId` `_id` has no position, so it is `None` and logged as an error, as
-    /// [`EventHistoryReader::history_ascending`] treats it as a gap. Callers can't tell it from an unknown event, so
-    /// the answer doesn't depend on whether they may receive it.
+    /// A found document is `None` and logged with the event ID when it has no `ObjectId` `_id` (no position, as
+    /// [`EventHistoryReader::history_ascending`] treats it as a gap; an error) or doesn't convert to an integration
+    /// event (a warning). Callers can't tell either from an unknown event, so the answer doesn't depend on whether
+    /// they may receive it.
     async fn event(&self, event_id: &str) -> Result<Option<StoredEvent>, EventBusError> {
         let collection = self.events_collection().await?;
         let Some(document) = event_document(&collection, event_id).await? else {
-            return Ok(None);
-        };
-        let Some(event) = self.convert_document(&document) else {
             return Ok(None);
         };
         let document_id = match document.get_object_id("_id") {
@@ -626,6 +624,13 @@ impl EventHistoryReader for MongoEventSource {
                 tracing::error!(event_id, %error, "Stored event has no ObjectId _id, so it has no position");
                 return Ok(None);
             }
+        };
+        let Some(event) = self.convert_document(&document) else {
+            tracing::warn!(
+                event_id,
+                "Stored event doesn't convert to an integration event; answered like an unknown one"
+            );
+            return Ok(None);
         };
         Ok(Some(StoredEvent {
             event,
@@ -905,6 +910,33 @@ mod tests {
         let event = reader.event("template:t1:1").await.unwrap();
 
         assert_eq!(event, None);
+    }
+
+    #[cfg(feature = "docker-tests")]
+    #[tokio::test]
+    #[tracing_test::traced_test]
+    async fn an_event_that_does_not_convert_is_not_found_and_logged() {
+        let (_container, reader) = reader_with_templates(&["t0"]).await;
+        reader
+            .client
+            .default_database()
+            .unwrap()
+            .collection::<Document>("events")
+            .insert_one(doc! {
+                "aggregate_type": "template",
+                "aggregate_id": "t1",
+                "sequence": 1_i64,
+                "event_type": "Created",
+                "event_version": "1",
+                "payload": "not an event",
+                "metadata": {},
+            })
+            .await
+            .unwrap();
+
+        let event = reader.event("template:t1:1").await.unwrap();
+
+        assert_eq!((event, logs_contain("template:t1:1")), (None, true));
     }
 
     #[cfg(feature = "docker-tests")]

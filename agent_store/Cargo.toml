@@ -34,6 +34,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 testcontainers-modules = "0.15"
+tracing-test.workspace = true
 
 [features]
 # Enables the tests that start a MongoDB container in Docker.

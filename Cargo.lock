@@ -483,6 +483,7 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "tracing",
+ "tracing-test",
  "uuid",
 ]
 
