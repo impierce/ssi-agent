@@ -44,7 +44,7 @@ This error occurs when the provider fails a request that should have worked. The
 
 ## Key Already Exists
 
-This error occurs when `create-key` is called with a label that already names a key in the provider. A retried request whose first attempt created the key gets this error instead of a second key. When this instance never recorded that key, such as when its creation was interrupted, record it with `adopt-key`.
+This error occurs when `create-key` is called with a label that already names a key in the provider. A retried request whose first attempt created the key gets this error instead of a second key. When this instance never recorded that key, such as when its creation was interrupted, record it with `import-key`.
 
 ## Key In Use
 
@@ -52,11 +52,11 @@ This error occurs when `delete-key` names the key of a verification method in a 
 
 ## Key Already Recorded
 
-This error occurs when `adopt-key` names a key that this instance has already recorded, also under another of its versions, such as a STACKIT key rotated since it was recorded.
+This error occurs when `import-key` names a key that this instance has already recorded, also under another of its versions, such as a STACKIT key rotated since it was recorded.
 
 ## Key Not Found
 
-This error occurs when `delete-key` names a key that doesn't exist or was deleted, or when `adopt-key` names a label no key in the provider has.
+This error occurs when `delete-key` names a key that doesn't exist or was deleted, or when `import-key` names a label no key in the provider has.
 
 ## Key Not Supported By Provider
 
@@ -72,7 +72,7 @@ This error occurs when keys can't be created for the requested algorithm at all.
 
 ## Unsupported Key
 
-This error occurs when `adopt-key` names a key that is not an `ES256` (P-256), `EdDSA` (Ed25519), `ML-DSA-44`, `ML-DSA-65` or `ML-DSA-87` key.
+This error occurs when `import-key` names a key that is not an `ES256` (P-256), `EdDSA` (Ed25519), `ML-DSA-44`, `ML-DSA-65` or `ML-DSA-87` key.
 
 ## Invalid Key Label
 

@@ -1,4 +1,4 @@
-//! Keys this instance created in, or adopted from, its key providers. The private keys never leave the providers;
+//! Keys this instance created in, or imported from, its key providers. The private keys never leave the providers;
 //! the KMS records what names each key there and its public key.
 
 pub mod aggregate;

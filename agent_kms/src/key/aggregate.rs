@@ -26,7 +26,7 @@ pub struct KeyReference {
 }
 
 /// A key in one of this instance's key providers, identified by an id of this instance's own. A key is recorded once,
-/// when it is created or adopted, and stays deleted once deleted. What the key is lives in its events and views.
+/// when it is created or imported, and stays deleted once deleted. What the key is lives in its events and views.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub enum Key {
     #[default]
@@ -51,8 +51,8 @@ impl Aggregate for Key {
     ) -> Result<(), Self::Error> {
         let event = match (command, &*self) {
             (KeyCommand::CreateKey { reference }, Key::Unrecorded) => KeyEvent::KeyCreated { reference },
-            (KeyCommand::AdoptKey { reference }, Key::Unrecorded) => KeyEvent::KeyAdopted { reference },
-            (KeyCommand::CreateKey { .. } | KeyCommand::AdoptKey { .. }, _) => return Err(KeyError::AlreadyRecorded),
+            (KeyCommand::ImportKey { reference }, Key::Unrecorded) => KeyEvent::KeyImported { reference },
+            (KeyCommand::CreateKey { .. } | KeyCommand::ImportKey { .. }, _) => return Err(KeyError::AlreadyRecorded),
             (KeyCommand::DeleteKey, Key::Recorded) => KeyEvent::KeyDeleted,
             (KeyCommand::DeleteKey, _) => return Err(KeyError::NotFound),
         };
@@ -63,7 +63,7 @@ impl Aggregate for Key {
 
     fn apply(&mut self, event: Self::Event) {
         *self = match event {
-            KeyEvent::KeyCreated { .. } | KeyEvent::KeyAdopted { .. } => Key::Recorded,
+            KeyEvent::KeyCreated { .. } | KeyEvent::KeyImported { .. } => Key::Recorded,
             KeyEvent::KeyDeleted => Key::Deleted,
         };
     }
@@ -96,7 +96,7 @@ pub(crate) mod tests {
     fn a_key_is_recorded_only_once() {
         TestFramework::<Key>::with(())
             .given(vec![KeyEvent::KeyCreated { reference: reference() }])
-            .when(KeyCommand::AdoptKey { reference: reference() })
+            .when(KeyCommand::ImportKey { reference: reference() })
             .then_expect_error(KeyError::AlreadyRecorded);
     }
 

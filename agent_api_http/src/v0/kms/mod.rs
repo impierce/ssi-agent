@@ -15,7 +15,7 @@ use axum::{
 use key_providers::{
     add_key_provider, get_all_key_providers, get_key_provider_keys, remove_key_provider, test_key_provider_connection,
 };
-use keys::{adopt_key, create_key, delete_key, get_all_keys};
+use keys::{create_key, delete_key, get_all_keys, import_key};
 use policies::{
     create_signature_policy, delete_signature_policy, get_all_signature_policies, get_signature_policy,
     get_signing_algorithms, get_template_signing_schedules, get_verification_policy, update_signature_policy,
@@ -29,7 +29,7 @@ pub fn router(kms_state: Arc<KmsState>) -> Router {
             API_VERSION,
             Router::new()
                 .route("/add-key-provider", post(add_key_provider))
-                .route("/adopt-key", post(adopt_key))
+                .route("/import-key", post(import_key))
                 .route("/create-key", post(create_key))
                 .route("/create-signature-policy", post(create_signature_policy))
                 .route("/delete-key", post(delete_key))
@@ -137,7 +137,7 @@ mod tests {
             ("POST", "/v0/test-key-provider-connection"),
             ("GET", "/v0/get-key-provider-keys/aws_kms_ambient"),
             ("POST", "/v0/create-key"),
-            ("POST", "/v0/adopt-key"),
+            ("POST", "/v0/import-key"),
             ("POST", "/v0/delete-key"),
             ("GET", "/v0/get-all-keys"),
             ("GET", "/v0/get-all-signature-policies"),
@@ -389,12 +389,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn adopting_an_unknown_label_is_not_found() {
+    async fn importing_an_unknown_label_is_not_found() {
         let app = app_with_kms().await;
         add(&app, "in_memory").await;
 
         let body = json!({ "providerType": "in_memory", "label": "missing" });
-        let (status, problem) = send(&app, "POST", "/v0/adopt-key", Some(body)).await;
+        let (status, problem) = send(&app, "POST", "/v0/import-key", Some(body)).await;
 
         assert_eq!(
             (status, &problem["type"]),

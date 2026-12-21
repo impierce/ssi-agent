@@ -324,7 +324,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn adopts_a_labelled_key_by_its_newest_usable_version() {
+    async fn imports_a_labelled_key_by_its_newest_usable_version() {
         let stackit = FakeStackit::start().await;
         let id = stackit.add_key(
             "issuer",

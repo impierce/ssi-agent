@@ -178,7 +178,7 @@ impl IntoApiErrorExt for RecordKeyError {
                 self,
             ),
             RecordKeyError::Record(error) => error.into_api_error(),
-            // The key is left in the provider unrecorded; the message names it, so an operator can adopt or delete it.
+            // The key is left in the provider unrecorded; the message names it, so an operator can import or delete it.
             RecordKeyError::Abandoned { .. } => ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
                 .title("Unexpected Error")
                 .type_url(type_url("unexpected#unexpected-error"))

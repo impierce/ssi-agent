@@ -126,7 +126,7 @@ impl AwsKmsAmbientKeyProvider {
     }
 
     /// The public key of `key` for signing: cached when a key ID or key ARN names it, as fetching it does (and so
-    /// creating or adopting the key), otherwise fetched from AWS KMS. An alias can be pointed at another key, so its
+    /// creating or importing the key), otherwise fetched from AWS KMS. An alias can be pointed at another key, so its
     /// public key is never cached: signing resolves it to a key ARN first.
     async fn signing_public_key(&self, key: &KeyId) -> Result<Jwk, KeyStoreError> {
         let cached = self
@@ -632,7 +632,7 @@ mod tests {
         let kms = FakeKms::start().await;
         let store = kms.provider();
         let key = store.generate(ml_dsa_65()).await.unwrap();
-        store.public_jwk(&key).await.unwrap(); // as creating or adopting the key does
+        store.public_jwk(&key).await.unwrap(); // as creating or importing the key does
 
         store.sign(&key, JwsAlgorithm::MlDsa65, b"signing input").await.unwrap();
 
@@ -894,7 +894,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn adopts_a_labelled_key_by_its_arn() {
+    async fn imports_a_labelled_key_by_its_arn() {
         let kms = FakeKms::start().await;
         let store = kms.provider();
         store.generate(es256().with_label("issuer")).await.unwrap();

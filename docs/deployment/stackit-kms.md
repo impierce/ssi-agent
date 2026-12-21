@@ -128,5 +128,5 @@ isn't removed: delete its keys with `delete-key` first.
 - Deleting a key with `delete-key` schedules its deletion: STACKIT keeps it for 30 days, during which it can be
   restored in STACKIT. UniCore treats it as deleted right away.
 - A key in the key ring that UniCore didn't record, such as one whose creation was interrupted, is recorded with
-  `adopt-key` and its label.
+  `import-key` and its label.
 - Listing a provider's keys shows the key ring's ES256 signing keys, and whether each can be used.

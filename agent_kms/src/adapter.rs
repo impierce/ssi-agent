@@ -18,7 +18,7 @@ use tracing::warn;
 #[error("{0}")]
 pub struct ConnectionError(pub String);
 
-/// Why a provider refuses a key it could otherwise create or adopt. Providers tell this before anything is created.
+/// Why a provider refuses a key it could otherwise create or import. Providers tell this before anything is created.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum KeyRefusal {
     /// The provider can't name a key by this label. The message says why.
@@ -76,7 +76,7 @@ pub trait KeyProviderAdapter: KeyStore {
     async fn list_keys(&self) -> Result<ProviderKeys, ConnectionError>;
 
     /// Refuses a key the provider would create or hold, but that the KMS must not use, such as a label the provider
-    /// can't name a key by. Nothing is asked of the provider, so this is checked before a key is created or adopted.
+    /// can't name a key by. Nothing is asked of the provider, so this is checked before a key is created or imported.
     ///
     /// # Errors
     ///
