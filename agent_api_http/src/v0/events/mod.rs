@@ -298,8 +298,9 @@ pub fn sse_router(state: Arc<EventsState>) -> Router {
 /// `resume_after`. A position (`position.` and hex digits) is opaque: it marks where catch-up stopped in the event
 /// store's order and never names an item or an event, so no frame names an event the caller doesn't receive. It may
 /// reveal when events were stored and how many were stored in between. A malformed position answers `400`. An event
-/// id the caller doesn't receive, or whose delivery can't be decided, answers like an unknown one: with a `lagged`
-/// frame and the latest events.
+/// id the caller doesn't receive answers like an unknown one: with a `lagged` frame and the latest events. One whose
+/// delivery can't be decided answers like an unknown one during the same outage: `503` once a catch-up event is to be
+/// checked, otherwise a `lagged` frame.
 ///
 /// This endpoint is suitable for a UI activity feed and external subscribers. Projections, syncs and audit consumers must reconcile against
 /// the REST endpoints. Full detail in `problem-details/events`.
@@ -433,6 +434,9 @@ struct CatchUp<'a> {
     filter: &'a EventFilter,
     reads: usize,
     checks: usize,
+    /// The failure of the resume event's check, answered at the first catch-up check instead, where an unknown
+    /// resume event would meet the same failure.
+    pending_failure: Option<AuthorizationError>,
 }
 
 impl<'a> CatchUp<'a> {
@@ -443,6 +447,7 @@ impl<'a> CatchUp<'a> {
             filter,
             reads: 0,
             checks: 0,
+            pending_failure: None,
         }
     }
 
@@ -546,7 +551,8 @@ impl<'a> CatchUp<'a> {
     /// The position of the event `event_id`, if the caller receives it. Costs one read and one check whether the event
     /// exists or not, so an unknown event and one the caller doesn't receive leave the same budget and answer alike.
     /// An existing event whose delivery can't be decided answers like an unknown one too, logged with its ID, so an
-    /// authorization outage doesn't reveal that a withheld event exists. A failing event store still fails.
+    /// authorization outage doesn't reveal that a withheld event exists: its failure is kept and answered by the first
+    /// catch-up check instead, which an unknown event's catch-up would meet too. A failing event store still fails.
     async fn position_of(&mut self, event_id: &str) -> Result<Option<HistoryPosition>, ApiError> {
         self.reads += 1;
         self.checks += 1;
@@ -572,6 +578,7 @@ impl<'a> CatchUp<'a> {
                     event_id,
                     "Answering a Last-Event-ID event like an unknown one: delivery could not be decided"
                 );
+                self.pending_failure = Some(AuthorizationError::Unavailable);
                 Ok(None)
             }
             // Refusing the caller says nothing about the event, and the stream check already refused such callers.
@@ -625,8 +632,13 @@ impl<'a> CatchUp<'a> {
             .map_err(|error| error.into_api_error())
     }
 
+    /// Whether the caller receives `event`. The first call answers a pending failure of the resume event's check
+    /// instead, without asking the checker.
     async fn receives(&mut self, event: &CloudEvent) -> Result<bool, ApiError> {
         self.checks += 1;
+        if let Some(failure) = self.pending_failure.take() {
+            return Err(failure.into_api_error());
+        }
         self.state
             .authorization_checker
             .may_receive_event(self.caller, event)
@@ -2335,6 +2347,59 @@ mod tests {
 
         let unknown = catch_up_after(&["undecidable", "shown"], "missing", 0).await.unwrap();
         assert_eq!(undecidable, unknown);
+    }
+
+    /// Answers each check with the next scripted outcome, then receives every event.
+    struct ScriptedChecker {
+        outcomes: std::sync::Mutex<std::collections::VecDeque<Result<bool, AuthorizationError>>>,
+    }
+
+    fn scripted(outcomes: impl IntoIterator<Item = Result<bool, AuthorizationError>>) -> Arc<ScriptedChecker> {
+        Arc::new(ScriptedChecker {
+            outcomes: std::sync::Mutex::new(outcomes.into_iter().collect()),
+        })
+    }
+
+    #[async_trait::async_trait]
+    impl AuthorizationChecker for ScriptedChecker {
+        async fn is_authorized(&self, _request: &AuthorizationRequest) -> Result<(), AuthorizationError> {
+            Ok(())
+        }
+
+        async fn may_receive_event(&self, _caller: &Caller, _event: &CloudEvent) -> Result<bool, AuthorizationError> {
+            self.outcomes.lock().unwrap().pop_front().unwrap_or(Ok(true))
+        }
+    }
+
+    /// The status and title of the catch-up of at most `limit` events after the event `event_id`, from `subjects`'
+    /// events, decided by `checker`, or the catch-up itself.
+    async fn scripted_catch_up_after(
+        subjects: &[&str],
+        event_id: &str,
+        limit: usize,
+        checker: Arc<ScriptedChecker>,
+    ) -> Result<HistoryAscendingResult, (StatusCode, Option<String>)> {
+        let event_bus = EventBusHandle::new(16);
+        for event in history(subjects) {
+            event_bus.publish(event);
+        }
+        let state = EventsState::new(event_bus, checker);
+        let caller = Caller::Actor(shared_kernel::authorization::Actor::user("test-user"));
+
+        CatchUp::new(&state, &caller, &EventFilter::default())
+            .after(Some(&ResumeAfter::Event(event_id.to_string())), limit)
+            .await
+            .map_err(|error| (error.status(), error.title().map(String::from)))
+    }
+
+    #[tokio::test]
+    async fn a_one_off_failure_of_the_resume_event_check_answers_like_one_after_an_unknown_event() {
+        let one_off_failure = || scripted([Err(AuthorizationError::Unavailable)]);
+
+        let existing = scripted_catch_up_after(&["first", "shown"], "first", 1, one_off_failure()).await;
+
+        let unknown = scripted_catch_up_after(&["first", "shown"], "missing", 1, one_off_failure()).await;
+        assert_eq!(existing, unknown);
     }
 
     #[tokio::test]
