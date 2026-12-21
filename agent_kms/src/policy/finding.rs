@@ -37,6 +37,9 @@ pub enum FindingType {
     /// No key of an algorithm can sign for the issuing DID: an error for an entry that starts now, a warning for a
     /// later one.
     AlgorithmNotReady,
+    /// The credentials of a template are issued in a format the algorithms of an entry can't sign: an error when a
+    /// save or a deletion makes the entry decide for the template, a warning for what is stored.
+    FormatNotSignable,
     /// The issuing DID method has one DID per algorithm, and an entry changes the algorithm.
     DidChangesWithAlgorithm,
     /// Every template the policy named was deleted.

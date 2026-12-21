@@ -1,3 +1,4 @@
+use crate::policy::ports::TemplateInfo;
 use crate::policy::schedule::ScheduleEntryDraft;
 use chrono::{DateTime, Utc};
 use shared_kernel::authorization::CommandOperation;
@@ -17,22 +18,26 @@ pub struct SignaturePolicyDraft {
 #[derive(Debug)]
 pub enum SignaturePolicyCommand {
     /// Creates the Default Signature Policy with its first entry, unless it exists.
-    SeedDefaultPolicy {
-        now: DateTime<Utc>,
-    },
+    SeedDefaultPolicy { now: DateTime<Utc> },
     CreatePolicy {
         policy_id: String,
         draft: SignaturePolicyDraft,
         /// The moment of saving: where entries "from now" start, and what tells past entries from future ones.
         now: DateTime<Utc>,
+        /// The templates as they are known at `now`. No entry may come to decide for one whose credentials its
+        /// algorithms can't sign.
+        templates: Vec<TemplateInfo>,
     },
     UpdatePolicy {
         policy_id: String,
         draft: SignaturePolicyDraft,
         now: DateTime<Utc>,
+        templates: Vec<TemplateInfo>,
     },
     DeletePolicy {
         policy_id: String,
+        now: DateTime<Utc>,
+        templates: Vec<TemplateInfo>,
     },
 }
 

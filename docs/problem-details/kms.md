@@ -96,7 +96,7 @@ This error occurs when a Signature Policy is saved that names a template another
 
 ## Invalid Policy
 
-This error occurs when a Signature Policy or the Default Verification Policy is saved and refused for a reason other than a [Policy Conflict](#policy-conflict). Nothing is stored. The extension member `errors` lists every reason, each with a `type`, a `message`, and what it is about (`templateId`, `algorithm`, `effectiveFrom`):
+This error occurs when a Signature Policy or the Default Verification Policy is saved and refused for a reason other than a [Policy Conflict](#policy-conflict), or when a Signature Policy is deleted and the Default Signature Policy can't sign the credentials of one of its templates (`format-not-signable`). Nothing is stored. The extension member `errors` lists every reason, each with a `type`, a `message`, and what it is about (`templateId`, `algorithm`, `effectiveFrom`):
 
 - `entry-in-past`: a new entry is dated in the past.
 - `entries-too-close`: two entries start less than a minute apart.
@@ -110,5 +110,6 @@ This error occurs when a Signature Policy or the Default Verification Policy is 
 - `template-not-found`: a named template doesn't exist, or the actor can't read it.
 - `template-not-nameable`: a template is newly named whose status isn't `draft` or `published`.
 - `algorithm-not-ready`: an entry starts now, and no key of one of its algorithms can sign for the issuing DID.
+- `format-not-signable`: an entry with ML-DSA or two algorithms would come to decide for a template whose credentials are issued as `jwt_vc_json`, or decide for it longer than it does. This holds for an entry in force or to come, of the saved policy, or of the Default Signature Policy for a template that leaves its policy or whose policy starts later. An entry that already decides for the template refuses nothing, and archived templates are left out.
 
 `validate-signature-policy` reports the same reasons for a drafted Signature Policy without saving it.

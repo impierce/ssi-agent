@@ -2,6 +2,7 @@
 
 use agent_shared::algorithm_policies::{system_clock, Clock};
 use agent_shared::config::SupportedDidMethod;
+use agent_shared::signing_algorithms::JWT_VC_JSON_SIGNING_ALGORITHMS;
 use async_trait::async_trait;
 use cqrs_es::persist::PersistenceError;
 use identity_kit::jose::JwsAlgorithm;
@@ -20,12 +21,49 @@ pub enum TemplateStatus {
     Archived,
 }
 
+/// The format the credentials of a template are issued in, as far as it limits what signs them. It doesn't change
+/// during a template's life.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Display)]
+pub enum CredentialFormat {
+    /// Signed once, with one of [`JWT_VC_JSON_SIGNING_ALGORITHMS`].
+    #[strum(serialize = "jwt_vc_json")]
+    JwtVcJson,
+    /// Signed with any algorithm policies name, once or twice.
+    #[strum(serialize = "vc+sd-jwt")]
+    SdJwt,
+}
+
+impl CredentialFormat {
+    /// Why `algorithms` can't sign a credential of this format together, each with the algorithm it is about, if it
+    /// is about one. Empty when they can.
+    #[must_use]
+    pub fn obstacles(self, algorithms: &[JwsAlgorithm]) -> Vec<(Option<JwsAlgorithm>, String)> {
+        match self {
+            Self::SdJwt => Vec::new(),
+            Self::JwtVcJson => {
+                let mut obstacles = Vec::new();
+                if algorithms.len() > 1 {
+                    obstacles.push((None, "can't be signed with two algorithms".to_string()));
+                }
+                obstacles.extend(
+                    algorithms
+                        .iter()
+                        .filter(|algorithm| !JWT_VC_JSON_SIGNING_ALGORITHMS.contains(algorithm))
+                        .map(|algorithm| (Some(*algorithm), format!("can't be signed with {algorithm}"))),
+                );
+                obstacles
+            }
+        }
+    }
+}
+
 /// What the policies know of a template.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TemplateInfo {
     pub id: String,
     pub title: String,
     pub status: TemplateStatus,
+    pub format: CredentialFormat,
 }
 
 /// Tells the policies which templates exist.
@@ -106,8 +144,8 @@ impl SigningReadiness for NothingReady {
 #[cfg(any(test, feature = "test_utils"))]
 pub mod test_utils {
     use super::{
-        async_trait, Arc, Clock, JwsAlgorithm, PersistenceError, SigningReadiness, SupportedDidMethod, TemplateCatalog,
-        TemplateInfo, TemplateStatus,
+        async_trait, Arc, Clock, CredentialFormat, JwsAlgorithm, PersistenceError, SigningReadiness,
+        SupportedDidMethod, TemplateCatalog, TemplateInfo, TemplateStatus,
     };
     use chrono::{DateTime, Utc};
     use std::sync::Mutex;
@@ -158,6 +196,7 @@ pub mod test_utils {
     pub struct Templates(pub Mutex<Vec<TemplateInfo>>);
 
     impl Templates {
+        /// Templates whose credentials are issued as SD-JWTs.
         #[must_use]
         pub fn of(templates: &[(&str, &str, TemplateStatus)]) -> Self {
             let catalog = Self::default();
@@ -173,6 +212,15 @@ pub mod test_utils {
         pub fn set(&self, templates: Vec<TemplateInfo>) {
             *self.0.lock().expect("templates lock poisoned") = templates;
         }
+
+        /// Adds a template.
+        ///
+        /// # Panics
+        ///
+        /// When a thread panicked while setting the templates.
+        pub fn add(&self, template: TemplateInfo) {
+            self.0.lock().expect("templates lock poisoned").push(template);
+        }
     }
 
     fn templates_of(templates: &[(&str, &str, TemplateStatus)]) -> Vec<TemplateInfo> {
@@ -182,6 +230,7 @@ pub mod test_utils {
                 id: (*id).to_string(),
                 title: (*title).to_string(),
                 status: *status,
+                format: CredentialFormat::SdJwt,
             })
             .collect()
     }

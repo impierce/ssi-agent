@@ -1,13 +1,15 @@
 use crate::policy::finding::{Finding, FindingType};
+use crate::policy::ports::{TemplateInfo, TemplateStatus};
 use crate::policy::schedule::{self, ScheduleEntry};
 use crate::policy::signature::{
     command::{SignaturePolicyCommand, SignaturePolicyDraft},
     error::SignaturePolicyError,
     event::SignaturePolicyEvent,
 };
-use agent_shared::algorithm_policies::DEFAULT_SIGNATURE_POLICY_SEED;
+use agent_shared::algorithm_policies::{DEFAULT_SIGNATURE_POLICY_SEED, POLICY_ALGORITHMS};
 use chrono::{DateTime, Utc};
 use cqrs_es::{event_sink::EventSink, Aggregate};
+use identity_kit::jose::JwsAlgorithm;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
@@ -51,6 +53,47 @@ impl SignaturePolicy {
 pub struct ResolvedEntry {
     pub policy_id: String,
     pub entry: ScheduleEntry,
+}
+
+/// An entry that decides for the credentials of a template, with algorithms that can't sign them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unsignable {
+    pub template_id: String,
+    pub resolved: ResolvedEntry,
+    /// When another entry decides for the template instead. `None` when none is scheduled.
+    pub until: Option<DateTime<Utc>>,
+    /// The algorithm that can't sign. `None` when the algorithms can't sign together.
+    pub algorithm: Option<JwsAlgorithm>,
+    /// What the credentials can't be signed with, such as "The credentials of the template `Badge` are issued as
+    /// `jwt_vc_json`, which can't be signed with ML-DSA-65".
+    pub reason: String,
+}
+
+impl Unsignable {
+    /// The finding about this entry, with `message`.
+    #[must_use]
+    pub fn finding(&self, message: String) -> Finding {
+        let finding = Finding::new(FindingType::FormatNotSignable, message)
+            .with_template(&self.template_id)
+            .with_effective_from(self.resolved.entry.effective_from);
+        match self.algorithm {
+            Some(algorithm) => finding.with_algorithm(algorithm.as_str()),
+            None => finding,
+        }
+    }
+
+    /// Whether this is what `stored` already was, for no longer than it.
+    fn is_within(&self, stored: &Self) -> bool {
+        let no_longer = match (self.until, stored.until) {
+            (_, None) => true,
+            (Some(until), Some(stored_until)) => until <= stored_until,
+            (None, Some(_)) => false,
+        };
+        no_longer
+            && self.template_id == stored.template_id
+            && self.resolved == stored.resolved
+            && self.algorithm == stored.algorithm
+    }
 }
 
 /// Whether a draft creates a policy or changes one.
@@ -124,6 +167,81 @@ impl SignaturePolicies {
             .map(|entry| entry.effective_from)
             .min()?;
         self.resolve(template_id, start)
+    }
+
+    /// Every entry that decides for the credentials of `template_id` from `now` on, in the order they start, each
+    /// with the start of the one after it.
+    fn entries_from(&self, template_id: &str, now: DateTime<Utc>) -> Vec<(ResolvedEntry, Option<DateTime<Utc>>)> {
+        let mut entries: Vec<ResolvedEntry> = self.resolve(Some(template_id), now).into_iter().collect();
+        let mut at = now;
+        while let Some(next) = self.next(Some(template_id), at) {
+            at = next.entry.effective_from;
+            entries.push(next);
+        }
+
+        let mut ends: Vec<Option<DateTime<Utc>>> = entries
+            .iter()
+            .skip(1)
+            .map(|next| Some(next.entry.effective_from))
+            .collect();
+        ends.push(None);
+        entries.into_iter().zip(ends).collect()
+    }
+
+    /// Every entry that decides from `now` on for one of `templates` whose credentials its algorithms can't sign. An
+    /// archived template is left out.
+    #[must_use]
+    pub fn unsignable(&self, templates: &[TemplateInfo], now: DateTime<Utc>) -> Vec<Unsignable> {
+        let mut unsignable = Vec::new();
+        for template in templates.iter().filter(|template| {
+            // The entries of a template are only walked when some algorithms can't sign its credentials.
+            template.status != TemplateStatus::Archived && !template.format.obstacles(&POLICY_ALGORITHMS).is_empty()
+        }) {
+            for (resolved, until) in self.entries_from(&template.id, now) {
+                for (algorithm, obstacle) in template.format.obstacles(&resolved.entry.algorithms) {
+                    unsignable.push(Unsignable {
+                        template_id: template.id.clone(),
+                        resolved: resolved.clone(),
+                        until,
+                        algorithm,
+                        reason: format!(
+                            "The credentials of the template `{}` are issued as `{}`, which {obstacle}",
+                            template.title, template.format
+                        ),
+                    });
+                }
+            }
+        }
+        unsignable
+    }
+
+    /// Why these policies don't become `after` by saving or deleting the policy `policy_id` at `now`, for the format
+    /// of a template: each entry that can't sign the credentials of a template and decides for it under `after`, but
+    /// not here, or for longer than here.
+    #[must_use]
+    pub fn format_refusals(
+        &self,
+        after: &Self,
+        policy_id: &str,
+        templates: &[TemplateInfo],
+        now: DateTime<Utc>,
+    ) -> Vec<Finding> {
+        let now = schedule::whole_seconds(now);
+        let stored = self.unsignable(templates, now);
+        after
+            .unsignable(templates, now)
+            .into_iter()
+            .filter(|unsignable| !stored.iter().any(|stored| unsignable.is_within(stored)))
+            .map(|unsignable| {
+                // The templates a policy no longer names follow the Default.
+                let under = if unsignable.resolved.policy_id == policy_id {
+                    ""
+                } else {
+                    " under the Default Signature Policy"
+                };
+                unsignable.finding(format!("{}{under}.", unsignable.reason))
+            })
+            .collect()
     }
 
     /// The policy that saving `draft` at `now` stores.
@@ -230,6 +348,22 @@ impl SignaturePolicies {
         self.policies.insert(policy.id.clone(), policy);
         self
     }
+
+    /// Refuses to save `policy` when one of its entries, or of the Default for a template it no longer names, would
+    /// decide for a template whose credentials its algorithms can't sign.
+    fn signable_with(
+        &self,
+        policy: &SignaturePolicy,
+        templates: &[TemplateInfo],
+        now: DateTime<Utc>,
+    ) -> Result<(), SignaturePolicyError> {
+        let findings = self.format_refusals(&self.clone().with(policy.clone()), &policy.id, templates, now);
+        if findings.is_empty() {
+            Ok(())
+        } else {
+            Err(SignaturePolicyError::Refused(findings))
+        }
+    }
 }
 
 impl Aggregate for SignaturePolicies {
@@ -265,11 +399,17 @@ impl Aggregate for SignaturePolicies {
                     seeded_at,
                 }]
             }
-            CreatePolicy { policy_id, draft, now } => {
+            CreatePolicy {
+                policy_id,
+                draft,
+                now,
+                templates,
+            } => {
                 if policy_id == DEFAULT_POLICY_ID {
                     return Err(SignaturePolicyError::AlreadyExists(policy_id));
                 }
                 let policy = self.plan(Target::Create { policy_id: &policy_id }, &draft, now)?;
+                self.signable_with(&policy, &templates, now)?;
                 vec![SignaturePolicyCreated {
                     policy_id: policy.id,
                     name: policy.name,
@@ -279,8 +419,14 @@ impl Aggregate for SignaturePolicies {
                     created_at: policy.created_at,
                 }]
             }
-            UpdatePolicy { policy_id, draft, now } => {
+            UpdatePolicy {
+                policy_id,
+                draft,
+                now,
+                templates,
+            } => {
                 let policy = self.plan(Target::Update { policy_id: &policy_id }, &draft, now)?;
+                self.signable_with(&policy, &templates, now)?;
                 vec![SignaturePolicyUpdated {
                     policy_id: policy.id,
                     name: policy.name,
@@ -290,12 +436,22 @@ impl Aggregate for SignaturePolicies {
                     modified_at: policy.modified_at,
                 }]
             }
-            DeletePolicy { policy_id } => {
+            DeletePolicy {
+                policy_id,
+                now,
+                templates,
+            } => {
                 if policy_id == DEFAULT_POLICY_ID {
                     return Err(SignaturePolicyError::DefaultNotDeletable);
                 }
                 if !self.policies.contains_key(&policy_id) {
                     return Err(SignaturePolicyError::NotFound(policy_id));
+                }
+                let mut remaining = self.clone();
+                remaining.policies.shift_remove(&policy_id);
+                let findings = self.format_refusals(&remaining, &policy_id, &templates, now);
+                if !findings.is_empty() {
+                    return Err(SignaturePolicyError::DeletionRefused(findings));
                 }
                 vec![SignaturePolicyDeleted { policy_id }]
             }
@@ -372,6 +528,7 @@ impl Aggregate for SignaturePolicies {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::policy::ports::CredentialFormat;
     use crate::policy::schedule::tests::{entry, instant};
     use crate::policy::schedule::ScheduleEntryDraft;
     use cqrs_es::test::TestFramework;
@@ -458,6 +615,7 @@ pub(crate) mod tests {
                     )
                 },
                 now: instant(NOW),
+                templates: vec![],
             })
             .then_expect_events(vec![SignaturePolicyEvent::SignaturePolicyCreated {
                 policy_id: "policy".to_string(),
@@ -571,6 +729,8 @@ pub(crate) mod tests {
             .given(vec![seeded()])
             .when(SignaturePolicyCommand::DeletePolicy {
                 policy_id: DEFAULT_POLICY_ID.to_string(),
+                now: instant(NOW),
+                templates: vec![],
             })
             .then_expect_error(SignaturePolicyError::DefaultNotDeletable);
     }
@@ -584,6 +744,8 @@ pub(crate) mod tests {
             ])
             .when(SignaturePolicyCommand::DeletePolicy {
                 policy_id: "policy".to_string(),
+                now: instant(NOW),
+                templates: vec![],
             })
             .then_expect_events(vec![SignaturePolicyEvent::SignaturePolicyDeleted {
                 policy_id: "policy".to_string(),
@@ -596,6 +758,8 @@ pub(crate) mod tests {
             .given(vec![seeded()])
             .when(SignaturePolicyCommand::DeletePolicy {
                 policy_id: "policy".to_string(),
+                now: instant(NOW),
+                templates: vec![],
             })
             .then_expect_error(SignaturePolicyError::NotFound("policy".to_string()));
         Framework::with(())
@@ -604,8 +768,90 @@ pub(crate) mod tests {
                 policy_id: "policy".to_string(),
                 draft: draft(&["diploma"], vec![]),
                 now: instant(NOW),
+                templates: vec![],
             })
             .then_expect_error(SignaturePolicyError::NotFound("policy".to_string()));
+    }
+
+    fn card() -> TemplateInfo {
+        TemplateInfo {
+            id: "card".to_string(),
+            title: "Card".to_string(),
+            status: TemplateStatus::Published,
+            format: CredentialFormat::JwtVcJson,
+        }
+    }
+
+    fn not_signable(message: &str, effective_from: &str) -> Finding {
+        Finding::new(
+            FindingType::FormatNotSignable,
+            format!("The credentials of the template `Card` are issued as `jwt_vc_json`, which {message}"),
+        )
+        .with_template("card")
+        .with_effective_from(instant(effective_from))
+    }
+
+    /// The policies refuse this themselves, so that of two saves at once, each allowed without the other, the second
+    /// is refused.
+    #[test]
+    fn no_entry_comes_to_decide_for_a_template_whose_format_it_cannot_sign() {
+        let default_signs_with_ml_dsa = SignaturePolicyEvent::SignaturePolicyUpdated {
+            policy_id: DEFAULT_POLICY_ID.to_string(),
+            name: None,
+            description: None,
+            template_ids: vec![],
+            schedule: vec![entry(SEEDED, &[ES256]), entry(NOW, &[MlDsa65])],
+            modified_at: instant(NOW),
+        };
+        let cards = || created("cards", &["card"], vec![entry(SEEDED, &[ES256])]);
+
+        Framework::with(())
+            .given(vec![seeded()])
+            .when(SignaturePolicyCommand::CreatePolicy {
+                policy_id: "cards".to_string(),
+                draft: draft(&["card"], vec![ScheduleEntryDraft::at(instant(T1), &[ES256, EdDSA])]),
+                now: instant(NOW),
+                templates: vec![card()],
+            })
+            .then_expect_error(SignaturePolicyError::Refused(vec![not_signable(
+                "can't be signed with two algorithms.",
+                T1,
+            )]));
+        Framework::with(())
+            .given(vec![seeded()])
+            .when(SignaturePolicyCommand::UpdatePolicy {
+                policy_id: DEFAULT_POLICY_ID.to_string(),
+                draft: draft(&[], vec![ScheduleEntryDraft::at(instant(T1), &[MlDsa65])]),
+                now: instant(NOW),
+                templates: vec![card()],
+            })
+            .then_expect_error(SignaturePolicyError::Refused(vec![not_signable(
+                "can't be signed with ML-DSA-65.",
+                T1,
+            )]));
+        Framework::with(())
+            .given(vec![seeded(), cards(), default_signs_with_ml_dsa.clone()])
+            .when(SignaturePolicyCommand::UpdatePolicy {
+                policy_id: "cards".to_string(),
+                draft: draft(&["diploma"], vec![]),
+                now: instant(NOW),
+                templates: vec![card()],
+            })
+            .then_expect_error(SignaturePolicyError::Refused(vec![not_signable(
+                "can't be signed with ML-DSA-65 under the Default Signature Policy.",
+                NOW,
+            )]));
+        Framework::with(())
+            .given(vec![seeded(), cards(), default_signs_with_ml_dsa])
+            .when(SignaturePolicyCommand::DeletePolicy {
+                policy_id: "cards".to_string(),
+                now: instant(NOW),
+                templates: vec![card()],
+            })
+            .then_expect_error(SignaturePolicyError::DeletionRefused(vec![not_signable(
+                "can't be signed with ML-DSA-65 under the Default Signature Policy.",
+                NOW,
+            )]));
     }
 
     #[test]

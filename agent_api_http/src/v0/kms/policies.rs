@@ -417,7 +417,7 @@ pub(crate) async fn update_signature_policy(
 /// Delete a Signature Policy
 ///
 /// Deletes a Signature Policy. Its templates follow the Default Signature Policy from then on. The Default can't be
-/// deleted.
+/// deleted, and neither can a policy with a template whose credentials the Default can't sign.
 #[utoipa::path(
     post,
     path = "/delete-signature-policy",
@@ -428,6 +428,7 @@ pub(crate) async fn update_signature_policy(
         (status = 204, description = "Signature Policy deleted"),
         (status = 404, description = "There is no such Signature Policy"),
         (status = 409, description = "The policy is the Default Signature Policy"),
+        (status = 422, description = "The Default Signature Policy can't sign the credentials of a template of the policy"),
     )
 )]
 #[axum_macros::debug_handler]
@@ -592,7 +593,7 @@ mod tests {
     use agent_kms::adapter::KeyProviderAdapters;
     use agent_kms::kms_state;
     use agent_kms::policy::ports::test_utils::{Ready, Templates, TestClock};
-    use agent_kms::policy::ports::{PolicyPorts, TemplateStatus};
+    use agent_kms::policy::ports::{CredentialFormat, PolicyPorts, TemplateInfo, TemplateStatus};
     use agent_kms::policy::service::seed_policies;
     use agent_shared::config::SupportedDidMethod;
     use agent_store::in_memory::InMemory;
@@ -614,19 +615,21 @@ mod tests {
     struct World {
         app: Router,
         clock: TestClock,
+        templates: Arc<Templates>,
     }
 
     /// The API of a Key Management System at `T0` that issues with `did:web`, has keys of ES256 and `EdDSA`, and knows
     /// the templates `diploma`, `badge` and the archived `old`.
     async fn world_with(seeded: bool, authorization_checker: Option<Arc<dyn AuthorizationChecker>>) -> World {
         let clock = TestClock::at(T0);
+        let templates = Arc::new(Templates::of(&[
+            ("diploma", "Diploma", TemplateStatus::Published),
+            ("badge", "Badge", TemplateStatus::Draft),
+            ("old", "Old", TemplateStatus::Archived),
+        ]));
         let policy = PolicyPorts {
             clock: clock.clock(),
-            templates: Arc::new(Templates::of(&[
-                ("diploma", "Diploma", TemplateStatus::Published),
-                ("badge", "Badge", TemplateStatus::Draft),
-                ("old", "Old", TemplateStatus::Archived),
-            ])),
+            templates: templates.clone(),
             readiness: Arc::new(Ready::with(SupportedDidMethod::Web, &[ES256, EdDSA])),
         };
         let mut state = kms_state(
@@ -653,7 +656,7 @@ mod tests {
             Arc::new(NoActorExtractor),
             "/",
         );
-        World { app, clock }
+        World { app, clock, templates }
     }
 
     /// A seeded world in which everything is allowed.
@@ -1286,6 +1289,53 @@ mod tests {
             );
         }
         assert_eq!(all_policies(&world).await, json!([default_policy(), diplomas, badges]));
+    }
+
+    #[tokio::test]
+    async fn algorithms_that_cannot_sign_the_format_of_a_template_are_an_invalid_policy() {
+        let world = world().await;
+        world.templates.add(TemplateInfo {
+            id: "card".to_string(),
+            title: "Card".to_string(),
+            status: TemplateStatus::Published,
+            format: CredentialFormat::JwtVcJson,
+        });
+        let not_signable = json!([{ "type": "format-not-signable", "templateId": "card", "effectiveFrom": T1 }]);
+        let cards = create(
+            &world,
+            json!({ "templateIds": ["card"], "schedule": [entry("now", &["ES256"])] }),
+        )
+        .await;
+        world.clock.set(T1);
+
+        let draft =
+            json!({ "id": cards["id"], "templateIds": ["card"], "schedule": [entry("now", &["ES256", "EdDSA"])] });
+        let updated = send(&world.app, "POST", "/v0/update-signature-policy", Some(draft)).await;
+        let draft = json!({ "id": "default", "templateIds": [], "schedule": [entry("now", &["ES256", "EdDSA"])] });
+        let default = send(&world.app, "POST", "/v0/update-signature-policy", Some(draft)).await;
+        let body = json!({ "id": cards["id"] });
+        let deleted = send(&world.app, "POST", "/v0/delete-signature-policy", Some(body)).await;
+
+        assert_refusal(
+            &updated,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "kms#invalid-policy",
+            "Invalid Policy",
+            &not_signable,
+        );
+        assert_eq!(default.0, StatusCode::OK, "{}", default.1);
+        assert_problem(
+            &deleted,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "kms#invalid-policy",
+            "Invalid Policy",
+        );
+        assert_eq!(without_messages(&deleted.1["errors"]), not_signable);
+        assert_eq!(
+            deleted.1["detail"],
+            "The policy can't be deleted: The credentials of the template `Card` are issued as `jwt_vc_json`, which \
+             can't be signed with two algorithms under the Default Signature Policy."
+        );
     }
 
     #[tokio::test]

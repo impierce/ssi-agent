@@ -1,9 +1,11 @@
 //! The Signature Policies of the Key Management System, wired to the templates of the library and to the keys of the
 //! issuer through their ports.
 
-use agent_kms::policy::ports::{PolicyPorts, SigningReadiness, TemplateCatalog, TemplateInfo, TemplateStatus};
+use agent_kms::policy::ports::{
+    CredentialFormat, PolicyPorts, SigningReadiness, TemplateCatalog, TemplateInfo, TemplateStatus,
+};
 use agent_library::state::LibraryState;
-use agent_library::template::aggregate::Status;
+use agent_library::template::aggregate::{issues_jwt_vc_json, Status};
 use agent_library::template::views::TemplateView;
 use agent_secret_manager::subject::{MethodKey, StorageKey, Subject};
 use agent_shared::algorithm_policies::Clock;
@@ -47,10 +49,16 @@ impl TemplateCatalog for LibraryTemplates {
                     Status::Archived => TemplateStatus::Archived,
                     Status::Deleted => return None,
                 };
+                let format = if issues_jwt_vc_json(&template.data_model, &template.holder_type) {
+                    CredentialFormat::JwtVcJson
+                } else {
+                    CredentialFormat::SdJwt
+                };
                 Some(TemplateInfo {
                     id: template.template_id,
                     title: template.title,
                     status,
+                    format,
                 })
             })
             .collect())
@@ -98,6 +106,7 @@ impl SigningReadiness for IssuerKeys {
 mod tests {
     use super::*;
     use agent_library::library_state;
+    use agent_library::template::aggregate::{DataModel, HolderType};
     use agent_library::template::views::all_templates::AllTemplatesView;
     use agent_store::in_memory::InMemory;
     use identity_kit::did::DidUrl;
@@ -115,7 +124,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn every_template_but_a_deleted_one_can_be_named() {
+    async fn every_template_but_a_deleted_one_can_be_named_with_the_format_of_its_credentials() {
         let library = Arc::new(library_state(&InMemory, &EventBusHandle::default(), vec![]).await);
         let view = AllTemplatesView {
             templates: [
@@ -123,6 +132,14 @@ mod tests {
                 template("published", "Published", Status::Published),
                 template("archived", "Archived", Status::Archived),
                 template("deleted", "Deleted", Status::Deleted),
+                TemplateView {
+                    data_model: DataModel::W3CVcDataModelV1_1,
+                    ..template("vc1", "VC 1.1", Status::Published)
+                },
+                TemplateView {
+                    holder_type: HolderType::Organization,
+                    ..template("organization", "Organization", Status::Published)
+                },
             ]
             .into_iter()
             .map(|template| (template.template_id.clone(), template))
@@ -143,17 +160,32 @@ mod tests {
                 TemplateInfo {
                     id: "draft".to_string(),
                     title: "Draft".to_string(),
-                    status: TemplateStatus::Draft
+                    status: TemplateStatus::Draft,
+                    format: CredentialFormat::SdJwt,
                 },
                 TemplateInfo {
                     id: "published".to_string(),
                     title: "Published".to_string(),
-                    status: TemplateStatus::Published
+                    status: TemplateStatus::Published,
+                    format: CredentialFormat::SdJwt,
                 },
                 TemplateInfo {
                     id: "archived".to_string(),
                     title: "Archived".to_string(),
-                    status: TemplateStatus::Archived
+                    status: TemplateStatus::Archived,
+                    format: CredentialFormat::SdJwt,
+                },
+                TemplateInfo {
+                    id: "vc1".to_string(),
+                    title: "VC 1.1".to_string(),
+                    status: TemplateStatus::Published,
+                    format: CredentialFormat::JwtVcJson,
+                },
+                TemplateInfo {
+                    id: "organization".to_string(),
+                    title: "Organization".to_string(),
+                    status: TemplateStatus::Published,
+                    format: CredentialFormat::JwtVcJson,
                 },
             ]
         );

@@ -267,7 +267,9 @@ impl IntoApiErrorExt for SignaturePolicyError {
                 .source(self)
                 .finish(),
             SignaturePolicyError::DefaultNotDeletable => default_signature_policy_not_deletable(self),
-            SignaturePolicyError::Refused(findings) => refused(refusal(findings), self),
+            SignaturePolicyError::Refused(findings) | SignaturePolicyError::DeletionRefused(findings) => {
+                refused(refusal(findings), self)
+            }
         }
     }
 }
@@ -288,7 +290,9 @@ impl IntoApiErrorExt for PolicyError {
             PolicyError::Persistence(error) => error.into_api_error(),
             PolicyError::NotFound(_) => signature_policy_not_found(self),
             PolicyError::DefaultNotDeletable => default_signature_policy_not_deletable(self),
-            PolicyError::Refused(ref findings) => refused(refusal(findings), self),
+            PolicyError::Refused(ref findings) | PolicyError::DeletionRefused(ref findings) => {
+                refused(refusal(findings), self)
+            }
             PolicyError::NotSeeded => policies_not_seeded(self),
             PolicyError::SignaturePolicies(error) => error.into_api_error(),
             PolicyError::VerificationPolicy(error) => error.into_api_error(),
@@ -553,6 +557,11 @@ mod tests {
             ),
             (
                 PolicyError::Refused(vec![finding(FindingType::EntryInPast)]),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Some("kms#invalid-policy"),
+            ),
+            (
+                PolicyError::DeletionRefused(vec![finding(FindingType::FormatNotSignable)]),
                 StatusCode::UNPROCESSABLE_ENTITY,
                 Some("kms#invalid-policy"),
             ),

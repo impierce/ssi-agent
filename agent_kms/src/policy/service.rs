@@ -54,6 +54,9 @@ pub enum PolicyError {
     /// The policy isn't saved, for every reason listed.
     #[error("The policy is refused: {}", messages(.0))]
     Refused(Vec<Finding>),
+    /// The policy isn't deleted, for every reason listed.
+    #[error("The policy can't be deleted: {}", messages(.0))]
+    DeletionRefused(Vec<Finding>),
     /// The policies aren't seeded yet.
     #[error("The policies of this instance don't exist yet")]
     NotSeeded,
@@ -80,6 +83,7 @@ impl From<CommandHandlerError<SignaturePolicyError>> for PolicyError {
                 SignaturePolicyError::NotFound(policy_id) => Self::NotFound(policy_id),
                 SignaturePolicyError::DefaultNotDeletable => Self::DefaultNotDeletable,
                 SignaturePolicyError::Refused(findings) => Self::Refused(findings),
+                SignaturePolicyError::DeletionRefused(findings) => Self::DeletionRefused(findings),
                 error @ SignaturePolicyError::AlreadyExists(_) => {
                     Self::SignaturePolicies(AggregateError::UserError(error))
                 }
@@ -224,6 +228,10 @@ impl Facts {
         self.templates.contains_key(template_id)
     }
 
+    fn all_templates(&self) -> Vec<TemplateInfo> {
+        self.templates.values().cloned().collect()
+    }
+
     fn is_readable(&self, template_id: &str) -> bool {
         self.readable.contains(template_id)
     }
@@ -271,6 +279,18 @@ impl Facts {
             .filter_map(|algorithm| Some((*algorithm, self.obstacles.get(algorithm)?.clone())))
             .collect()
     }
+}
+
+/// Takes the template out of every finding about a template the caller can't read. Findings that read the same
+/// after that are told once.
+fn told(findings: Vec<Finding>, facts: &Facts) -> Vec<Finding> {
+    let mut told: Vec<Finding> = Vec::new();
+    for finding in redact(findings, facts) {
+        if !told.contains(&finding) {
+            told.push(finding);
+        }
+    }
+    told
 }
 
 fn label(entry: &ScheduleEntry) -> String {
@@ -366,6 +386,20 @@ fn warnings(policies: &SignaturePolicies, policy: &SignaturePolicy, facts: &Fact
                     .with_effective_from(entry.effective_from),
             );
         }
+    }
+
+    for unsignable in policies
+        .unsignable(&facts.all_templates(), facts.now)
+        .iter()
+        .filter(|unsignable| unsignable.resolved.policy_id == policy.id && facts.is_readable(&unsignable.template_id))
+    {
+        let effective_from = unsignable.resolved.entry.effective_from;
+        let message = if effective_from > facts.now {
+            format!("{}. From {effective_from}, they aren't issued.", unsignable.reason)
+        } else {
+            format!("{}. They aren't issued.", unsignable.reason)
+        };
+        warnings.push(unsignable.finding(message));
     }
 
     if facts.did_method != SupportedDidMethod::Web {
@@ -624,6 +658,16 @@ fn evaluate(
         modified_at: facts.now,
     });
 
+    errors.extend(told(
+        policies.format_refusals(
+            &policies.clone().with(policy.clone()),
+            policy_id,
+            &facts.all_templates(),
+            facts.now,
+        ),
+        facts,
+    ));
+
     Ok(Evaluation { errors, draft, policy })
 }
 
@@ -824,12 +868,14 @@ async fn save_signature_policy(
                     policy_id: policy_id.to_string(),
                     draft,
                     now,
+                    templates: facts.all_templates(),
                 }
             } else {
                 SignaturePolicyCommand::UpdatePolicy {
                     policy_id: policy_id.to_string(),
                     draft,
                     now,
+                    templates: facts.all_templates(),
                 }
             }
         };
@@ -861,7 +907,7 @@ async fn save_signature_policy(
                 attempt += 1;
             }
             Err(CommandHandlerError::Aggregate(AggregateError::UserError(SignaturePolicyError::Refused(findings)))) => {
-                return Err(PolicyError::Refused(redact(findings, &facts)));
+                return Err(PolicyError::Refused(told(findings, &facts)));
             }
             Err(error) => return Err(error.into()),
         }
@@ -908,22 +954,42 @@ pub async fn update_signature_policy(
 ///
 /// # Errors
 ///
-/// Fails when the caller isn't authorized, the policy doesn't exist or is the Default, or the policies can't be
-/// stored.
+/// Fails when the caller isn't authorized, the policy doesn't exist or is the Default, with
+/// [`PolicyError::DeletionRefused`] when the Default can't sign the credentials of a template of the policy, or when
+/// the policies can't be loaded or stored.
 pub async fn delete_signature_policy(state: &KmsState, caller: Caller, policy_id: &str) -> Result<(), PolicyError> {
     let _saving = state.policy_saves.lock().await;
 
-    command_handler(
+    let command = |now, templates| SignaturePolicyCommand::DeletePolicy {
+        policy_id: policy_id.to_string(),
+        now,
+        templates,
+    };
+    // Authorized before the templates are looked at, so that a caller who may not delete learns nothing from them.
+    authorize_command(
+        state.authorization_checker.as_ref(),
+        caller.clone(),
+        SignaturePolicies::ID,
+        &command((state.policy.clock)(), Vec::new()),
+    )
+    .await
+    .map_err(PolicyError::Authorization)?;
+
+    let facts = Facts::gather(state, &caller).await?;
+    let result = command_handler(
         state.authorization_checker.clone(),
         caller,
         SignaturePolicies::ID,
         &state.command.signature_policies,
-        SignaturePolicyCommand::DeletePolicy {
-            policy_id: policy_id.to_string(),
-        },
+        command(facts.now, facts.all_templates()),
     )
-    .await?;
-    Ok(())
+    .await;
+    match result {
+        Err(CommandHandlerError::Aggregate(AggregateError::UserError(SignaturePolicyError::DeletionRefused(
+            findings,
+        )))) => Err(PolicyError::DeletionRefused(told(findings, &facts))),
+        result => Ok(result?),
+    }
 }
 
 /// What every template the caller can read is signed with, now and next, and the policy each entry comes from.
@@ -1093,7 +1159,7 @@ mod tests {
     use crate::key::usage::Unused;
     use crate::kms_state;
     use crate::policy::ports::test_utils::{Ready, Templates, TestClock};
-    use crate::policy::ports::PolicyPorts;
+    use crate::policy::ports::{CredentialFormat, PolicyPorts};
     use crate::policy::schedule::tests::{entry, instant};
     use agent_store::in_memory::InMemory;
     use shared_kernel::authorization::{Actor, AuthorizationChecker};
@@ -1103,6 +1169,7 @@ mod tests {
     const T0: &str = "2026-01-01T00:00:00Z";
     const T1: &str = "2026-03-01T00:00:00Z";
     const T2: &str = "2026-06-01T00:00:00Z";
+    const T3: &str = "2026-09-01T00:00:00Z";
 
     /// Hides the template `secret` from everyone but internal callers, and lets `reader` only read.
     struct Restricted;
@@ -1130,6 +1197,7 @@ mod tests {
         state: KmsState,
         clock: TestClock,
         ready: Arc<Ready>,
+        templates: Arc<Templates>,
     }
 
     /// A seeded Key Management System at `T0`, issuing with `did_method`, with keys of ES256 and `EdDSA`, and the
@@ -1137,14 +1205,15 @@ mod tests {
     async fn world_with(did_method: SupportedDidMethod) -> World {
         let clock = TestClock::at(T0);
         let ready = Arc::new(Ready::with(did_method, &[ES256, EdDSA]));
+        let templates = Arc::new(Templates::of(&[
+            ("diploma", "Diploma", TemplateStatus::Published),
+            ("badge", "Badge", TemplateStatus::Draft),
+            ("secret", "Secret", TemplateStatus::Published),
+            ("old", "Old", TemplateStatus::Archived),
+        ]));
         let policy = PolicyPorts {
             clock: clock.clock(),
-            templates: Arc::new(Templates::of(&[
-                ("diploma", "Diploma", TemplateStatus::Published),
-                ("badge", "Badge", TemplateStatus::Draft),
-                ("secret", "Secret", TemplateStatus::Published),
-                ("old", "Old", TemplateStatus::Archived),
-            ])),
+            templates: templates.clone(),
             readiness: ready.clone(),
         };
         let mut state = kms_state(
@@ -1158,8 +1227,32 @@ mod tests {
         .await;
         state.authorization_checker = Arc::new(Restricted);
         seed_policies(&state).await.unwrap();
-        World { state, clock, ready }
+        World {
+            state,
+            clock,
+            ready,
+            templates,
+        }
     }
+
+    /// A world with a key of ML-DSA-65 too, and the template `card`, whose credentials are issued as `jwt_vc_json`.
+    async fn world_with_card() -> World {
+        let world = world().await;
+        world.ready.set(&[ES256, EdDSA, MlDsa65]);
+        world.templates.add(card(TemplateStatus::Published));
+        world
+    }
+
+    fn card(status: TemplateStatus) -> TemplateInfo {
+        TemplateInfo {
+            id: "card".to_string(),
+            title: "Card".to_string(),
+            status,
+            format: CredentialFormat::JwtVcJson,
+        }
+    }
+
+    const CARD_AS_JWT_VC_JSON: &str = "The credentials of the template `Card` are issued as `jwt_vc_json`, which";
 
     async fn world() -> World {
         world_with(SupportedDidMethod::Web).await
@@ -1588,6 +1681,408 @@ mod tests {
 
         assert_eq!(signing(&world, "diploma").await, [ES256]);
         assert!(matches!(default, Err(PolicyError::DefaultNotDeletable)));
+    }
+
+    #[tokio::test]
+    async fn algorithms_that_cannot_sign_the_format_of_a_template_refuse_the_policy() {
+        let world = world_with_card().await;
+        let create = |template: &'static str, entry: ScheduleEntryDraft| {
+            let state = &world.state;
+            async move { create_signature_policy(state, user(), &draft(&[template], vec![entry])).await }
+        };
+
+        let ml_dsa = refusal(create("card", ScheduleEntryDraft::now(&[MlDsa65])).await);
+        let later = refusal(create("card", ScheduleEntryDraft::at(instant(T1), &[MlDsa65])).await);
+        let two = refusal(create("card", ScheduleEntryDraft::now(&[ES256, EdDSA])).await);
+        let both = refusal(create("card", ScheduleEntryDraft::now(&[ES256, MlDsa65])).await);
+        let sd_jwt = create("diploma", ScheduleEntryDraft::now(&[ES256, MlDsa65])).await;
+        let signable = create("card", ScheduleEntryDraft::now(&[EdDSA])).await;
+
+        assert_eq!(
+            ml_dsa,
+            [Finding::new(
+                FindingType::FormatNotSignable,
+                format!("{CARD_AS_JWT_VC_JSON} can't be signed with ML-DSA-65.")
+            )
+            .with_template("card")
+            .with_algorithm("ML-DSA-65")
+            .with_effective_from(instant(T0))]
+        );
+        assert_eq!(kinds(&later), [FindingType::FormatNotSignable]);
+        assert_eq!(later[0].effective_from, Some(instant(T1)));
+        assert_eq!(
+            two,
+            [Finding::new(
+                FindingType::FormatNotSignable,
+                format!("{CARD_AS_JWT_VC_JSON} can't be signed with two algorithms.")
+            )
+            .with_template("card")
+            .with_effective_from(instant(T0))]
+        );
+        assert_eq!(
+            both.iter()
+                .map(|finding| finding.algorithm.as_deref())
+                .collect::<Vec<_>>(),
+            [None, Some("ML-DSA-65")]
+        );
+        assert!(sd_jwt.is_ok());
+        assert!(signable.is_ok());
+        assert_eq!(signing(&world, "card").await, [EdDSA]);
+    }
+
+    #[tokio::test]
+    async fn the_default_policy_takes_no_algorithm_that_cannot_sign_a_template_it_decides_for() {
+        let world = world_with_card().await;
+        world.clock.set(T1);
+        let to_ml_dsa = draft(&[], vec![ScheduleEntryDraft::now(&[MlDsa65])]);
+
+        let refused = refusal(update_signature_policy(&world.state, user(), DEFAULT_POLICY_ID, &to_ml_dsa).await);
+
+        // The Default decides for the template until the first entry of the policy that names it starts.
+        let cards = create_signature_policy(
+            &world.state,
+            user(),
+            &draft(&["card"], vec![ScheduleEntryDraft::at(instant(T2), &[ES256])]),
+        )
+        .await
+        .unwrap();
+        let until_named = refusal(update_signature_policy(&world.state, user(), DEFAULT_POLICY_ID, &to_ml_dsa).await);
+
+        update_signature_policy(
+            &world.state,
+            user(),
+            &cards.id,
+            &draft(&["card"], vec![ScheduleEntryDraft::now(&[ES256])]),
+        )
+        .await
+        .unwrap();
+        let saved = update_signature_policy(&world.state, user(), DEFAULT_POLICY_ID, &to_ml_dsa).await;
+
+        assert_eq!(kinds(&refused), [FindingType::FormatNotSignable]);
+        assert_eq!(refused[0].template_id.as_deref(), Some("card"));
+        assert_eq!(kinds(&until_named), [FindingType::FormatNotSignable]);
+        assert!(saved.is_ok());
+        assert_eq!(signing(&world, "card").await, [ES256]);
+        assert_eq!(signing(&world, "diploma").await, [MlDsa65]);
+    }
+
+    /// A world at `T1` whose Default signs with ML-DSA-65, and the policy that signs the credentials of `card` with
+    /// ES256.
+    async fn world_with_card_under_its_own_policy() -> (World, SignaturePolicyReport) {
+        let world = world_with_card().await;
+        world.clock.set(T1);
+        let cards = create_signature_policy(
+            &world.state,
+            user(),
+            &draft(&["card"], vec![ScheduleEntryDraft::now(&[ES256])]),
+        )
+        .await
+        .unwrap();
+        update_signature_policy(
+            &world.state,
+            user(),
+            DEFAULT_POLICY_ID,
+            &draft(&[], vec![ScheduleEntryDraft::now(&[MlDsa65])]),
+        )
+        .await
+        .unwrap();
+        (world, cards)
+    }
+
+    #[tokio::test]
+    async fn a_template_is_not_left_to_a_default_policy_that_cannot_sign_its_format() {
+        let (world, cards) = world_with_card_under_its_own_policy().await;
+
+        let unnamed =
+            refusal(update_signature_policy(&world.state, user(), &cards.id, &draft(&["diploma"], vec![])).await);
+        let deleted = delete_signature_policy(&world.state, user(), &cards.id).await;
+
+        let expected = [Finding::new(
+            FindingType::FormatNotSignable,
+            format!("{CARD_AS_JWT_VC_JSON} can't be signed with ML-DSA-65 under the Default Signature Policy."),
+        )
+        .with_template("card")
+        .with_algorithm("ML-DSA-65")
+        .with_effective_from(instant(T1))];
+        assert_eq!(unnamed, expected);
+        let Err(error @ PolicyError::DeletionRefused(_)) = deleted else {
+            panic!("expected a refused deletion, got {deleted:?}");
+        };
+        assert_eq!(
+            error.to_string(),
+            format!("The policy can't be deleted: {}", expected[0].message)
+        );
+        assert_eq!(signing(&world, "card").await, [ES256]);
+    }
+
+    #[tokio::test]
+    async fn a_policy_is_deleted_when_the_default_can_sign_for_its_templates() {
+        let world = world_with_card().await;
+        let cards = create_signature_policy(
+            &world.state,
+            user(),
+            &draft(&["card"], vec![ScheduleEntryDraft::now(&[EdDSA])]),
+        )
+        .await
+        .unwrap();
+
+        let deleted = delete_signature_policy(&world.state, user(), &cards.id).await;
+
+        assert!(deleted.is_ok());
+        assert_eq!(signing(&world, "card").await, [ES256]);
+    }
+
+    #[tokio::test]
+    async fn an_archived_template_refuses_nothing() {
+        let (world, cards) = world_with_card_under_its_own_policy().await;
+        world.templates.set(vec![card(TemplateStatus::Archived)]);
+
+        let deleted = delete_signature_policy(&world.state, user(), &cards.id).await;
+        let dual = update_signature_policy(
+            &world.state,
+            user(),
+            DEFAULT_POLICY_ID,
+            &draft(&[], vec![ScheduleEntryDraft::at(instant(T2), &[ES256, MlDsa65])]),
+        )
+        .await;
+        let (_, summary) = get_signature_policy(&world.state, user(), DEFAULT_POLICY_ID)
+            .await
+            .unwrap();
+
+        assert!(deleted.is_ok());
+        assert!(dual.is_ok());
+        assert_eq!(summary.warnings, []);
+    }
+
+    #[tokio::test]
+    async fn the_default_policy_decides_for_a_named_template_until_its_policy_starts() {
+        let world = world_with_card().await;
+        world.clock.set(T1);
+        create_signature_policy(
+            &world.state,
+            user(),
+            &draft(&["card"], vec![ScheduleEntryDraft::at(instant(T2), &[ES256])]),
+        )
+        .await
+        .unwrap();
+        let default_to_ml_dsa = |at: &'static str| {
+            let state = &world.state;
+            let entry = ScheduleEntryDraft::at(instant(at), &[MlDsa65]);
+            async move { update_signature_policy(state, user(), DEFAULT_POLICY_ID, &draft(&[], vec![entry])).await }
+        };
+
+        let before_the_policy_starts = refusal(default_to_ml_dsa("2026-05-01T00:00:00Z").await);
+        // Of two entries that start together, the one of the policy that names the template decides.
+        let as_the_policy_starts = default_to_ml_dsa(T2).await;
+
+        assert_eq!(kinds(&before_the_policy_starts), [FindingType::FormatNotSignable]);
+        assert!(as_the_policy_starts.is_ok());
+    }
+
+    #[tokio::test]
+    async fn algorithms_that_cannot_sign_a_template_do_not_come_to_decide_for_it_longer() {
+        let world = world().await;
+        world.ready.set(&[ES256, EdDSA, MlDsa65]);
+        world.clock.set(T1);
+        update_signature_policy(
+            &world.state,
+            user(),
+            DEFAULT_POLICY_ID,
+            &draft(&[], vec![ScheduleEntryDraft::now(&[MlDsa65])]),
+        )
+        .await
+        .unwrap();
+        // Created under the Default, which can't sign its credentials: only warned about.
+        world.templates.add(card(TemplateStatus::Published));
+        let cards = create_signature_policy(
+            &world.state,
+            user(),
+            &draft(&["card"], vec![ScheduleEntryDraft::at(instant(T2), &[ES256])]),
+        )
+        .await
+        .unwrap();
+        let starting = |at: &'static str| {
+            let state = &world.state;
+            let id = cards.id.clone();
+            let entry = ScheduleEntryDraft::at(instant(at), &[ES256]);
+            async move { update_signature_policy(state, user(), &id, &draft(&["card"], vec![entry])).await }
+        };
+
+        let later = refusal(starting(T3).await);
+        let deleted = delete_signature_policy(&world.state, user(), &cards.id).await;
+        let earlier = starting("2026-05-01T00:00:00Z").await;
+
+        assert_eq!(
+            later,
+            [Finding::new(
+                FindingType::FormatNotSignable,
+                format!("{CARD_AS_JWT_VC_JSON} can't be signed with ML-DSA-65 under the Default Signature Policy.")
+            )
+            .with_template("card")
+            .with_algorithm("ML-DSA-65")
+            .with_effective_from(instant(T1))]
+        );
+        assert!(matches!(deleted, Err(PolicyError::DeletionRefused(_))));
+        assert!(earlier.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_refused_deletion_does_not_name_a_hidden_template() {
+        let world = world().await;
+        world.ready.set(&[ES256, EdDSA, MlDsa65]);
+        world.clock.set(T1);
+        world.templates.set(vec![TemplateInfo {
+            id: "secret".to_string(),
+            ..card(TemplateStatus::Published)
+        }]);
+        let secrets = create_signature_policy(
+            &world.state,
+            Caller::Internal,
+            &draft(&["secret"], vec![ScheduleEntryDraft::now(&[ES256])]),
+        )
+        .await
+        .unwrap();
+        update_signature_policy(
+            &world.state,
+            user(),
+            DEFAULT_POLICY_ID,
+            &draft(&[], vec![ScheduleEntryDraft::now(&[MlDsa65])]),
+        )
+        .await
+        .unwrap();
+
+        let deleted = delete_signature_policy(&world.state, user(), &secrets.id).await;
+
+        let Err(PolicyError::DeletionRefused(findings)) = deleted else {
+            panic!("expected a refused deletion, got {deleted:?}");
+        };
+        assert_eq!(
+            findings,
+            [Finding::new(
+                FindingType::FormatNotSignable,
+                "This concerns a template you can't see."
+            )
+            .with_algorithm("ML-DSA-65")
+            .with_effective_from(instant(T1))]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_template_added_under_algorithms_that_cannot_sign_its_format_is_warned_about() {
+        let world = world().await;
+        world.ready.set(&[ES256, EdDSA, MlDsa65]);
+        world.clock.set(T1);
+        let dual_later = ScheduleEntryDraft::at(instant(T2), &[ES256, MlDsa65]);
+        update_signature_policy(
+            &world.state,
+            user(),
+            DEFAULT_POLICY_ID,
+            &draft(&[], vec![ScheduleEntryDraft::now(&[MlDsa65]), dual_later.clone()]),
+        )
+        .await
+        .unwrap();
+
+        world.templates.add(card(TemplateStatus::Published));
+        let (_, summary) = get_signature_policy(&world.state, user(), DEFAULT_POLICY_ID)
+            .await
+            .unwrap();
+        // What is stored refuses nothing: only what a save adds does.
+        let resaved = update_signature_policy(
+            &world.state,
+            user(),
+            DEFAULT_POLICY_ID,
+            &draft(&[], vec![dual_later.clone()]),
+        )
+        .await;
+        let added = refusal(
+            update_signature_policy(
+                &world.state,
+                user(),
+                DEFAULT_POLICY_ID,
+                &draft(&[], vec![dual_later, ScheduleEntryDraft::at(instant(T3), &[MlDsa65])]),
+            )
+            .await,
+        );
+
+        assert_eq!(
+            summary
+                .warnings
+                .iter()
+                .map(|warning| (warning.kind, warning.message.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    FindingType::FormatNotSignable,
+                    format!("{CARD_AS_JWT_VC_JSON} can't be signed with ML-DSA-65. They aren't issued.").as_str()
+                ),
+                (
+                    FindingType::FormatNotSignable,
+                    format!(
+                        "{CARD_AS_JWT_VC_JSON} can't be signed with two algorithms. From {}, they aren't issued.",
+                        instant(T2)
+                    )
+                    .as_str()
+                ),
+                (
+                    FindingType::FormatNotSignable,
+                    format!(
+                        "{CARD_AS_JWT_VC_JSON} can't be signed with ML-DSA-65. From {}, they aren't issued.",
+                        instant(T2)
+                    )
+                    .as_str()
+                ),
+            ]
+        );
+        assert!(resaved.is_ok());
+        assert_eq!(kinds(&added), [FindingType::FormatNotSignable]);
+        assert_eq!(added[0].effective_from, Some(instant(T3)));
+    }
+
+    #[tokio::test]
+    async fn a_hidden_template_refuses_algorithms_that_cannot_sign_its_format_without_being_named() {
+        let world = world().await;
+        world.ready.set(&[ES256, EdDSA, MlDsa65]);
+        world.clock.set(T1);
+        world.templates.set(vec![
+            TemplateInfo {
+                id: "secret".to_string(),
+                ..card(TemplateStatus::Published)
+            },
+            TemplateInfo {
+                id: "secret-too".to_string(),
+                ..card(TemplateStatus::Published)
+            },
+        ]);
+        let to_ml_dsa = draft(&[], vec![ScheduleEntryDraft::now(&[MlDsa65])]);
+
+        let refused = refusal(update_signature_policy(&world.state, user(), DEFAULT_POLICY_ID, &to_ml_dsa).await);
+        let validation = validate_signature_policy(&world.state, user(), Some(DEFAULT_POLICY_ID), &to_ml_dsa)
+            .await
+            .unwrap();
+
+        let hidden = Finding::new(
+            FindingType::FormatNotSignable,
+            "This concerns a template you can't see.",
+        )
+        .with_algorithm("ML-DSA-65")
+        .with_effective_from(instant(T1));
+        let visible = Finding::new(
+            FindingType::FormatNotSignable,
+            format!("{CARD_AS_JWT_VC_JSON} can't be signed with ML-DSA-65."),
+        )
+        .with_template("secret-too")
+        .with_algorithm("ML-DSA-65")
+        .with_effective_from(instant(T1));
+        assert_eq!(refused, [hidden, visible]);
+        assert_eq!(validation.errors, refused);
+        assert_eq!(
+            validation
+                .warnings
+                .iter()
+                .map(|warning| warning.template_id.as_deref())
+                .collect::<Vec<_>>(),
+            [Some("secret-too")]
+        );
     }
 
     #[tokio::test]

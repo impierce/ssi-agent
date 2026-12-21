@@ -369,6 +369,11 @@ With the flag enabled, policies decide which algorithms sign and verify credenti
   with one algorithm signs in compact serialization. Wallets and verifiers that only read compact JWS can't read a
   credential signed with two algorithms. A `jwt_vc_json` credential can't be signed with two algorithms, nor with
   ML-DSA.
+- The credentials of a template with the data model `w3c_vc_data_model_v1-1` or the holder type `organization` are
+  issued as `jwt_vc_json`. Saving or deleting a policy is refused when an entry with ML-DSA or two algorithms would
+  then come to decide for such a template, or decide for it longer than it does (`format-not-signable`), unless the
+  template is archived. What is stored refuses nothing: a template created under such an entry is warned about in the
+  summary of the policy the entry belongs to, and its credentials are not issued.
 - When an algorithm of the entry in force has no key that can sign for the issuing DID, credentials of the affected
   templates are not issued ([No Signing Key For Algorithm](../problem-details/issuance.md#no-signing-key-for-algorithm)).
   No other algorithm signs instead. `did:key` and `did:jwk` issuers sign with ES256 or EdDSA only, and never with two

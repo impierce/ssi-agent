@@ -1589,6 +1589,20 @@ pub mod credential_tests {
         );
     }
 
+    /// Policies refuse for a `jwt_vc_json` template what can't sign its credentials.
+    #[test]
+    fn jwt_vc_json_is_signed_with_the_algorithms_policies_take_for_it() {
+        use agent_shared::signing_algorithms::{CREDENTIAL_SIGNING_ALGORITHMS, JWT_VC_JSON_SIGNING_ALGORITHMS};
+
+        for algorithm in CREDENTIAL_SIGNING_ALGORITHMS {
+            assert_eq!(
+                jwt_vc_json_algorithm(algorithm).is_ok(),
+                JWT_VC_JSON_SIGNING_ALGORITHMS.contains(&algorithm),
+                "{algorithm}"
+            );
+        }
+    }
+
     /// The test issuer, with a key of each of `algorithms` signing for the preferred DID method as a verification
     /// method of `did:web:example.org`, and those keys.
     async fn issuer_with_keys(
