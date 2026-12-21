@@ -177,7 +177,7 @@ fn status_schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
         (status = 201, description = "New template created successfully", headers(("Location", description = "The path of the newly created template")), body = TemplateDto),
         (status = 400, description = "Malformed JSON request body, an empty `title`, or an invalid template definition"),
         (status = 422, description = "Request body does not match the expected schema"),
-        (status = 500, description = "The template was created, but could not be read back: `Created Resource Unavailable`, with its ID in `resourceId`. Don't retry"),
+        (status = 500, description = "`Created Resource Unavailable`, with its ID in `resourceId`: the template was created, but could not be read back. Don't retry. Any other `500` may or may not have created the template, for example when the store committed but its acknowledgement was lost: check the template list before retrying"),
     )
 )]
 #[axum_macros::debug_handler]
@@ -273,7 +273,7 @@ pub struct DuplicateTemplateEndpointRequest {
         (status = 201, description = "Duplicate created successfully", headers(("Location", description = "The path of the newly created template")), body = TemplateDto),
         (status = 400, description = "Malformed JSON request body"),
         (status = 422, description = "Source template not found, or the request body does not match the expected schema"),
-        (status = 500, description = "`Created Resource Unavailable`, with its ID in `resourceId`: the duplicate was created, but could not be read back. Don't retry. Any other `500`, such as `Database Connection Error`: no duplicate was created. Retry later"),
+        (status = 500, description = "`Created Resource Unavailable`, with its ID in `resourceId`: the duplicate was created, but could not be read back. Don't retry. Any other `500` may or may not have created the duplicate, for example when the store committed but its acknowledgement was lost: check the template list before retrying"),
     )
 )]
 #[axum_macros::debug_handler]

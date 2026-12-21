@@ -1330,7 +1330,7 @@ paths:
         '422':
           description: Request body does not match the expected schema
         '500':
-          description: 'The catalog was created, but could not be read back: `Created Resource Unavailable`, with its ID in `resourceId`. Don''t retry'
+          description: '`Created Resource Unavailable`, with its ID in `resourceId`: the catalog was created, but could not be read back. Don''t retry. Any other `500` may or may not have created the catalog, for example when the store committed but its acknowledgement was lost: check the catalog list before retrying'
   /v0/create-new-template:
     post:
       tags:
@@ -1394,7 +1394,7 @@ paths:
         '422':
           description: Request body does not match the expected schema
         '500':
-          description: 'The template was created, but could not be read back: `Created Resource Unavailable`, with its ID in `resourceId`. Don''t retry'
+          description: '`Created Resource Unavailable`, with its ID in `resourceId`: the template was created, but could not be read back. Don''t retry. Any other `500` may or may not have created the template, for example when the store committed but its acknowledgement was lost: check the template list before retrying'
   /v0/create-public-offer:
     post:
       tags:
@@ -1846,7 +1846,7 @@ paths:
         '422':
           description: Source template not found, or the request body does not match the expected schema
         '500':
-          description: '`Created Resource Unavailable`, with its ID in `resourceId`: the duplicate was created, but could not be read back. Don''t retry. Any other `500`, such as `Database Connection Error`: no duplicate was created. Retry later'
+          description: '`Created Resource Unavailable`, with its ID in `resourceId`: the duplicate was created, but could not be read back. Don''t retry. Any other `500` may or may not have created the duplicate, for example when the store committed but its acknowledgement was lost: check the template list before retrying'
   /v0/events:
     get:
       tags:

@@ -78,7 +78,7 @@ pub struct CreateCatalogRequest {
         (status = 201, description = "Catalog created successfully", body = CatalogDto),
         (status = 400, description = "Malformed JSON request body, or an empty catalog name"),
         (status = 422, description = "Request body does not match the expected schema"),
-        (status = 500, description = "The catalog was created, but could not be read back: `Created Resource Unavailable`, with its ID in `resourceId`. Don't retry"),
+        (status = 500, description = "`Created Resource Unavailable`, with its ID in `resourceId`: the catalog was created, but could not be read back. Don't retry. Any other `500` may or may not have created the catalog, for example when the store committed but its acknowledgement was lost: check the catalog list before retrying"),
     )
     )]
 #[axum_macros::debug_handler]
