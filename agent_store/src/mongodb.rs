@@ -9,7 +9,7 @@ use mongodb::bson::{self, doc, oid::ObjectId, Document};
 use mongodb::options::FindOptions;
 use shared_kernel::event_bus::{
     CloudEvent, EventBusError, EventFilter, EventHistoryReader, EventSource, EventSourceStream, HistoryAscendingResult,
-    HistoryPosition, Position, ResumeAfter, SourceEvent, SubscribePosition,
+    HistoryPosition, Position, ResumeAfter, SourceEvent, StoredEvent, SubscribePosition,
 };
 use shared_kernel::integration_event::EventProjector;
 use shared_kernel::{
@@ -609,11 +609,22 @@ impl EventHistoryReader for MongoEventSource {
         })
     }
 
-    async fn event(&self, event_id: &str) -> Result<Option<CloudEvent>, EventBusError> {
+    /// An event whose document has no `ObjectId` `_id` fails, as resuming after it does: it has no position.
+    async fn event(&self, event_id: &str) -> Result<Option<StoredEvent>, EventBusError> {
         let collection = self.events_collection().await?;
-        Ok(event_document(&collection, event_id)
-            .await?
-            .and_then(|document| self.convert_document(&document)))
+        let Some(document) = event_document(&collection, event_id).await? else {
+            return Ok(None);
+        };
+        let Some(event) = self.convert_document(&document) else {
+            return Ok(None);
+        };
+        let document_id = document
+            .get_object_id("_id")
+            .map_err(|error| EventBusError::Source(error.to_string()))?;
+        Ok(Some(StoredEvent {
+            event,
+            position: HistoryPosition::new(document_id.bytes().to_vec()),
+        }))
     }
 }
 
@@ -860,7 +871,24 @@ mod tests {
 
         let event = reader.event("template:t2:1").await.unwrap();
 
-        assert_eq!(event.map(|event| event.id), Some("template:t2:1".to_string()));
+        assert_eq!(event.map(|stored| stored.event.id), Some("template:t2:1".to_string()));
+    }
+
+    #[cfg(feature = "docker-tests")]
+    #[tokio::test]
+    async fn resuming_after_an_events_position_resumes_after_the_event() {
+        let (_container, reader) = reader_with_templates(&["t1", "t2", "t3"]).await;
+        let position = reader.event("template:t2:1").await.unwrap().unwrap().position;
+
+        let resumed = reader
+            .history_ascending(&EventFilter::default(), Some(&ResumeAfter::Position(position)), Some(1))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            resumed.events.iter().map(|event| event.id.as_str()).collect::<Vec<_>>(),
+            ["template:t3:1"]
+        );
     }
 
     #[test]

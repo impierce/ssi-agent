@@ -245,6 +245,15 @@ impl std::fmt::Display for HistoryPosition {
     }
 }
 
+/// A stored event and where it is in the store's order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredEvent {
+    /// The event.
+    pub event: CloudEvent,
+    /// Its position: a catch-up after the event resumes after this position.
+    pub position: HistoryPosition,
+}
+
 /// Where a catch-up resumes: after an event the client received, or after a position it was handed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResumeAfter {
@@ -330,13 +339,14 @@ pub trait EventHistoryReader: Send + Sync + 'static {
         limit: Option<usize>,
     ) -> Result<HistoryAscendingResult, EventBusError>;
 
-    /// The stored event with id `event_id`, or `None` if there is none. Found exactly as
-    /// [`EventHistoryReader::history_ascending`] finds the event of a [`ResumeAfter::Event`].
+    /// The stored event with id `event_id` and its position, or `None` if there is none. Found exactly as
+    /// [`EventHistoryReader::history_ascending`] finds the event of a [`ResumeAfter::Event`], so resuming after the
+    /// position resumes after the event without looking it up again.
     ///
     /// # Errors
     ///
     /// Returns [`EventBusError::Source`] when the store fails.
-    async fn event(&self, event_id: &str) -> Result<Option<CloudEvent>, EventBusError>;
+    async fn event(&self, event_id: &str) -> Result<Option<StoredEvent>, EventBusError>;
 }
 
 use std::collections::{HashSet, VecDeque};
@@ -685,7 +695,7 @@ impl EventBusHandle {
     /// # Errors
     ///
     /// Returns an [`EventBusError`] if the underlying [`EventHistoryReader`] fails.
-    pub async fn event(&self, event_id: &str) -> Result<Option<CloudEvent>, EventBusError> {
+    pub async fn event(&self, event_id: &str) -> Result<Option<StoredEvent>, EventBusError> {
         if let Some(reader) = self.history_reader() {
             return reader.event(event_id).await;
         }
@@ -697,9 +707,11 @@ impl EventBusHandle {
         Ok(lock
             .events
             .iter()
-            .map(|(_, event)| event)
-            .find(|event| event.id == event_id)
-            .cloned())
+            .find(|(_, event)| event.id == event_id)
+            .map(|(sequence, event)| StoredEvent {
+                event: event.clone(),
+                position: lock.position(*sequence),
+            }))
     }
 
     /// The persistent history reader, if one is set.
@@ -1036,7 +1048,7 @@ mod tests {
                 Err(EventBusError::Source("connection timeout".to_string()))
             }
 
-            async fn event(&self, _event_id: &str) -> Result<Option<CloudEvent>, EventBusError> {
+            async fn event(&self, _event_id: &str) -> Result<Option<StoredEvent>, EventBusError> {
                 unreachable!("this test looks up no event")
             }
         }
@@ -1064,7 +1076,7 @@ mod tests {
                 Ok(HistoryAscendingResult::default())
             }
 
-            async fn event(&self, _event_id: &str) -> Result<Option<CloudEvent>, EventBusError> {
+            async fn event(&self, _event_id: &str) -> Result<Option<StoredEvent>, EventBusError> {
                 unreachable!("this test looks up no event")
             }
         }
@@ -1344,6 +1356,32 @@ mod tests {
         let deserialized: CloudEvent = serde_json::from_value(json).unwrap();
         assert_eq!(deserialized.extension.callerid, None);
         assert_eq!(deserialized.extension.callertype, None);
+    }
+
+    #[tokio::test]
+    async fn resuming_after_an_events_position_resumes_after_the_event() {
+        let handle = EventBusHandle::new(16);
+        for sequence in 1..=3 {
+            handle.publish(sample_cloud_event(
+                "credential",
+                "cred-1",
+                sequence,
+                "com.impierce.unicore.issuance.credential.issued",
+                serde_json::json!({}),
+                None,
+            ));
+        }
+        let position = handle.event("credential:cred-1:2").await.unwrap().unwrap().position;
+
+        let resumed = handle
+            .history_ascending(&EventFilter::default(), Some(&ResumeAfter::Position(position)), None)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            resumed.events.iter().map(|event| event.id.as_str()).collect::<Vec<_>>(),
+            ["credential:cred-1:3"]
+        );
     }
 
     #[tokio::test]

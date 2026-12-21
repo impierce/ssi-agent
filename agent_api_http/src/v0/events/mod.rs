@@ -157,15 +157,16 @@ const MAX_CATCHUP_LIMIT: usize = 1000;
 
 /// How many events one catch-up checks at most, whether the caller receives them or not: twice the largest `limit`, so
 /// a caller who receives at least half of the matching events still gets a full catch-up. Each check reads the
-/// caller's access, so this bounds what one connection costs. Catch-up is held in memory before anything streams, and
+/// caller's access, so this bounds what one connection costs. The `Last-Event-ID` event counts as one check, also when
+/// it doesn't exist, so that an unknown event and one the caller doesn't receive leave the same checks. Catch-up is held in memory before anything streams, and
 /// no read asks for more than the checks left (plus one, for the latest events), so this also bounds memory. When
 /// catch-up after a resume point stops here, its `truncated` frame resumes after the last event checked.
 const MAX_CATCHUP_CHECKS: usize = 2 * MAX_CATCHUP_LIMIT;
 
-/// How often one catch-up reads the event store at most. A read can return no events when the store's own scan stops
-/// first, so [`MAX_CATCHUP_CHECKS`] alone doesn't bound the reads. Twenty reads of the default `limit` check as many
-/// events as [`MAX_CATCHUP_CHECKS`] allows. When catch-up stops here, its `truncated` frame resumes after the last event
-/// read.
+/// How often one catch-up reads the event store at most, looking up the `Last-Event-ID` event included. A read can
+/// return no events when the store's own scan stops first, so [`MAX_CATCHUP_CHECKS`] alone doesn't bound the reads.
+/// Twenty reads of the default `limit` check as many events as [`MAX_CATCHUP_CHECKS`] allows. When catch-up stops here,
+/// its `truncated` frame resumes after the last event read.
 const MAX_CATCHUP_READS: usize = 20;
 
 /// The number of catch-up events a request asks for: [`DEFAULT_CATCHUP_LIMIT`] when it names none, at most
@@ -447,31 +448,21 @@ impl<'a> CatchUp<'a> {
     /// exactly like an unknown one, with the latest events and a gap, so a guessed `Last-Event-ID` can't tell whether a
     /// withheld event exists. Fails if delivery can't be decided.
     async fn after(mut self, resume: Option<&ResumeAfter>, limit: usize) -> Result<HistoryAscendingResult, ApiError> {
-        let Some(resume) = resume else {
-            return self.latest(limit, false).await;
+        let resume = match resume {
+            None => return self.latest(limit, false).await,
+            Some(ResumeAfter::Event(event_id)) => match self.position_of(event_id).await? {
+                Some(position) => ResumeAfter::Position(position),
+                None => return self.latest(limit, true).await,
+            },
+            Some(ResumeAfter::Position(position)) => ResumeAfter::Position(position.clone()),
         };
-        if let ResumeAfter::Event(event_id) = resume {
-            let event = self
-                .state
-                .event_bus
-                .event(event_id)
-                .await
-                .map_err(|error| error.into_api_error())?;
-            let receivable = match event {
-                Some(event) => self.receives(&event).await?,
-                None => false,
-            };
-            if !receivable {
-                return self.latest(limit, true).await;
-            }
-        }
         if limit == 0 {
             // Live only: nothing to decide, but a resume point no longer in history is still reported as a gap.
-            return self.read(Some(resume), 0).await;
+            return self.read(Some(&resume), 0).await;
         }
 
         let page_size = self.page_size(limit);
-        let mut page = self.read(Some(resume), page_size).await?;
+        let mut page = self.read(Some(&resume), page_size).await?;
         if page.gap_detected {
             return self.latest(limit, true).await;
         }
@@ -548,6 +539,33 @@ impl<'a> CatchUp<'a> {
             truncated,
             resume_after: None,
         })
+    }
+
+    /// The position of the event `event_id`, if the caller receives it. Costs one read and one check whether the event
+    /// exists or not, so an unknown event and one the caller doesn't receive leave the same budget and answer alike.
+    async fn position_of(&mut self, event_id: &str) -> Result<Option<HistoryPosition>, ApiError> {
+        self.reads += 1;
+        self.checks += 1;
+        let stored = self
+            .state
+            .event_bus
+            .event(event_id)
+            .await
+            .map_err(|error| error.into_api_error())?;
+        let Some(stored) = stored else {
+            return Ok(None);
+        };
+        let receivable = self
+            .state
+            .authorization_checker
+            .may_receive_event(self.caller, &stored.event)
+            .await
+            .map_err(|error| error.into_api_error())?;
+        if receivable {
+            Ok(Some(stored.position))
+        } else {
+            Ok(None)
+        }
     }
 
     /// Look ahead one event per read because only the end of a page has a cursor. This lets a reconnect skip
@@ -751,6 +769,7 @@ fn event_frame(cloud_event: &CloudEvent) -> sse::Event {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use shared_kernel::event_bus::StoredEvent;
 
     #[tokio::test]
     async fn test_events_sse_route() {
@@ -1078,7 +1097,7 @@ mod tests {
                 Err(EventBusError::Source("MongoDB failure".to_string()))
             }
 
-            async fn event(&self, _event_id: &str) -> Result<Option<CloudEvent>, EventBusError> {
+            async fn event(&self, _event_id: &str) -> Result<Option<StoredEvent>, EventBusError> {
                 unreachable!("this test looks up no event")
             }
         }
@@ -1118,7 +1137,7 @@ mod tests {
             })
         }
 
-        async fn event(&self, _event_id: &str) -> Result<Option<CloudEvent>, EventBusError> {
+        async fn event(&self, _event_id: &str) -> Result<Option<StoredEvent>, EventBusError> {
             unreachable!("this test looks up no event")
         }
     }
@@ -1186,7 +1205,7 @@ mod tests {
                 ))
             }
 
-            async fn event(&self, _event_id: &str) -> Result<Option<CloudEvent>, EventBusError> {
+            async fn event(&self, _event_id: &str) -> Result<Option<StoredEvent>, EventBusError> {
                 unreachable!("this test looks up no event")
             }
         }
@@ -2055,8 +2074,19 @@ mod tests {
 
     /// History holding `events` in order, each at the position of its index, read in pages as the event store reads
     /// them: up to `limit` events after the resume point, truncated at the last one returned when more follow, or the
-    /// latest `limit` events without a resume point.
-    struct PagedHistory(Vec<CloudEvent>);
+    /// latest `limit` events without a resume point. Counts its reads, looking up an event included.
+    struct PagedHistory {
+        events: Vec<CloudEvent>,
+        reads: std::sync::atomic::AtomicUsize,
+    }
+
+    /// Paged history of the events about `subjects`.
+    fn paged(subjects: &[String]) -> Arc<PagedHistory> {
+        Arc::new(PagedHistory {
+            events: subjects.iter().map(|subject| event_about(subject)).collect(),
+            reads: std::sync::atomic::AtomicUsize::new(0),
+        })
+    }
 
     fn position(index: usize) -> HistoryPosition {
         HistoryPosition::new(u32::try_from(index).unwrap().to_be_bytes().to_vec())
@@ -2070,10 +2100,11 @@ mod tests {
             resume: Option<&ResumeAfter>,
             limit: Option<usize>,
         ) -> Result<HistoryAscendingResult, EventBusError> {
+            self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let limit = limit.expect("catch-up always reads with a limit");
             let start = match resume {
                 None => {
-                    let events = self.0[self.0.len().saturating_sub(limit)..].to_vec();
+                    let events = self.events[self.events.len().saturating_sub(limit)..].to_vec();
                     return Ok(HistoryAscendingResult {
                         events,
                         ..HistoryAscendingResult::default()
@@ -2082,22 +2113,28 @@ mod tests {
                 Some(ResumeAfter::Position(position)) => {
                     usize::try_from(u32::from_be_bytes(position.as_bytes().try_into().unwrap())).unwrap() + 1
                 }
-                Some(ResumeAfter::Event(event_id)) => {
-                    self.0.iter().position(|event| &event.id == event_id).unwrap() + 1
-                }
+                Some(ResumeAfter::Event(_)) => unreachable!("catch-up resumes after the position its lookup found"),
             };
-            let end = (start + limit).min(self.0.len());
-            let truncated = end < self.0.len();
+            let end = (start + limit).min(self.events.len());
+            let truncated = end < self.events.len();
             Ok(HistoryAscendingResult {
-                events: self.0[start..end].to_vec(),
+                events: self.events[start..end].to_vec(),
                 gap_detected: false,
                 truncated,
                 resume_after: truncated.then(|| position(end - 1)),
             })
         }
 
-        async fn event(&self, event_id: &str) -> Result<Option<CloudEvent>, EventBusError> {
-            Ok(self.0.iter().find(|event| event.id == event_id).cloned())
+        async fn event(&self, event_id: &str) -> Result<Option<StoredEvent>, EventBusError> {
+            self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(self
+                .events
+                .iter()
+                .position(|event| event.id == event_id)
+                .map(|index| StoredEvent {
+                    event: self.events[index].clone(),
+                    position: position(index),
+                }))
         }
     }
 
@@ -2126,17 +2163,15 @@ mod tests {
         }
     }
 
-    /// The catch-up of at most `limit` events after `resume`, decided by `checker`, from paged history of `subjects`.
+    /// The catch-up of at most `limit` events after `resume`, decided by `checker`, from `history`.
     async fn paged_catch_up(
-        subjects: &[String],
+        history: Arc<PagedHistory>,
         checker: Arc<CountingChecker>,
         resume: Option<ResumeAfter>,
         limit: usize,
     ) -> HistoryAscendingResult {
         let event_bus = EventBusHandle::new(16);
-        event_bus.set_history_reader(Arc::new(PagedHistory(
-            subjects.iter().map(|subject| event_about(subject)).collect(),
-        )));
+        event_bus.set_history_reader(history);
         let state = EventsState::new(event_bus, checker);
         let caller = Caller::Actor(shared_kernel::authorization::Actor::user("test-user"));
 
@@ -2160,7 +2195,7 @@ mod tests {
         let checker = Arc::new(CountingChecker::default());
 
         let catch_up = paged_catch_up(
-            &subjects,
+            paged(&subjects),
             checker.clone(),
             Some(ResumeAfter::Event("first".to_string())),
             MAX_CATCHUP_LIMIT,
@@ -2181,7 +2216,7 @@ mod tests {
         let subjects = ["first", "shown-1", "shown-2", "hidden-1", "shown-3"].map(String::from);
 
         let catch_up = paged_catch_up(
-            &subjects,
+            paged(&subjects),
             Arc::new(CountingChecker::default()),
             Some(ResumeAfter::Event("first".to_string())),
             2,
@@ -2196,7 +2231,7 @@ mod tests {
     async fn latest_events_that_leave_older_ones_unchecked_are_truncated_without_a_position() {
         let subjects = followed_by_hidden(&["shown"], MAX_CATCHUP_CHECKS);
 
-        let catch_up = paged_catch_up(&subjects, Arc::new(CountingChecker::default()), None, 1).await;
+        let catch_up = paged_catch_up(paged(&subjects), Arc::new(CountingChecker::default()), None, 1).await;
 
         assert_eq!(
             catch_up,
@@ -2205,6 +2240,37 @@ mod tests {
                 ..HistoryAscendingResult::default()
             }
         );
+    }
+
+    #[tokio::test]
+    async fn a_catch_up_reads_no_more_often_than_it_may_looking_up_the_resume_event_included() {
+        let history = paged(&followed_by_hidden(&["first", "shown"], 2 * MAX_CATCHUP_READS));
+
+        paged_catch_up(
+            history.clone(),
+            Arc::new(CountingChecker::default()),
+            Some(ResumeAfter::Event("first".to_string())),
+            1,
+        )
+        .await;
+
+        assert_eq!(
+            history.reads.load(std::sync::atomic::Ordering::SeqCst),
+            MAX_CATCHUP_READS
+        );
+    }
+
+    #[tokio::test]
+    async fn a_withheld_resume_event_answers_like_an_unknown_one_at_the_check_limit() {
+        // Every check of the latest events is needed: one fewer left would leave the oldest unchecked.
+        let subjects = followed_by_hidden(&[], MAX_CATCHUP_CHECKS);
+        let resume = |event_id: &str| Some(ResumeAfter::Event(event_id.to_string()));
+        let checker = || Arc::new(CountingChecker::default());
+
+        let withheld = paged_catch_up(paged(&subjects), checker(), resume("hidden-0"), 1).await;
+
+        let unknown = paged_catch_up(paged(&subjects), checker(), resume("missing"), 1).await;
+        assert_eq!(withheld, unknown);
     }
 
     #[tokio::test]
