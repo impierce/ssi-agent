@@ -273,7 +273,7 @@ pub struct DuplicateTemplateEndpointRequest {
         (status = 201, description = "Duplicate created successfully", headers(("Location", description = "The path of the newly created template")), body = TemplateDto),
         (status = 400, description = "Malformed JSON request body"),
         (status = 422, description = "Source template not found, or the request body does not match the expected schema"),
-        (status = 500, description = "The duplicate was created, but could not be read back: `Created Resource Unavailable`, with its ID in `resourceId`. Don't retry"),
+        (status = 500, description = "`Created Resource Unavailable`, with its ID in `resourceId`: the duplicate was created, but could not be read back. Don't retry. Any other `500`, such as `Database Connection Error`: no duplicate was created. Retry later"),
     )
 )]
 #[axum_macros::debug_handler]
