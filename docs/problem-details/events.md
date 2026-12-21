@@ -57,7 +57,7 @@ This is not an error response but an SSE `error` frame that ends the stream. Eac
 - `{"error":"Authorization unavailable"}`: the state the decision needs could not be read.
 - `{"error":"Forbidden"}` or `{"error":"Unauthorized"}`: the authorization checker refused the caller instead of deciding the event, for example because it no longer lets them stream events.
 
-Catch-up events are decided before the stream opens, so there an undecidable event answers `503 Authorization Unavailable` instead (see `problem-details/authorization`). The `Last-Event-ID` event is the exception: when its delivery can't be decided, it is answered like an unknown event, so an outage doesn't reveal that a withheld event exists.
+Catch-up events are decided before the stream opens, so there an undecidable event answers `503 Authorization Unavailable` instead (see `problem-details/authorization`). The `Last-Event-ID` event is the exception: when its delivery can't be decided, it is answered like an unknown event, so an outage doesn't reveal that a withheld event exists. During such an outage, resuming after an event the caller did receive therefore also gets a `lagged` frame.
 
 ### Resolution
 

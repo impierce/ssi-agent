@@ -35,7 +35,8 @@ use crate::error::IntoApiErrorExt;
 use crate::extractors::{QueryParams, RequestActor};
 use http_api_problem::ApiError;
 use shared_kernel::authorization::{
-    AllowAllAuthorizationChecker, AuthorizationChecker, AuthorizationOperation, AuthorizationRequest,
+    AllowAllAuthorizationChecker, AuthorizationChecker, AuthorizationError, AuthorizationOperation,
+    AuthorizationRequest,
 };
 use std::sync::Arc;
 
@@ -566,10 +567,15 @@ impl<'a> CatchUp<'a> {
         {
             Ok(true) => Ok(Some(stored.position)),
             Ok(false) => Ok(None),
-            Err(error) => {
-                tracing::error!(%error, event_id, "Answering a Last-Event-ID event like an unknown one: delivery could not be decided");
+            Err(AuthorizationError::Unavailable) => {
+                tracing::error!(
+                    event_id,
+                    "Answering a Last-Event-ID event like an unknown one: delivery could not be decided"
+                );
                 Ok(None)
             }
+            // Refusing the caller says nothing about the event, and the stream check already refused such callers.
+            Err(error) => Err(error.into_api_error()),
         }
     }
 
@@ -1786,8 +1792,8 @@ mod tests {
         }
     }
 
-    /// Decides each event by its subject: one starting with `hidden` is withheld, `undecidable` can't be decided, others
-    /// are received.
+    /// Decides each event by its subject: one starting with `hidden` is withheld, `undecidable` can't be decided,
+    /// `refused` refuses the caller, others are received.
     struct SubjectChecker;
 
     #[async_trait::async_trait]
@@ -1807,6 +1813,7 @@ mod tests {
             match event.subject.as_deref() {
                 Some(subject) if subject.starts_with("hidden") => Ok(false),
                 Some("undecidable") => Err(shared_kernel::authorization::AuthorizationError::Unavailable),
+                Some("refused") => Err(shared_kernel::authorization::AuthorizationError::Forbidden),
                 _ => Ok(true),
             }
         }
@@ -2328,6 +2335,16 @@ mod tests {
 
         let unknown = catch_up_after(&["undecidable", "shown"], "missing", 0).await.unwrap();
         assert_eq!(undecidable, unknown);
+    }
+
+    #[tokio::test]
+    async fn a_resume_event_check_that_refuses_the_caller_is_refused() {
+        let error = catch_up_after(&["refused", "shown"], "refused", 0).await.unwrap_err();
+
+        assert_eq!(
+            (error.status(), error.title()),
+            (StatusCode::FORBIDDEN, Some("Forbidden"))
+        );
     }
 
     #[tokio::test]
