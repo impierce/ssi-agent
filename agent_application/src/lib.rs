@@ -19,7 +19,7 @@ use agent_issuance::{
 };
 use agent_kms::{
     adapter::{InMemoryKeyStore, KeyProviderAdapter, KeyProviderAdapters},
-    key::usage::KeyUsage,
+    key::publication::KeyPublication,
     key_provider::aggregate::KeyProviderType,
     kms_state,
     policy::{
@@ -42,7 +42,7 @@ use bc_event_publishing::{
     },
     domain::event_publisher::services::KnownEventTypes,
 };
-use document_keys::{DocumentKeyUsage, KmsKeySource};
+use document_keys::{DocumentKeyPublication, KmsKeySource};
 pub use event_verification::{core_event_verifiers, EventVerificationError, EventVerificationReport, EventVerifier};
 use kms_aws::AwsKmsAmbientKeyProvider;
 use kms_stackit::StackitKmsFactory;
@@ -260,7 +260,7 @@ pub async fn state_at(subject: Arc<Subject>, clock: Clock) -> io::Result<Applica
             kms_state = kms_state_if_enabled(
                 &builder,
                 &event_bus,
-                Arc::new(DocumentKeyUsage(states.0.clone())),
+                Arc::new(DocumentKeyPublication(states.0.clone())),
                 policy_ports(clock.clone(), states.1.clone(), subject.clone()),
             )
             .await?;
@@ -325,7 +325,7 @@ pub async fn state_at(subject: Arc<Subject>, clock: Clock) -> io::Result<Applica
             kms_state = kms_state_if_enabled(
                 &builder,
                 &event_bus,
-                Arc::new(DocumentKeyUsage(states.0.clone())),
+                Arc::new(DocumentKeyPublication(states.0.clone())),
                 policy_ports(clock.clone(), states.1.clone(), subject.clone()),
             )
             .await?;
@@ -381,7 +381,7 @@ pub async fn state_at(subject: Arc<Subject>, clock: Clock) -> io::Result<Applica
             kms_state = kms_state_if_enabled(
                 &InMemory,
                 &event_bus,
-                Arc::new(DocumentKeyUsage(states.0.clone())),
+                Arc::new(DocumentKeyPublication(states.0.clone())),
                 policy_ports(clock.clone(), states.1.clone(), subject.clone()),
             )
             .await?;
@@ -453,14 +453,14 @@ where
         .map_err(|err| io::Error::other(format!("Failed to build EventPublishingContext: {err}")))
 }
 
-/// Builds the Key Management System, which stays hidden unless the `kms` feature flag is enabled. `key_usage`, the
-/// identity's documents, keeps a key from being deleted while it signs for them.
+/// Builds the Key Management System, which stays hidden unless the `kms` feature flag is enabled. The keys are published
+/// in `key_publication`, the identity's `did:web` document.
 ///
 /// Fails when the deployment alias can't scope keys in AWS KMS, so that keys are never created outside it.
 async fn kms_state_if_enabled<CCB: CqrsComponentBuilder>(
     builder: &CCB,
     event_bus: &shared_kernel::event_bus::EventBusHandle,
-    key_usage: Arc<dyn KeyUsage>,
+    key_publication: Arc<dyn KeyPublication>,
     policy: PolicyPorts,
 ) -> io::Result<Option<Arc<KmsState>>> {
     if !config().feature.kms {
@@ -497,7 +497,7 @@ async fn kms_state_if_enabled<CCB: CqrsComponentBuilder>(
             event_bus,
             development_providers_allowed,
             adapters,
-            key_usage,
+            key_publication,
             policy,
         )
         .await,
@@ -625,7 +625,7 @@ pub async fn start_server(alias: String, router: axum::Router, port: u16) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_kms::key::usage::Unused;
+    use agent_kms::key::publication::NowherePublished;
     use agent_shared::config::set_config;
     use serial_test::serial;
 
@@ -635,17 +635,25 @@ mod tests {
         let event_bus = shared_kernel::event_bus::EventBusHandle::default();
 
         set_config().feature.kms = false;
-        assert!(
-            kms_state_if_enabled(&InMemory, &event_bus, Arc::new(Unused), PolicyPorts::default())
-                .await
-                .unwrap()
-                .is_none()
-        );
+        assert!(kms_state_if_enabled(
+            &InMemory,
+            &event_bus,
+            Arc::new(NowherePublished),
+            PolicyPorts::default()
+        )
+        .await
+        .unwrap()
+        .is_none());
 
         set_config().feature.kms = true;
-        let enabled = kms_state_if_enabled(&InMemory, &event_bus, Arc::new(Unused), PolicyPorts::default())
-            .await
-            .unwrap();
+        let enabled = kms_state_if_enabled(
+            &InMemory,
+            &event_bus,
+            Arc::new(NowherePublished),
+            PolicyPorts::default(),
+        )
+        .await
+        .unwrap();
         set_config().feature.kms = false;
         let report = agent_kms::policy::service::get_signature_policies(
             enabled.as_ref().unwrap(),
@@ -664,7 +672,13 @@ mod tests {
         set_config().feature.kms = true;
         set_config().deployment_alias = Some("eridani/eu".to_string());
 
-        let result = kms_state_if_enabled(&InMemory, &event_bus, Arc::new(Unused), PolicyPorts::default()).await;
+        let result = kms_state_if_enabled(
+            &InMemory,
+            &event_bus,
+            Arc::new(NowherePublished),
+            PolicyPorts::default(),
+        )
+        .await;
         set_config().feature.kms = false;
         set_config().deployment_alias = None;
 

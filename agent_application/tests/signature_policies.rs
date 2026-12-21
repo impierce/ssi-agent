@@ -104,11 +104,10 @@ async fn add_ml_dsa_key(app: &Router) {
         json!({ "providerType": "in_memory", "algorithm": "ML-DSA-65" }),
     )
     .await;
-    let (_, method) = post(app, "/v0/add-key-to-document", json!({ "keyId": key["id"] })).await;
     post(
         app,
         "/v0/select-signing-key",
-        json!({ "verificationMethodId": method["verificationMethodId"] }),
+        json!({ "verificationMethodId": key["verificationMethodId"] }),
     )
     .await;
 }

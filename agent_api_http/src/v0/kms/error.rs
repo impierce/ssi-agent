@@ -196,6 +196,12 @@ impl IntoApiErrorExt for DeleteKeyError {
             DeleteKeyError::Persistence(error) => error.into_api_error(),
             DeleteKeyError::NotFound(_) => problem(StatusCode::NOT_FOUND, "Key Not Found", "key-not-found", self),
             DeleteKeyError::InUse { .. } => problem(StatusCode::CONFLICT, "Key In Use", "key-in-use", self),
+            DeleteKeyError::Withdrawal { .. } => problem(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Key Not Withdrawn",
+                "key-not-withdrawn",
+                self,
+            ),
             DeleteKeyError::Unsupported(provider_type) => {
                 KeyProviderAccessError::Unsupported(provider_type).into_api_error()
             }
@@ -501,10 +507,18 @@ mod tests {
             (
                 DeleteKeyError::InUse {
                     id: "key-id".to_string(),
-                    user: "did:web:example.org#key".to_string(),
+                    reason: "`did:web:example.org#key` is selected to sign".to_string(),
                 },
                 StatusCode::CONFLICT,
                 Some("kms#key-in-use"),
+            ),
+            (
+                DeleteKeyError::Withdrawal {
+                    id: "key-id".to_string(),
+                    reason: "the document can't be stored".to_string(),
+                },
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Some("kms#key-not-withdrawn"),
             ),
             (
                 DeleteKeyError::Unsupported(KeyProviderType::AwsKmsAmbient),

@@ -657,7 +657,7 @@ mod tests {
             &EventBusHandle::default(),
             true,
             KeyProviderAdapters::default(),
-            Arc::new(agent_kms::key::usage::Unused),
+            Arc::new(agent_kms::key::publication::NowherePublished),
             policy,
         )
         .await;

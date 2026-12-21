@@ -70,11 +70,10 @@ async fn issues_an_ml_dsa_credential_with_an_in_memory_kms_key() {
         json!({ "providerType": "in_memory", "algorithm": "ML-DSA-65" }),
     )
     .await;
-    let (_, method) = post(&app, "/v0/add-key-to-document", json!({ "keyId": key["id"] })).await;
     post(
         &app,
         "/v0/select-signing-key",
-        json!({ "verificationMethodId": method["verificationMethodId"] }),
+        json!({ "verificationMethodId": key["verificationMethodId"] }),
     )
     .await;
     let (_, template) = post(
@@ -116,7 +115,7 @@ async fn issues_an_ml_dsa_credential_with_an_in_memory_kms_key() {
     let credential = get(&app, &format!("/v0/credentials/{credential_id}")).await;
     let issuer_signed_jwt = credential["signed"].as_str().unwrap().split('~').next().unwrap();
     let document: DidDocument = serde_json::from_value(get(&app, "/.well-known/did.json").await).unwrap();
-    let method: DidUrl = serde_json::from_value(method["verificationMethodId"].clone()).unwrap();
+    let method: DidUrl = serde_json::from_value(key["verificationMethodId"].clone()).unwrap();
     let public_key = document.verification_method(&method).unwrap().public_key_jwk().unwrap();
     let jws = CompactJws::decode(issuer_signed_jwt).unwrap();
     assert!(jws.verify(&DefaultVerifier, public_key).is_ok());

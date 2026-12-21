@@ -5,6 +5,6 @@ pub mod aggregate;
 pub mod command;
 pub mod error;
 pub mod event;
+pub mod publication;
 pub mod service;
-pub mod usage;
 pub mod views;

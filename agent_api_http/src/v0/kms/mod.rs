@@ -56,6 +56,7 @@ mod tests {
     use crate::{app_with_base_path, ApiState};
     use agent_kms::adapter::InMemoryKeyStore;
     use agent_kms::adapter::{KeyProviderAdapter, KeyProviderAdapters, UnreachableKeyProvider};
+    use agent_kms::key::publication::{KeyPublication, NowherePublished, PublishedInMemory};
     use agent_kms::key_provider::aggregate::KeyProviderType;
     use agent_kms::kms_state;
     use agent_store::in_memory::InMemory;
@@ -69,6 +70,11 @@ mod tests {
     use tower::ServiceExt;
 
     async fn app_with_kms() -> Router {
+        app_publishing_in(Arc::new(NowherePublished)).await
+    }
+
+    /// An app whose keys are published in `publication`.
+    async fn app_publishing_in(publication: Arc<dyn KeyPublication>) -> Router {
         let adapters: KeyProviderAdapters = [
             (
                 KeyProviderType::InMemory,
@@ -85,7 +91,7 @@ mod tests {
             &EventBusHandle::default(),
             true,
             adapters,
-            Arc::new(agent_kms::key::usage::Unused),
+            publication,
             agent_kms::policy::ports::PolicyPorts::default(),
         )
         .await;
@@ -386,6 +392,66 @@ mod tests {
         let response = send(&app, "POST", "/v0/delete-key", Some(json!({ "id": key["id"] }))).await;
 
         assert_eq!(response, (StatusCode::NO_CONTENT, Value::Null));
+    }
+
+    #[tokio::test]
+    async fn a_created_key_is_answered_and_listed_with_its_verification_method() {
+        let app = app_publishing_in(Arc::new(PublishedInMemory::default())).await;
+        add(&app, "in_memory").await;
+
+        let key = create(&app, "issuer").await;
+        let (_, keys) = send(&app, "GET", "/v0/get-all-keys", None).await;
+
+        let method = format!("did:web:example.org#{}", key["id"].as_str().unwrap());
+        assert_eq!(
+            (&key["verificationMethodId"], &key["selectedToSign"]),
+            (&json!(method), &json!(false))
+        );
+        assert_eq!(keys, json!([key]));
+    }
+
+    #[tokio::test]
+    async fn a_key_is_created_without_a_verification_method_where_there_is_no_document() {
+        let app = app_with_kms().await;
+        add(&app, "in_memory").await;
+
+        let key = create(&app, "issuer").await;
+
+        assert_eq!(
+            (&key["verificationMethodId"], &key["selectedToSign"]),
+            (&Value::Null, &json!(false))
+        );
+    }
+
+    #[tokio::test]
+    async fn deleting_a_key_removes_it_from_the_document_too() {
+        let publication = Arc::new(PublishedInMemory::default());
+        let app = app_publishing_in(publication.clone()).await;
+        add(&app, "in_memory").await;
+        let key = create(&app, "issuer").await;
+
+        let response = send(&app, "POST", "/v0/delete-key", Some(json!({ "id": key["id"] }))).await;
+
+        assert_eq!(response, (StatusCode::NO_CONTENT, Value::Null));
+        assert!(publication.published_keys().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn deleting_a_key_that_is_selected_to_sign_is_a_conflict() {
+        let publication = Arc::new(PublishedInMemory::default());
+        let app = app_publishing_in(publication.clone()).await;
+        add(&app, "in_memory").await;
+        let key = create(&app, "issuer").await;
+        publication.select_to_sign(key["id"].as_str().unwrap());
+
+        let (status, problem) = send(&app, "POST", "/v0/delete-key", Some(json!({ "id": key["id"] }))).await;
+        let (_, keys) = send(&app, "GET", "/v0/get-all-keys", None).await;
+
+        assert_eq!(
+            (status, &problem["type"]),
+            (StatusCode::CONFLICT, &json!(crate::error::type_url("kms#key-in-use")))
+        );
+        assert_eq!(keys[0]["selectedToSign"], json!(true));
     }
 
     #[tokio::test]

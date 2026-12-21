@@ -1189,7 +1189,7 @@ impl AlgorithmPolicies for KmsAlgorithmPolicies {
 mod tests {
     use super::*;
     use crate::adapter::KeyProviderAdapters;
-    use crate::key::usage::Unused;
+    use crate::key::publication::NowherePublished;
     use crate::kms_state;
     use crate::policy::ports::test_utils::{Ready, Templates, TestClock};
     use crate::policy::ports::{CredentialFormat, PolicyPorts};
@@ -1260,7 +1260,7 @@ mod tests {
             &EventBusHandle::default(),
             true,
             KeyProviderAdapters::default(),
-            Arc::new(Unused),
+            Arc::new(NowherePublished),
             policy,
         )
         .await;
@@ -1351,7 +1351,7 @@ mod tests {
             &EventBusHandle::default(),
             true,
             KeyProviderAdapters::default(),
-            Arc::new(Unused),
+            Arc::new(NowherePublished),
             PolicyPorts::default(),
         )
         .await;
@@ -2427,7 +2427,7 @@ mod tests {
             &EventBusHandle::default(),
             true,
             KeyProviderAdapters::default(),
-            Arc::new(Unused),
+            Arc::new(NowherePublished),
             PolicyPorts::default(),
         )
         .await;

@@ -15,8 +15,10 @@ use agent_shared::handlers::{
     authorize_command, command_handler, public_query_handler, query_handler, CommandHandlerError, QueryHandlerError,
 };
 use cqrs_es::persist::PersistenceError;
+use cqrs_es::AggregateError;
 use identity_kit::did::{Did, DidUrl, VerificationMethod};
 use identity_kit::jose::{JwsAlgorithm, Signer as _};
+use identity_kit::keys::{KeySigner, KeyStore};
 use indexmap::IndexMap;
 use itertools::Itertools;
 use shared_kernel::authorization::{AuthorizationError, Caller};
@@ -130,6 +132,37 @@ pub async fn add_key_to_document(
     .map_err(AddKeyError::Authorization)?;
 
     let signer = keys.key(key_id).await?;
+    add_signer_to_document(state, caller, &document, key_id, signer).await
+}
+
+/// Adds the key `key_id`, which signs with `signer`, to the `did:web` document as [`add_key_to_document`] does, and
+/// returns its verification method, or `None` without an enabled `did:web` document. Done on this instance's own
+/// behalf, for whoever recorded the key: a recorded key is published.
+///
+/// # Errors
+///
+/// Fails when the documents can't be loaded or the key can't become a verification method of the document.
+pub async fn publish_key(
+    state: &IdentityState,
+    key_id: &str,
+    signer: KeySigner<Arc<dyn KeyStore>>,
+) -> Result<Option<DidUrl>, AddKeyError> {
+    let Some(document) = did_web_document(state).await? else {
+        return Ok(None);
+    };
+    add_signer_to_document(state, Caller::Internal, &document, key_id, signer)
+        .await
+        .map(Some)
+}
+
+/// Adds the key `key_id`, which signs with `signer`, to `document` as a verification method, and returns the method.
+async fn add_signer_to_document(
+    state: &IdentityState,
+    caller: Caller,
+    document: &Document,
+    key_id: &str,
+    signer: KeySigner<Arc<dyn KeyStore>>,
+) -> Result<DidUrl, AddKeyError> {
     let public_key = signer.public_jwk().clone().with_alg(signer.alg().as_str());
     let method = document.added_verification_method(public_key.clone())?.id;
 
@@ -174,6 +207,67 @@ pub async fn remove_key_from_document(
         },
     )
     .await
+}
+
+/// Why a key could not be withdrawn from the `did:web` document.
+#[derive(Debug, Error)]
+pub enum WithdrawKeyError {
+    /// The key is the selected signing key of its algorithm, as the given verification method.
+    #[error("`{0}` is the selected signing key of its algorithm")]
+    SelectedToSign(DidUrl),
+    #[error(transparent)]
+    Document(#[from] DidWebDocumentError),
+}
+
+/// Removes the verification method of the key `key_id` from the document that has it, as
+/// [`remove_key_from_document`] does. Done on this instance's own behalf, for whoever deletes the key. A key no
+/// document has is left as it is.
+///
+/// # Errors
+///
+/// Fails when the documents can't be loaded, or the key is the selected signing key of its algorithm.
+pub async fn withdraw_key(state: &IdentityState, key_id: &str) -> Result<(), WithdrawKeyError> {
+    let Some((method, selected)) = published_keys(state)
+        .await
+        .map_err(DidWebDocumentError::from)?
+        .remove(key_id)
+    else {
+        return Ok(());
+    };
+    if selected {
+        return Err(WithdrawKeyError::SelectedToSign(method));
+    }
+    match remove_key_from_document(state, Caller::Internal, &method).await {
+        // Selected since it was looked up.
+        Err(DidWebDocumentError::Command(CommandHandlerError::Aggregate(AggregateError::UserError(
+            DocumentError::SelectedSigningKeyError(method),
+        )))) => Err(WithdrawKeyError::SelectedToSign(method)),
+        // Removed since it was looked up.
+        Err(DidWebDocumentError::Command(CommandHandlerError::Aggregate(AggregateError::UserError(
+            DocumentError::NotAnAddedKeyError(_),
+        )))) => Ok(()),
+        result => Ok(result?),
+    }
+}
+
+/// The verification method of every key added to a document, by the id of the key, and whether that method is the
+/// selected signing key of its algorithm.
+///
+/// # Errors
+///
+/// Fails when the documents can't be loaded.
+pub async fn published_keys(state: &IdentityState) -> Result<HashMap<String, (DidUrl, bool)>, PersistenceError> {
+    Ok(documents(state)
+        .await?
+        .into_values()
+        .flat_map(|document| {
+            let selected: HashSet<DidUrl> = document.signing_methods.into_values().collect();
+            document.added_keys.into_iter().map(move |(method, key_id)| {
+                let selected = selected.contains(&method);
+                (key_id, (method, selected))
+            })
+        })
+        .collect())
 }
 
 /// Signs with the configured issuer key of `algorithm` again, in the `did:web` document; an algorithm without one, such
@@ -571,25 +665,6 @@ async fn unavailability(subject: &Subject, method: &DidUrl) -> Option<String> {
         Some(MethodKey::Unavailable(reason) | MethodKey::Gone(reason)) => Some(reason),
         None => Some(NOT_LOADED.to_string()),
     }
-}
-
-/// The verification method the key `key_id` was added as, in any document, selected to sign or not: that method signs
-/// Domain Linkage Credentials either way. `None` when no document has the key.
-///
-/// # Errors
-///
-/// Fails when the documents can't be loaded.
-pub async fn verification_method_of_key(
-    state: &IdentityState,
-    key_id: &str,
-) -> Result<Option<DidUrl>, PersistenceError> {
-    Ok(documents(state).await?.into_values().find_map(|document| {
-        document
-            .added_keys
-            .into_iter()
-            .find(|(_, added)| added == key_id)
-            .map(|(method, _)| method)
-    }))
 }
 
 /// Every document, by id.
@@ -1117,14 +1192,95 @@ mod tests {
 
     #[serial_test::serial]
     #[tokio::test]
-    async fn finds_the_verification_method_of_a_key_that_is_not_selected() {
+    async fn publishing_a_key_adds_it_to_the_document_without_selecting_it() {
+        let fixture = fixture().await;
+        let key = fixture.create_key().await;
+
+        let method = publish_key(&fixture.identity, &key, fixture.signer(&key))
+            .await
+            .unwrap()
+            .unwrap();
+
+        let thumbprint = fixture.signer(&key).public_jwk().thumbprint_sha256().unwrap();
+        assert_eq!(method.fragment(), Some(thumbprint.as_str()));
+        assert_eq!(
+            published_keys(&fixture.identity).await.unwrap(),
+            HashMap::from([(key, (method, false))])
+        );
+        assert_eq!(fixture.es256_signing_method().await, configured_es256_method());
+    }
+
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn publishing_a_key_without_a_did_web_document_publishes_nothing() {
+        let fixture = fixture().await;
+        let key = fixture.create_key().await;
+        let identity = identity().await;
+
+        let method = publish_key(&identity, &key, fixture.signer(&key)).await.unwrap();
+
+        assert_eq!(method, None);
+        assert!(published_keys(&identity).await.unwrap().is_empty());
+    }
+
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn a_published_key_can_be_selected_right_away() {
+        let fixture = fixture().await;
+        let key = fixture.create_key().await;
+        let method = publish_key(&fixture.identity, &key, fixture.signer(&key))
+            .await
+            .unwrap()
+            .unwrap();
+
+        fixture.select(&method).await;
+
+        assert_eq!(fixture.es256_signing_method().await, method);
+        assert_eq!(
+            published_keys(&fixture.identity).await.unwrap(),
+            HashMap::from([(key, (method, true))])
+        );
+    }
+
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn withdrawing_a_key_removes_its_verification_method() {
+        let fixture = fixture().await;
+        let key = fixture.create_key().await;
+        fixture.add(&key).await;
+
+        withdraw_key(&fixture.identity, &key).await.unwrap();
+
+        assert!(published_keys(&fixture.identity).await.unwrap().is_empty());
+    }
+
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn withdrawing_a_key_that_is_selected_to_sign_is_refused() {
         let fixture = fixture().await;
         let key = fixture.create_key().await;
         let method = fixture.add(&key).await;
+        fixture.select(&method).await;
 
-        let found = verification_method_of_key(&fixture.identity, &key).await.unwrap();
+        let result = withdraw_key(&fixture.identity, &key).await;
 
-        assert_eq!(found, Some(method));
+        assert!(matches!(result, Err(WithdrawKeyError::SelectedToSign(selected)) if selected == method));
+        assert_eq!(fixture.es256_signing_method().await, method);
+    }
+
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn withdrawing_a_key_no_document_has_changes_nothing() {
+        let fixture = fixture().await;
+        let published = fixture.create_key().await;
+        let method = fixture.add(&published).await;
+        let key = fixture.create_key().await;
+
+        let result = withdraw_key(&fixture.identity, &key).await;
+
+        assert!(result.is_ok(), "{result:?}");
+        let keys = published_keys(&fixture.identity).await.unwrap();
+        assert_eq!(keys, HashMap::from([(published, (method, false))]));
     }
 
     #[serial_test::serial]

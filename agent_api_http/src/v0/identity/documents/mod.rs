@@ -181,9 +181,10 @@ impl From<keys::SigningKey> for SigningKeyDto {
 
 /// Add key to document
 ///
-/// Adds the public key of a key created in the Key Management System to your organisation's `did:web` document, as a
-/// verification method. The key is available to sign with right away, but only signs once it is selected as the
-/// signing key. Adding a key again changes nothing.
+/// Adds the public key of a key of the Key Management System to your organisation's `did:web` document, as a
+/// verification method. `create-key` and `import-key` do so themselves: this adds a key that isn't in the document,
+/// such as one recorded without an enabled `did:web` document. The key is available to sign with right away, but only
+/// signs once it is selected as the signing key. Adding a key again changes nothing.
 #[utoipa::path(
     post,
     path = "/add-key-to-document",
@@ -219,9 +220,10 @@ pub(crate) async fn post_add_key_to_document(
 
 /// Remove key from document
 ///
-/// Removes the verification method of a key added with `add-key-to-document` from your organisation's `did:web`
-/// document. Credentials it signed no longer verify. The selected signing key of an algorithm can't be removed:
-/// select another key or deselect it first.
+/// Removes the verification method of a key of the Key Management System from your organisation's `did:web`
+/// document. The key stays in the Key Management System: `delete-key` removes it from both. Credentials it signed no
+/// longer verify. The selected signing key of an algorithm can't be removed: select another key or deselect it
+/// first.
 #[utoipa::path(
     post,
     path = "/remove-key-from-document",

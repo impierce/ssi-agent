@@ -48,7 +48,11 @@ This error occurs when `create-key` is called with a label that already names a 
 
 ## Key In Use
 
-This error occurs when `delete-key` names the key of a verification method in a DID document. Deleting it would stop that method from signing, and Domain Linkage Credentials are signed for every method of the document, also those not selected to sign. Remove the method with `remove-key-from-document` first, then delete the key. When the key is selected to sign, select another key with `select-signing-key`, or the configured one with `deselect-signing-key`, before removing it.
+This error occurs when `delete-key` names a key that is selected to sign for its algorithm. Deleting it would leave the algorithm without the key it signs with. Select another key with `select-signing-key`, or the configured one with `deselect-signing-key`, then delete the key. It also occurs for a key of a `did:web` document that is not enabled: enable the document first.
+
+## Key Not Withdrawn
+
+This error occurs when `delete-key` can't remove the verification method of the key from the `did:web` document, such as when the document can't be stored. The key is not deleted. `get-all-keys` shows whether it is still in the document. Try again.
 
 ## Key Already Recorded
 

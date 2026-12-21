@@ -33,7 +33,7 @@ This error occurs when a key of your organisation's DID document can't sign, suc
 
 ## Not An Added Key
 
-This error occurs when `remove-key-from-document` names a verification method that wasn't added with `add-key-to-document`, such as one of the configured keys.
+This error occurs when `remove-key-from-document` names a verification method that isn't that of a key of the Key Management System, such as one of the configured keys.
 
 ## Selected Signing Key
 
