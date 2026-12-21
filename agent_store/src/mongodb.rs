@@ -941,6 +941,34 @@ mod tests {
 
     #[cfg(feature = "docker-tests")]
     #[tokio::test]
+    #[tracing_test::traced_test]
+    async fn an_event_without_an_object_id_that_does_not_convert_either_logs_the_missing_object_id() {
+        let (_container, reader) = reader_with_templates(&["t0"]).await;
+        reader
+            .client
+            .default_database()
+            .unwrap()
+            .collection::<Document>("events")
+            .insert_one(doc! {
+                "_id": "not-an-object-id",
+                "aggregate_type": "template",
+                "aggregate_id": "t1",
+                "sequence": 1_i64,
+                "event_type": "Created",
+                "event_version": "1",
+                "payload": "not an event",
+                "metadata": {},
+            })
+            .await
+            .unwrap();
+
+        let event = reader.event("template:t1:1").await.unwrap();
+
+        assert_eq!((event, logs_contain("has no ObjectId _id")), (None, true));
+    }
+
+    #[cfg(feature = "docker-tests")]
+    #[tokio::test]
     async fn resuming_after_an_events_position_resumes_after_the_event() {
         let (_container, reader) = reader_with_templates(&["t1", "t2", "t3"]).await;
         let position = reader.event("template:t2:1").await.unwrap().unwrap().position;
