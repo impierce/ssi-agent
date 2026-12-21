@@ -8,7 +8,7 @@ This error occurs when an event consumer or subscriber falls behind the real-tim
 
 ### Resolution
 
-For Server-Sent Events (SSE) connections, reconnecting with the latest acknowledged `Last-Event-ID` will replay historical events from persistent storage. If the resume event is unknown, withheld or its delivery can't be decided, catch-up starts with a gap. If the stream opens, its first frame is `lagged`. If the gap cannot be filled (e.g., evicted from retention), clients maintaining cached projections should trigger a full state refresh against the primary REST API endpoints before resuming stream consumption.
+For Server-Sent Events (SSE) connections, reconnecting with the latest acknowledged `Last-Event-ID` will replay historical events from persistent storage. Catch-up starts with a gap if the resume event is unknown or withheld, or if authorization is unavailable for that event. If the stream opens, its first frame is `lagged`. If the gap cannot be filled (e.g., evicted from retention), clients maintaining cached projections should trigger a full state refresh against the primary REST API endpoints before resuming stream consumption.
 
 ## Event Source Error
 

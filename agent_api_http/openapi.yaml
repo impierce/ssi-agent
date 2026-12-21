@@ -1355,9 +1355,9 @@ paths:
         `Last-Event-ID` resumes after an event id, or after the position a `truncated` frame carries as its `id` and
         `resume_after`. A position (`position.` and hex digits) is opaque: it marks where catch-up stopped in the event
         store's order and never names an item or an event, so no frame names an event the caller doesn't receive. It may
-        reveal when events were stored and how many were stored in between. A malformed position answers `400`. An event
-        id the caller doesn't receive, or whose delivery can't be decided, answers like an unknown one: with a `lagged`
-        frame and the latest events.
+        reveal when events were stored and how many were stored in between. A malformed position answers `400`. Catch-up starts with a gap if the
+        resume event is unknown or withheld, or if authorization is unavailable for that event. If the stream opens,
+        it sends a `lagged` frame followed by the latest events the caller may receive.
 
         This endpoint is suitable for a UI activity feed and external subscribers. Projections, syncs and audit consumers must reconcile against
         the REST endpoints. Full detail in `problem-details/events`.

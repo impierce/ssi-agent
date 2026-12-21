@@ -297,9 +297,9 @@ pub fn sse_router(state: Arc<EventsState>) -> Router {
 /// `Last-Event-ID` resumes after an event id, or after the position a `truncated` frame carries as its `id` and
 /// `resume_after`. A position (`position.` and hex digits) is opaque: it marks where catch-up stopped in the event
 /// store's order and never names an item or an event, so no frame names an event the caller doesn't receive. It may
-/// reveal when events were stored and how many were stored in between. A malformed position answers `400`. If the resume event is unknown, withheld or
-/// its delivery can't be decided, catch-up starts with a gap. If the stream opens, it sends a `lagged` frame
-/// followed by the latest events the caller may receive.
+/// reveal when events were stored and how many were stored in between. A malformed position answers `400`. Catch-up starts with a gap if the
+/// resume event is unknown or withheld, or if authorization is unavailable for that event. If the stream opens,
+/// it sends a `lagged` frame followed by the latest events the caller may receive.
 ///
 /// This endpoint is suitable for a UI activity feed and external subscribers. Projections, syncs and audit consumers must reconcile against
 /// the REST endpoints. Full detail in `problem-details/events`.
@@ -542,12 +542,13 @@ impl<'a> CatchUp<'a> {
         })
     }
 
-    /// Charge one read and one check even for an unknown ID. Return no position for unknown or withheld events
-    /// and log the event ID if authorization is unavailable. Caller refusals and event store failures propagate.
+    /// Charge one read and one check even for an unknown ID. Return no position for unknown or withheld events.
+    /// If authorization is unavailable, log the event ID and return no position. Caller refusals and event store
+    /// failures propagate.
     ///
-    /// Only an existing event calls the checker. During an outage of the authorization checker or its store,
-    /// which check hits the outage can reveal that an ID the caller already knows exists. This never reveals
-    /// the withheld event's content.
+    /// During an outage of the authorization checker or the store it reads, a caller who already knows an event
+    /// ID may be able to tell that it exists. Only an existing event triggers a resume check, so the response
+    /// can differ depending on which check hits the outage. This never reveals the withheld event's content.
     async fn position_of(&mut self, event_id: &str) -> Result<Option<HistoryPosition>, ApiError> {
         self.reads += 1;
         self.checks += 1;
