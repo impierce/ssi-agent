@@ -403,8 +403,9 @@ pub(crate) async fn create_signature_policy(
 /// Changes a Signature Policy; the ID `default` names the Default Signature Policy, whose name and templates can't be
 /// changed. The Schedule holds the entries from now on: entries of the past are kept as they are, and other
 /// algorithms for the entry in force add an entry from now instead of rewriting it. An entry from `now` with the
-/// algorithms in force adds nothing. A refused draft is answered with every reason in the `errors` member of the
-/// problem.
+/// algorithms in force adds nothing. A Schedule sent as it was read, every entry with its `effectiveFrom`, is left as
+/// it is; an entry from `now` starts at the moment of saving, whatever was in force when the Schedule was read. A
+/// refused draft is answered with every reason in the `errors` member of the problem.
 #[utoipa::path(
     post,
     path = "/update-signature-policy",
@@ -574,8 +575,10 @@ pub(crate) async fn get_verification_policy(
 ///
 /// Changes the Schedule of the Default Verification Policy. The Schedule holds the entries from now on: entries of the
 /// past are kept as they are, and other algorithms for the entry in force add an entry from now instead of rewriting
-/// it. An entry from `now` with the algorithms in force adds nothing. An entry accepts any number of algorithms. A
-/// refused Schedule is answered with every reason in the `errors` member of the problem.
+/// it. An entry from `now` with the algorithms in force adds nothing. A Schedule sent as it was read, every entry with
+/// its `effectiveFrom`, is left as it is; an entry from `now` starts at the moment of saving, whatever was in force
+/// when the Schedule was read. An entry accepts any number of algorithms. A refused Schedule is answered with every
+/// reason in the `errors` member of the problem.
 #[utoipa::path(
     post,
     path = "/update-verification-policy",
@@ -1347,6 +1350,67 @@ mod tests {
         assert_eq!(
             verification["schedule"],
             json!([entry(T0, &["ES256", "EdDSA"]), entry(T2, &["ML-DSA-65"])])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_schedule_sent_as_it_was_read_stays_as_it_is_once_a_later_entry_started() {
+        let world = world().await;
+        let created = create(
+            &world,
+            json!({ "templateIds": ["diploma"], "schedule": [entry("now", &["EdDSA"]), entry(T1, &["ES256"])] }),
+        )
+        .await;
+        world.clock.set(T2);
+        let update = |description: &str, schedule: Value| json!({ "id": created["id"], "description": description, "templateIds": ["diploma"], "schedule": schedule });
+
+        let as_read = update("Diplomas", json!([entry(T0, &["EdDSA"]), entry(T1, &["ES256"])]));
+        let (_, unchanged) = send(&world.app, "POST", "/v0/update-signature-policy", Some(as_read)).await;
+        let changed = update("Diplomas", json!([entry(T0, &["ES256"]), entry(T1, &["ES256"])]));
+        let refused = send(&world.app, "POST", "/v0/update-signature-policy", Some(changed)).await;
+        let from_now = update("Diplomas", json!([entry("now", &["EdDSA"]), entry(T1, &["ES256"])]));
+        let (_, reverted) = send(&world.app, "POST", "/v0/update-signature-policy", Some(from_now)).await;
+
+        assert_eq!(unchanged["description"], "Diplomas");
+        assert_eq!(
+            unchanged["schedule"],
+            json!([entry(T0, &["EdDSA"]), entry(T1, &["ES256"])])
+        );
+        assert_refusal(
+            &refused,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "kms#invalid-policy",
+            "Invalid Policy",
+            &json!([{ "type": "past-entry-changed", "effectiveFrom": T0 }]),
+        );
+        assert_eq!(
+            reverted["schedule"],
+            json!([entry(T0, &["EdDSA"]), entry(T1, &["ES256"]), entry(T2, &["EdDSA"])])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_policy_yet_to_start_sent_as_it_was_read_gets_no_entry_from_now() {
+        let world = world().await;
+        let created = create(
+            &world,
+            json!({ "templateIds": ["diploma"], "schedule": [entry(T2, &["EdDSA"])] }),
+        )
+        .await;
+        world.clock.set(T1);
+        let update =
+            |schedule: Value| json!({ "id": created["id"], "templateIds": ["diploma", "badge"], "schedule": schedule });
+
+        let as_read = update(json!([entry(T2, &["EdDSA"])]));
+        let (_, unchanged) = send(&world.app, "POST", "/v0/update-signature-policy", Some(as_read)).await;
+        let from_now = update(json!([entry("now", &["ES256"]), entry(T2, &["EdDSA"])]));
+        let (_, started) = send(&world.app, "POST", "/v0/update-signature-policy", Some(from_now)).await;
+
+        assert_eq!(unchanged["templateIds"], json!(["diploma", "badge"]));
+        assert_eq!(unchanged["schedule"], json!([entry(T2, &["EdDSA"])]));
+        assert_eq!(
+            started["schedule"],
+            json!([entry(T1, &["ES256"]), entry(T2, &["EdDSA"])])
         );
     }
 

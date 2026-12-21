@@ -2767,8 +2767,9 @@ paths:
         Changes a Signature Policy; the ID `default` names the Default Signature Policy, whose name and templates can't be
         changed. The Schedule holds the entries from now on: entries of the past are kept as they are, and other
         algorithms for the entry in force add an entry from now instead of rewriting it. An entry from `now` with the
-        algorithms in force adds nothing. A refused draft is answered with every reason in the `errors` member of the
-        problem.
+        algorithms in force adds nothing. A Schedule sent as it was read, every entry with its `effectiveFrom`, is left as
+        it is; an entry from `now` starts at the moment of saving, whatever was in force when the Schedule was read. A
+        refused draft is answered with every reason in the `errors` member of the problem.
       operationId: update_signature_policy
       requestBody:
         content:
@@ -2833,8 +2834,10 @@ paths:
       description: |-
         Changes the Schedule of the Default Verification Policy. The Schedule holds the entries from now on: entries of the
         past are kept as they are, and other algorithms for the entry in force add an entry from now instead of rewriting
-        it. An entry from `now` with the algorithms in force adds nothing. An entry accepts any number of algorithms. A
-        refused Schedule is answered with every reason in the `errors` member of the problem.
+        it. An entry from `now` with the algorithms in force adds nothing. A Schedule sent as it was read, every entry with
+        its `effectiveFrom`, is left as it is; an entry from `now` starts at the moment of saving, whatever was in force
+        when the Schedule was read. An entry accepts any number of algorithms. A refused Schedule is answered with every
+        reason in the `errors` member of the problem.
       operationId: update_verification_policy
       requestBody:
         content:
