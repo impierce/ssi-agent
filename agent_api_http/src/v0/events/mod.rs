@@ -297,9 +297,9 @@ pub fn sse_router(state: Arc<EventsState>) -> Router {
 /// `Last-Event-ID` resumes after an event id, or after the position a `truncated` frame carries as its `id` and
 /// `resume_after`. A position (`position.` and hex digits) is opaque: it marks where catch-up stopped in the event
 /// store's order and never names an item or an event, so no frame names an event the caller doesn't receive. It may
-/// reveal when events were stored and how many were stored in between. A malformed position answers `400`. An event
-/// id the caller doesn't receive, or whose delivery can't be decided, answers like an unknown one: with a `lagged`
-/// frame and the latest events.
+/// reveal when events were stored and how many were stored in between. A malformed position answers `400`. If the resume event is unknown, withheld or
+/// its delivery can't be decided, catch-up starts with a gap. If the stream opens, it sends a `lagged` frame
+/// followed by the latest events the caller may receive.
 ///
 /// This endpoint is suitable for a UI activity feed and external subscribers. Projections, syncs and audit consumers must reconcile against
 /// the REST endpoints. Full detail in `problem-details/events`.
@@ -446,9 +446,8 @@ impl<'a> CatchUp<'a> {
         }
     }
 
-    /// The catch-up after `resume`, or the latest events without it. A resume event the caller may not receive answers
-    /// exactly like an unknown one, with the latest events and a gap, so a guessed `Last-Event-ID` can't tell whether a
-    /// withheld event exists. Fails if delivery can't be decided.
+    /// Catch up after `resume`. Without a usable resume point, return the latest events and flag a gap if a
+    /// resume point was supplied. Each catch-up event still needs its own delivery decision.
     async fn after(mut self, resume: Option<&ResumeAfter>, limit: usize) -> Result<HistoryAscendingResult, ApiError> {
         let resume = match resume {
             None => return self.latest(limit, false).await,
@@ -543,10 +542,12 @@ impl<'a> CatchUp<'a> {
         })
     }
 
-    /// The position of the event `event_id`, if the caller receives it. Costs one read and one check whether the event
-    /// exists or not, so an unknown event and one the caller doesn't receive leave the same budget and answer alike.
-    /// An existing event whose delivery can't be decided answers like an unknown one too, logged with its ID, so an
-    /// authorization outage doesn't reveal that a withheld event exists. A failing event store still fails.
+    /// Charge one read and one check even for an unknown ID. Return no position for unknown or withheld events
+    /// and log the event ID if authorization is unavailable. Caller refusals and event store failures propagate.
+    ///
+    /// Only an existing event calls the checker. During an outage of the authorization checker or its store,
+    /// which check hits the outage can reveal that an ID the caller already knows exists. This never reveals
+    /// the withheld event's content.
     async fn position_of(&mut self, event_id: &str) -> Result<Option<HistoryPosition>, ApiError> {
         self.reads += 1;
         self.checks += 1;
@@ -2327,14 +2328,37 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_resume_event_whose_delivery_cannot_be_decided_answers_like_an_unknown_one() {
-        // Live only, so that no catch-up event is checked.
-        let undecidable = catch_up_after(&["undecidable", "shown"], "undecidable", 0)
-            .await
+    async fn an_unavailable_resume_check_opens_a_live_only_stream_with_a_gap() {
+        let event_bus = EventBusHandle::new(16);
+        event_bus.publish(event_about("undecidable"));
+        let app = sse_router(Arc::new(EventsState::new(event_bus, Arc::new(SubjectChecker))));
+        let request = axum::http::Request::builder()
+            .uri("/v0/events?limit=0")
+            .header("last-event-id", "undecidable")
+            .body(axum::body::Body::empty())
             .unwrap();
 
-        let unknown = catch_up_after(&["undecidable", "shown"], "missing", 0).await.unwrap();
-        assert_eq!(undecidable, unknown);
+        let response = tower::ServiceExt::oneshot(app, request).await.unwrap();
+        let status = response.status();
+        let mut body = response.into_body();
+        let frame = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            http_body_util::BodyExt::frame(&mut body),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap()
+        .into_data()
+        .unwrap();
+
+        assert_eq!(
+            (status, std::str::from_utf8(&frame).unwrap()),
+            (
+                StatusCode::OK,
+                "event: lagged\ndata: {\"warning\":\"Last-Event-ID evicted from history\"}\n\n"
+            )
+        );
     }
 
     #[tokio::test]
