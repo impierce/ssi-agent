@@ -1878,9 +1878,8 @@ paths:
         `resume_after`. A position (`position.` and hex digits) is opaque: it marks where catch-up stopped in the event
         store's order and never names an item or an event, so no frame names an event the caller doesn't receive. It may
         reveal when events were stored and how many were stored in between. A malformed position answers `400`. An event
-        id the caller doesn't receive answers like an unknown one: with a `lagged` frame and the latest events. One whose
-        delivery can't be decided answers like an unknown one during the same outage: `503` once a catch-up event is to be
-        checked, otherwise a `lagged` frame.
+        id the caller doesn't receive, or whose delivery can't be decided, answers like an unknown one: with a `lagged`
+        frame and the latest events.
 
         This endpoint is suitable for a UI activity feed and external subscribers. Projections, syncs and audit consumers must reconcile against
         the REST endpoints. Full detail in `problem-details/events`.
