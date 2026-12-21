@@ -8,7 +8,7 @@ This error occurs when an event consumer or subscriber falls behind the real-tim
 
 ### Resolution
 
-For Server-Sent Events (SSE) connections, reconnecting with the latest acknowledged `Last-Event-ID` will replay historical events from persistent storage. An event id the caller doesn't receive is answered exactly like an unknown one, with a `lagged` frame. If the gap cannot be filled (e.g., evicted from retention), clients maintaining cached projections should trigger a full state refresh against the primary REST API endpoints before resuming stream consumption.
+For Server-Sent Events (SSE) connections, reconnecting with the latest acknowledged `Last-Event-ID` will replay historical events from persistent storage. An event id the caller doesn't receive, or whose delivery can't be decided (logged as an error naming the event), is answered exactly like an unknown one, with a `lagged` frame. If the gap cannot be filled (e.g., evicted from retention), clients maintaining cached projections should trigger a full state refresh against the primary REST API endpoints before resuming stream consumption.
 
 ## Event Source Error
 
@@ -57,7 +57,7 @@ This is not an error response but an SSE `error` frame that ends the stream. Eac
 - `{"error":"Authorization unavailable"}`: the state the decision needs could not be read.
 - `{"error":"Forbidden"}` or `{"error":"Unauthorized"}`: the authorization checker refused the caller instead of deciding the event, for example because it no longer lets them stream events.
 
-Catch-up events are decided before the stream opens, so there an undecidable event answers `503 Authorization Unavailable` instead (see `problem-details/authorization`).
+Catch-up events are decided before the stream opens, so there an undecidable event answers `503 Authorization Unavailable` instead (see `problem-details/authorization`). The `Last-Event-ID` event is the exception: when its delivery can't be decided, it is answered like an unknown event, so an outage doesn't reveal that a withheld event exists.
 
 ### Resolution
 

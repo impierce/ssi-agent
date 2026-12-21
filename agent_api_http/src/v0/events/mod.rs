@@ -297,7 +297,8 @@ pub fn sse_router(state: Arc<EventsState>) -> Router {
 /// `resume_after`. A position (`position.` and hex digits) is opaque: it marks where catch-up stopped in the event
 /// store's order and never names an item or an event, so no frame names an event the caller doesn't receive. It may
 /// reveal when events were stored and how many were stored in between. A malformed position answers `400`. An event
-/// id the caller doesn't receive answers like an unknown one: with a `lagged` frame and the latest events.
+/// id the caller doesn't receive, or whose delivery can't be decided, answers like an unknown one: with a `lagged`
+/// frame and the latest events.
 ///
 /// This endpoint is suitable for a UI activity feed and external subscribers. Projections, syncs and audit consumers must reconcile against
 /// the REST endpoints. Full detail in `problem-details/events`.
@@ -319,7 +320,7 @@ pub fn sse_router(state: Arc<EventsState>) -> Router {
         (status = 400, description = "Invalid query parameter"),
         (status = 401, description = "Unauthorized"),
         (status = 403, description = "Forbidden"),
-        (status = 503, description = "Whether the caller may stream events, or receives the `Last-Event-ID` event or a catch-up event, could not be decided: `Authorization Unavailable`")
+        (status = 503, description = "Whether the caller may stream events, or receives a catch-up event, could not be decided: `Authorization Unavailable`")
     )
 )]
 pub async fn events_sse_handler(
@@ -543,6 +544,8 @@ impl<'a> CatchUp<'a> {
 
     /// The position of the event `event_id`, if the caller receives it. Costs one read and one check whether the event
     /// exists or not, so an unknown event and one the caller doesn't receive leave the same budget and answer alike.
+    /// An existing event whose delivery can't be decided answers like an unknown one too, logged with its ID, so an
+    /// authorization outage doesn't reveal that a withheld event exists. A failing event store still fails.
     async fn position_of(&mut self, event_id: &str) -> Result<Option<HistoryPosition>, ApiError> {
         self.reads += 1;
         self.checks += 1;
@@ -555,16 +558,18 @@ impl<'a> CatchUp<'a> {
         let Some(stored) = stored else {
             return Ok(None);
         };
-        let receivable = self
+        match self
             .state
             .authorization_checker
             .may_receive_event(self.caller, &stored.event)
             .await
-            .map_err(|error| error.into_api_error())?;
-        if receivable {
-            Ok(Some(stored.position))
-        } else {
-            Ok(None)
+        {
+            Ok(true) => Ok(Some(stored.position)),
+            Ok(false) => Ok(None),
+            Err(error) => {
+                tracing::error!(%error, event_id, "Answering a Last-Event-ID event like an unknown one: delivery could not be decided");
+                Ok(None)
+            }
         }
     }
 
@@ -2315,15 +2320,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_resume_event_whose_delivery_cannot_be_decided_is_refused() {
-        let error = catch_up_after(&["undecidable", "shown"], "undecidable", 1)
+    async fn a_resume_event_whose_delivery_cannot_be_decided_answers_like_an_unknown_one() {
+        // Live only, so that no catch-up event is checked.
+        let undecidable = catch_up_after(&["undecidable", "shown"], "undecidable", 0)
             .await
-            .unwrap_err();
+            .unwrap();
 
-        assert_eq!(
-            (error.status(), error.title()),
-            (StatusCode::SERVICE_UNAVAILABLE, Some("Authorization Unavailable"))
-        );
+        let unknown = catch_up_after(&["undecidable", "shown"], "missing", 0).await.unwrap();
+        assert_eq!(undecidable, unknown);
     }
 
     #[tokio::test]
