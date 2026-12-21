@@ -68,6 +68,10 @@ Option 4, for STACKIT KMS.
   federated identity provider without a subject check lets any workload on the cluster act as the
   service account. Setting it up correctly is the customer's responsibility, and the documentation
   for adding a STACKIT provider says so.
+- The host gives each deployment its own Kubernetes service account and keeps every other workload
+  from using it. Pods with the same service account get the same subject, so the subject check
+  can't tell them apart, and each could act as the other's STACKIT service account. This is the
+  host's cluster configuration: neither UniCore nor the customer can enforce it.
 - A key file is used only for local development and tests, never through the API.
 - `aws_kms_ambient` keeps using the IAM role of its environment.
 
@@ -85,4 +89,5 @@ Option 4, for STACKIT KMS.
 - A customer who leaves out the subject check opens their service account to other workloads on the
   same cluster. UniCore can't detect this, as it can't read the customer's federation settings.
 - Isolating deployments within a provider remains the customer's concern: for STACKIT, by giving
-  each deployment its own project and service account.
+  each deployment its own project and service account. That isolation holds only while the host
+  gives each deployment its own Kubernetes service account.
