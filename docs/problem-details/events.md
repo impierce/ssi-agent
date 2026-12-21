@@ -8,7 +8,7 @@ This error occurs when an event consumer or subscriber falls behind the real-tim
 
 ### Resolution
 
-For Server-Sent Events (SSE) connections, reconnecting with the latest acknowledged `Last-Event-ID` will replay historical events from persistent storage. If the gap cannot be filled (e.g., evicted from retention), clients maintaining cached projections should trigger a full state refresh against the primary REST API endpoints before resuming stream consumption.
+For Server-Sent Events (SSE) connections, reconnecting with the latest acknowledged `Last-Event-ID` will replay historical events from persistent storage. Catch-up starts with a gap if the resume event is unknown or withheld, or if authorization is unavailable for that event. If the stream opens, its first frame is `lagged`. If the gap cannot be filled (e.g., evicted from retention), clients maintaining cached projections should trigger a full state refresh against the primary REST API endpoints before resuming stream consumption.
 
 ## Event Source Error
 
@@ -20,7 +20,9 @@ Verify that the underlying database cluster is healthy, accessible, and properly
 
 ## Unsupported Position
 
-This error is returned when an event subscription request provides a resume position or format that is not supported by the configured event store adapter — a resume token that does not decode, or one issued by a different adapter. The system returns a `400 Bad Request` error.
+This error is returned when an event subscription request provides a resume position this event store can't read. A `Last-Event-ID` that starts with `position.` is refused this way when what follows isn't an even number of hex digits, or when it has the wrong length for this event store, such as a position from another kind of store. The system returns a `400 Bad Request` error.
+
+A well-formed position is not refused. MongoDB resumes after the stored event it names, wherever it came from, without a `lagged` frame. The in-memory history answers a position from an earlier process, one whose following events were evicted, or one not yet issued with a `lagged` frame and the latest events, as it does an unknown event id.
 
 ### Resolution
 
@@ -36,19 +38,38 @@ Wait for the service to finish restarting and reconnect.
 
 ## Catch-Up Truncated
 
-This is not an error response but an SSE `truncated` event frame, emitted when historical catch-up stopped early because more events matched than could be sent. The connection continues into the live stream, so events between the last one replayed and the moment the subscription opened were not delivered.
+This is not an error response but an SSE `truncated` event frame, emitted when historical catch-up stopped early because more events matched than could be sent. The connection continues into the live stream.
 
-The frame carries a `resume_after` cursor, both in its payload and as the frame's own `id`.
+Only events the caller receives count toward `limit`, and the frame is sent only when such events were left out. One catch-up checks at most 2000 events, twice the largest `limit`, and reads the event store at most 20 times. Looking up the `Last-Event-ID` event counts as one check and one read, whether or not the event exists. When it stops at either bound before it can tell, it sends the frame too, resuming after the last event it checked. When it finds an event left out after checking withheld ones, it resumes after the withheld events it checked.
+
+Without `Last-Event-ID`, catch-up sends the latest events the caller receives, among the latest 2000 matching ones. After a `Last-Event-ID` event that doesn't exist or that the caller doesn't receive, it does the same among the latest 1999, since looking up that event used one check. When another visible event exists or the check budget runs out before that can be decided, the frame is sent without a cursor (`resume_after` is `null` and the frame has no `id`): the events left out are older than those sent, and the stream only resumes forward. The same frame, also without a cursor, is sent when the MongoDB event store stops scanning before it finds the latest `limit` matching events. To read older events, narrow the request with `until` or `subject`, or use the REST API endpoints.
+
+After a resume point, the frame carries a `resume_after` cursor, both in its payload and as the frame's own `id`. The cursor is a position in the event store's order, written `position.` followed by hex digits, not an event id. Treat it as opaque. It never names an item or an event, so a stream never names an event it didn't send you. It may reveal when events were stored and how many were stored in between. With MongoDB it is the stored document's `_id`, which carries the second the event was stored. With several UniCore instances writing, `_id` order is only roughly the order events were stored in, so resuming from a position can skip an event stored at about the same moment by another instance. Resuming after an event id has the same limit.
 
 ### Resolution
 
-Reconnect using `resume_after` as the `Last-Event-ID` to continue from that point, repeating until no `truncated` frame is emitted. A browser `EventSource` does this automatically, since the cursor is the frame's `id`. Clients maintaining cached projections should instead refresh state against the primary REST API endpoints.
+When the frame carries a cursor, reconnect using `resume_after` as the `Last-Event-ID` to continue from that point, repeating until no `truncated` frame is emitted. A browser `EventSource` does this automatically, since the cursor is the frame's `id`. Clients maintaining cached projections should instead refresh state against the primary REST API endpoints.
+
+## Delivery Undecided
+
+This is not an error response but an SSE `error` frame that ends the stream. Each live event is delivered only if the caller may receive it at that moment, as the authorization checker decides. When the checker gives no answer, the stream closes rather than skip the event. The frame names why:
+
+- `{"error":"Authorization unavailable"}`: the state the decision needs could not be read.
+- `{"error":"Forbidden"}` or `{"error":"Unauthorized"}`: the authorization checker refused the caller instead of deciding the event, for example because it no longer lets them stream events.
+
+Catch-up events are decided before the stream opens, so there an undecidable event answers `503 Authorization Unavailable` instead (see `problem-details/authorization`). If authorization is unavailable for the `Last-Event-ID` event itself, the server logs the event ID and treats the resume point as unknown. With `limit=0`, the stream opens with a `lagged` frame. Each catch-up event is checked independently.
+
+**Known limit.** During an outage of the authorization checker or the store it reads, a caller who already knows an event ID may be able to tell that it exists. Only an existing event triggers a resume check, so the response can differ depending on which check hits the outage. This never reveals the withheld event's content.
+
+### Resolution
+
+After `Authorization unavailable`, reconnect later with the last received frame's `id` as `Last-Event-ID`, or with `since`. The event that could not be decided is sent again if the caller may receive it. After `Forbidden` or `Unauthorized`, a reconnect is refused the same way until the caller's access is restored.
 
 ## Delivery guarantees
 
 `GET /v0/events` is a **live feed, not a source of truth.**
 
-- Catch-up is bounded by the `limit` parameter, which defaults to 100 and is capped at 1000. A `truncated` frame tells you when more events matched than were sent, and carries a cursor to continue from.
+- Catch-up is bounded by the `limit` parameter, which defaults to 100 and is capped at 1000. A `truncated` frame tells you when more events matched than were sent, and after a resume point carries a cursor to continue from.
 - A subscriber that reconnects can miss events. Where that is detectable the stream says so, with a `lagged` or `truncated` frame, but it is not detectable in every case.
 - These guarantees assume the default MongoDB event store. On other event stores the stream is best-effort and considerably more limited, and nothing in the response distinguishes them.
 

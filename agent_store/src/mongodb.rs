@@ -5,11 +5,11 @@ use async_trait::async_trait;
 use cqrs_es::CqrsFramework;
 use cqrs_es::{Aggregate, Query, View};
 use mongo_es::{default_mongo_client, Client, MongoEventRepository, MongoViewRepository};
-use mongodb::bson::{self, doc, Document};
+use mongodb::bson::{self, doc, oid::ObjectId, Document};
 use mongodb::options::FindOptions;
 use shared_kernel::event_bus::{
     CloudEvent, EventBusError, EventFilter, EventHistoryReader, EventSource, EventSourceStream, HistoryAscendingResult,
-    Position, SourceEvent, SubscribePosition,
+    HistoryPosition, Position, ResumeAfter, SourceEvent, StoredEvent, SubscribePosition,
 };
 use shared_kernel::integration_event::EventProjector;
 use shared_kernel::{
@@ -260,6 +260,16 @@ impl MongoEventSource {
         document_to_cloud_event(document, &guard)
     }
 
+    /// The `events` collection, created with its index on first use.
+    async fn events_collection(&self) -> Result<mongodb::Collection<Document>, EventBusError> {
+        let database = self
+            .client
+            .default_database()
+            .ok_or_else(|| EventBusError::Source("No default database configured on MongoDB client".to_string()))?;
+        self.ensure_initialized(&database).await;
+        Ok(database.collection::<Document>("events"))
+    }
+
     /// Creates the `events` collection and the index backing `aggregate_type` catch-up queries, once per process.
     ///
     /// `mongo-es` indexes only `{aggregate_id, sequence}` and `{aggregate_id, current_snapshot}`,
@@ -361,26 +371,57 @@ fn matching_aggregate_types(projectors: &[EventProjector], filter: &EventFilter)
         .collect()
 }
 
+/// The stored document of the event `event_id`, an id of the form `{aggregate_type}:{aggregate_id}:{sequence}`, or
+/// `None` if the id isn't of that form or no such event is stored.
+async fn event_document(
+    collection: &mongodb::Collection<Document>,
+    event_id: &str,
+) -> Result<Option<Document>, EventBusError> {
+    let Some((aggregate_type, rest)) = event_id.split_once(':') else {
+        return Ok(None);
+    };
+    let Some((aggregate_id, sequence)) = rest.rsplit_once(':') else {
+        return Ok(None);
+    };
+    let Ok(sequence) = sequence.parse::<i64>() else {
+        return Ok(None);
+    };
+    collection
+        .find_one(doc! {
+            "aggregate_type": aggregate_type,
+            "aggregate_id": aggregate_id,
+            "sequence": sequence,
+        })
+        .await
+        .map_err(|error| EventBusError::Source(error.to_string()))
+}
+
+/// The `_id` a [`HistoryPosition`] of this reader names.
+fn object_id(position: &HistoryPosition) -> Result<ObjectId, EventBusError> {
+    let bytes = position
+        .as_bytes()
+        .try_into()
+        .map_err(|_| EventBusError::UnsupportedPosition)?;
+    Ok(ObjectId::from_bytes(bytes))
+}
+
 #[async_trait]
 impl EventHistoryReader for MongoEventSource {
+    /// A [`HistoryPosition`] here is a document's `_id`, an `ObjectId` the writing instance generates. It carries the
+    /// second the event was stored. With several instances writing, `_id` order is only roughly store order, so a
+    /// resume can skip an event another instance stored at about the same moment; resuming after an event id can too.
     async fn history_ascending(
         &self,
         filter: &EventFilter,
-        last_event_id: Option<&str>,
+        resume: Option<&ResumeAfter>,
         limit: Option<usize>,
     ) -> Result<HistoryAscendingResult, EventBusError> {
-        let database = self
-            .client
-            .default_database()
-            .ok_or_else(|| EventBusError::Source("No default database configured on MongoDB client".to_string()))?;
-
-        self.ensure_initialized(&database).await;
-        let collection = database.collection::<bson::Document>("events");
+        let collection = self.events_collection().await?;
 
         let mut gap_detected = false;
         let mut truncated = false;
-        let mut resume_after: Option<String> = None;
-        let mut target_object_id: Option<mongodb::bson::oid::ObjectId> = None;
+        let mut resume_after: Option<HistoryPosition> = None;
+        let mut target_object_id: Option<ObjectId> = None;
 
         let mut base_query = doc! {};
         let (has_projectors, registered_aggregate_types): (bool, Vec<&str>) = {
@@ -397,31 +438,20 @@ impl EventHistoryReader for MongoEventSource {
             base_query.insert("aggregate_id", target_subject);
         }
 
-        // 1. If last_event_id is provided ("aggregate_type:aggregate_id:sequence"), find its MongoDB _id (ObjectId).
-        // Once resolved, we can stream subsequent events in exact chronological order via `{ _id: { $gt: target_id } }`.
-        if let Some(last_id) = last_event_id {
-            if let Some((aggregate_type, rest)) = last_id.split_once(':') {
-                if let Some((aggregate_id, sequence_str)) = rest.rsplit_once(':') {
-                    if let Ok(sequence_num) = sequence_str.parse::<i64>() {
-                        let reference_query = doc! {
-                            "aggregate_type": aggregate_type,
-                            "aggregate_id": aggregate_id,
-                            "sequence": sequence_num,
-                        };
-                        let reference_doc = collection
-                            .find_one(reference_query)
-                            .await
-                            .map_err(|error| EventBusError::Source(error.to_string()))?;
-                        if let Some(doc) = reference_doc {
-                            target_object_id = doc.get_object_id("_id").ok();
-                        }
-                    }
+        // 1. Resolve the resume point to a MongoDB _id (ObjectId), after which events follow in exact chronological
+        // order via `{ _id: { $gt: target_id } }`. An event id is "aggregate_type:aggregate_id:sequence".
+        match resume {
+            Some(ResumeAfter::Position(position)) => target_object_id = Some(object_id(position)?),
+            Some(ResumeAfter::Event(last_id)) => {
+                target_object_id = event_document(&collection, last_id)
+                    .await?
+                    .and_then(|document| document.get_object_id("_id").ok());
+                // If the specified event cannot be found in MongoDB, signal gap_detected to warn the subscriber.
+                if target_object_id.is_none() {
+                    gap_detected = true;
                 }
             }
-            // If the specified event cannot be found in MongoDB, signal gap_detected to warn the subscriber.
-            if target_object_id.is_none() {
-                gap_detected = true;
-            }
+            None => {}
         }
 
         let mut events = Vec::new();
@@ -453,7 +483,8 @@ impl EventHistoryReader for MongoEventSource {
                 .map_err(|error| EventBusError::Source(error.to_string()))?;
 
             let mut examined = 0usize;
-            let mut last_examined_id: Option<String> = None;
+            let mut last_examined_id: Option<ObjectId> = None;
+            let mut last_returned_id: Option<ObjectId> = None;
             let mut stopped_on_limit = false;
             while cursor
                 .advance()
@@ -464,47 +495,38 @@ impl EventHistoryReader for MongoEventSource {
                 let document = cursor
                     .deserialize_current()
                     .map_err(|error| EventBusError::Source(error.to_string()))?;
-
-                // Raw fields rather than the converted event: a document that fails to convert
-                // still advances the scan, and the cursor has to move past it.
-                if let (Ok(aggregate_type), Ok(aggregate_id), Ok(sequence)) = (
-                    document.get_str("aggregate_type"),
-                    document.get_str("aggregate_id"),
-                    document.get_i64("sequence"),
-                ) {
-                    last_examined_id = Some(format!("{aggregate_type}:{aggregate_id}:{sequence}"));
-                }
+                // `_id` is what a position names; a document without an `ObjectId` one can't be resumed after.
+                let document_id = document
+                    .get_object_id("_id")
+                    .map_err(|error| EventBusError::Source(error.to_string()))?;
 
                 if let Some(cloud_event) = self.convert_document(&document) {
                     if filter.matches(&cloud_event) {
-                        events.push(cloud_event);
-                        if let Some(max_limit) = limit {
-                            if events.len() > max_limit {
-                                events.truncate(max_limit);
-                                truncated = true;
-                                stopped_on_limit = true;
-                                break;
-                            }
+                        // One more match than `limit` shows the catch-up stops short; it is left for the next one.
+                        if limit.is_some_and(|max_limit| events.len() == max_limit) {
+                            stopped_on_limit = true;
+                            break;
                         }
+                        events.push(cloud_event);
+                        last_returned_id = Some(document_id);
                     }
                 }
+                // Also a document that fails to convert: the scan has to move past it.
+                last_examined_id = Some(document_id);
             }
 
-            if examined >= scan_limit {
-                truncated = true;
-            }
-
+            truncated = stopped_on_limit || examined >= scan_limit;
             if truncated {
-                resume_after = if stopped_on_limit {
-                    // The document that stopped the scan was dropped from the response, so the
-                    // client must resume from the last event it actually received.
-                    events.last().map(|event| event.id.clone())
+                // After the last event returned when the limit stopped the scan, else after the last one examined.
+                let resume_id = if stopped_on_limit {
+                    last_returned_id
                 } else {
                     last_examined_id
                 };
+                resume_after = resume_id.map(|id| HistoryPosition::new(id.bytes().to_vec()));
             }
         } else if let Some(max_limit) = limit {
-            // Case B: No last_event_id, but a limit is requested. Fetch the latest matching documents using descending sort,
+            // Case B: No resume point, or one not found, but a limit is requested. Fetch the latest matching documents using descending sort,
             // then reverse the resulting vector so the consumer receives them in ascending (chronological) order.
             let scan_limit = MAX_DOCUMENTS_EXAMINED;
             let find_options = FindOptions::builder()
@@ -545,7 +567,7 @@ impl EventHistoryReader for MongoEventSource {
 
             events.reverse();
         } else {
-            // Case C: Unbounded query without last_event_id: scan matching documents in natural chronological order.
+            // Case C: Unbounded query without a resume point: scan matching documents in natural chronological order.
             let find_options = FindOptions::builder()
                 .sort(doc! { "_id": 1 })
                 .limit(MAX_DOCUMENTS_EXAMINED as i64)
@@ -585,6 +607,35 @@ impl EventHistoryReader for MongoEventSource {
             truncated,
             resume_after,
         })
+    }
+
+    /// A found document is `None` and logged with the event ID when it has no `ObjectId` `_id` (no position, as
+    /// [`EventHistoryReader::history_ascending`] treats it as a gap; an error) or doesn't convert to an integration
+    /// event (a warning). Callers can't tell either from an unknown event, so the answer doesn't depend on whether
+    /// they may receive it.
+    async fn event(&self, event_id: &str) -> Result<Option<StoredEvent>, EventBusError> {
+        let collection = self.events_collection().await?;
+        let Some(document) = event_document(&collection, event_id).await? else {
+            return Ok(None);
+        };
+        let document_id = match document.get_object_id("_id") {
+            Ok(document_id) => document_id,
+            Err(error) => {
+                tracing::error!(event_id, %error, "Stored event has no ObjectId _id, so it has no position");
+                return Ok(None);
+            }
+        };
+        let Some(event) = self.convert_document(&document) else {
+            tracing::warn!(
+                event_id,
+                "Stored event doesn't convert to an integration event; answered like an unknown one"
+            );
+            return Ok(None);
+        };
+        Ok(Some(StoredEvent {
+            event,
+            position: HistoryPosition::new(document_id.bytes().to_vec()),
+        }))
     }
 }
 
@@ -741,6 +792,197 @@ mod tests {
         EventProjector::for_aggregate::<TestAggregate>(),
         EventProjector::for_aggregate::<OfferTestAggregate>(),
     ];
+
+    #[test]
+    fn a_position_another_store_gave_is_unsupported() {
+        let in_memory_like = HistoryPosition::new(vec![0; 16]);
+
+        assert!(matches!(
+            object_id(&in_memory_like),
+            Err(EventBusError::UnsupportedPosition)
+        ));
+    }
+
+    /// Against MongoDB in Docker: the off-by-one of a limit only shows on a real cursor.
+    /// A reader of a MongoDB in Docker holding one `Created` event for each of the templates `template_ids`, in
+    /// order. The container lives as long as the returned handle.
+    #[cfg(feature = "docker-tests")]
+    async fn reader_with_templates(
+        template_ids: &[&str],
+    ) -> (
+        testcontainers_modules::testcontainers::ContainerAsync<testcontainers_modules::testcontainers::GenericImage>,
+        MongoEventSource,
+    ) {
+        use testcontainers_modules::testcontainers::{
+            core::{IntoContainerPort, WaitFor},
+            runners::AsyncRunner,
+            GenericImage,
+        };
+
+        let container = GenericImage::new("mongo", "9")
+            .with_exposed_port(27017.tcp())
+            .with_wait_for(WaitFor::message_on_stdout("Waiting for connections"))
+            .start()
+            .await
+            .unwrap();
+        let connection_string = format!(
+            "mongodb://{}:{}/history?directConnection=true",
+            container.get_host().await.unwrap(),
+            container.get_host_port_ipv4(27017).await.unwrap()
+        );
+        let client = Client::with_uri_str(connection_string).await.unwrap();
+        let documents = template_ids.iter().map(|id| {
+            doc! {
+                "aggregate_type": "template",
+                "aggregate_id": id,
+                "sequence": 1_i64,
+                "event_type": "Created",
+                "event_version": "1",
+                "payload": { "Created": { "id": id } },
+                "metadata": {},
+            }
+        });
+        client
+            .default_database()
+            .unwrap()
+            .collection::<Document>("events")
+            .insert_many(documents)
+            .await
+            .unwrap();
+
+        (container, MongoEventSource::new(client).with_projectors(PROJECTORS))
+    }
+
+    #[cfg(feature = "docker-tests")]
+    #[tokio::test]
+    async fn resuming_from_a_position_continues_after_the_last_event_returned() {
+        let (_container, reader) = reader_with_templates(&["t1", "t2", "t3"]).await;
+        let after_first = ResumeAfter::Event("template:t1:1".to_string());
+        let truncated = reader
+            .history_ascending(&EventFilter::default(), Some(&after_first), Some(1))
+            .await
+            .unwrap();
+        let position = ResumeAfter::Position(truncated.resume_after.unwrap());
+
+        let resumed = reader
+            .history_ascending(&EventFilter::default(), Some(&position), Some(1))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            resumed.events.iter().map(|event| event.id.as_str()).collect::<Vec<_>>(),
+            ["template:t3:1"]
+        );
+    }
+
+    #[cfg(feature = "docker-tests")]
+    #[tokio::test]
+    async fn an_event_is_found_by_its_id() {
+        let (_container, reader) = reader_with_templates(&["t1", "t2"]).await;
+
+        let event = reader.event("template:t2:1").await.unwrap();
+
+        assert_eq!(event.map(|stored| stored.event.id), Some("template:t2:1".to_string()));
+    }
+
+    #[cfg(feature = "docker-tests")]
+    #[tokio::test]
+    async fn an_event_without_an_object_id_is_not_found() {
+        let (_container, reader) = reader_with_templates(&["t0"]).await;
+        reader
+            .client
+            .default_database()
+            .unwrap()
+            .collection::<Document>("events")
+            .insert_one(doc! {
+                "_id": "not-an-object-id",
+                "aggregate_type": "template",
+                "aggregate_id": "t1",
+                "sequence": 1_i64,
+                "event_type": "Created",
+                "event_version": "1",
+                "payload": { "Created": { "id": "t1" } },
+                "metadata": {},
+            })
+            .await
+            .unwrap();
+
+        let event = reader.event("template:t1:1").await.unwrap();
+
+        assert_eq!(event, None);
+    }
+
+    #[cfg(feature = "docker-tests")]
+    #[tokio::test]
+    #[tracing_test::traced_test]
+    async fn an_event_that_does_not_convert_is_not_found_and_logged() {
+        let (_container, reader) = reader_with_templates(&["t0"]).await;
+        reader
+            .client
+            .default_database()
+            .unwrap()
+            .collection::<Document>("events")
+            .insert_one(doc! {
+                "aggregate_type": "template",
+                "aggregate_id": "t1",
+                "sequence": 1_i64,
+                "event_type": "Created",
+                "event_version": "1",
+                "payload": "not an event",
+                "metadata": {},
+            })
+            .await
+            .unwrap();
+
+        let event = reader.event("template:t1:1").await.unwrap();
+
+        assert_eq!((event, logs_contain("template:t1:1")), (None, true));
+    }
+
+    #[cfg(feature = "docker-tests")]
+    #[tokio::test]
+    #[tracing_test::traced_test]
+    async fn an_event_without_an_object_id_that_does_not_convert_either_logs_the_missing_object_id() {
+        let (_container, reader) = reader_with_templates(&["t0"]).await;
+        reader
+            .client
+            .default_database()
+            .unwrap()
+            .collection::<Document>("events")
+            .insert_one(doc! {
+                "_id": "not-an-object-id",
+                "aggregate_type": "template",
+                "aggregate_id": "t1",
+                "sequence": 1_i64,
+                "event_type": "Created",
+                "event_version": "1",
+                "payload": "not an event",
+                "metadata": {},
+            })
+            .await
+            .unwrap();
+
+        let event = reader.event("template:t1:1").await.unwrap();
+
+        assert_eq!((event, logs_contain("has no ObjectId _id")), (None, true));
+    }
+
+    #[cfg(feature = "docker-tests")]
+    #[tokio::test]
+    async fn resuming_after_an_events_position_resumes_after_the_event() {
+        let (_container, reader) = reader_with_templates(&["t1", "t2", "t3"]).await;
+        let position = reader.event("template:t2:1").await.unwrap().unwrap().position;
+
+        let resumed = reader
+            .history_ascending(&EventFilter::default(), Some(&ResumeAfter::Position(position)), Some(1))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            resumed.events.iter().map(|event| event.id.as_str()).collect::<Vec<_>>(),
+            ["template:t3:1"]
+        );
+    }
 
     #[test]
     fn test_document_to_cloud_event_with_timestamp() {

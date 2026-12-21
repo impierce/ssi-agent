@@ -478,10 +478,12 @@ dependencies = [
  "serde_json",
  "shared-kernel",
  "sqlx",
+ "testcontainers-modules",
  "thiserror 1.0.69",
  "tokio",
  "tokio-stream",
  "tracing",
+ "tracing-test",
  "uuid",
 ]
 

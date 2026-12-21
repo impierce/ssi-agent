@@ -1,3 +1,4 @@
+use crate::event_bus::CloudEvent;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
@@ -278,10 +279,11 @@ impl CallerAccess {
     }
 }
 
-/// A read of one resource through a per-resource read operation, such as getting one template.
+/// One operation on one resource, usually a read such as getting one template. Any per-resource operation can be asked
+/// about this way, to tell a resource hidden from the caller from an operation refused to them before acting on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReadRequest<'a> {
-    /// Stable identifier of the read operation (see [`QueryOperation`]).
+    /// Stable identifier of the operation (see [`QueryOperation`] and [`CommandOperation`]).
     pub operation_name: &'static str,
     /// The resource to read.
     pub resource_id: &'a str,
@@ -322,7 +324,7 @@ pub trait AuthorizationChecker: Send + Sync {
     /// Returns `Ok(())` when the request is authorized.
     async fn is_authorized(&self, request: &AuthorizationRequest) -> Result<(), AuthorizationError>;
 
-    /// Decides one read of one resource, such as getting one template by its ID.
+    /// Decides one operation on one resource, such as getting one template by its ID (see [`ReadRequest`]).
     ///
     /// By default the read is authorized through [`Self::is_authorized`], so a denial fails it, and no
     /// [`CallerAccess`] is reported. A checker overrides this to hide resources and to report the caller's access.
@@ -354,6 +356,19 @@ pub trait AuthorizationChecker: Send + Sync {
     /// Returns an [`AuthorizationError`] when the reads can't be decided; then none of the decisions count.
     async fn filter_reads(&self, _caller: &Caller, _reads: &mut [FilteredRead<'_>]) -> Result<(), AuthorizationError> {
         Ok(())
+    }
+
+    /// Whether `caller`, who is already allowed to read an event stream, receives `event` from it now. Asked for every
+    /// event as it is delivered, so a change in the caller's rights applies to the next event.
+    ///
+    /// By default every event is delivered. A checker overrides this to withhold events about resources the caller may
+    /// not see.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`AuthorizationError`] when this can't be decided; the stream then ends rather than skip the event.
+    async fn may_receive_event(&self, _caller: &Caller, _event: &CloudEvent) -> Result<bool, AuthorizationError> {
+        Ok(true)
     }
 }
 
@@ -434,5 +449,14 @@ mod tests {
         DenyAll.filter_reads(&Caller::Internal, &mut reads).await.unwrap();
 
         assert_eq!(reads[0].decision, ReadDecision::Allowed(None));
+    }
+
+    #[tokio::test]
+    async fn by_default_every_event_is_received() {
+        let event = CloudEvent::new("test.resource.created", "/services/test");
+
+        let received = DenyAll.may_receive_event(&Caller::Internal, &event).await;
+
+        assert_eq!(received, Ok(true));
     }
 }

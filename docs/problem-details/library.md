@@ -113,3 +113,12 @@ This error occurs when a catalog does not have a name. Name is a required field 
 ## Catalog Not Found
 
 This error occurs when a catalog could not be found.
+
+## Template Library Unavailable
+
+This error is raised with `500 Internal Server Error` when a request needs templates from the template library, but
+they could not be read because the library failed. Nothing was done.
+
+### Resolution
+
+Retry later, and consult the system logs, which record the cause.
