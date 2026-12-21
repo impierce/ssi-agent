@@ -2,7 +2,7 @@ use crate::error::IntoApiErrorExt;
 use crate::extractors::{JsonBody, PathParams, RequestActor};
 use crate::handlers::caller;
 use agent_kms::policy::finding::Finding;
-use agent_kms::policy::ports::TemplateStatus;
+use agent_kms::policy::ports::{TemplateLogo, TemplateStatus};
 use agent_kms::policy::schedule::{ScheduleEntry, ScheduleEntryDraft};
 use agent_kms::policy::service::{
     self, AlgorithmReadiness, PolicyError, PolicySummary, SignaturePolicyReport, TemplateSchedules, TemplateSigning,
@@ -11,6 +11,7 @@ use agent_kms::policy::service::{
 use agent_kms::policy::signature::{aggregate::ResolvedEntry, command::SignaturePolicyDraft};
 use agent_kms::policy::verification::aggregate::VerificationPolicy;
 use agent_kms::KmsState;
+use agent_library::template::aggregate::Logo;
 use axum::{
     extract::State,
     response::{IntoResponse, Response},
@@ -43,6 +44,10 @@ pub struct SignaturePolicyDto {
     pub hidden_template_count: usize,
     /// Every entry, those of the past included, ordered by `effectiveFrom`.
     pub schedule: Vec<ScheduleEntry>,
+    /// What needs attention about the policy as it is stored, such as an entry of the future whose algorithm has no
+    /// key yet. Told as of the moment of the request, like `validate-signature-policy` tells it for the unchanged
+    /// policy.
+    pub warnings: Vec<Finding>,
     pub created_at: DateTime<Utc>,
     pub modified_at: DateTime<Utc>,
 }
@@ -58,6 +63,7 @@ impl From<SignaturePolicyReport> for SignaturePolicyDto {
             template_ids: policy.template_ids,
             hidden_template_count: policy.hidden_template_count,
             schedule: policy.schedule,
+            warnings: policy.warnings,
             created_at: policy.created_at,
             modified_at: policy.modified_at,
         }
@@ -88,6 +94,9 @@ impl From<ResolvedEntry> for ResolvedScheduleEntryDto {
 pub struct TemplateSigningDto {
     pub template_id: String,
     pub template_title: String,
+    /// The logo of the template's display. Left out when the template has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub template_logo: Option<Logo>,
     pub template_status: TemplateStatus,
     /// The entry in force.
     pub current: ResolvedScheduleEntryDto,
@@ -101,6 +110,9 @@ impl From<TemplateSigning> for TemplateSigningDto {
         Self {
             template_id: signing.template_id,
             template_title: signing.template_title,
+            template_logo: signing
+                .template_logo
+                .map(|TemplateLogo { uri, alt_text }| Logo { uri, alt_text }),
             template_status: signing.template_status,
             current: signing.current.into(),
             next: signing.next.map(Into::into),
@@ -205,6 +217,9 @@ pub struct SignaturePolicyValidationDto {
     pub warnings: Vec<Finding>,
     /// The summary of the policy as the draft makes it.
     pub summary: PolicySummaryDto,
+    /// The name the policy is shown with when the draft gives it none, such as "ML-DSA-65 for 4 templates". `Default`
+    /// for the Default Signature Policy.
+    pub suggested_name: String,
 }
 
 impl From<Validation> for SignaturePolicyValidationDto {
@@ -213,6 +228,7 @@ impl From<Validation> for SignaturePolicyValidationDto {
             errors: validation.errors,
             warnings: validation.warnings,
             summary: validation.summary.into(),
+            suggested_name: validation.suggested_name,
         }
     }
 }
@@ -386,8 +402,9 @@ pub(crate) async fn create_signature_policy(
 ///
 /// Changes a Signature Policy; the ID `default` names the Default Signature Policy, whose name and templates can't be
 /// changed. The Schedule holds the entries from now on: entries of the past are kept as they are, and other
-/// algorithms for the entry in force add an entry from now instead of rewriting it. A refused draft is answered with
-/// every reason in the `errors` member of the problem.
+/// algorithms for the entry in force add an entry from now instead of rewriting it. An entry from `now` with the
+/// algorithms in force adds nothing. A refused draft is answered with every reason in the `errors` member of the
+/// problem.
 #[utoipa::path(
     post,
     path = "/update-signature-policy",
@@ -557,8 +574,8 @@ pub(crate) async fn get_verification_policy(
 ///
 /// Changes the Schedule of the Default Verification Policy. The Schedule holds the entries from now on: entries of the
 /// past are kept as they are, and other algorithms for the entry in force add an entry from now instead of rewriting
-/// it. An entry accepts any number of algorithms. A refused Schedule is answered with every reason in the `errors`
-/// member of the problem.
+/// it. An entry from `now` with the algorithms in force adds nothing. An entry accepts any number of algorithms. A
+/// refused Schedule is answered with every reason in the `errors` member of the problem.
 #[utoipa::path(
     post,
     path = "/update-verification-policy",
@@ -593,7 +610,7 @@ mod tests {
     use agent_kms::adapter::KeyProviderAdapters;
     use agent_kms::kms_state;
     use agent_kms::policy::ports::test_utils::{Ready, Templates, TestClock};
-    use agent_kms::policy::ports::{CredentialFormat, PolicyPorts, TemplateInfo, TemplateStatus};
+    use agent_kms::policy::ports::{CredentialFormat, PolicyPorts, TemplateInfo, TemplateLogo, TemplateStatus};
     use agent_kms::policy::service::seed_policies;
     use agent_shared::config::SupportedDidMethod;
     use agent_store::in_memory::InMemory;
@@ -707,6 +724,7 @@ mod tests {
             "templateIds": [],
             "hiddenTemplateCount": 0,
             "schedule": [entry(T0, &["ES256"])],
+            "warnings": [],
             "createdAt": T0,
             "modifiedAt": T0
         })
@@ -821,6 +839,7 @@ mod tests {
                     "templateIds": ["diploma"],
                     "hiddenTemplateCount": 0,
                     "schedule": [entry(T0, &["EdDSA"])],
+                    "warnings": [],
                     "createdAt": T0,
                     "modifiedAt": T0
                 })
@@ -853,10 +872,18 @@ mod tests {
                     "templateIds": ["diploma", "badge"],
                     "hiddenTemplateCount": 0,
                     "schedule": [entry(T1, &["ES256", "ML-DSA-65"]), entry(T2, &["ML-DSA-65"])],
+                    "warnings": policy["warnings"],
                     "createdAt": T0,
                     "modifiedAt": T0
                 })
             )
+        );
+        assert_eq!(
+            without_messages(&policy["warnings"]),
+            json!([
+                { "type": "algorithm-not-ready", "algorithm": "ML-DSA-65", "effectiveFrom": T1 },
+                { "type": "algorithm-not-ready", "algorithm": "ML-DSA-65", "effectiveFrom": T2 }
+            ])
         );
     }
 
@@ -888,9 +915,10 @@ mod tests {
         assert_eq!((status, &policy), (StatusCode::OK, &expected));
         assert_eq!(policy["name"], "ML-DSA-65 for Diploma");
         assert_eq!(
-            without_messages(&policy["summary"]["warnings"]),
+            without_messages(&policy["warnings"]),
             json!([{ "type": "algorithm-not-ready", "algorithm": "ML-DSA-65", "effectiveFrom": T1 }])
         );
+        assert_eq!(policy["summary"]["warnings"], policy["warnings"]);
     }
 
     #[tokio::test]
@@ -972,6 +1000,7 @@ mod tests {
                     "templateIds": ["diploma", "badge"],
                     "hiddenTemplateCount": 0,
                     "schedule": [entry(T0, &["EdDSA"]), entry(T2, &["ES256"])],
+                    "warnings": [],
                     "createdAt": T0,
                     "modifiedAt": T1
                 })
@@ -1030,7 +1059,8 @@ mod tests {
                     }],
                     "hiddenTemplateCount": 0,
                     "warnings": validation["warnings"]
-                }
+                },
+                "suggestedName": "ES256 → ML-DSA-65 for Diploma"
             })
         );
         assert_eq!(all_policies(&world).await, json!([default_policy()]));
@@ -1109,6 +1139,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_template_is_listed_with_the_logo_of_its_display() {
+        let world = world().await;
+        world.templates.add(TemplateInfo {
+            id: "card".to_string(),
+            title: "Card".to_string(),
+            status: TemplateStatus::Published,
+            format: CredentialFormat::SdJwt,
+            logo: Some(TemplateLogo {
+                uri: "https://issuer.example/card.png".to_string(),
+                alt_text: Some("A card".to_string()),
+            }),
+        });
+        world.templates.add(TemplateInfo {
+            id: "pass".to_string(),
+            title: "Pass".to_string(),
+            status: TemplateStatus::Published,
+            format: CredentialFormat::SdJwt,
+            logo: Some(TemplateLogo {
+                uri: "https://issuer.example/pass.png".to_string(),
+                alt_text: None,
+            }),
+        });
+
+        let (_, schedules) = send(&world.app, "GET", "/v0/get-template-signing-schedules", None).await;
+        let (_, default) = send(&world.app, "GET", "/v0/get-signature-policy/default", None).await;
+        let draft = json!({ "templateIds": ["card"], "schedule": [entry("now", &["EdDSA"])] });
+        let (_, validation) = send(&world.app, "POST", "/v0/validate-signature-policy", Some(draft)).await;
+
+        let card = json!({ "uri": "https://issuer.example/card.png", "alt_text": "A card" });
+        assert_eq!(schedules["templates"][3]["templateLogo"], card);
+        assert_eq!(
+            schedules["templates"][4]["templateLogo"],
+            json!({ "uri": "https://issuer.example/pass.png" })
+        );
+        assert_eq!(default["summary"]["templates"][3]["templateLogo"], card);
+        assert_eq!(validation["summary"]["templates"][0]["templateLogo"], card);
+        assert!(schedules["templates"][0].get("templateLogo").is_none(), "{schedules}");
+    }
+
+    #[tokio::test]
     async fn templates_the_actor_cannot_read_are_only_counted() {
         let world = world_with(true, Some(Arc::new(HidesBadge))).await;
 
@@ -1149,6 +1219,134 @@ mod tests {
                     { "algorithm": "ML-DSA-65", "ready": false, "problem": problem }
                 ])
             )
+        );
+    }
+
+    /// Allows the queries it names and nothing else.
+    struct Allows(Vec<&'static str>);
+
+    #[async_trait]
+    impl AuthorizationChecker for Allows {
+        async fn is_authorized(&self, request: &AuthorizationRequest) -> Result<(), AuthorizationError> {
+            match &request.operation {
+                AuthorizationOperation::Query { operation_name, .. } if self.0.contains(operation_name) => Ok(()),
+                _ => Err(AuthorizationError::Forbidden),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn reading_the_signing_algorithms_is_an_operation_of_its_own() {
+        let allowed = world_with(true, Some(Arc::new(Allows(vec!["kms.signing_algorithms.list"])))).await;
+        let others = world_with(
+            true,
+            Some(Arc::new(Allows(vec![
+                "kms.signature_policies.list",
+                "kms.signature_policies.get",
+                "kms.verification_policy.get",
+                "library.templates.get",
+            ]))),
+        )
+        .await;
+
+        let (status, algorithms) = send(&allowed.app, "GET", "/v0/get-signing-algorithms", None).await;
+        let refused = send(&others.app, "GET", "/v0/get-signing-algorithms", None).await;
+
+        assert_eq!(status, StatusCode::OK, "{algorithms}");
+        assert_problem(&refused, StatusCode::FORBIDDEN, "authorization#forbidden", "Forbidden");
+    }
+
+    #[tokio::test]
+    async fn every_listed_signature_policy_tells_what_needs_attention() {
+        let world = world().await;
+        let created = create(
+            &world,
+            json!({
+                "templateIds": ["diploma"],
+                "schedule": [entry("now", &["ES256"]), entry(T2, &["ML-DSA-65"])]
+            }),
+        )
+        .await;
+        world.clock.set(T1);
+
+        let policies = all_policies(&world).await;
+        let unchanged = json!({
+            "id": created["id"],
+            "templateIds": ["diploma"],
+            "schedule": [entry("now", &["ES256"]), entry(T2, &["ML-DSA-65"])]
+        });
+        let (_, validation) = send(&world.app, "POST", "/v0/validate-signature-policy", Some(unchanged)).await;
+
+        assert_eq!(policies[0]["warnings"], json!([]));
+        assert_eq!(
+            without_messages(&policies[1]["warnings"]),
+            json!([{ "type": "algorithm-not-ready", "algorithm": "ML-DSA-65", "effectiveFrom": T2 }])
+        );
+        assert_eq!(policies[1]["warnings"], validation["warnings"]);
+    }
+
+    #[tokio::test]
+    async fn validating_suggests_the_generated_name_whatever_the_draft_is_called() {
+        let world = world().await;
+
+        let draft = json!({
+            "name": "Post-quantum",
+            "templateIds": ["diploma", "badge"],
+            "schedule": [entry("now", &["EdDSA"])]
+        });
+        let (_, named) = send(&world.app, "POST", "/v0/validate-signature-policy", Some(draft)).await;
+        let default = json!({ "id": "default", "templateIds": [], "schedule": [entry("now", &["EdDSA"])] });
+        let (_, default) = send(&world.app, "POST", "/v0/validate-signature-policy", Some(default)).await;
+
+        assert_eq!(named["suggestedName"], "EdDSA for 2 templates");
+        assert_eq!(default["suggestedName"], "Default");
+        assert_eq!(all_policies(&world).await, json!([default_policy()]));
+    }
+
+    #[tokio::test]
+    async fn the_entry_in_force_sent_unchanged_adds_no_entry() {
+        let world = world().await;
+        let created = create(
+            &world,
+            json!({ "templateIds": ["diploma"], "schedule": [entry("now", &["EdDSA"])] }),
+        )
+        .await;
+        world.clock.set(T1);
+        let update = |templates: &[&str], algorithms: &[&str]| json!({ "id": created["id"], "templateIds": templates, "schedule": [entry("now", algorithms)] });
+
+        let body = update(&["diploma", "badge"], &["EdDSA"]);
+        let (_, unchanged) = send(&world.app, "POST", "/v0/update-signature-policy", Some(body)).await;
+        let body = update(&["diploma", "badge"], &["ES256"]);
+        let (_, changed) = send(&world.app, "POST", "/v0/update-signature-policy", Some(body)).await;
+
+        assert_eq!(unchanged["templateIds"], json!(["diploma", "badge"]));
+        assert_eq!(unchanged["schedule"], json!([entry(T0, &["EdDSA"])]));
+        assert_eq!(
+            changed["schedule"],
+            json!([entry(T0, &["EdDSA"]), entry(T1, &["ES256"])])
+        );
+    }
+
+    #[tokio::test]
+    async fn the_entry_in_force_of_the_default_policies_sent_unchanged_adds_no_entry() {
+        let world = world().await;
+        world.clock.set(T1);
+
+        let signature = json!({
+            "id": "default",
+            "description": "Signs everything else",
+            "templateIds": [],
+            "schedule": [entry("now", &["ES256"])]
+        });
+        let (_, signature) = send(&world.app, "POST", "/v0/update-signature-policy", Some(signature)).await;
+        let verification = json!({ "schedule": [entry("now", &["EdDSA", "ES256"]), entry(T2, &["ML-DSA-65"])] });
+        let (_, verification) = send(&world.app, "POST", "/v0/update-verification-policy", Some(verification)).await;
+
+        assert_eq!(signature["description"], "Signs everything else");
+        assert_eq!(signature["schedule"], json!([entry(T0, &["ES256"])]));
+        assert_eq!(
+            verification["schedule"],
+            json!([entry(T0, &["ES256", "EdDSA"]), entry(T2, &["ML-DSA-65"])])
         );
     }
 
@@ -1299,6 +1497,7 @@ mod tests {
             title: "Card".to_string(),
             status: TemplateStatus::Published,
             format: CredentialFormat::JwtVcJson,
+            logo: None,
         });
         let not_signable = json!([{ "type": "format-not-signable", "templateId": "card", "effectiveFrom": T1 }]);
         let cards = create(

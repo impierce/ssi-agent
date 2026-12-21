@@ -2,7 +2,7 @@
 //! issuer through their ports.
 
 use agent_kms::policy::ports::{
-    CredentialFormat, PolicyPorts, SigningReadiness, TemplateCatalog, TemplateInfo, TemplateStatus,
+    CredentialFormat, PolicyPorts, SigningReadiness, TemplateCatalog, TemplateInfo, TemplateLogo, TemplateStatus,
 };
 use agent_library::state::LibraryState;
 use agent_library::template::aggregate::{issues_jwt_vc_json, Status};
@@ -54,11 +54,19 @@ impl TemplateCatalog for LibraryTemplates {
                 } else {
                     CredentialFormat::SdJwt
                 };
+                let logo = template
+                    .display
+                    .and_then(|display| display.logo)
+                    .map(|logo| TemplateLogo {
+                        uri: logo.uri,
+                        alt_text: logo.alt_text,
+                    });
                 Some(TemplateInfo {
                     id: template.template_id,
                     title: template.title,
                     status,
                     format,
+                    logo,
                 })
             })
             .collect())
@@ -106,7 +114,7 @@ impl SigningReadiness for IssuerKeys {
 mod tests {
     use super::*;
     use agent_library::library_state;
-    use agent_library::template::aggregate::{DataModel, HolderType};
+    use agent_library::template::aggregate::{DataModel, Display, HolderType, Logo};
     use agent_library::template::views::all_templates::AllTemplatesView;
     use agent_store::in_memory::InMemory;
     use identity_kit::did::DidUrl;
@@ -124,12 +132,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn every_template_but_a_deleted_one_can_be_named_with_the_format_of_its_credentials() {
+    async fn every_template_but_a_deleted_one_is_known_with_its_format_and_logo() {
         let library = Arc::new(library_state(&InMemory, &EventBusHandle::default(), vec![]).await);
         let view = AllTemplatesView {
             templates: [
                 template("draft", "Draft", Status::Draft),
-                template("published", "Published", Status::Published),
+                TemplateView {
+                    display: Some(Display {
+                        name: "Published".to_string(),
+                        logo: Some(Logo {
+                            uri: "https://issuer.example/logo.png".to_string(),
+                            alt_text: Some("Logo".to_string()),
+                        }),
+                    }),
+                    ..template("published", "Published", Status::Published)
+                },
                 template("archived", "Archived", Status::Archived),
                 template("deleted", "Deleted", Status::Deleted),
                 TemplateView {
@@ -162,30 +179,38 @@ mod tests {
                     title: "Draft".to_string(),
                     status: TemplateStatus::Draft,
                     format: CredentialFormat::SdJwt,
+                    logo: None,
                 },
                 TemplateInfo {
                     id: "published".to_string(),
                     title: "Published".to_string(),
                     status: TemplateStatus::Published,
                     format: CredentialFormat::SdJwt,
+                    logo: Some(TemplateLogo {
+                        uri: "https://issuer.example/logo.png".to_string(),
+                        alt_text: Some("Logo".to_string()),
+                    }),
                 },
                 TemplateInfo {
                     id: "archived".to_string(),
                     title: "Archived".to_string(),
                     status: TemplateStatus::Archived,
                     format: CredentialFormat::SdJwt,
+                    logo: None,
                 },
                 TemplateInfo {
                     id: "vc1".to_string(),
                     title: "VC 1.1".to_string(),
                     status: TemplateStatus::Published,
                     format: CredentialFormat::JwtVcJson,
+                    logo: None,
                 },
                 TemplateInfo {
                     id: "organization".to_string(),
                     title: "Organization".to_string(),
                     status: TemplateStatus::Published,
                     format: CredentialFormat::JwtVcJson,
+                    logo: None,
                 },
             ]
         );

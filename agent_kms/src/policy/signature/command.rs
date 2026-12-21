@@ -55,8 +55,8 @@ impl CommandOperation for SignaturePolicyCommand {
 pub(crate) const CREATE_OPERATION: &str = "kms.signature_policies.create";
 pub(crate) const UPDATE_OPERATION: &str = "kms.signature_policies.update";
 
-/// Validating a draft changes no state. It is allowed to whoever may create or update a policy, so it is authorized
-/// like either command.
+/// Validating a draft changes no state. It is allowed to whoever may save what is validated, so it is authorized like
+/// the command that would save it.
 #[derive(Debug, Clone, Copy)]
 pub enum ValidateSignaturePolicy {
     AsCreate,

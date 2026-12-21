@@ -779,6 +779,7 @@ pub(crate) mod tests {
             title: "Card".to_string(),
             status: TemplateStatus::Published,
             format: CredentialFormat::JwtVcJson,
+            logo: None,
         }
     }
 

@@ -2,20 +2,19 @@
 //! each template is signed with, now and next. Everything a caller sees of policies is computed here.
 
 use crate::policy::finding::{messages, Finding, FindingType};
-use crate::policy::ports::{TemplateInfo, TemplateStatus};
+use crate::policy::ports::{TemplateInfo, TemplateLogo, TemplateStatus};
 use crate::policy::schedule::{self, ScheduleEntry, ScheduleEntryDraft};
 use crate::policy::signature::{
     aggregate::{
-        ResolvedEntry, SignaturePolicies, SignaturePolicy, Target, DEFAULT_POLICY_ID, DEFAULT_POLICY_NAME,
+        ResolvedEntry, SignaturePolicies, SignaturePolicy, Target, Unsignable, DEFAULT_POLICY_ID, DEFAULT_POLICY_NAME,
         MAX_SIGNING_ALGORITHMS,
     },
     command::{SignaturePolicyCommand, SignaturePolicyDraft, ValidateSignaturePolicy},
     error::SignaturePolicyError,
-    views::{SignaturePoliciesView, GET_OPERATION},
+    views::{SignaturePoliciesView, GET_OPERATION, SIGNING_ALGORITHMS_OPERATION},
 };
 use crate::policy::verification::{
     aggregate::VerificationPolicy, command::VerificationPolicyCommand, error::VerificationPolicyError,
-    views::VerificationPolicyView,
 };
 use crate::state::KmsState;
 use agent_shared::algorithm_policies::{AlgorithmPolicies, PoliciesUnavailable, POLICY_ALGORITHMS};
@@ -120,6 +119,8 @@ pub struct SignaturePolicyReport {
     /// How many templates the policy names that the caller can't read.
     pub hidden_template_count: usize,
     pub schedule: Vec<ScheduleEntry>,
+    /// What needs attention about the policy as it is stored, at the moment it is read.
+    pub warnings: Vec<Finding>,
     pub created_at: DateTime<Utc>,
     pub modified_at: DateTime<Utc>,
 }
@@ -129,6 +130,7 @@ pub struct SignaturePolicyReport {
 pub struct TemplateSigning {
     pub template_id: String,
     pub template_title: String,
+    pub template_logo: Option<TemplateLogo>,
     pub template_status: TemplateStatus,
     pub current: ResolvedEntry,
     pub next: Option<ResolvedEntry>,
@@ -152,6 +154,8 @@ pub struct Validation {
     pub warnings: Vec<Finding>,
     /// The summary of the policy as the draft makes it.
     pub summary: PolicySummary,
+    /// The name the policy as the draft makes it is shown with when it has none of its own.
+    pub suggested_name: String,
 }
 
 /// What every template the caller can read is signed with.
@@ -302,8 +306,13 @@ fn label(entry: &ScheduleEntry) -> String {
         .join(" + ")
 }
 
-/// A name that describes what is in force for `policy` now, such as "ES256 → ML-DSA-65 for Diploma".
+/// A name that describes what is in force for `policy` now, such as "ES256 → ML-DSA-65 for Diploma". The Default is
+/// always called by its own name.
 fn generated_name(policy: &SignaturePolicy, facts: &Facts) -> String {
+    if policy.is_default() {
+        return DEFAULT_POLICY_NAME.to_string();
+    }
+
     let current = schedule::entry_at(&policy.schedule, facts.now);
     let next = schedule::next_after(&policy.schedule, facts.now);
     let algorithms = match (current, next) {
@@ -325,12 +334,12 @@ fn generated_name(policy: &SignaturePolicy, facts: &Facts) -> String {
     format!("{algorithms} for {templates}")
 }
 
-fn report(policy: &SignaturePolicy, facts: &Facts) -> SignaturePolicyReport {
+/// `policy` as the caller sees it, with the `warnings` about it.
+fn report(policy: &SignaturePolicy, facts: &Facts, warnings: Vec<Finding>) -> SignaturePolicyReport {
     let (visible, hidden_template_count) = facts.templates_of(policy);
     let (name, has_generated_name) = match &policy.name {
-        _ if policy.is_default() => (DEFAULT_POLICY_NAME.to_string(), false),
-        Some(name) => (name.clone(), false),
-        None => (generated_name(policy, facts), true),
+        Some(name) if !policy.is_default() => (name.clone(), false),
+        _ => (generated_name(policy, facts), !policy.is_default()),
     };
 
     SignaturePolicyReport {
@@ -342,6 +351,7 @@ fn report(policy: &SignaturePolicy, facts: &Facts) -> SignaturePolicyReport {
         template_ids: visible.into_iter().map(|template| template.id.clone()).collect(),
         hidden_template_count,
         schedule: policy.schedule.clone(),
+        warnings,
         created_at: policy.created_at,
         modified_at: policy.modified_at,
     }
@@ -355,14 +365,27 @@ fn template_signing(
     Some(TemplateSigning {
         template_id: template.id.clone(),
         template_title: template.title.clone(),
+        template_logo: template.logo.clone(),
         template_status: template.status,
         current: policies.resolve(Some(&template.id), now)?,
         next: policies.next(Some(&template.id), now),
     })
 }
 
-/// The warnings about `policy`, one of `policies`: what doesn't refuse saving but needs attention.
-fn warnings(policies: &SignaturePolicies, policy: &SignaturePolicy, facts: &Facts) -> Vec<Finding> {
+/// The entries of `policies` that decide, now or later, for a template whose credentials their algorithms can't sign.
+/// Worked out once for all policies of a request.
+fn unsignable(policies: &SignaturePolicies, facts: &Facts) -> Vec<Unsignable> {
+    policies.unsignable(&facts.all_templates(), facts.now)
+}
+
+/// The warnings about `policy`, one of `policies`: what doesn't refuse saving but needs attention. `unsignable` is
+/// what [`unsignable`] tells of `policies`.
+fn warnings(
+    policies: &SignaturePolicies,
+    policy: &SignaturePolicy,
+    facts: &Facts,
+    unsignable: &[Unsignable],
+) -> Vec<Finding> {
     let mut warnings = Vec::new();
     let in_force = schedule::entry_at(&policy.schedule, facts.now);
 
@@ -388,8 +411,7 @@ fn warnings(policies: &SignaturePolicies, policy: &SignaturePolicy, facts: &Fact
         }
     }
 
-    for unsignable in policies
-        .unsignable(&facts.all_templates(), facts.now)
+    for unsignable in unsignable
         .iter()
         .filter(|unsignable| unsignable.resolved.policy_id == policy.id && facts.is_readable(&unsignable.template_id))
     {
@@ -447,8 +469,14 @@ fn warnings(policies: &SignaturePolicies, policy: &SignaturePolicy, facts: &Fact
     warnings
 }
 
-/// The summary of `policy`, one of `policies`. The Default decides for every template that resolves to it now.
-fn summary(policies: &SignaturePolicies, policy: &SignaturePolicy, facts: &Facts) -> PolicySummary {
+/// The summary of `policy`, one of `policies`, with the `warnings` about it. The Default decides for every template
+/// that resolves to it now.
+fn summary(
+    policies: &SignaturePolicies,
+    policy: &SignaturePolicy,
+    facts: &Facts,
+    warnings: Vec<Finding>,
+) -> PolicySummary {
     let decided: Vec<&TemplateInfo> = if policy.is_default() {
         facts
             .templates
@@ -477,7 +505,7 @@ fn summary(policies: &SignaturePolicies, policy: &SignaturePolicy, facts: &Facts
             .iter()
             .filter(|template| !facts.is_readable(&template.id))
             .count(),
-        warnings: warnings(policies, policy, facts),
+        warnings,
     }
 }
 
@@ -762,11 +790,12 @@ pub async fn get_signature_policies(
     .await?
     .unwrap_or_default();
     let facts = Facts::gather(state, &caller).await?;
+    let unsignable = unsignable(&policies, &facts);
 
     Ok(policies
         .policies
         .values()
-        .map(|policy| report(policy, &facts))
+        .map(|policy| report(policy, &facts, warnings(&policies, policy, &facts, &unsignable)))
         .collect())
 }
 
@@ -789,11 +818,17 @@ pub async fn get_signature_policy(
         .ok_or_else(|| PolicyError::NotFound(policy_id.to_string()))?;
     let facts = Facts::gather(state, &caller).await?;
 
-    Ok((report(policy, &facts), summary(&policies, policy, &facts)))
+    let warnings = warnings(&policies, policy, &facts, &unsignable(&policies, &facts));
+
+    Ok((
+        report(policy, &facts, warnings.clone()),
+        summary(&policies, policy, &facts, warnings),
+    ))
 }
 
 /// Checks a drafted Signature Policy without storing anything: the draft of a new policy, or with `policy_id` the
-/// changes to that policy. Allowed to whoever may create or update policies.
+/// changes to that policy. Allowed to whoever may save what is validated: create a policy, or with `policy_id` update
+/// one.
 ///
 /// # Errors
 ///
@@ -805,19 +840,18 @@ pub async fn validate_signature_policy(
     policy_id: Option<&str>,
     draft: &SignaturePolicyDraft,
 ) -> Result<Validation, PolicyError> {
-    let authorized_as = |operation| {
-        authorize_command(
-            state.authorization_checker.as_ref(),
-            caller.clone(),
-            SignaturePolicies::ID,
-            operation,
-        )
+    let operation = match policy_id {
+        Some(_) => ValidateSignaturePolicy::AsUpdate,
+        None => ValidateSignaturePolicy::AsCreate,
     };
-    if let Err(error) = authorized_as(&ValidateSignaturePolicy::AsCreate).await {
-        authorized_as(&ValidateSignaturePolicy::AsUpdate)
-            .await
-            .map_err(|_| PolicyError::Authorization(error))?;
-    }
+    authorize_command(
+        state.authorization_checker.as_ref(),
+        caller.clone(),
+        SignaturePolicies::ID,
+        &operation,
+    )
+    .await
+    .map_err(PolicyError::Authorization)?;
 
     let policies = load_signature_policies(state).await?;
     let facts = Facts::gather(state, &caller).await?;
@@ -831,12 +865,14 @@ pub async fn validate_signature_policy(
 
     let evaluation = evaluate(&policies, target, draft, &facts)?;
     let policies = policies.with(evaluation.policy.clone());
-    let summary = summary(&policies, &evaluation.policy, &facts);
+    let warnings = warnings(&policies, &evaluation.policy, &facts, &unsignable(&policies, &facts));
+    let summary = summary(&policies, &evaluation.policy, &facts, warnings);
 
     Ok(Validation {
         errors: evaluation.errors,
         warnings: summary.warnings.clone(),
         summary,
+        suggested_name: generated_name(&evaluation.policy, &facts),
     })
 }
 
@@ -918,7 +954,9 @@ async fn save_signature_policy(
         .policies
         .get(policy_id)
         .ok_or_else(|| PolicyError::NotFound(policy_id.to_string()))?;
-    Ok(report(policy, &Facts::gather(state, &caller).await?))
+    let facts = Facts::gather(state, &caller).await?;
+    let warnings = warnings(&policies, policy, &facts, &unsignable(&policies, &facts));
+    Ok(report(policy, &facts, warnings))
 }
 
 /// Creates a Signature Policy for templates.
@@ -1018,18 +1056,13 @@ pub async fn get_template_signing_schedules(
     })
 }
 
-/// The algorithms policies can name, and whether a key of each can sign for the issuing DID now. Allowed to whoever
-/// may list Signature Policies or read the Default Verification Policy.
+/// The algorithms policies can name, and whether a key of each can sign for the issuing DID now.
 ///
 /// # Errors
 ///
 /// Fails when the caller isn't authorized.
 pub async fn get_signing_algorithms(state: &KmsState, caller: Caller) -> Result<Vec<AlgorithmReadiness>, PolicyError> {
-    if let Err(error) = authorize_query(state, &caller, SignaturePoliciesView::OPERATION_NAME, None).await {
-        authorize_query(state, &caller, VerificationPolicyView::OPERATION_NAME, None)
-            .await
-            .map_err(|_| error)?;
-    }
+    authorize_query(state, &caller, SIGNING_ALGORITHMS_OPERATION, None).await?;
 
     let mut algorithms = Vec::new();
     for algorithm in POLICY_ALGORITHMS {
@@ -1171,7 +1204,8 @@ mod tests {
     const T2: &str = "2026-06-01T00:00:00Z";
     const T3: &str = "2026-09-01T00:00:00Z";
 
-    /// Hides the template `secret` from everyone but internal callers, and lets `reader` only read.
+    /// Hides the template `secret` from everyone but internal callers, lets `reader` only read, and `creator` read and
+    /// create Signature Policies.
     struct Restricted;
 
     #[async_trait]
@@ -1186,6 +1220,11 @@ mod tests {
                     operation_name: "library.templates.get",
                 } if resource_id == "secret" => Err(AuthorizationError::Forbidden),
                 AuthorizationOperation::Command { .. } if actor.subject == "reader" => {
+                    Err(AuthorizationError::Forbidden)
+                }
+                AuthorizationOperation::Command { operation_name, .. }
+                    if actor.subject == "creator" && *operation_name != "kms.signature_policies.create" =>
+                {
                     Err(AuthorizationError::Forbidden)
                 }
                 _ => Ok(()),
@@ -1249,6 +1288,7 @@ mod tests {
             title: "Card".to_string(),
             status,
             format: CredentialFormat::JwtVcJson,
+            logo: None,
         }
     }
 
@@ -1644,6 +1684,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn validating_changes_to_a_policy_is_allowed_to_whoever_may_update_it() {
+        let world = world().await;
+        let creator = Caller::Actor(Actor::user("creator"));
+        let diploma = draft(&["diploma"], vec![ScheduleEntryDraft::now(&[EdDSA])]);
+        let created = create_signature_policy(&world.state, creator.clone(), &diploma)
+            .await
+            .unwrap();
+
+        let new = validate_signature_policy(&world.state, creator.clone(), None, &diploma).await;
+        let changes = validate_signature_policy(&world.state, creator, Some(&created.id), &diploma).await;
+
+        assert!(new.is_ok());
+        assert!(matches!(
+            changes,
+            Err(PolicyError::Authorization(AuthorizationError::Forbidden))
+        ));
+    }
+
+    #[tokio::test]
     async fn a_policy_left_without_templates_and_an_archived_template_are_warned_about() {
         let world = world().await;
         let created = create_signature_policy(
@@ -1660,6 +1719,214 @@ mod tests {
 
         assert!(emptied.errors.is_empty());
         assert_eq!(kinds(&emptied.warnings), [FindingType::CoversNoTemplates]);
+    }
+
+    #[tokio::test]
+    async fn a_policy_is_read_with_what_needs_attention_at_that_moment() {
+        let world = world().await;
+        let unchanged = draft(
+            &["diploma"],
+            vec![
+                ScheduleEntryDraft::now(&[ES256]),
+                ScheduleEntryDraft::at(instant(T2), &[MlDsa65]),
+            ],
+        );
+        let created = create_signature_policy(&world.state, user(), &unchanged).await.unwrap();
+        world.clock.set(T1);
+
+        let listed = get_signature_policies(&world.state, user()).await.unwrap();
+        let (read, summary) = get_signature_policy(&world.state, user(), &created.id).await.unwrap();
+        let validation = validate_signature_policy(&world.state, user(), Some(&created.id), &unchanged)
+            .await
+            .unwrap();
+        world.ready.set(&[ES256, EdDSA, MlDsa65]);
+        let with_a_key = get_signature_policies(&world.state, user()).await.unwrap();
+
+        assert_eq!(listed[0].warnings, []);
+        assert_eq!(kinds(&listed[1].warnings), [FindingType::AlgorithmNotReady]);
+        assert_eq!(listed[1].warnings[0].effective_from, Some(instant(T2)));
+        assert_eq!(listed[1].warnings[0].algorithm.as_deref(), Some("ML-DSA-65"));
+        assert_eq!(read.warnings, listed[1].warnings);
+        assert_eq!(summary.warnings, listed[1].warnings);
+        assert_eq!(validation.warnings, listed[1].warnings);
+        assert_eq!(with_a_key[1].warnings, []);
+        assert_eq!(with_a_key[1].modified_at, created.modified_at);
+    }
+
+    #[tokio::test]
+    async fn a_listed_policy_warns_about_its_templates_as_they_are_now() {
+        let world = world().await;
+        let created = create_signature_policy(
+            &world.state,
+            user(),
+            &draft(&["diploma"], vec![ScheduleEntryDraft::now(&[EdDSA])]),
+        )
+        .await
+        .unwrap();
+
+        world.templates.set(
+            Templates::of(&[("diploma", "Diploma", TemplateStatus::Archived)])
+                .0
+                .into_inner()
+                .unwrap(),
+        );
+        let archived = get_signature_policies(&world.state, user()).await.unwrap();
+        world.templates.set(vec![]);
+        let deleted = get_signature_policies(&world.state, user()).await.unwrap();
+
+        assert_eq!(created.warnings, []);
+        assert_eq!(kinds(&archived[1].warnings), [FindingType::TemplateArchived]);
+        assert_eq!(kinds(&deleted[1].warnings), [FindingType::CoversNoTemplates]);
+    }
+
+    #[tokio::test]
+    async fn a_listed_policy_warns_that_the_did_changes_with_a_later_algorithm() {
+        let world = world_with(SupportedDidMethod::Key).await;
+
+        let default = update_signature_policy(
+            &world.state,
+            user(),
+            DEFAULT_POLICY_ID,
+            &draft(&[], vec![ScheduleEntryDraft::at(instant(T1), &[EdDSA])]),
+        )
+        .await
+        .unwrap();
+        let listed = get_signature_policies(&world.state, user()).await.unwrap();
+
+        assert_eq!(kinds(&listed[0].warnings), [FindingType::DidChangesWithAlgorithm]);
+        assert_eq!(listed[0].warnings[0].effective_from, Some(instant(T1)));
+        assert_eq!(default.warnings, listed[0].warnings);
+    }
+
+    #[tokio::test]
+    async fn validating_suggests_the_name_a_draft_without_one_is_shown_with() {
+        let world = world().await;
+        let named = SignaturePolicyDraft {
+            name: Some("Post-quantum".to_string()),
+            ..draft(
+                &["diploma", "badge", "secret"],
+                vec![
+                    ScheduleEntryDraft::now(&[ES256]),
+                    ScheduleEntryDraft::at(instant(T1), &[EdDSA]),
+                ],
+            )
+        };
+        let one = draft(&["diploma"], vec![ScheduleEntryDraft::now(&[EdDSA])]);
+        let refused = draft(&[], vec![]);
+        let default = draft(&[], vec![ScheduleEntryDraft::now(&[EdDSA])]);
+
+        let mut suggested = Vec::new();
+        for (caller, policy_id, draft) in [
+            (Caller::Internal, None, &named),
+            (Caller::Internal, None, &one),
+            (Caller::Internal, None, &refused),
+            (Caller::Internal, Some(DEFAULT_POLICY_ID), &default),
+            // `secret` is hidden from this caller: it is refused as unknown, and not counted.
+            (user(), None, &named),
+        ] {
+            let validation = validate_signature_policy(&world.state, caller, policy_id, draft)
+                .await
+                .unwrap();
+            suggested.push(validation.suggested_name);
+        }
+
+        assert_eq!(
+            suggested,
+            [
+                "ES256 → EdDSA for 3 templates",
+                "EdDSA for Diploma",
+                "No algorithm for no templates",
+                "Default",
+                "ES256 → EdDSA for 2 templates"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_entry_in_force_sent_again_from_now_adds_no_entry() {
+        let world = world().await;
+        let created = create_signature_policy(
+            &world.state,
+            user(),
+            &draft(&["diploma"], vec![ScheduleEntryDraft::now(&[EdDSA, ES256])]),
+        )
+        .await
+        .unwrap();
+        world.clock.set(T1);
+        let in_force = ScheduleEntryDraft::now(&[ES256, EdDSA]);
+
+        let renamed = update_signature_policy(
+            &world.state,
+            user(),
+            &created.id,
+            &SignaturePolicyDraft {
+                name: Some("Diplomas".to_string()),
+                ..draft(
+                    &["diploma", "badge"],
+                    vec![in_force.clone(), ScheduleEntryDraft::at(instant(T2), &[EdDSA])],
+                )
+            },
+        )
+        .await
+        .unwrap();
+        let default = update_signature_policy(
+            &world.state,
+            user(),
+            DEFAULT_POLICY_ID,
+            &draft(&[], vec![ScheduleEntryDraft::now(&[ES256])]),
+        )
+        .await
+        .unwrap();
+        let verification = update_verification_policy(&world.state, user(), vec![in_force])
+            .await
+            .unwrap();
+        let changed = update_signature_policy(
+            &world.state,
+            user(),
+            &created.id,
+            &draft(&["diploma"], vec![ScheduleEntryDraft::now(&[EdDSA])]),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(renamed.name, "Diplomas");
+        assert_eq!(renamed.template_ids, ["diploma", "badge"]);
+        assert_eq!(renamed.schedule, [entry(T0, &[ES256, EdDSA]), entry(T2, &[EdDSA])]);
+        assert_eq!(default.schedule, [entry(T0, &[ES256])]);
+        assert_eq!(verification.schedule, [entry(T0, &[ES256, EdDSA])]);
+        assert_eq!(changed.schedule, [entry(T0, &[ES256, EdDSA]), entry(T1, &[EdDSA])]);
+    }
+
+    #[tokio::test]
+    async fn a_template_is_told_with_its_logo_to_whoever_can_read_it() {
+        let world = world().await;
+        let logo = TemplateLogo {
+            uri: "https://issuer.example/logo.png".to_string(),
+            alt_text: Some("Logo".to_string()),
+        };
+        world.templates.set(
+            ["diploma", "secret"]
+                .into_iter()
+                .map(|id| TemplateInfo {
+                    id: id.to_string(),
+                    title: id.to_string(),
+                    status: TemplateStatus::Published,
+                    format: CredentialFormat::SdJwt,
+                    logo: Some(logo.clone()),
+                })
+                .collect(),
+        );
+
+        let schedules = get_template_signing_schedules(&world.state, user()).await.unwrap();
+        let (_, summary) = get_signature_policy(&world.state, user(), DEFAULT_POLICY_ID)
+            .await
+            .unwrap();
+
+        assert_eq!(schedules.hidden_template_count, 1);
+        assert_eq!(schedules.templates.len(), 1);
+        assert_eq!(schedules.templates[0].template_logo, Some(logo.clone()));
+        assert_eq!(summary.templates.len(), 1);
+        assert_eq!(summary.templates[0].template_logo, Some(logo));
     }
 
     #[tokio::test]

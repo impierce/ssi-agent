@@ -18,3 +18,7 @@ impl QueryOperation for SignaturePoliciesView {
 
 /// Reading a single Signature Policy with its summary.
 pub(crate) const GET_OPERATION: &str = "kms.signature_policies.get";
+
+/// Reading which algorithms policies can name, and whether a key of each can sign. An operation of its own, since
+/// those who list policies and those who save one both need it.
+pub(crate) const SIGNING_ALGORITHMS_OPERATION: &str = "kms.signing_algorithms.list";

@@ -3288,8 +3288,9 @@ paths:
       description: |-
         Changes a Signature Policy; the ID `default` names the Default Signature Policy, whose name and templates can't be
         changed. The Schedule holds the entries from now on: entries of the past are kept as they are, and other
-        algorithms for the entry in force add an entry from now instead of rewriting it. A refused draft is answered with
-        every reason in the `errors` member of the problem.
+        algorithms for the entry in force add an entry from now instead of rewriting it. An entry from `now` with the
+        algorithms in force adds nothing. A refused draft is answered with every reason in the `errors` member of the
+        problem.
       operationId: update_signature_policy
       requestBody:
         content:
@@ -3354,8 +3355,8 @@ paths:
       description: |-
         Changes the Schedule of the Default Verification Policy. The Schedule holds the entries from now on: entries of the
         past are kept as they are, and other algorithms for the entry in force add an entry from now instead of rewriting
-        it. An entry accepts any number of algorithms. A refused Schedule is answered with every reason in the `errors`
-        member of the problem.
+        it. An entry from `now` with the algorithms in force adds nothing. An entry accepts any number of algorithms. A
+        refused Schedule is answered with every reason in the `errors` member of the problem.
       operationId: update_verification_policy
       requestBody:
         content:
@@ -7213,6 +7214,7 @@ components:
       - templateIds
       - hiddenTemplateCount
       - schedule
+      - warnings
       - createdAt
       - modifiedAt
       properties:
@@ -7251,6 +7253,14 @@ components:
           items:
             type: string
           description: The templates the policy names that the actor can read. Deleted templates are left out. Empty for the Default.
+        warnings:
+          type: array
+          items:
+            $ref: '#/components/schemas/Finding'
+          description: |-
+            What needs attention about the policy as it is stored, such as an entry of the future whose algorithm has no
+            key yet. Told as of the moment of the request, like `validate-signature-policy` tells it for the unchanged
+            policy.
     SignaturePolicyDraft:
       type: object
       description: What a Signature Policy is to be.
@@ -7284,12 +7294,18 @@ components:
       - errors
       - warnings
       - summary
+      - suggestedName
       properties:
         errors:
           type: array
           items:
             $ref: '#/components/schemas/Finding'
           description: Why saving the draft is refused. Empty when it is allowed.
+        suggestedName:
+          type: string
+          description: |-
+            The name the policy is shown with when the draft gives it none, such as "ML-DSA-65 for 4 templates". `Default`
+            for the Default Signature Policy.
         summary:
           $ref: '#/components/schemas/PolicySummary'
           description: The summary of the policy as the draft makes it.
@@ -7604,6 +7620,11 @@ components:
           - type: 'null'
         templateId:
           type: string
+        templateLogo:
+          oneOf:
+          - $ref: '#/components/schemas/TemplateLogo'
+            description: The logo of the template's display. Left out when the template has none.
+          - type: 'null'
         templateStatus:
           $ref: '#/components/schemas/TemplateStatus'
         templateTitle:

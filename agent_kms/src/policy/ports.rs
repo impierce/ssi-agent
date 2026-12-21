@@ -57,6 +57,13 @@ impl CredentialFormat {
     }
 }
 
+/// The logo a template shows with its credentials.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TemplateLogo {
+    pub uri: String,
+    pub alt_text: Option<String>,
+}
+
 /// What the policies know of a template.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TemplateInfo {
@@ -64,6 +71,7 @@ pub struct TemplateInfo {
     pub title: String,
     pub status: TemplateStatus,
     pub format: CredentialFormat,
+    pub logo: Option<TemplateLogo>,
 }
 
 /// Tells the policies which templates exist.
@@ -231,6 +239,7 @@ pub mod test_utils {
                 title: (*title).to_string(),
                 status: *status,
                 format: CredentialFormat::SdJwt,
+                logo: None,
             })
             .collect()
     }
