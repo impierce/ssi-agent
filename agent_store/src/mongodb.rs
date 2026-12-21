@@ -609,7 +609,9 @@ impl EventHistoryReader for MongoEventSource {
         })
     }
 
-    /// An event whose document has no `ObjectId` `_id` fails, as resuming after it does: it has no position.
+    /// An event whose document has no `ObjectId` `_id` has no position, so it is `None` and logged as an error, as
+    /// [`EventHistoryReader::history_ascending`] treats it as a gap. Callers can't tell it from an unknown event, so
+    /// the answer doesn't depend on whether they may receive it.
     async fn event(&self, event_id: &str) -> Result<Option<StoredEvent>, EventBusError> {
         let collection = self.events_collection().await?;
         let Some(document) = event_document(&collection, event_id).await? else {
@@ -618,9 +620,13 @@ impl EventHistoryReader for MongoEventSource {
         let Some(event) = self.convert_document(&document) else {
             return Ok(None);
         };
-        let document_id = document
-            .get_object_id("_id")
-            .map_err(|error| EventBusError::Source(error.to_string()))?;
+        let document_id = match document.get_object_id("_id") {
+            Ok(document_id) => document_id,
+            Err(error) => {
+                tracing::error!(event_id, %error, "Stored event has no ObjectId _id, so it has no position");
+                return Ok(None);
+            }
+        };
         Ok(Some(StoredEvent {
             event,
             position: HistoryPosition::new(document_id.bytes().to_vec()),
@@ -872,6 +878,33 @@ mod tests {
         let event = reader.event("template:t2:1").await.unwrap();
 
         assert_eq!(event.map(|stored| stored.event.id), Some("template:t2:1".to_string()));
+    }
+
+    #[cfg(feature = "docker-tests")]
+    #[tokio::test]
+    async fn an_event_without_an_object_id_is_not_found() {
+        let (_container, reader) = reader_with_templates(&["t0"]).await;
+        reader
+            .client
+            .default_database()
+            .unwrap()
+            .collection::<Document>("events")
+            .insert_one(doc! {
+                "_id": "not-an-object-id",
+                "aggregate_type": "template",
+                "aggregate_id": "t1",
+                "sequence": 1_i64,
+                "event_type": "Created",
+                "event_version": "1",
+                "payload": { "Created": { "id": "t1" } },
+                "metadata": {},
+            })
+            .await
+            .unwrap();
+
+        let event = reader.event("template:t1:1").await.unwrap();
+
+        assert_eq!(event, None);
     }
 
     #[cfg(feature = "docker-tests")]
