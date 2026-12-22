@@ -4,10 +4,9 @@ use crate::v0::openapi::PROTOCOL_TAG;
 use agent_authorization::application::token_issuance_service::TokenIssuanceService;
 use agent_issuance::state::IssuanceState;
 use axum::{
-    extract::{Json, State},
+    extract::{rejection::RawFormRejection, Json, RawForm, State},
     http::StatusCode,
     response::{IntoResponse, Response},
-    Form,
 };
 use oid4vci::{
     errors::{OID4VCError, TokenErrorResponse},
@@ -15,6 +14,13 @@ use oid4vci::{
     token_response::TokenResponse,
 };
 use std::sync::Arc;
+use url::form_urlencoded;
+
+/// The `grant_type` values of [`TokenRequest`].
+const SUPPORTED_GRANT_TYPES: [&str; 2] = [
+    "authorization_code",
+    "urn:ietf:params:oauth:grant-type:pre-authorized_code",
+];
 
 /// Request an access token
 ///
@@ -31,18 +37,39 @@ use std::sync::Arc;
         (status = 400, description = "The token request is invalid", body = OID4VCError<TokenErrorResponse>),
         (status = 401, description = "The client is invalid", body = OID4VCError<TokenErrorResponse>),
         (status = 415, description = "The request body is not `application/x-www-form-urlencoded`"),
-        (status = 422, description = "The request body is not a valid token request"),
     )
 )]
 #[axum_macros::debug_handler]
 pub(crate) async fn token(
     State((authorization_state, issuance_state)): State<(Arc<AuthorizationState>, Arc<IssuanceState>)>,
-    Form(token_request): Form<TokenRequest>,
+    form: Result<RawForm, RawFormRejection>,
 ) -> Result<Response, PublicError> {
+    let token_request = parse_token_request(form)?;
     let token_response =
         TokenIssuanceService::issue_token(&authorization_state, &issuance_state, token_request).await?;
 
     Ok((StatusCode::OK, Json(token_response)).into_response())
+}
+
+/// Reports a body that is not a valid token request in the error format of RFC 6749, section 5.2. The `Form` extractor
+/// would answer with a plain-text response that quotes the request.
+fn parse_token_request(form: Result<RawForm, RawFormRejection>) -> Result<TokenRequest, PublicError> {
+    let RawForm(body) = form.map_err(|rejection| match rejection {
+        RawFormRejection::InvalidFormContentType(_) => PublicError::UnsupportedMediaType,
+        _ => PublicError::from(TokenErrorResponse::InvalidRequest),
+    })?;
+
+    serde_urlencoded::from_bytes(&body).map_err(|_| {
+        let mut grant_types = form_urlencoded::parse(&body).filter(|(name, _)| name == "grant_type");
+        match (grant_types.next(), grant_types.next()) {
+            (Some((_, grant_type)), None)
+                if !grant_type.is_empty() && !SUPPORTED_GRANT_TYPES.contains(&grant_type.as_ref()) =>
+            {
+                PublicError::from(TokenErrorResponse::UnsupportedGrantType)
+            }
+            _ => PublicError::from(TokenErrorResponse::InvalidRequest),
+        }
+    })
 }
 
 #[cfg(test)]
@@ -206,6 +233,72 @@ pub mod tests {
         let mut app = authorization::router((authorization_state.clone(), issuance_state.clone()));
 
         let _access_token = token(&mut app, is_pre_authorized, grants).await;
+    }
+
+    async fn send_token_request(content_type: &str, body: &'static str) -> Response {
+        let issuance_state =
+            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
+        let authorization_state = Arc::new(
+            authorization_state(
+                &InMemory,
+                AuthorizationServices::default().await,
+                &Default::default(),
+                Default::default(),
+            )
+            .await,
+        );
+
+        authorization::router((authorization_state, issuance_state))
+            .call(
+                Request::builder()
+                    .method(http::Method::POST)
+                    .uri("/auth/token")
+                    .header(http::header::CONTENT_TYPE, content_type)
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    }
+
+    #[rstest]
+    #[case::unknown_grant_type("grant_type=%3Cb%3Eunknown%3C%2Fb%3E", "unsupported_grant_type")]
+    #[case::empty_body("", "invalid_request")]
+    #[case::missing_grant_type("code=c&client_id=c", "invalid_request")]
+    #[case::empty_grant_type("grant_type=", "invalid_request")]
+    #[case::repeated_grant_type("grant_type=unknown&grant_type=unknown", "invalid_request")]
+    #[case::authorization_code_without_code("grant_type=authorization_code&client_id=c", "invalid_request")]
+    #[case::pre_authorized_code_without_code(
+        "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Apre-authorized_code",
+        "invalid_request"
+    )]
+    #[case::invalid_redirect_uri(
+        "grant_type=authorization_code&client_id=c&code=c&redirect_uri=%3Cb%3E",
+        "invalid_request"
+    )]
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn rejected_token_requests_use_the_oauth_error_format(#[case] body: &'static str, #[case] error: &str) {
+        let response = send_token_request(mime::APPLICATION_WWW_FORM_URLENCODED.as_ref(), body).await;
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(response.headers()[http::header::CONTENT_TYPE], "application/json");
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        // The whole body, so that nothing of the request is quoted.
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({ "error": error })
+        );
+    }
+
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn token_requests_without_form_content_type_are_unsupported() {
+        let response = send_token_request("application/json", r#"{"grant_type":"authorization_code"}"#).await;
+
+        assert_eq!(response.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert!(body.is_empty());
     }
 
     #[serial_test::serial]
