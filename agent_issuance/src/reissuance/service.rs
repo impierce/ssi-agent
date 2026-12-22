@@ -1,6 +1,7 @@
 use crate::{
     application::{
         credential_offer::create_credential_offer_command,
+        signing_at_creation::sign_at_creation,
         template_issuance::{published_template, template_credential_expiry, validate_credential_against_template},
     },
     credential::{
@@ -157,13 +158,25 @@ pub async fn reissue_credential(
         &state.command.credential,
         CredentialCommand::CreateUnsignedCredential {
             credential_id: new_credential_id.clone(),
+            template_id: Some(credential_configuration_id.clone()),
             data: Data { raw: credential },
             credential_configuration: Box::new(credential_configuration),
             expires_at,
+            signing_algorithm: template.signing_algorithm,
         },
     )
     .await
     .map_err(|error| command_failed(error, ReissuanceError::ReplacementRejected))?;
+
+    if state
+        .signing_at_creation
+        .signs_at_creation(&credential_configuration_id)
+        .await
+    {
+        sign_at_creation(state, &new_credential_id)
+            .await
+            .map_err(ReissuanceError::SigningAtCreation)?;
+    }
 
     for command in [
         create_credential_offer_command(&offer_id, &credential_configuration_id, &authorization, None),
@@ -232,7 +245,7 @@ fn command_failed<E: std::error::Error>(
 mod tests {
     use super::*;
     use crate::{
-        application::template_issuance::TemplateIssuanceError,
+        application::{signing_at_creation::SigningAtCreationPolicy, template_issuance::TemplateIssuanceError},
         credential::aggregate::Credential,
         reissuance::policy::{ReissuancePolicy, ReissuancePolicyError},
         server_config::command::ServerConfigCommand,
@@ -322,6 +335,7 @@ mod tests {
                     schema: Box::new(None),
                     schema_properties_attributes: None,
                     holder_authorization: Default::default(),
+                    signing_algorithm: None,
                     origin: None,
                 },
             )
@@ -350,9 +364,11 @@ mod tests {
             &state.command.credential,
             CredentialCommand::CreateUnsignedCredential {
                 credential_id: ORIGINAL.to_owned(),
+                template_id: Some(credential_configuration_id.to_owned()),
                 data: Data { raw },
                 credential_configuration: Box::new(credential_configuration),
                 expires_at: CredentialExpiry::Never,
+                signing_algorithm: None,
             },
         )
         .await
@@ -668,6 +684,36 @@ mod tests {
             json!("Reissued")
         );
         assert!(prepared.credential_offer.is_some());
+    }
+
+    struct SignEveryTemplateAtCreation;
+
+    #[async_trait::async_trait]
+    impl SigningAtCreationPolicy for SignEveryTemplateAtCreation {
+        async fn signs_at_creation(&self, _template_id: &str) -> bool {
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn the_replacement_is_signed_at_creation_when_its_template_policy_asks() {
+        let mut state = test_state().await;
+        issue_original(&state, DC_SD_JWT, json!({"first_name": "Ferris"})).await;
+        state.signing_at_creation = Arc::new(SignEveryTemplateAtCreation);
+
+        let prepared = reissue(
+            &state,
+            &test_library_state().await,
+            replacement(DC_SD_JWT, json!({"first_name": "Ferris"})),
+        )
+        .await
+        .unwrap();
+
+        let replacement = public_query_handler(&prepared.relation.new_credential_id, &state.query.credential)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(replacement.status, Status::Issued);
     }
 
     /// Denies recording reissuance relations, and allows everything else.

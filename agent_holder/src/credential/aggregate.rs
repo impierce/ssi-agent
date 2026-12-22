@@ -76,9 +76,7 @@ impl Aggregate for Credential {
                 };
 
                 if let Some(status_claim) = status_claim {
-                    let credential_status_checker = CredentialStatusChecker {
-                        key_resolver: services.holder.clone(),
-                    };
+                    let credential_status_checker = CredentialStatusChecker::new(services.holder.clone());
 
                     credential_status_checker
                         .check_credential_status(status_claim)

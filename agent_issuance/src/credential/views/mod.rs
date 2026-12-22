@@ -11,25 +11,31 @@ impl View<Credential> for Credential {
         match &event.payload {
             CredentialEvent::UnsignedCredentialCreated {
                 credential_id,
+                template_id,
                 data,
                 credential_configuration,
                 notification_id,
                 created_at,
                 expires_at,
+                signing_algorithm,
             } => {
                 self.credential_id.clone_from(credential_id);
+                self.template_id.clone_from(template_id);
                 self.data.replace(data.clone());
                 self.credential_configuration = *credential_configuration.clone();
                 self.notification_id.clone_from(notification_id);
                 self.created_at.clone_from(created_at);
                 self.expires_at.clone_from(expires_at);
+                self.signing_algorithm = *signing_algorithm;
             }
             CredentialEvent::SignedCredentialCreated {
                 credential_id,
+                template_id,
                 signed_credential,
                 notification_id,
             } => {
                 self.credential_id.clone_from(credential_id);
+                self.template_id.clone_from(template_id);
                 self.signed.replace(signed_credential.clone());
                 self.notification_id.clone_from(notification_id);
             }
