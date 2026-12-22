@@ -1,0 +1,29 @@
+[package]
+name = "kms-pkcs11"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+agent_kms = { path = "../../../agent_kms" }
+agent_shared = { path = "../../../agent_shared" }
+
+identity-kit = { workspace = true, features = ["pkcs11"] }
+
+async-trait.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+zeroize = "1.8"
+
+[dev-dependencies]
+identity-kit = { workspace = true, features = ["test-vectors"] }
+
+tempfile = "3"
+
+[lints]
+workspace = true

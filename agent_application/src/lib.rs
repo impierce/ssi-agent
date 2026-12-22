@@ -17,14 +17,14 @@ use agent_issuance::{
     services::IssuanceServices,
 };
 use agent_kms::{
-    adapter::{InMemoryKeyStore, KeyProviderAdapter, KeyProviderAdapters},
+    adapter::{InMemoryKeyStore, KeyProviderAdapter, KeyProviderAdapters, UnreachableKeyProvider},
     key::usage::KeyUsage,
     key_provider::aggregate::KeyProviderType,
     kms_state, KmsState,
 };
 use agent_secret_manager::{service::Service as _, subject::Subject};
 use agent_shared::{
-    config::{config, EventStoreType},
+    config::{config, EventStoreType, Pkcs11Config},
     profile::ApplicationProfile,
 };
 use agent_store::{in_memory::InMemory, mongodb::MongoDB, postgres::Postgres, CqrsComponentBuilder};
@@ -38,6 +38,7 @@ use bc_event_publishing::{
 use document_keys::{DocumentKeyUsage, KmsKeySource};
 pub use event_verification::{core_event_verifiers, EventVerificationError, EventVerificationReport, EventVerifier};
 use kms_aws::AwsKmsAmbientKeyProvider;
+use kms_pkcs11::Pkcs11KeyProvider;
 use kms_stackit::StackitKmsFactory;
 use probes::{
     liveness::{healthz, livez},
@@ -447,12 +448,26 @@ async fn kms_state_if_enabled<CCB: CqrsComponentBuilder>(
         None => AwsKmsAmbientKeyProvider::new(),
     };
 
+    let pkcs11: Arc<dyn KeyProviderAdapter> = match config().pkcs11.clone() {
+        Some(Pkcs11Config {
+            module,
+            token_label,
+            pin_file,
+        }) => Arc::new(Pkcs11KeyProvider::new(module, token_label, pin_file)),
+        None => Arc::new(UnreachableKeyProvider(
+            "No HSM is configured; set `pkcs11.module`, `pkcs11.token_label` and `pkcs11.pin_file` in UniCore's \
+             configuration"
+                .to_string(),
+        )),
+    };
+
     let adapters = KeyProviderAdapters::from([
         (
             KeyProviderType::InMemory,
             Arc::new(InMemoryKeyStore::new()) as Arc<dyn KeyProviderAdapter>,
         ),
         (KeyProviderType::AwsKmsAmbient, Arc::new(aws_kms)),
+        (KeyProviderType::Pkcs11, pkcs11),
     ])
     .with_factory(
         KeyProviderType::StackitKms,

@@ -46,6 +46,22 @@ jobs:
       - name: Lint (All features)
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
+      # The tests of `kms-pkcs11` skip themselves without a token.
+      - name: Set up SoftHSM2
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y softhsm2
+          mkdir -p "$RUNNER_TEMP/softhsm/tokens"
+          echo "directories.tokendir = $RUNNER_TEMP/softhsm/tokens" > "$RUNNER_TEMP/softhsm/softhsm2.conf"
+          export SOFTHSM2_CONF="$RUNNER_TEMP/softhsm/softhsm2.conf"
+          softhsm2-util --init-token --free --label unicore --so-pin 0102 --pin 1234
+          {
+            echo "SOFTHSM2_CONF=$SOFTHSM2_CONF"
+            echo "PKCS11_MODULE=/usr/lib/softhsm/libsofthsm2.so"
+            echo "PKCS11_TOKEN_LABEL=unicore"
+            echo "PKCS11_PIN=1234"
+          } >> "$GITHUB_ENV"
+
       - name: Test (Default features)
         run: cargo test --workspace
 

@@ -3,11 +3,12 @@
 use agent_application::{router, state};
 use agent_issuance::application::signing_at_creation::sign_at_creation;
 use agent_secret_manager::subject::Subject;
-use agent_shared::config::{config_mut, SupportedDidMethod, ToggleOptions};
+use agent_shared::config::{config_mut, Pkcs11Config, SupportedDidMethod, ToggleOptions};
 use axum::{body::Body, extract::Request, http::header, Router};
 use identity_kit::did::{DidDocument, DidUrl};
 use identity_kit::jose::{CompactJws, DefaultVerifier};
 use serde_json::{json, Value};
+use serial_test::serial;
 use std::sync::Arc;
 use tower::ServiceExt;
 
@@ -40,8 +41,7 @@ async fn get(app: &Router, uri: &str) -> Value {
     send(app, Request::get(uri).body(Body::empty()).unwrap()).await.1
 }
 
-#[tokio::test]
-async fn issues_an_ml_dsa_credential_with_an_in_memory_kms_key() {
+fn configure() {
     // Each file in `tests/` runs in its own process, so this only configures this test binary. The in-memory provider
     // and event store need the `development` profile.
     std::env::set_var("UNICORE__PROFILE", "development");
@@ -55,19 +55,53 @@ async fn issues_an_ml_dsa_credential_with_an_in_memory_kms_key() {
         },
     )]
     .into();
+}
+
+#[tokio::test]
+#[serial]
+async fn issues_an_ml_dsa_credential_with_an_in_memory_kms_key() {
+    configure();
+
+    issues_an_ml_dsa_credential("in_memory").await;
+}
+
+/// Needs a token that signs with ML-DSA, such as Kryoptic, given by `PKCS11_MODULE`, `PKCS11_TOKEN_LABEL` and
+/// `PKCS11_PIN`. Passes without doing anything unless `PKCS11_EXPECT_ML_DSA` is set.
+#[tokio::test]
+#[serial]
+async fn issues_an_ml_dsa_credential_with_an_hsm_key() {
+    if std::env::var_os("PKCS11_EXPECT_ML_DSA").is_none() {
+        eprintln!("PKCS11_EXPECT_ML_DSA is not set; skipping the test");
+        return;
+    }
+    configure();
+    let pin_file = std::env::temp_dir().join(format!("unicore-hsm-pin-{}", std::process::id()));
+    std::fs::write(&pin_file, std::env::var("PKCS11_PIN").unwrap()).unwrap();
+    config_mut().pkcs11 = Some(Pkcs11Config {
+        module: std::env::var("PKCS11_MODULE").unwrap().into(),
+        token_label: std::env::var("PKCS11_TOKEN_LABEL").unwrap(),
+        pin_file: pin_file.clone(),
+    });
+
+    issues_an_ml_dsa_credential("pkcs11").await;
+
+    std::fs::remove_file(pin_file).unwrap();
+}
+
+async fn issues_an_ml_dsa_credential(provider_type: &str) {
     let application = state(Arc::new(Subject::test_subject().await)).await.unwrap();
     let issuance = application.api.issuance_state.clone().unwrap();
     let app = router(application);
     post(
         &app,
         "/v0/add-key-provider",
-        json!({ "providerType": "in_memory", "name": "Local keys" }),
+        json!({ "providerType": provider_type, "name": "Keys" }),
     )
     .await;
     let (_, key) = post(
         &app,
         "/v0/create-key",
-        json!({ "providerType": "in_memory", "algorithm": "ML-DSA-65" }),
+        json!({ "providerType": provider_type, "algorithm": "ML-DSA-65" }),
     )
     .await;
     let (_, method) = post(&app, "/v0/add-key-to-document", json!({ "keyId": key["id"] })).await;

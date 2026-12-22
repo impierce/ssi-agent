@@ -338,6 +338,8 @@ Connects UniCore to external key providers, so that keys can be generated in, an
 - AWS KMS, using the AWS credentials and region of the environment UniCore runs in. Its keys are ES256, ML-DSA-44, ML-DSA-65 and ML-DSA-87 keys. An ML-DSA key signs the external μ of the signing input (`EXTERNAL_MU`), so credentials of any size can be signed with it. AWS KMS signs at most 4096 bytes with an Ed25519 (`EdDSA`) key, too little for credentials such as Open Badges with embedded images, so such keys are refused (see [problem details](../problem-details/kms.md#key-algorithm-refused-by-provider)).
 - STACKIT KMS, in a key ring of a STACKIT project, which can be the customer's own. UniCore signs in with the
   workload identity of the environment it runs in, so no secret is entered. See [STACKIT KMS](../deployment/stackit-kms.md).
+- An HSM, through the PKCS#11 module of its vendor. Its keys are ES256, EdDSA, ML-DSA-44, ML-DSA-65 and ML-DSA-87
+  keys, as far as the HSM supports them. See [HSM (PKCS#11)](../deployment/hsm.md).
 - An in-memory provider, only available with the `development` [profile](./profiles.md).
 
 | Environment variable                     | `config.yaml`                   | Default                                               |
@@ -345,6 +347,15 @@ Connects UniCore to external key providers, so that keys can be generated in, an
 | `UNICORE__STACKIT_FEDERATED_TOKEN_FILE` | `stackit_federated_token_file` | `/var/run/secrets/stackit.cloud/serviceaccount/token` |
 
 `stackit_federated_token_file` is where UniCore reads the workload identity token it signs in to STACKIT with.
+
+| Environment variable           | `config.yaml`        | Default |
+| ------------------------------ | -------------------- | ------- |
+| `UNICORE__PKCS11__MODULE`      | `pkcs11.module`      | none    |
+| `UNICORE__PKCS11__TOKEN_LABEL` | `pkcs11.token_label` | none    |
+| `UNICORE__PKCS11__PIN_FILE`    | `pkcs11.pin_file`    | none    |
+
+`pkcs11` names the HSM: the path of its vendor's PKCS#11 module, the label of the token with the keys, and the file with
+the PIN of the token's user. Set all three or none.
 
 
 UniCore loads the KMS keys of the `did:web` document once, at startup, and doesn't ask their provider about them again while they sign. A key deleted or disabled in its provider still shows as available in `get-signing-keys` until the next signature with it fails. From then on, the configured key of its algorithm signs instead. An algorithm without a configured key, such as ML-DSA, has nothing to sign instead, so issuing fails with [Signing Key Failed](../problem-details/identity.md#signing-key-failed). Meanwhile UniCore asks the provider for the key again in the background, after 1 second and then twice as long each time, up to every 5 minutes, until the key signs again or turns out to be deleted. A key that couldn't be loaded at startup is retried the same way. Keys that sign are never asked about. This assumes a single UniCore instance per deployment: keys added, selected or removed through another instance aren't picked up.
