@@ -2,6 +2,7 @@ use agent_shared::config::{config, get_preferred_signing_algorithm, Authorizatio
 use agent_shared::UrlAppendHelpers as _;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use cqrs_es::{event_sink::EventSink, Aggregate};
+use identity_kit::jose::JwsAlgorithm;
 use jsonwebtoken::Algorithm;
 use oid4vci::credential_format_profiles::vc_jose_cose::vc_sd_jwt;
 use oid4vci::credential_format_profiles::w3c_verifiable_credentials::jwt_vc_json;
@@ -49,9 +50,13 @@ fn into_credential_signing_alg_values_supported(signing_algorithms_supported: &[
         .collect()
 }
 
-/// Credentials are signed with the preferred signing algorithm only, so that is the only one advertised.
-pub fn credential_signing_alg_values_supported() -> Vec<AlgIdentifier> {
-    into_credential_signing_alg_values_supported(&[get_preferred_signing_algorithm()])
+/// The one algorithm credentials of a configuration are signed with: `signing_algorithm`, its template's, or else the
+/// preferred signing algorithm.
+fn credential_signing_alg_values_supported(signing_algorithm: Option<JwsAlgorithm>) -> Vec<AlgIdentifier> {
+    match signing_algorithm {
+        Some(signing_algorithm) => vec![AlgIdentifier::String(signing_algorithm.as_str().to_string())],
+        None => into_credential_signing_alg_values_supported(&[get_preferred_signing_algorithm()]),
+    }
 }
 
 fn into_proof_types_supported(signing_algorithms_supported: &[Algorithm]) -> HashMap<ProofType, KeyProofMetadata> {
@@ -167,7 +172,9 @@ impl ServerConfig {
             metadata: CredentialConfigurationsSupportedObject {
                 credential_format,
                 cryptographic_binding_methods_supported: self.cryptographic_binding_methods_supported.clone(),
-                credential_signing_alg_values_supported: credential_signing_alg_values_supported(),
+                credential_signing_alg_values_supported: credential_signing_alg_values_supported(
+                    credential_configuration.signing_algorithm,
+                ),
                 proof_types_supported,
                 credential_metadata: Some(credential_configuration.credential_metadata),
                 ..Default::default()
@@ -275,12 +282,11 @@ impl Aggregate for ServerConfig {
             } => {
                 let mut credential_configurations = self.credential_configurations.clone();
 
+                // A configuration's credential signing algorithm is its template's, so it stays; the configurations are
+                // derived again when a template or the preferred signing algorithm changes.
                 for (_credential_configuration_id, (_provisioned, credential_configuration, _authorization_grant)) in
                     credential_configurations.iter_mut()
                 {
-                    credential_configuration
-                        .metadata
-                        .credential_signing_alg_values_supported = credential_signing_alg_values_supported();
                     credential_configuration.metadata.proof_types_supported =
                         into_proof_types_supported(&signing_algorithms_supported);
                 }
@@ -499,6 +505,7 @@ pub mod server_config_tests {
                         tx_code_constraints: None,
                     },
                     refresh_service: None,
+                    signing_algorithm: None,
                 },
                 provisioned: false,
             })
@@ -568,6 +575,7 @@ pub mod server_config_tests {
             },
             authorization: Authorization::default(),
             refresh_service: None,
+            signing_algorithm: None,
         }
     }
 

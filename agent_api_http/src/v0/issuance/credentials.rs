@@ -8,6 +8,7 @@ pub use agent_issuance::application::template_issuance::SchemaViolation;
 use agent_issuance::application::{
     credential_creation::create_credential,
     credential_offer::create_credential_offer_command,
+    signing_at_creation,
     template_issuance::{published_template, template_credential_expiry, validate_credential_against_template},
 };
 use agent_issuance::refresh::disclosure::disclosed_credential;
@@ -230,6 +231,7 @@ struct ResolvedTemplate {
     template: Template,
     credential_configuration: SupportedCredentialConfiguration,
     authorization: Authorization,
+    signs_at_creation: bool,
 }
 
 /// Loads the template and its credential configuration, rejecting templates that cannot issue.
@@ -260,10 +262,13 @@ async fn resolve_template(
             .finish()
     })?;
 
+    let signs_at_creation = state.signing_at_creation.signs_at_creation(template_id).await;
+
     Ok(ResolvedTemplate {
         template,
         credential_configuration,
         authorization,
+        signs_at_creation,
     })
 }
 
@@ -302,12 +307,14 @@ impl ResolvedTemplate {
 
         Ok(CredentialCommand::CreateUnsignedCredential {
             credential_id: credential_id.to_owned(),
+            template_id: Some(self.template.template_id.clone()),
             data: Data {
                 raw: credential.clone(),
             },
             credential_configuration: Box::new(self.credential_configuration.clone()),
             expires_at,
             refresh_token: None,
+            signing_algorithm: self.template.signing_algorithm,
         })
     }
 
@@ -332,6 +339,7 @@ impl ResolvedTemplate {
 
         Ok(CredentialCommand::CreateSignedCredential {
             credential_id: credential_id.to_owned(),
+            template_id: Some(self.template.template_id.clone()),
             signed_credential: credential.clone(),
         })
     }
@@ -360,6 +368,8 @@ struct ValidatedCredential {
     credential_configuration_id: String,
     offer_id: String,
     create_credential: CredentialCommand,
+    /// Whether the credential is signed, and given its status-list index, once it is created.
+    sign_at_creation: bool,
     create_offer: OfferCommand,
     add_to_offer: OfferCommand,
     send_offer: Option<OfferCommand>,
@@ -374,8 +384,9 @@ struct Issued {
     email_requested: Option<bool>,
 }
 
-/// Creates the credential, creates its offer (or, if allowed, reuses an existing one), adds the
-/// credential to the offer and, when requested, sends the offer.
+/// Creates the credential, signs it when its template asks for that, creates its offer (or, if
+/// allowed, reuses an existing one), adds the credential to the offer and, when requested, sends the
+/// offer.
 ///
 /// On failure, returns what had been created up to that point alongside the error, so callers can
 /// report it; events cannot be rolled back.
@@ -390,6 +401,7 @@ async fn execute(
         credential_configuration_id,
         offer_id,
         create_credential: create_credential_command,
+        sign_at_creation,
         create_offer,
         add_to_offer,
         send_offer,
@@ -415,6 +427,12 @@ async fn execute(
     .await
     .map_err(IntoApiErrorExt::into_api_error));
     issued.credential_id = Some(credential_id.clone());
+
+    if sign_at_creation {
+        attempt!(signing_at_creation::sign_at_creation(state, &credential_id)
+            .await
+            .map_err(IntoApiErrorExt::into_api_error));
+    }
 
     let offer_exists = reuse_existing_offer
         && attempt!(
@@ -524,6 +542,7 @@ pub(crate) async fn credentials(
         credential_configuration_id: resolved.template.template_id.clone(),
         offer_id: request.offer_id.clone(),
         create_credential,
+        sign_at_creation: !is_signed && resolved.signs_at_creation,
         create_offer: resolved.create_offer_command(&request.offer_id, None),
         add_to_offer: resolved.add_to_offer_command(&request.offer_id, &credential_id),
         send_offer: None,
@@ -742,6 +761,7 @@ fn validate_row(
         credential_id,
         offer_id,
         create_credential,
+        sign_at_creation: resolved.signs_at_creation,
         send_offer,
     })
 }
@@ -885,6 +905,7 @@ pub struct PatchCredentialEndpointRequest {
         (status = 204, description = "Credential status updated successfully"),
         (status = 400, description = "Malformed JSON request body"),
         (status = 404, description = "Credential not found"),
+        (status = 409, description = "The credential has no status list entry (not issued yet, or signed outside UniCore), or it was signed again while the request ran"),
         (status = 422, description = "Request body does not match the expected schema, or the status list can't hold the status"),
     )
 )]
@@ -1187,6 +1208,7 @@ pub mod tests {
                     pre_authorized,
                     tx_code_constraints: None,
                 },
+                signing_algorithm: None,
                 origin: None,
             },
         )
@@ -1459,6 +1481,53 @@ pub mod tests {
 
             assert_eq!(response.status(), expected_status, "{credential_status}");
         }
+    }
+
+    #[tokio::test]
+    async fn test_patch_credential_refuses_credentials_without_status_list_entry() {
+        let issuance_state =
+            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
+        initialize(&issuance_state).await.unwrap();
+
+        let library_state = setup_library_state(&issuance_state).await;
+        let template_id = create_test_template(&library_state).await;
+
+        let mut app = router((issuance_state.clone(), library_state));
+
+        let credential_endpoint = credentials_with_template(&mut app, &template_id).await;
+
+        let response = app
+            .call(
+                Request::builder()
+                    .method(http::Method::PATCH)
+                    .uri(&credential_endpoint)
+                    .header(http::header::CONTENT_TYPE, mime::APPLICATION_JSON.as_ref())
+                    .body(Body::from(
+                        serde_json::to_vec(&json!({ "credentialStatus": "INVALID" })).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["type"], type_url("issuance#no-status-list-entry"));
+
+        let response = app
+            .call(
+                Request::builder()
+                    .method(http::Method::GET)
+                    .uri(&credential_endpoint)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["credential_status"]["status"], json!("VALID"));
     }
 
     #[tokio::test]
@@ -2432,6 +2501,101 @@ pub mod tests {
                 .message()
                 .unwrap_or_default()
                 .contains("The template requires an expiration date not after 2030-01-01T00:00:00+00:00"));
+        }
+    }
+
+    /// Signs the Credentials of one template at creation.
+    struct SignsTemplateAtCreation(String);
+
+    #[async_trait::async_trait]
+    impl agent_issuance::application::signing_at_creation::SigningAtCreationPolicy for SignsTemplateAtCreation {
+        async fn signs_at_creation(&self, template_id: &str) -> bool {
+            template_id == self.0
+        }
+    }
+
+    async fn app_signing_at_creation(signs_at_creation: bool) -> (Router, String) {
+        let mut issuance_state =
+            issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await;
+        // `create_test_template` creates a template with this id.
+        if signs_at_creation {
+            issuance_state.signing_at_creation = Arc::new(SignsTemplateAtCreation(TEMPLATE_ID.to_string()));
+        }
+        let issuance_state = Arc::new(issuance_state);
+        initialize(&issuance_state).await.unwrap();
+        let library_state = setup_library_state(&issuance_state).await;
+        let template_id = create_test_template(&library_state).await;
+        assert_eq!(template_id, TEMPLATE_ID);
+
+        (router((issuance_state, library_state)), template_id)
+    }
+
+    async fn credential_by_id(app: &mut Router, credential_id: &str) -> Value {
+        let response = app
+            .call(
+                Request::builder()
+                    .method(http::Method::GET)
+                    .uri(format!("{API_VERSION}/credentials/{credential_id}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        json_body(response).await
+    }
+
+    fn assert_signed_at_creation(credential: &Value) {
+        assert_eq!(credential["status"], "Issued");
+        assert!(credential["signed"].is_string(), "{credential}");
+        assert!(credential["credential_status"]["status_list_url"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!("/{}", agent_shared::config::TEST_STATUS_LIST_ID)));
+    }
+
+    #[tokio::test]
+    async fn test_credentials_endpoint_records_the_template_and_signs_at_creation_when_the_policy_asks() {
+        for signs_at_creation in [false, true] {
+            let (mut app, template_id) = app_signing_at_creation(signs_at_creation).await;
+
+            let credential_endpoint = credentials_with_template(&mut app, &template_id).await;
+            let credential_id = credential_endpoint.rsplit('/').next().unwrap();
+            let credential = credential_by_id(&mut app, credential_id).await;
+            assert_eq!(
+                credential["template_id"], TEMPLATE_ID,
+                "the credential records its template"
+            );
+
+            if signs_at_creation {
+                assert_signed_at_creation(&credential);
+            } else {
+                assert_eq!(credential["status"], "Pending");
+                assert!(credential["signed"].is_null());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn test_create_batch_signs_at_creation_when_the_policy_asks() {
+        let (mut app, template_id) = app_signing_at_creation(true).await;
+
+        let response = batch_request(
+            &mut app,
+            CREATE_BATCH,
+            &json!({
+                "templateId": template_id,
+                "expiresAt": "never",
+                "credentials": [valid_row(), valid_row()]
+            }),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::CREATED);
+        for result in json_body(response).await.as_array().unwrap() {
+            let credential = credential_by_id(&mut app, result["credentialId"].as_str().unwrap()).await;
+            assert_signed_at_creation(&credential);
+            assert!(result["credentialOffer"].is_string(), "the offer is still created");
         }
     }
 }

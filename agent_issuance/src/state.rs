@@ -3,7 +3,6 @@ use agent_shared::application_state::{CommandHandler, CqrsComponentBuilder, Cqrs
 use agent_shared::config::{config, get_all_enabled_did_methods, get_all_enabled_signing_algorithms_supported};
 use agent_shared::handlers::{command_handler, public_query_handler};
 use agent_shared::UrlAppendHelpers;
-use cqrs_es::Aggregate as _;
 use oid4vci::credential_issuer::authorization_server_metadata::AuthorizationServerMetadata;
 use oid4vci::credential_issuer::credential_issuer_metadata::CredentialIssuerMetadata;
 use shared_kernel::authorization::{AllowAllAuthorizationChecker, AuthorizationChecker, Caller, QueryOperation};
@@ -12,6 +11,7 @@ use shared_kernel::view_repository::DynViewRepository;
 use std::sync::Arc;
 use tracing::{debug, info, warn};
 
+use crate::application::signing_at_creation::{SignOnRedemption, SigningAtCreationPolicy};
 use crate::credential::aggregate::Credential;
 use crate::credential::views::all_credentials::AllCredentialsView;
 use crate::credential::views::CredentialView;
@@ -28,7 +28,7 @@ use crate::refresh::views::{AllRefreshCapabilitiesView, RefreshCapabilityView};
 use crate::reissuance::aggregate::Reissuance;
 use crate::reissuance::views::all_reissuances::AllReissuancesView;
 use crate::reissuance::views::ReissuanceView;
-use crate::server_config::aggregate::{credential_signing_alg_values_supported, ServerConfig};
+use crate::server_config::aggregate::ServerConfig;
 use crate::server_config::command::ServerConfigCommand;
 use crate::server_config::views::ServerConfigView;
 use crate::status_list::aggregate::StatusListAggregate;
@@ -89,6 +89,8 @@ pub struct IssuanceState {
     /// The decisions left to the application. [`issuance_state`] installs the defaults; the application replaces
     /// them once, where it is composed.
     pub ports: IssuancePorts,
+    /// Which templates' Credentials are signed when they are created. None by default.
+    pub signing_at_creation: Arc<dyn SigningAtCreationPolicy>,
     pub command: CommandHandlers,
     pub query: Queries,
     pub subject: Arc<Subject>,
@@ -193,10 +195,6 @@ impl Clone for Queries {
         }
     }
 }
-
-/// The aggregates whose events are never published: refresh capabilities. Event sources that read the event store
-/// directly, such as the MongoDB change stream, leave them out.
-pub const UNPUBLISHED_AGGREGATE_TYPES: [&str; 1] = [RefreshCapability::TYPE];
 
 /// The unique identifier for the server configuration.
 pub const SERVER_CONFIG_ID: &str = "SERVER-CONFIG-001";
@@ -391,19 +389,7 @@ pub async fn update_signing_algorithms(state: &IssuanceState) -> anyhow::Result<
     if let Some(server_config_view) = public_query_handler(SERVER_CONFIG_ID, &state.query.server_config).await? {
         let signing_algorithms_supported = get_all_enabled_signing_algorithms_supported();
 
-        let credential_signing_alg_values_supported = credential_signing_alg_values_supported();
-        let advertises_other_credential_signing_algorithms = server_config_view.credential_configurations.values().any(
-            |(_provisioned, credential_configuration, _authorization_grant)| {
-                credential_configuration
-                    .metadata
-                    .credential_signing_alg_values_supported
-                    != credential_signing_alg_values_supported
-            },
-        );
-
-        if server_config_view.signing_algorithms_supported != signing_algorithms_supported
-            || advertises_other_credential_signing_algorithms
-        {
+        if server_config_view.signing_algorithms_supported != signing_algorithms_supported {
             let command = ServerConfigCommand::UpdateSigningAlgorithms {
                 signing_algorithms_supported,
             };
@@ -467,16 +453,13 @@ pub async fn issuance_state<CCB: CqrsComponentBuilder>(
         .commands_and_queries::<OfferView, Offer, AllOffersView>(services.clone(), vec![event_bus.query()])
         .await;
     let (public_offer_command_handler, public_offer, all_public_offers) = builder
-        .commands_and_queries::<PublicOfferView, PublicOffer, AllPublicOffersView>(
-            services.clone(),
-            vec![event_bus.query()],
-        )
+        .commands_and_queries::<PublicOfferView, PublicOffer, AllPublicOffersView>(services.clone(), vec![])
         .await;
     let (server_config_command_handler, server_config, _all_server_configs) = builder
-        .commands_and_queries::<ServerConfigView, ServerConfig, ServerConfig>(services.clone(), vec![event_bus.query()])
+        .commands_and_queries::<ServerConfigView, ServerConfig, ServerConfig>(services.clone(), vec![])
         .await;
     let (nonce_command_handler, nonce, _) = builder
-        .commands_and_queries::<NonceView, Nonce, NonceView>(services.clone(), vec![event_bus.query()])
+        .commands_and_queries::<NonceView, Nonce, NonceView>(services.clone(), vec![])
         .await;
     // Refresh capabilities are never published, so they get no event bus query.
     let refresh_capabilities = RefreshCapabilityComponents::from(
@@ -488,15 +471,13 @@ pub async fn issuance_state<CCB: CqrsComponentBuilder>(
             .await,
     );
     let (status_list_command_handler, status_list, all_status_lists) = builder
-        .commands_and_queries::<StatusListView, StatusListAggregate, AllStatusListsView>(
-            services.clone(),
-            vec![event_bus.query()],
-        )
+        .commands_and_queries::<StatusListView, StatusListAggregate, AllStatusListsView>(services.clone(), vec![])
         .await;
 
     IssuanceState {
         authorization_checker: Arc::new(AllowAllAuthorizationChecker),
         ports: IssuancePorts::default(),
+        signing_at_creation: Arc::new(SignOnRedemption),
         command: CommandHandlers {
             credential: credential_command_handler,
             reissuance: reissuance_command_handler,
@@ -530,49 +511,13 @@ pub async fn issuance_state<CCB: CqrsComponentBuilder>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        refresh::command::RefreshCapabilityCommand, reissuance::command::ReissuanceCommand, services::IssuanceServices,
-    };
+    use crate::{refresh::command::RefreshCapabilityCommand, services::IssuanceServices};
     use agent_secret_manager::service::Service;
     use agent_store::in_memory::InMemory;
     use shared_kernel::event_bus::EventFilter;
 
     async fn state(event_bus: &EventBusHandle) -> IssuanceState {
         issuance_state(&InMemory, IssuanceServices::default().await, event_bus).await
-    }
-
-    #[tokio::test]
-    async fn reissuance_events_reach_publishers_that_list_them() {
-        let event_bus = EventBusHandle::default();
-        let state = state(&event_bus).await;
-
-        agent_shared::handlers::public_command_handler(
-            "reissuance",
-            &state.command.reissuance,
-            ReissuanceCommand::CreateReissuance {
-                reissuance_id: "reissuance".to_owned(),
-                original_credential_id: "original".to_owned(),
-                new_credential_id: "replacement".to_owned(),
-                offer_id: "offer".to_owned(),
-                credential_configuration_id: "configuration".to_owned(),
-                reason: None,
-                trigger_type: None,
-                triggered_by: None,
-            },
-        )
-        .await
-        .unwrap();
-
-        let listed = EventFilter {
-            event_types: vec!["ReissuanceCreated".to_owned()],
-            ..Default::default()
-        };
-        let published: Vec<_> = event_bus
-            .history(&listed, 10)
-            .into_iter()
-            .map(|event| event.event_type)
-            .collect();
-        assert_eq!(published, vec!["com.impierce.unicore.reissuance-created"]);
     }
 
     #[tokio::test]
@@ -587,7 +532,6 @@ mod tests {
             server_config::supported_configuration::SupportedCredentialConfiguration,
         };
         let event_bus = EventBusHandle::default();
-        event_bus.set_disclosure(Arc::new(crate::refresh::disclosure::RefreshTokenDisclosure));
         let state = state(&event_bus).await;
         let credential_id = "11111111-1111-4111-8111-111111111111";
         create_credential(
@@ -597,6 +541,7 @@ mod tests {
             "configuration",
             CredentialCommand::CreateUnsignedCredential {
                 credential_id: credential_id.to_owned(),
+                template_id: None,
                 data: Data {
                     raw: serde_json::json!({"first_name": "Ferris"}),
                 },
@@ -608,6 +553,7 @@ mod tests {
                 }),
                 expires_at: CredentialExpiry::Never,
                 refresh_token: None,
+                signing_algorithm: None,
             },
         )
         .await
@@ -628,19 +574,16 @@ mod tests {
         .await
         .unwrap();
 
-        // Newest first: `CredentialSigned`, then `UnsignedCredentialCreated`.
-        let published: Vec<_> = event_bus
-            .history(&EventFilter::default(), 10)
-            .into_iter()
-            .map(|event| event.data.unwrap())
-            .collect();
-        assert_eq!(
-            (
-                published[1]["data"]["raw"]["refreshService"].get("refreshToken"),
-                &published[0]["signed_credential"]
-            ),
-            (None, &serde_json::Value::Null)
-        );
+        let credential = agent_shared::handlers::public_query_handler(credential_id, &state.query.credential)
+            .await
+            .unwrap()
+            .unwrap();
+        let refresh_token = credential.data.unwrap().raw["refreshService"]["refreshToken"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let published = serde_json::to_string(&event_bus.history(&EventFilter::default(), 10)).unwrap();
+        assert!(!published.contains(&refresh_token));
     }
 
     #[tokio::test]

@@ -44,6 +44,7 @@ fn create_test_event_template_created(
             schema: Box::new(None),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
+            signing_algorithm: None,
             origin: None,
         },
         metadata: HashMap::new(),
@@ -396,6 +397,7 @@ async fn test_display_updated_reflects_in_credential_configuration() {
             schema: Box::new(None),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
+            signing_algorithm: None,
             origin: None,
         },
     )
@@ -493,6 +495,7 @@ async fn test_title_updated_while_in_draft_skips_sync() {
             schema: Box::new(None),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
+            signing_algorithm: None,
             origin: None,
         },
     )
@@ -546,6 +549,7 @@ async fn test_title_updated_refreshes_credential_configuration() {
             schema: Box::new(None),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
+            signing_algorithm: None,
             origin: None,
         },
     )
@@ -675,6 +679,7 @@ async fn test_status_updated_to_published_creates_credential_configuration() {
             schema: Box::new(None),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
+            signing_algorithm: None,
             origin: None,
         },
     )
@@ -762,6 +767,7 @@ async fn test_status_updated_to_deleted_removes_credential_configuration() {
             schema: Box::new(None),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
+            signing_algorithm: None,
             origin: None,
         },
     )
@@ -829,6 +835,7 @@ async fn test_status_updated_to_archived_removes_credential_configuration() {
             schema: Box::new(None),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
+            signing_algorithm: None,
             origin: None,
         },
     )
@@ -912,6 +919,7 @@ async fn test_schema_updated_refreshes_credential_configuration() {
             schema: Box::new(None),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
+            signing_algorithm: None,
             origin: None,
         },
     )
@@ -999,6 +1007,7 @@ async fn test_schema_properties_attributes_updated_refreshes_credential_configur
             schema: Box::new(Some(schema.clone())),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
+            signing_algorithm: None,
             origin: None,
         },
     )
@@ -1025,6 +1034,7 @@ async fn test_schema_properties_attributes_updated_refreshes_credential_configur
             schema: Box::new(Some(schema)),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
+            signing_algorithm: None,
             origin: None,
         },
         metadata: HashMap::new(),
@@ -1132,6 +1142,7 @@ async fn test_resync_derives_configurations_of_published_templates() {
                 schema: Box::new(Some(schema.clone())),
                 schema_properties_attributes: None,
                 holder_authorization: Authorization::default(),
+                signing_algorithm: None,
                 origin: None,
             },
         )
@@ -1200,6 +1211,7 @@ async fn test_logo_first_draft_then_title_then_publish_uses_title_as_display_nam
             schema: Box::new(None),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
+            signing_algorithm: None,
             origin: None,
         },
     )
@@ -1327,6 +1339,7 @@ async fn test_display_update_with_empty_name_then_title_update_uses_new_title() 
             schema: Box::new(None),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
+            signing_algorithm: None,
             origin: None,
         },
     )
@@ -1425,6 +1438,137 @@ async fn test_display_update_with_empty_name_then_title_update_uses_new_title() 
     );
 }
 
+/// The `credential_signing_alg_values_supported` of the credential configuration a published template with
+/// `signing_algorithm` registers.
+async fn advertised_signing_algorithms(
+    signing_algorithm: Option<identity_kit::jose::JwsAlgorithm>,
+) -> Vec<oid4vci::credential_issuer::credential_configurations_supported::AlgIdentifier> {
+    let (issuance, _library, projection) = setup().await;
+    let template_id = "my-template";
+    let mut event = create_test_event_template_created(
+        template_id,
+        vec!["VerifiableCredential".to_string()],
+        DataModel::W3CVcDataModelV2_0,
+        "My Credential".to_string(),
+        None,
+        Status::Published,
+    );
+    let TemplateEvent::TemplateCreated {
+        signing_algorithm: event_signing_algorithm,
+        ..
+    } = &mut event.payload
+    else {
+        unreachable!()
+    };
+    *event_signing_algorithm = signing_algorithm;
+
+    projection.dispatch(template_id, &[event]).await;
+
+    query_handler(SERVER_CONFIG_ID, &issuance.query.server_config)
+        .await
+        .unwrap()
+        .unwrap()
+        .credential_issuer_metadata
+        .credential_configurations_supported[template_id]
+        .credential_signing_alg_values_supported
+        .clone()
+}
+
+#[tokio::test]
+async fn credential_configuration_advertises_the_templates_signing_algorithm() {
+    let advertised = advertised_signing_algorithms(Some(identity_kit::jose::JwsAlgorithm::MlDsa65)).await;
+
+    assert_eq!(
+        serde_json::to_value(advertised).unwrap(),
+        serde_json::json!(["ML-DSA-65"])
+    );
+}
+
+#[tokio::test]
+async fn credential_configuration_without_an_algorithm_advertises_the_preferred_one() {
+    let advertised = advertised_signing_algorithms(None).await;
+
+    // The test configuration prefers EdDSA.
+    assert_eq!(serde_json::to_value(advertised).unwrap(), serde_json::json!(["EdDSA"]));
+}
+
+#[tokio::test]
+async fn a_signing_algorithm_update_refreshes_the_advertised_algorithm() {
+    let (issuance, library, projection) = setup().await;
+    let template_id = "updatable-template";
+    command_handler(
+        template_id,
+        &library.command.template,
+        TemplateCommand::CreateNewTemplate {
+            template_id: template_id.to_string(),
+            source_template_id: None,
+            title: "Diploma".to_string(),
+            display: Box::new(None),
+            data_model: DataModel::W3CVcDataModelV2_0,
+            holder_type: HolderType::Individual,
+            tags: None,
+            status: Status::Published,
+            visibility: Visibility::Private,
+            credential_expiration: None,
+            signing_algorithm: None,
+            description: None,
+            r#type: vec!["VerifiableCredential".to_string()],
+            schema: Box::new(None),
+            schema_properties_attributes: None,
+            holder_authorization: Authorization::default(),
+            origin: None,
+        },
+    )
+    .await
+    .unwrap();
+    let create_event = create_test_event_template_created(
+        template_id,
+        vec!["VerifiableCredential".to_string()],
+        DataModel::W3CVcDataModelV2_0,
+        "Diploma".to_string(),
+        None,
+        Status::Published,
+    );
+    projection.dispatch(template_id, &[create_event]).await;
+    command_handler(
+        template_id,
+        &library.command.template,
+        TemplateCommand::UpdateSigningAlgorithm {
+            template_id: template_id.to_string(),
+            signing_algorithm: Some(identity_kit::jose::JwsAlgorithm::MlDsa44),
+        },
+    )
+    .await
+    .unwrap();
+    let update_event: EventEnvelope<agent_library::template::aggregate::Template> = EventEnvelope {
+        aggregate_id: template_id.to_string(),
+        sequence: 2,
+        payload: TemplateEvent::SigningAlgorithmUpdated {
+            template_id: template_id.to_string(),
+            signing_algorithm: Some(identity_kit::jose::JwsAlgorithm::MlDsa44),
+            modified_at: "2024-01-01T00:01:00Z".to_string(),
+        },
+        metadata: HashMap::new(),
+    };
+
+    projection.dispatch(template_id, &[update_event]).await;
+
+    let server_config = query_handler(SERVER_CONFIG_ID, &issuance.query.server_config)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(
+            &server_config
+                .credential_issuer_metadata
+                .credential_configurations_supported[template_id]
+                .credential_signing_alg_values_supported
+        )
+        .unwrap(),
+        serde_json::json!(["ML-DSA-44"])
+    );
+}
+
 #[tokio::test]
 async fn a_template_update_keeps_the_refresh_opt_in_of_its_configuration() {
     let bus = shared_kernel::event_bus::EventBusHandle::default();
@@ -1450,6 +1594,7 @@ async fn a_template_update_keeps_the_refresh_opt_in_of_its_configuration() {
             schema: Box::new(None),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
+            signing_algorithm: None,
             origin: None,
         },
     )

@@ -55,7 +55,6 @@ version = "0.1.0"
 dependencies = [
  "agent_api_http",
  "agent_authorization",
- "agent_event_publisher_http",
  "agent_holder",
  "agent_identity",
  "agent_issuance",
@@ -72,6 +71,7 @@ dependencies = [
  "axum-auth",
  "axum-macros",
  "base64 0.22.1",
+ "bc-event-publishing",
  "chrono",
  "cqrs-es",
  "flate2",
@@ -120,8 +120,6 @@ version = "0.1.0"
 dependencies = [
  "agent_api_http",
  "agent_authorization",
- "agent_event_publisher_http",
- "agent_event_publisher_nats",
  "agent_holder",
  "agent_identity",
  "agent_issuance",
@@ -134,9 +132,11 @@ dependencies = [
  "anyhow",
  "async-trait",
  "axum",
+ "bc-event-publishing",
  "chrono",
  "identity-kit",
  "kms-aws",
+ "kms-stackit",
  "opentelemetry",
  "opentelemetry-appender-tracing",
  "opentelemetry-otlp",
@@ -147,6 +147,7 @@ dependencies = [
  "serde_json",
  "serde_norway",
  "serde_with",
+ "serial_test",
  "shared-kernel",
  "testcontainers-modules",
  "tikv-jemallocator",
@@ -195,36 +196,6 @@ dependencies = [
  "url",
  "urlencoding",
  "uuid",
-]
-
-[[package]]
-name = "agent_event_publisher_http"
-version = "0.1.0"
-dependencies = [
- "agent_event_publisher_http",
- "agent_shared",
- "reqwest 0.12.28",
- "serde_json",
- "shared-kernel",
- "tokio",
- "tokio-stream",
- "tracing",
- "wiremock",
-]
-
-[[package]]
-name = "agent_event_publisher_nats"
-version = "0.1.0"
-dependencies = [
- "agent_shared",
- "async-nats",
- "futures",
- "serde_json",
- "shared-kernel",
- "testcontainers-modules",
- "tokio",
- "tokio-stream",
- "tracing",
 ]
 
 [[package]]
@@ -376,12 +347,14 @@ dependencies = [
  "identity-kit",
  "indexmap 2.14.2",
  "serde",
+ "serde_json",
  "shared-kernel",
  "strum 0.26.3",
  "thiserror 1.0.69",
  "tokio",
  "tracing",
  "utoipa",
+ "uuid",
 ]
 
 [[package]]
@@ -393,6 +366,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "cqrs-es",
+ "identity-kit",
  "indexmap 2.14.2",
  "iso8601",
  "jsonschema",
@@ -465,7 +439,6 @@ dependencies = [
  "cqrs-es",
  "dotenvy",
  "flate2",
- "http-serde",
  "identity-kit",
  "jsonwebtoken",
  "oid4vc-core",
@@ -1339,6 +1312,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "bc-event-publishing"
+version = "0.1.0"
+dependencies = [
+ "async-nats",
+ "chrono",
+ "futures",
+ "reqwest 0.12.28",
+ "rstest",
+ "serde",
+ "serde_json",
+ "shared-kernel",
+ "testcontainers-modules",
+ "thiserror 1.0.69",
+ "tokio",
+ "tokio-stream",
+ "tracing",
+ "tracing-test",
+ "url",
+ "utoipa",
+ "wiremock",
+]
+
+[[package]]
 name = "bincode"
 version = "1.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1424,6 +1420,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa"
 dependencies = [
  "hybrid-array",
+ "zeroize",
 ]
 
 [[package]]
@@ -2024,9 +2021,9 @@ dependencies = [
 
 [[package]]
 name = "curve25519-dalek"
-version = "5.0.0"
+version = "5.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5eed333089e2e1c1ac8c6c0398e5e2497b4c9926ca6d0365ed1e099afa5bc23"
+checksum = "94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
@@ -2260,6 +2257,7 @@ dependencies = [
  "const-oid 0.10.2",
  "crypto-common 0.2.2",
  "ctutils",
+ "zeroize",
 ]
 
 [[package]]
@@ -2374,9 +2372,9 @@ dependencies = [
 
 [[package]]
 name = "ecdsa"
-version = "0.17.0"
+version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0681a4fc24c767085329728d8dfba959af91228aa4610cca4f8ce317ba46ae0"
+checksum = "b31635845eb6b8be1cc614f7362b617641f5cac177e88da15cc759461c832d53"
 dependencies = [
  "der 0.8.3",
  "digest 0.11.3",
@@ -2425,7 +2423,7 @@ version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ebaa1a2bf1290ab3bfe5a7b771d050ebffab2711c19a81691c683a5144a25de"
 dependencies = [
- "curve25519-dalek 5.0.0",
+ "curve25519-dalek 5.1.0",
  "ed25519 3.0.0",
  "rand_core 0.10.1",
  "serde",
@@ -3202,16 +3200,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "http-serde"
-version = "2.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0f056c8559e3757392c8d091e796416e4649d8e49e88b8d76df6c002f05027fd"
-dependencies = [
- "http",
- "serde",
-]
-
-[[package]]
 name = "httparse"
 version = "1.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3229,6 +3217,7 @@ version = "0.4.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "27f864f10dfb56725ce5ce5472bc52252c8f93a4ab86327122cebf62c5f59a17"
 dependencies = [
+ "ctutils",
  "subtle",
  "typenum",
  "zeroize",
@@ -3454,27 +3443,30 @@ checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 
 [[package]]
 name = "identity-kit"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bb6a8bdddf4dd715fa3e21119b1199a1107be87a687284d72f72b5917f97563e"
+checksum = "4310a6c956339c40675bb74056b35fef57d4611d0040849b43469e4e5b87f9b5"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
  "bs58",
- "chrono",
  "ed25519-dalek 3.0.0",
  "getrandom 0.4.3",
  "indexmap 2.14.2",
  "jsonwebtoken",
  "k256 0.14.0",
  "miniz_oxide",
+ "ml-dsa",
  "p256",
  "reqwest 0.13.5",
  "rustls",
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "shake",
+ "spki 0.8.1",
  "thiserror 2.0.21",
+ "time",
  "tokio",
  "url",
  "utoipa",
@@ -3831,17 +3823,19 @@ dependencies = [
 
 [[package]]
 name = "jsonwebtoken"
-version = "11.1.0"
+version = "12.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e75fe14a82d81e5f5af639997db37d8b96045938a7ac6ab18cdbe1c7467e05e1"
+checksum = "f347a975eb5fa8f5c4eadce6c1152c11c326cf32cf839fb64ff12d5cb8f4ce8b"
 dependencies = [
  "aws-lc-rs",
- "base64 0.22.1",
- "getrandom 0.2.17",
+ "base64 0.23.1",
+ "getrandom 0.4.3",
  "js-sys",
+ "pem",
  "serde",
  "serde_json",
- "signature 2.2.0",
+ "signature 3.0.0",
+ "simple_asn1",
  "zeroize",
 ]
 
@@ -3865,11 +3859,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "93f50113171a713f4a4231ef82eb26703607139b35dcb56241f0ceab2ae1f7d8"
 dependencies = [
  "cpubits",
- "ecdsa 0.17.0",
+ "ecdsa 0.17.1",
  "elliptic-curve 0.14.3",
  "primeorder",
  "sha2 0.11.1",
  "wnaf",
+]
+
+[[package]]
+name = "keccak"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d8f198d1db720e4940b5a493201d199d9f24f568f8f746bd13706243a2f71598"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.3.1",
 ]
 
 [[package]]
@@ -3905,12 +3909,35 @@ dependencies = [
  "ed25519-dalek 3.0.0",
  "futures",
  "identity-kit",
+ "ml-dsa",
  "p256",
  "serde_json",
  "sha2 0.11.1",
  "thiserror 1.0.69",
  "tokio",
  "tracing",
+ "wiremock",
+]
+
+[[package]]
+name = "kms-stackit"
+version = "0.1.0"
+dependencies = [
+ "agent_kms",
+ "async-trait",
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "identity-kit",
+ "jsonwebtoken",
+ "p256",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
  "wiremock",
 ]
 
@@ -4181,6 +4208,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "ml-dsa"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6f6d49c3f3f0e10e18ca975ffda66f8da0ec36521c1d911adcbc521bf0743f5c"
+dependencies = [
+ "const-oid 0.10.2",
+ "crypto-common 0.2.2",
+ "ctutils",
+ "hybrid-array",
+ "module-lattice",
+ "pkcs8 0.11.0",
+ "shake",
+ "signature 3.0.0",
+ "zeroize",
+]
+
+[[package]]
 name = "mockall"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4204,6 +4248,18 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "module-lattice"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c4a1e412c8ee83a1c678f427806219c49c96b2511b9f07497514f0e43fb26155"
+dependencies = [
+ "ctutils",
+ "hybrid-array",
+ "num-traits",
+ "zeroize",
 ]
 
 [[package]]
@@ -4576,9 +4632,9 @@ dependencies = [
 
 [[package]]
 name = "oid4vc-core"
-version = "0.8.1"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8cb8bdf073173190d58e62d394d7b924fb6b959e1a0a139e8224c6aaee142ff5"
+checksum = "b28237c1f0cd915bcd859676e4b2c6049cd40da47de6ec2de04c25d8a0654b38"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4606,9 +4662,9 @@ dependencies = [
 
 [[package]]
 name = "oid4vc-manager"
-version = "0.9.0"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c1aa76afe66d2a2719f543a1a76fc45d5c004b5d4bffa59d15f9d5f305149be9"
+checksum = "2376bbb00ef473fb831eb86164abe7352713f71b55ab7ed3b50c7d8539a8fcb1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4635,9 +4691,9 @@ dependencies = [
 
 [[package]]
 name = "oid4vci"
-version = "0.9.0"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "23bd47871e7bf3bb9bc91a0ecd4d7b1b383679b8c427f661ab7febc4e5028d31"
+checksum = "633e93c916216485c794ea86d3690eb7e7432c70a82728b691f55ea0ee6bc033"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4663,12 +4719,11 @@ dependencies = [
 
 [[package]]
 name = "oid4vp"
-version = "0.10.0"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "338892d193dfc83d7d055fc840dea018e3966a377c53961f08dbce4f96c57dc1"
+checksum = "3b311c65c56565baba08fcb081ed9fbdfd0a6f821e395b5500587f72b61eba6d"
 dependencies = [
  "anyhow",
- "chrono",
  "futures",
  "getset",
  "identity-kit",
@@ -4821,7 +4876,7 @@ version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2c9239b2dbc807adbbe147e8cf72ea7450c3a0aabe62cb8e75ff4ec22e1f72a"
 dependencies = [
- "ecdsa 0.17.0",
+ "ecdsa 0.17.1",
  "elliptic-curve 0.14.3",
  "primefield",
  "primeorder",
@@ -4914,6 +4969,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pem"
+version = "4.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d354a98a3d1251555de99e8fdd8afda05573c31b82f59063a7b0a29b5527f120"
+dependencies = [
+ "base64 0.23.1",
+ "serde_core",
+]
+
+[[package]]
 name = "pem-rfc7468"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5001,15 +5066,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
-
-[[package]]
-name = "pin-utils"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "13bee6c73da26345c729282832b60b0363cf3dd9f4bfd81d8551b7a1c889a113"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkce"
@@ -6045,9 +6104,9 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
  "serde_derive",
@@ -6065,18 +6124,18 @@ dependencies = [
 
 [[package]]
 name = "serde_core"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+checksum = "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28"
 dependencies = [
  "serde_derive",
 ]
 
 [[package]]
 name = "serde_derive"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -6085,9 +6144,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "foldhash 0.2.0",
  "indexmap 2.14.2",
@@ -6287,6 +6346,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "shake"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "09057cb2149ad4cbd2da1e26b351f9a4c354219421229c69c3063e6f61947c4a"
+dependencies = [
+ "digest 0.11.3",
+ "keccak",
+ "sponge-cursor",
+]
+
+[[package]]
 name = "sharded-slab"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6299,6 +6369,7 @@ dependencies = [
 name = "shared-kernel"
 version = "0.1.0"
 dependencies = [
+ "agent_macros",
  "async-trait",
  "chrono",
  "convert_case 0.11.0",
@@ -6388,10 +6459,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
-name = "siopv2"
-version = "0.8.1"
+name = "simple_asn1"
+version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ad26d0de1c9551790433a71c518fed47b9d7bbba81b886afee06ea2bfbe11f9f"
+checksum = "0d585997b0ac10be3c5ee635f1bab02d512760d14b7c468801ac8a01d9ae5f1d"
+dependencies = [
+ "num-bigint",
+ "num-traits",
+ "thiserror 2.0.21",
+ "time",
+]
+
+[[package]]
+name = "siopv2"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a3856f2db075ffab2366316ce298962f88db4114213449092bacf431b47d1775"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6476,6 +6559,15 @@ checksum = "7ef958a98b9d5da290cfc78946e9f3e61e1e62a18db0d92cac0b83cc161491a9"
 dependencies = [
  "base64ct",
  "der 0.8.3",
+]
+
+[[package]]
+name = "sponge-cursor"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a0219bd7d979d58245a4f41f695e1ac9f8befdffadd7f61f1bae9e39abc6620"
+dependencies = [
+ "zeroize",
 ]
 
 [[package]]
@@ -6748,7 +6840,7 @@ name = "stronghold_ext"
 version = "0.1.0"
 source = "git+https://github.com/impierce/stronghold_ext.git?rev=a38bf86#a38bf8634574596fd64c7f939d0b29efc447e8a4"
 dependencies = [
- "ecdsa 0.17.0",
+ "ecdsa 0.17.1",
  "iota_stronghold",
  "p256",
  "rand 0.8.8",
@@ -7911,14 +8003,14 @@ dependencies = [
 
 [[package]]
 name = "wasmtimer"
-version = "0.4.3"
+version = "0.4.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c598d6b99ea013e35844697fc4670d08339d5cda15588f193c6beedd12f644b"
+checksum = "c62b7f338e4397a45d054c15a2b36a93d57cccdda7be11a7d7b045d47b5e70ce"
 dependencies = [
  "futures",
  "js-sys",
  "parking_lot",
- "pin-utils",
+ "pin-project-lite",
  "slab",
  "wasm-bindgen",
 ]

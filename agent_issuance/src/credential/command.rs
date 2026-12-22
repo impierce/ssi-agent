@@ -1,4 +1,5 @@
 use crate::{refresh::token::RefreshToken, server_config::supported_configuration::SupportedCredentialConfiguration};
+use identity_kit::jose::JwsAlgorithm;
 use oid4vci::{notification_request::NotificationRequest, proofs::Proofs};
 use serde::Deserialize;
 use shared_kernel::authorization::CommandOperation;
@@ -12,6 +13,7 @@ use super::{aggregate::CredentialExpiry, entity::Data};
 pub enum CredentialCommand {
     CreateUnsignedCredential {
         credential_id: String,
+        template_id: Option<String>,
         data: Data,
         credential_configuration: Box<SupportedCredentialConfiguration>,
         expires_at: CredentialExpiry,
@@ -19,9 +21,14 @@ pub enum CredentialCommand {
         /// and ignored otherwise.
         #[serde(default)]
         refresh_token: Option<RefreshToken>,
+        /// The algorithm the credential is signed with, its template's; without one, the preferred signing algorithm
+        /// at the time it is signed.
+        #[serde(default)]
+        signing_algorithm: Option<JwsAlgorithm>,
     },
     CreateSignedCredential {
         credential_id: String,
+        template_id: Option<String>,
         signed_credential: serde_json::Value,
     },
     SignCredential {

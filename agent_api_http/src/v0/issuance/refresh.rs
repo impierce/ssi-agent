@@ -142,12 +142,14 @@ mod tests {
             CONFIGURATION,
             CredentialCommand::CreateUnsignedCredential {
                 credential_id: ORIGINAL.to_owned(),
+                template_id: None,
                 data: Data {
                     raw: json!({"first_name": "Ferris"}),
                 },
                 credential_configuration: Box::new(credential_configuration),
                 expires_at: CredentialExpiry::Never,
                 refresh_token: None,
+                signing_algorithm: None,
             },
         )
         .await
@@ -198,6 +200,7 @@ mod tests {
                 schema: Box::new(None),
                 schema_properties_attributes: None,
                 holder_authorization: Default::default(),
+                signing_algorithm: None,
                 origin: None,
             },
         )

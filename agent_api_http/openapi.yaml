@@ -82,6 +82,42 @@ paths:
           description: Application is ready
         '503':
           description: Application is not ready
+  /v0/activate-event-publisher:
+    post:
+      tags:
+      - Events
+      summary: Activate an Event Publisher
+      description: Resumes an existing event publisher and starts its background worker immediately.
+      operationId: activate_event_publisher
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ActivateEventPublisher'
+            example:
+              id: f2202574-9a5b-5ecd-a1a3-df5ca8e87354
+        required: true
+      responses:
+        '200':
+          description: Event publisher activated
+          content:
+            text/plain:
+              schema:
+                type: string
+        '400':
+          description: Malformed JSON request body
+        '401':
+          description: Unauthorized
+        '403':
+          description: Forbidden
+        '404':
+          description: Event publisher not found
+        '413':
+          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
+        '415':
+          description: Missing or unsupported `Content-Type`; the request body must be `application/json`
+        '422':
+          description: Request body does not match the expected schema
   /v0/add-key-provider:
     post:
       tags:
@@ -89,7 +125,8 @@ paths:
       summary: Add a key provider
       description: |-
         Connects this instance to a key provider. Only one provider of each type can be added. The in-memory provider
-        is only available in the development profile.
+        is only available in the development profile. A `stackit_kms` provider needs its settings. No provider takes a
+        secret.
       operationId: add_key_provider
       requestBody:
         content:
@@ -105,7 +142,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/KeyProvider'
         '400':
-          description: Missing name, or a provider type that is not available in this profile
+          description: Missing name or settings, settings for another provider type, or a provider type that is not available in this profile
         '409':
           description: A provider of this type, or with this name, already exists
         '413':
@@ -114,6 +151,56 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+  /v0/add-key-to-document:
+    post:
+      tags:
+      - Identity
+      summary: Add key to document
+      description: |-
+        Adds the public key of a key created in the Key Management System to your organisation's `did:web` document, as a
+        verification method. The key is available to sign with right away, but only signs once it is selected as the
+        signing key. Adding a key again changes nothing.
+      operationId: add_key_to_document
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - keyId
+              properties:
+                keyId:
+                  type: string
+                  description: The ID of a key created in the Key Management System.
+                  example: 0b6a7f8e-3f4c-4d2a-9b1e-5c8d7e6f5a4b
+        required: true
+      responses:
+        '200':
+          description: Key added
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AddKeyToDocumentResponse'
+        '400':
+          description: Malformed JSON request body
+        '401':
+          description: Authentication required
+        '403':
+          description: Operation forbidden
+        '404':
+          description: No key has the given ID
+        '409':
+          description: There is no enabled `did:web` document to add the key to
+        '413':
+          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
+        '415':
+          description: Missing or unsupported `Content-Type`; the request body must be `application/json`
+        '422':
+          description: Request body does not match the expected schema
+        '501':
+          description: The key exists, but this instance can't sign with it
+        '502':
+          description: The key can't be had now, such as when its key provider doesn't answer
   /v0/add-linked-domains:
     post:
       tags:
@@ -219,6 +306,42 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+  /v0/adopt-key:
+    post:
+      tags:
+      - Key Management
+      summary: Adopt a key
+      description: |-
+        Records a key that exists in an added key provider under `label`, but that this instance didn't record, such as a
+        key whose creation was interrupted after the provider created it. `create-key` answers `409` for its label.
+      operationId: adopt_key
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdoptKeyRequest'
+        required: true
+      responses:
+        '201':
+          description: Key adopted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Key'
+        '400':
+          description: The key isn't of an algorithm keys can be created for, or the provider refuses it
+        '404':
+          description: No provider of this type has been added, or no key has this label
+        '409':
+          description: The key is already recorded
+        '413':
+          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
+        '415':
+          description: Missing or unsupported `Content-Type`; the request body must be `application/json`
+        '422':
+          description: Request body does not match the expected schema
+        '502':
+          description: The provider could not be asked for the key
   /v0/authorization_requests:
     get:
       tags:
@@ -409,6 +532,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '502':
+          description: The credential issuer metadata of the URL could not be fetched
   /v0/connections/accept-pending-changes:
     post:
       tags:
@@ -479,12 +604,16 @@ paths:
           description: Connection synced
         '400':
           description: Malformed JSON request body
+        '404':
+          description: Connection not found
         '413':
           description: Request body larger than `max_request_body_bytes` (2 MiB by default)
         '415':
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '502':
+          description: The credential issuer metadata of the connection could not be fetched
   /v0/connections/{connection_id}:
     get:
       tags:
@@ -561,6 +690,90 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/BatchFailedProblem'
+  /v0/create-event-publisher:
+    post:
+      tags:
+      - Events
+      summary: Create an Event Publisher
+      description: |-
+        Registers a new runtime event publisher (HTTP webhook or NATS publisher). When `enabled` is
+        `true` (the default), the publisher starts receiving and forwarding matching CloudEvents immediately.
+      operationId: create_event_publisher
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateEventPublisher'
+            example:
+              name: Production Issuance Webhook
+              description: Forwards issuance CloudEvents to the billing service
+              enabled: true
+              filter:
+                types:
+                - com.impierce.unicore.issuance.credential.offered
+                - com.impierce.unicore.issuance.credential.issued
+              config:
+                publisherType: http
+                targetUrl: https://billing.example.org/webhooks/unicore
+                headers:
+                  Authorization: Bearer secret-webhook-token
+        required: true
+      responses:
+        '200':
+          description: Event publisher created successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventPublisher'
+        '400':
+          description: Malformed JSON request body
+        '401':
+          description: Unauthorized
+        '403':
+          description: Forbidden
+        '413':
+          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
+        '415':
+          description: Missing or unsupported `Content-Type`; the request body must be `application/json`
+        '422':
+          description: Request body does not match the expected schema, or invalid event publisher configuration or event types
+  /v0/create-key:
+    post:
+      tags:
+      - Key Management
+      summary: Create a key
+      description: |-
+        Creates a key in an added key provider. The private key is generated in the provider and never leaves it.
+        The key signs for the `did:web` document once it is added to it with `add-key-to-document` and selected with
+        `select-signing-key`.
+      operationId: create_key
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateKeyRequest'
+        required: true
+      responses:
+        '201':
+          description: Key created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Key'
+        '400':
+          description: The provider does not support the algorithm or the label
+        '404':
+          description: No provider of this type has been added
+        '409':
+          description: The provider already has a key with this label
+        '413':
+          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
+        '415':
+          description: Missing or unsupported `Content-Type`; the request body must be `application/json`
+        '422':
+          description: Request body does not match the expected schema
+        '502':
+          description: The provider could not create the key
   /v0/create-new-catalog:
     post:
       tags:
@@ -779,12 +992,50 @@ paths:
           description: Malformed JSON request body
         '404':
           description: Credential not found
+        '409':
+          description: The credential has no status list entry (not issued yet, or signed outside UniCore), or it was signed again while the request ran
         '413':
           description: Request body larger than `max_request_body_bytes` (2 MiB by default)
         '415':
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema, or the status list can't hold the status
+  /v0/deactivate-event-publisher:
+    post:
+      tags:
+      - Events
+      summary: Deactivate an Event Publisher
+      description: Temporarily pauses an event publisher and stops its background worker immediately without deleting its configuration.
+      operationId: deactivate_event_publisher
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeactivateEventPublisher'
+            example:
+              id: f2202574-9a5b-5ecd-a1a3-df5ca8e87354
+        required: true
+      responses:
+        '200':
+          description: Event publisher deactivated
+          content:
+            text/plain:
+              schema:
+                type: string
+        '400':
+          description: Malformed JSON request body
+        '401':
+          description: Unauthorized
+        '403':
+          description: Forbidden
+        '404':
+          description: Event publisher not found
+        '413':
+          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
+        '415':
+          description: Missing or unsupported `Content-Type`; the request body must be `application/json`
+        '422':
+          description: Request body does not match the expected schema
   /v0/delete-catalog:
     post:
       tags:
@@ -812,6 +1063,75 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+  /v0/delete-event-publisher:
+    post:
+      tags:
+      - Events
+      summary: Delete an Event Publisher
+      description: Permanently deletes an event publisher and stops its background worker immediately.
+      operationId: delete_event_publisher
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeleteEventPublisher'
+            example:
+              id: f2202574-9a5b-5ecd-a1a3-df5ca8e87354
+        required: true
+      responses:
+        '200':
+          description: Event publisher deleted
+          content:
+            text/plain:
+              schema:
+                type: string
+        '400':
+          description: Malformed JSON request body
+        '401':
+          description: Unauthorized
+        '403':
+          description: Forbidden
+        '404':
+          description: Event publisher not found
+        '413':
+          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
+        '415':
+          description: Missing or unsupported `Content-Type`; the request body must be `application/json`
+        '422':
+          description: Request body does not match the expected schema
+  /v0/delete-key:
+    post:
+      tags:
+      - Key Management
+      summary: Delete a key
+      description: |-
+        Deletes a key from its provider, which schedules its deletion where the provider does so, and frees its label. It
+        no longer signs. The provider doesn't need to be added anymore. The key of a verification method in a DID document
+        isn't deleted: remove the method with `remove-key-from-document` first.
+      operationId: delete_key
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeleteKeyRequest'
+        required: true
+      responses:
+        '204':
+          description: Key deleted
+        '400':
+          description: Malformed JSON request body
+        '404':
+          description: There is no such key
+        '409':
+          description: The key is the key of a verification method in a DID document
+        '413':
+          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
+        '415':
+          description: Missing or unsupported `Content-Type`; the request body must be `application/json`
+        '422':
+          description: Request body does not match the expected schema
+        '502':
+          description: The provider could not delete the key
   /v0/delete-public-offer:
     post:
       tags:
@@ -860,6 +1180,50 @@ paths:
           description: Template not found
         '409':
           description: The template is published and must be archived first, or it is already deleted
+        '413':
+          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
+        '415':
+          description: Missing or unsupported `Content-Type`; the request body must be `application/json`
+        '422':
+          description: Request body does not match the expected schema
+  /v0/deselect-signing-key:
+    post:
+      tags:
+      - Identity
+      summary: Deselect signing key
+      description: |-
+        Signs with the configured key of the given algorithm again in your organisation's `did:web` document. An algorithm
+        without a configured key, such as ML-DSA, has no key to sign with afterwards. Deselecting an algorithm without a
+        selected key is a no-op.
+      operationId: deselect_signing_key
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - algorithm
+              properties:
+                algorithm:
+                  type: string
+                  enum:
+                  - ES256
+                  - EdDSA
+                  - ML-DSA-44
+                  - ML-DSA-65
+                  - ML-DSA-87
+        required: true
+      responses:
+        '204':
+          description: Signing key deselected
+        '400':
+          description: Malformed JSON request body
+        '401':
+          description: Authentication required
+        '403':
+          description: Operation forbidden
+        '409':
+          description: There is no enabled `did:web` document
         '413':
           description: Request body larger than `max_request_body_bytes` (2 MiB by default)
         '415':
@@ -955,14 +1319,17 @@ paths:
     get:
       tags:
       - Events
-      summary: Stream domain events as CloudEvents via SSE with Catch-Up.
+      summary: Stream integration events as CloudEvents via SSE.
       description: |-
+        Streams CloudEvents v1.0 carrying Published Language integration events (`com.impierce.unicore.*`)
+        and caller provenance extensions (`callerid`, `callertype`).
+
         # Note on delivery guarantee
 
         This is a **live feed, not a source of truth.** Catch-up is bounded, and a reconnecting subscriber could
         miss events. Gaps are signalled where detectable (`lagged`, `truncated`), not prevented.
 
-        This endpoint is suitable for a UI activity feed. Projections, syncs and audit consumers must reconcile against
+        This endpoint is suitable for a UI activity feed and external subscribers. Projections, syncs and audit consumers must reconcile against
         the REST endpoints. Full detail in `problem-details/events`.
       operationId: events_sse_handler
       parameters:
@@ -1018,7 +1385,6 @@ paths:
           description: Unauthorized
         '403':
           description: Forbidden
-      x-access-operation: events.stream
   /v0/get-all-catalogs:
     get:
       tags:
@@ -1052,6 +1418,22 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/KeyProvider'
+  /v0/get-all-keys:
+    get:
+      tags:
+      - Key Management
+      summary: List all keys
+      description: Lists the keys this instance created or adopted and didn't delete, in the order they were recorded.
+      operationId: get_all_keys
+      responses:
+        '200':
+          description: All keys retrieved successfully
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Key'
   /v0/get-all-public-offers:
     get:
       tags:
@@ -1114,6 +1496,54 @@ paths:
                 $ref: '#/components/schemas/Reissuance'
         '404':
           description: Credential reissuance relation not found
+  /v0/get-event-publisher-by-id/{id}:
+    get:
+      tags:
+      - Events
+      summary: Get Event Publisher by ID
+      description: Retrieves a single configured event publisher by its identifier, with HTTP header values redacted.
+      operationId: get_event_publisher_by_id
+      parameters:
+      - name: id
+        in: path
+        description: Event publisher ID
+        required: true
+        schema:
+          type: string
+          pattern: ^[^\x00]+$
+      responses:
+        '200':
+          description: Event publisher retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventPublisher'
+        '400':
+          description: Invalid path parameter
+        '401':
+          description: Unauthorized
+        '403':
+          description: Forbidden
+        '404':
+          description: Event publisher not found
+  /v0/get-event-publisher-list:
+    get:
+      tags:
+      - Events
+      summary: List all Event Publishers
+      description: Retrieves all configured event publishers, with HTTP header values redacted.
+      operationId: get_event_publisher_list
+      responses:
+        '200':
+          description: Event publisher list retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventPublisherList'
+        '401':
+          description: Unauthorized
+        '403':
+          description: Forbidden
   /v0/get-key-provider-keys/{provider_type}:
     get:
       tags:
@@ -1143,6 +1573,32 @@ paths:
           description: No provider of this type has been added
         '502':
           description: The provider could not be reached
+  /v0/get-signing-keys:
+    get:
+      tags:
+      - Identity
+      summary: Get signing keys
+      description: |-
+        Lists, per algorithm, the key your organisation's `did:web` document signs with now, the key selected to sign, and
+        why that key can't sign, if it can't.
+
+        Keys aren't checked in their key provider until they sign: a key deleted or disabled there is still listed as
+        signing, without a `problem`, until the next signature with it fails. From then on, its `problem` says why, and the
+        configured key signs instead while UniCore retries the key in the background.
+      operationId: get_signing_keys
+      responses:
+        '200':
+          description: The signing keys
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/SigningKey'
+        '401':
+          description: Authentication required
+        '403':
+          description: Operation forbidden
   /v0/get-template-by-id/{id}:
     get:
       tags:
@@ -1651,6 +2107,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '502':
+          description: The target URL could not be reached or did not accept the offer
   /v0/offers/{offer_id}:
     get:
       tags:
@@ -1783,12 +2241,54 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+  /v0/remove-key-from-document:
+    post:
+      tags:
+      - Identity
+      summary: Remove key from document
+      description: |-
+        Removes the verification method of a key added with `add-key-to-document` from your organisation's `did:web`
+        document. Credentials it signed no longer verify. The selected signing key of an algorithm can't be removed:
+        select another key or deselect it first.
+      operationId: remove_key_from_document
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - verificationMethodId
+              properties:
+                verificationMethodId:
+                  type: string
+                  description: The verification method of an added key.
+                  example: did:web:example.org#kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k
+        required: true
+      responses:
+        '204':
+          description: Key removed
+        '400':
+          description: Malformed JSON request body
+        '401':
+          description: Authentication required
+        '403':
+          description: Operation forbidden
+        '409':
+          description: The key is the selected signing key, not an added key, or there is no enabled `did:web` document
+        '413':
+          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
+        '415':
+          description: Missing or unsupported `Content-Type`; the request body must be `application/json`
+        '422':
+          description: Request body does not match the expected schema
   /v0/remove-key-provider:
     post:
       tags:
       - Key Management
       summary: Remove a key provider
-      description: Disconnects this instance from a key provider. No keys are deleted at the provider.
+      description: |-
+        Disconnects this instance from a key provider. A provider that still has keys isn't removed: delete its keys with
+        `delete-key` first.
       operationId: remove_key_provider
       requestBody:
         content:
@@ -1803,6 +2303,8 @@ paths:
           description: Malformed JSON request body
         '404':
           description: No provider of this type has been added
+        '409':
+          description: The provider still has keys
         '413':
           description: Request body larger than `max_request_body_bytes` (2 MiB by default)
         '415':
@@ -1907,6 +2409,47 @@ paths:
           description: Malformed JSON request body
         '404':
           description: Catalog not found
+        '413':
+          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
+        '415':
+          description: Missing or unsupported `Content-Type`; the request body must be `application/json`
+        '422':
+          description: Request body does not match the expected schema
+  /v0/select-signing-key:
+    post:
+      tags:
+      - Identity
+      summary: Select signing key
+      description: |-
+        Signs with the given verification method from now on, for the algorithm of its key, in the DID document it belongs
+        to. Selecting the key that is already selected is a no-op.
+      operationId: select_signing_key
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - verificationMethodId
+              properties:
+                verificationMethodId:
+                  type: string
+                  description: The verification method to sign with, in one of your organisation's DID documents.
+                  example: did:web:example.org#kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k
+        required: true
+      responses:
+        '204':
+          description: Signing key selected
+        '400':
+          description: The verification method's key names no supported algorithm
+        '401':
+          description: Authentication required
+        '403':
+          description: Operation forbidden
+        '404':
+          description: No DID document has the verification method
+        '409':
+          description: The verification method's key is not available to sign with
         '413':
           description: Request body larger than `max_request_body_bytes` (2 MiB by default)
         '415':
@@ -2034,6 +2577,55 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+  /v0/update-event-publisher:
+    post:
+      tags:
+      - Events
+      summary: Update an Event Publisher
+      description: |-
+        Updates the name, description, event subscription filter, or transport configuration of an existing
+        event publisher. If the publisher is currently active and its filter or transport configuration
+        changes, its background worker is replaced immediately.
+      operationId: update_event_publisher
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateEventPublisher'
+            example:
+              id: f2202574-9a5b-5ecd-a1a3-df5ca8e87354
+              name: Production Issuance Webhook
+              description: Updated target URL and event filter
+              filter:
+                types:
+                - com.impierce.unicore.issuance.*
+              config:
+                publisherType: http
+                targetUrl: https://billing.example.org/v2/webhooks/unicore
+                headers:
+                  Authorization: '****'
+        required: true
+      responses:
+        '200':
+          description: Event publisher updated successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventPublisher'
+        '400':
+          description: Malformed JSON request body
+        '401':
+          description: Unauthorized
+        '403':
+          description: Forbidden
+        '404':
+          description: Event publisher not found
+        '413':
+          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
+        '415':
+          description: Missing or unsupported `Content-Type`; the request body must be `application/json`
+        '422':
+          description: Request body does not match the expected schema, or invalid event publisher configuration or event types
   /v0/update-template:
     post:
       tags:
@@ -2142,7 +2734,7 @@ webhooks:
       - Events
       summary: Receive a CloudEvent
       description: |-
-        Sent to the `target_url` of every target configured under `event_publishers.http` whose `events.types` include the event's type, with the headers configured for that target, e.g. a shared secret.
+        Sent to the `targetUrl` of every active HTTP event publisher (`publisherType: "http"`) whose `filter.types` matches the event's `type`, with any custom `headers` configured on that publisher (e.g. a shared secret).
 
         Delivery is fire-and-forget: each request times out after 10 seconds and is not retried, and events are dropped when the publisher falls behind the event bus. The response status is only logged.
       requestBody:
@@ -2164,6 +2756,16 @@ components:
       properties:
         id:
           type: string
+    ActivateEventPublisher:
+      type: object
+      description: Request payload for activating a paused event publisher.
+      required:
+      - id
+      properties:
+        id:
+          type: string
+          pattern: ^[^\x00]+$
+      additionalProperties: false
     AddConnectionEndpointRequest:
       type: object
       required:
@@ -2183,6 +2785,20 @@ components:
           minLength: 1
         providerType:
           $ref: '#/components/schemas/KeyProviderType'
+        settings:
+          oneOf:
+          - $ref: '#/components/schemas/KeyProviderSettings'
+            description: Required for `stackit_kms` providers, which keep keys in a key ring of your STACKIT project.
+          - type: 'null'
+    AddKeyToDocumentResponse:
+      type: object
+      required:
+      - verificationMethodId
+      properties:
+        verificationMethodId:
+          type: string
+          description: The verification method of the key, named by the thumbprint of its public key.
+          example: did:web:example.org#kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k
     AddTemplatesRequest:
       type: object
       properties:
@@ -2194,6 +2810,17 @@ components:
           items:
             type: string
           default: []
+    AdoptKeyRequest:
+      type: object
+      required:
+      - providerType
+      - label
+      properties:
+        label:
+          type: string
+          description: The label that names the key in the provider.
+        providerType:
+          $ref: '#/components/schemas/KeyProviderType'
     ApplicationProfile:
       type: string
       enum:
@@ -2453,7 +3080,7 @@ components:
             format: date-time
           type:
             type: string
-            example: com.impierce.unicore.offer-created
+            example: com.impierce.unicore.issuance.credential.offered
       description: A CNCF CloudEvent envelope (v1.0 spec).
     CloudEventStreamEvent:
       type: object
@@ -2622,6 +3249,63 @@ components:
           type: string
         originalCredentialId:
           type: string
+    CreateEventPublisher:
+      type: object
+      description: Request payload for creating a runtime event publisher.
+      required:
+      - name
+      - filter
+      - config
+      properties:
+        config:
+          $ref: '#/components/schemas/EventPublisherConfig'
+          description: Transport-specific publisher configuration (`http` or `nats`).
+        description:
+          type:
+          - string
+          - 'null'
+          description: Optional operator description.
+        enabled:
+          type: boolean
+          description: Whether the event publisher should start dispatching events immediately (defaults to `true`).
+        filter:
+          $ref: '#/components/schemas/EventPublisherFilter'
+          description: Event subscription filter matching `/v0/events` query parameters (`types`).
+        name:
+          type: string
+          description: Human-readable display name for this event publisher.
+          minLength: 1
+      additionalProperties: false
+    CreateKeyAlgorithm:
+      type: string
+      description: |-
+        The algorithms a key can be created for. A provider may still refuse one, such as STACKIT KMS every algorithm but
+        `ES256`.
+      enum:
+      - ES256
+      - EdDSA
+      - ML-DSA-44
+      - ML-DSA-65
+      - ML-DSA-87
+    CreateKeyRequest:
+      type: object
+      required:
+      - providerType
+      - algorithm
+      properties:
+        algorithm:
+          $ref: '#/components/schemas/CreateKeyAlgorithm'
+        label:
+          type:
+          - string
+          - 'null'
+          description: |-
+            A name for the key in the provider, which then identifies it there. Without one, the provider names it.
+
+            A labelled request is safe to retry: when the first one created the key, the retry answers `409` instead of
+            creating a second key.
+        providerType:
+          $ref: '#/components/schemas/KeyProviderType'
     CreateNewTemplateRequestBody:
       type: object
       properties:
@@ -2666,6 +3350,16 @@ components:
             $ref: '#/components/schemas/PropertyAttribute'
           propertyNames:
             type: string
+        signingAlgorithm:
+          oneOf:
+          - type: string
+            enum:
+            - ES256
+            - EdDSA
+            - ML-DSA-44
+            - ML-DSA-65
+            - ML-DSA-87
+          - type: 'null'
         status:
           type: string
           default: draft
@@ -2819,11 +3513,23 @@ components:
           - string
           - 'null'
         signed: {}
+        signing_algorithm:
+          type: string
+          enum:
+          - ES256
+          - EdDSA
+          - ML-DSA-44
+          - ML-DSA-65
+          - ML-DSA-87
         status:
           type: string
           enum:
           - Pending
           - Issued
+        template_id:
+          type:
+          - string
+          - 'null'
     CredentialExpiry:
       oneOf:
       - type: string
@@ -3107,12 +3813,39 @@ components:
       - w3c_vc_data_model_v2-0
       - open_badges_3-0
       - european_learning_model_v3-3
+    DeactivateEventPublisher:
+      type: object
+      description: Request payload for deactivating (pausing) an event publisher.
+      required:
+      - id
+      properties:
+        id:
+          type: string
+          pattern: ^[^\x00]+$
+      additionalProperties: false
     DeleteCatalogRequest:
       type: object
       properties:
         catalogId:
           type: string
           default: ''
+    DeleteEventPublisher:
+      type: object
+      description: Request payload for deleting an event publisher.
+      required:
+      - id
+      properties:
+        id:
+          type: string
+          pattern: ^[^\x00]+$
+      additionalProperties: false
+    DeleteKeyRequest:
+      type: object
+      required:
+      - id
+      properties:
+        id:
+          type: string
     DeletePublicOfferRequest:
       type: object
       required:
@@ -3229,6 +3962,20 @@ components:
       - id
       - status
       properties:
+        added_keys:
+          type: object
+          description: The ID in the Key Management System of the key of each added verification method, where it was recorded.
+          additionalProperties:
+            type: string
+          propertyNames:
+            type: string
+        added_verification_methods:
+          type: array
+          items:
+            type: string
+          description: |-
+            The verification methods of keys that aren't configured issuer keys, such as KMS keys, in the order they were
+            added.
         did_method:
           oneOf:
           - $ref: '#/components/schemas/SupportedDidMethod'
@@ -3239,6 +3986,15 @@ components:
           - type: 'null'
         id:
           type: string
+        signing_methods:
+          type: object
+          description: |-
+            The verification method selected to sign with, per algorithm. Without one, an algorithm signs with the
+            configured issuer key.
+          additionalProperties:
+            type: string
+          propertyNames:
+            type: string
         status:
           type: string
           enum:
@@ -3309,6 +4065,85 @@ components:
           type: string
         recipientEmail:
           type: string
+    EventPublisher:
+      type: object
+      description: Published read model for a configured event publisher.
+      required:
+      - id
+      - name
+      - enabled
+      - publisherType
+      - filter
+      - config
+      - createdAt
+      - lastModifiedAt
+      properties:
+        config:
+          $ref: '#/components/schemas/EventPublisherConfig'
+        createdAt:
+          type: string
+          format: date-time
+        description:
+          type:
+          - string
+          - 'null'
+        enabled:
+          type: boolean
+        filter:
+          $ref: '#/components/schemas/EventPublisherFilter'
+        id:
+          type: string
+        lastModifiedAt:
+          type: string
+          format: date-time
+        name:
+          type: string
+        publisherType:
+          $ref: '#/components/schemas/EventPublisherType'
+          description: Repeats the `config` discriminator so listing and filtering needn't reach inside it.
+    EventPublisherConfig:
+      oneOf:
+      - $ref: '#/components/schemas/HttpEventPublisherConfigDto'
+      - $ref: '#/components/schemas/NatsEventPublisherConfigDto'
+      description: Transport-specific configuration for an event publisher, discriminated by `publisherType`.
+      discriminator:
+        propertyName: publisherType
+        mapping:
+          http: '#/components/schemas/HttpEventPublisherConfigDto'
+          nats: '#/components/schemas/NatsEventPublisherConfigDto'
+    EventPublisherFilter:
+      type: object
+      description: |-
+        Event subscription filter for an event publisher.
+
+        Field names match the `/v0/events` SSE query parameters (`types`, and in future extensions
+        `sources`, `subject`, etc.).
+      required:
+      - types
+      properties:
+        types:
+          type: array
+          items:
+            type: string
+          description: |-
+            `CloudEvent` `type` patterns to subscribe to (exact types, prefix globs like
+            `com.impierce.unicore.issuance.*`, or `*`).
+          example:
+          - com.impierce.unicore.issuance.credential.offered
+          - com.impierce.unicore.issuance.credential.issued
+          minItems: 1
+      additionalProperties: false
+    EventPublisherList:
+      type: array
+      items:
+        $ref: '#/components/schemas/EventPublisher'
+      description: List of configured event publishers.
+    EventPublisherType:
+      type: string
+      description: Identifies the transport mechanism of an event publisher configuration.
+      enum:
+      - http
+      - nats
     Expiration:
       oneOf:
       - type: object
@@ -3377,6 +4212,40 @@ components:
       enum:
       - individual
       - organization
+    HttpEventPublisherConfigDto:
+      type: object
+      description: Configuration for an HTTP webhook event publisher.
+      required:
+      - publisherType
+      - targetUrl
+      properties:
+        headers:
+          type:
+          - object
+          - 'null'
+          description: |-
+            Optional HTTP headers attached to every outgoing webhook request (at most 64 headers).
+            Header values are redacted as `"****"` in query responses.
+          additionalProperties:
+            type: string
+          propertyNames:
+            type: string
+          maxProperties: 64
+        publisherType:
+          $ref: '#/components/schemas/HttpEventPublisherType'
+        targetUrl:
+          type: string
+          description: |-
+            Destination HTTP or HTTPS URL that receives `CloudEvents` via `POST` with
+            `Content-Type: application/cloudevents+json`.
+          example: https://example.test/webhooks/unicore
+          minLength: 1
+      additionalProperties: false
+    HttpEventPublisherType:
+      type: string
+      description: Marks a configuration payload as being for an `http` webhook event publisher.
+      enum:
+      - http
     Info:
       allOf:
       - $ref: '#/components/schemas/Version'
@@ -3405,13 +4274,13 @@ components:
             description: The current uptime of the application in a human-friendly format.
     Jwk:
       type: object
-      description: 'A JSON Web Key (RFC 7517 §4): the key type, the parameters of RFC 7518 §6 and RFC 8037 §2 for that type, and the common members. Parameters are base64url-encoded without padding.'
+      description: 'A JSON Web Key (RFC 7517 §4): the key type, the parameters of RFC 7518 §6, RFC 8037 §2 and RFC 9964 §3 for that type, and the common members. Parameters are base64url-encoded without padding.'
       required:
       - kty
       properties:
         alg:
           type: string
-          description: The algorithm intended for use with the key (RFC 7517 §4.4).
+          description: The algorithm intended for use with the key (RFC 7517 §4.4). Required for an `AKP` key, whose parameter set it names (RFC 9964 §3).
         crv:
           type: string
           description: 'The curve of an `EC` or `OKP` key: `P-256`, `secp256k1`, `Ed25519`, ...'
@@ -3441,7 +4310,7 @@ components:
           description: The key id (RFC 7517 §4.5).
         kty:
           type: string
-          description: 'The key type (RFC 7517 §4.1): `EC`, `OKP`, `RSA` or `oct`.'
+          description: 'The key type (RFC 7517 §4.1): `EC`, `OKP`, `RSA`, `AKP` or `oct`.'
         n:
           type: string
           description: The modulus of an `RSA` key.
@@ -3467,6 +4336,12 @@ components:
         p:
           type: string
           description: The first prime factor of an `RSA` private key.
+        priv:
+          type: string
+          description: 'The private key of an `AKP` (ML-DSA) key: its 32-byte seed.'
+        pub:
+          type: string
+          description: The public key of an `AKP` (ML-DSA) key.
         q:
           type: string
           description: The second prime factor of an `RSA` private key.
@@ -3487,6 +4362,43 @@ components:
       type: string
       description: A JWT (RFC 7519) in JWS compact serialization.
       pattern: ^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*$
+    Key:
+      type: object
+      description: A key this instance created in one of its key providers.
+      required:
+      - id
+      - providerType
+      - providerKeyId
+      - algorithm
+      - publicKey
+      properties:
+        algorithm:
+          type: string
+          enum:
+          - ES256
+          - EdDSA
+          - ML-DSA-44
+          - ML-DSA-65
+          - ML-DSA-87
+        id:
+          type: string
+        label:
+          type:
+          - string
+          - 'null'
+          description: The label the key was created with, which also names it in the provider unless it is moved to another key.
+        providerKeyId:
+          type: string
+          description: The provider's identifier for the key, which names this key for good.
+        providerType:
+          $ref: '#/components/schemas/KeyProviderType'
+        publicKey:
+          $ref: '#/components/schemas/Jwk'
+        settings:
+          oneOf:
+          - $ref: '#/components/schemas/KeyProviderSettings'
+            description: The settings the provider had when the key was recorded, which say where in the provider the key is.
+          - type: 'null'
     KeyProvider:
       type: object
       description: A key provider this instance is connected to.
@@ -3498,6 +4410,14 @@ components:
           type: string
         providerType:
           $ref: '#/components/schemas/KeyProviderType'
+        settings:
+          oneOf:
+          - $ref: '#/components/schemas/KeyProviderSettings'
+          - type: 'null'
+    KeyProviderSettings:
+      oneOf:
+      - $ref: '#/components/schemas/StackitKmsSettings'
+      description: The settings of a key provider. None of them are secret. Only `stackit_kms` providers have any.
     KeyProviderType:
       type: string
       description: |-
@@ -3506,6 +4426,7 @@ components:
       enum:
       - in_memory
       - aws_kms_ambient
+      - stackit_kms
     KeyProviderTypeRequest:
       type: object
       required:
@@ -3684,6 +4605,32 @@ components:
         description: A DID URL, possibly relative, of a method under `verificationMethod`.
       - $ref: '#/components/schemas/VerificationMethod'
       description: 'An entry of a verification relationship (DID Core §5.3): a reference to a verification method, or a method embedded in the relationship.'
+    NatsEventPublisherConfigDto:
+      type: object
+      description: Configuration for a NATS event publisher.
+      required:
+      - publisherType
+      - natsUrl
+      - subject
+      properties:
+        natsUrl:
+          type: string
+          description: NATS server URL (`nats://host:port` or `tls://host:port`).
+          example: nats://127.0.0.1:4222
+          minLength: 1
+        publisherType:
+          $ref: '#/components/schemas/NatsEventPublisherType'
+        subject:
+          type: string
+          description: NATS subject to which matching `CloudEvents` are published.
+          example: unicore.events
+          minLength: 1
+      additionalProperties: false
+    NatsEventPublisherType:
+      type: string
+      description: Marks a configuration payload as being for a `nats` event publisher.
+      enum:
+      - nats
     Offer:
       type: object
       required:
@@ -4029,6 +4976,7 @@ components:
     PublicTemplate:
       type: object
       required:
+      - id
       - title
       - display
       - dataModel
@@ -4048,6 +4996,11 @@ components:
           $ref: '#/components/schemas/Display'
         holderType:
           $ref: '#/components/schemas/HolderType'
+        id:
+          type: string
+          description: |-
+            Identifier of the template at this agent, stable for the template's lifetime. An importer
+            records it as `sourceTemplateId` of its copy's origin.
         modifiedAt:
           type:
           - string
@@ -4236,6 +5189,40 @@ components:
       - $ref: '#/components/schemas/Jwt'
       - $ref: '#/components/schemas/SdJwt'
       description: 'A credential in the compact serialization an issuer sent it in: a JWT or an SD-JWT.'
+    SigningKey:
+      type: object
+      description: The key an algorithm of your organisation's `did:web` document signs with, as UniCore last saw it.
+      required:
+      - algorithm
+      - verificationMethodId
+      properties:
+        algorithm:
+          type: string
+          enum:
+          - ES256
+          - EdDSA
+          - ML-DSA-44
+          - ML-DSA-65
+          - ML-DSA-87
+        problem:
+          type:
+          - string
+          - 'null'
+          description: |-
+            Why the selected key, or else the signing key, can't sign: it couldn't be loaded, it failed the last time it
+            signed, or it was deleted. `null` doesn't prove the key works: a key deleted or disabled in its provider shows
+            `null` until a signature with it fails. Selecting another key with `select-signing-key`, or the configured one
+            with `deselect-signing-key`, resolves it.
+        selectedVerificationMethodId:
+          type:
+          - string
+          - 'null'
+          description: |-
+            The verification method selected to sign. When it differs from `verificationMethodId`, its key isn't available
+            and the configured key signs instead.
+        verificationMethodId:
+          type: string
+          description: The verification method that signs now.
     Source:
       type: string
       enum:
@@ -4243,6 +5230,38 @@ components:
       - Default
       - Runtime
       - None
+    StackitKmsSettings:
+      type: object
+      description: Where STACKIT KMS keeps the keys, a key ring in your STACKIT project, and the service account UniCore signs in as.
+      required:
+      - projectId
+      - region
+      - keyRingId
+      - serviceAccountEmail
+      properties:
+        keyRingId:
+          type: string
+          description: The ID of the key ring in that project that keeps the keys.
+          example: 9c0e7b52-5d2a-4f0e-8a51-3b6d1e2f4a7c
+        projectId:
+          type: string
+          description: The ID of your STACKIT project.
+          example: 4a1d2f6e-0f33-4c55-9b56-6f8e8a2b1c3d
+        region:
+          $ref: '#/components/schemas/StackitRegion'
+        serviceAccountEmail:
+          type: string
+          description: |-
+            The service account UniCore signs in as, with access to the key ring. It must have a federated identity
+            provider that trusts the workload identity this instance runs as, and that checks the subject as well as the
+            issuer, since other workloads can share the issuer.
+          example: unicore-kms@sa.stackit.cloud
+      additionalProperties: false
+    StackitRegion:
+      type: string
+      description: The STACKIT regions that offer KMS.
+      enum:
+      - eu01
     SupportedDidMethod:
       type: string
       description: DID methods supported by UniCore
@@ -4331,6 +5350,16 @@ components:
             $ref: '#/components/schemas/PropertyAttribute'
           propertyNames:
             type: string
+        signingAlgorithm:
+          oneOf:
+          - type: string
+            enum:
+            - ES256
+            - EdDSA
+            - ML-DSA-44
+            - ML-DSA-65
+            - ML-DSA-87
+          - type: 'null'
         status:
           type: string
           enum:
@@ -4424,6 +5453,33 @@ components:
           - 6
           maximum: 255
           minimum: 0
+    UpdateEventPublisher:
+      type: object
+      description: Request payload for updating an existing runtime event publisher.
+      required:
+      - id
+      properties:
+        config:
+          oneOf:
+          - $ref: '#/components/schemas/EventPublisherConfig'
+          - type: 'null'
+        description:
+          type:
+          - string
+          - 'null'
+        filter:
+          oneOf:
+          - $ref: '#/components/schemas/EventPublisherFilter'
+          - type: 'null'
+        id:
+          type: string
+          pattern: ^[^\x00]+$
+        name:
+          type:
+          - string
+          - 'null'
+          minLength: 1
+      additionalProperties: false
     UpdateTemplateEndpointRequest:
       type: object
       required:
@@ -4468,6 +5524,16 @@ components:
             $ref: '#/components/schemas/PropertyAttribute'
           propertyNames:
             type: string
+        signingAlgorithm:
+          oneOf:
+          - type: string
+            enum:
+            - ES256
+            - EdDSA
+            - ML-DSA-44
+            - ML-DSA-65
+            - ML-DSA-87
+          - type: 'null'
         status:
           oneOf:
           - type: string
@@ -4872,7 +5938,7 @@ tags:
 - name: Holder
   description: Manage the credentials your organisation holds itself.
 - name: Events
-  description: Stream domain events as CloudEvents via SSE.
+  description: Stream domain events as CloudEvents via SSE and manage runtime event publishers.
 - name: Connections
   description: Manage trusted connections.
 - name: Profile
@@ -4888,7 +5954,7 @@ tags:
 - name: Catalog
   description: Create and manage catalogs to organize and share your templates.
 - name: Key Management
-  description: Connect key providers that will hold this instance's signing keys. Only available when the `kms` feature flag is enabled.
+  description: Connect key providers and create keys in them that never leave the provider. Only available when the `kms` feature flag is enabled.
 - name: Authorization Requests
   description: Manage requests for verifiable presentations and their responses.
 - name: Public

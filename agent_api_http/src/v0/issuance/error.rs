@@ -2,6 +2,7 @@ use crate::{
     error::{type_url, IntoApiErrorExt},
     DOCUMENTATION_URL,
 };
+use agent_issuance::application::signing_at_creation::SigningAtCreationError;
 use agent_issuance::{
     application::access_token_validation_service::AccessTokenValidationError,
     application::credential_creation::CreateCredentialError, application::template_issuance::TemplateIssuanceError,
@@ -43,6 +44,11 @@ impl IntoApiErrorExt for CredentialError {
                 .type_url(type_url("issuance#invalid-expiration-date"))
                 .source(self)
                 .finish(),
+            NoStatusListEntry => ApiError::builder(StatusCode::CONFLICT)
+                .title("No Status List Entry")
+                .type_url(type_url("issuance#no-status-list-entry"))
+                .source(self)
+                .finish(),
             InvalidCredentialStatus => ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
                 .title("Unexpected Error")
                 .type_url(format!(
@@ -57,13 +63,28 @@ impl IntoApiErrorExt for CredentialError {
                 ))
                 .source(self)
                 .finish(),
+            NoSigningKeyForAlgorithm { .. } => ApiError::builder(StatusCode::UNPROCESSABLE_ENTITY)
+                .title("No Signing Key For Algorithm")
+                .type_url(type_url("issuance#no-signing-key-for-algorithm"))
+                .source(self)
+                .finish(),
+            UnsupportedSigningAlgorithmForFormat { .. } => ApiError::builder(StatusCode::UNPROCESSABLE_ENTITY)
+                .title("Unsupported Signing Algorithm For Format")
+                .type_url(type_url("issuance#unsupported-signing-algorithm-for-format"))
+                .source(self)
+                .finish(),
+            SigningError(_) => ApiError::builder(StatusCode::SERVICE_UNAVAILABLE)
+                .title("Signing Key Failed")
+                .type_url(type_url("identity#signing-key-failed"))
+                .source(self)
+                .finish(),
 
             // Public API Errors
 
             // `/openid4vci/credential` endpoint
             InvalidCredentialDataError => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
             InvalidIssuerDidError => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
-            KeyIdError => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
+            KeyIdError | UnsupportedPreferredSigningAlgorithm(_) => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
 
             // `/openid4vci/notification` endpoint
             InvalidNotificationIdError => ApiError::new(StatusCode::BAD_REQUEST),
@@ -82,11 +103,13 @@ impl IntoApiErrorExt for OfferError {
                 .type_url(type_url("issuance#missing-credential-offer"))
                 .source(self)
                 .finish(),
-            SendCredentialOfferError(_) => ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
-                .title("Send Credential Offer Error")
-                .type_url(type_url("issuance#send-credential-offer-error"))
-                .source(self)
-                .finish(),
+            SendCredentialOfferError(_) | CredentialOfferNotAcceptedError(_) => {
+                ApiError::builder(StatusCode::BAD_GATEWAY)
+                    .title("Send Credential Offer Error")
+                    .type_url(type_url("issuance#send-credential-offer-error"))
+                    .source(self)
+                    .finish()
+            }
             InvalidCredentialOfferUriError(_) => ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
                 .title("Unexpected Error")
                 .type_url(type_url("unexpected#unexpected-error"))
@@ -147,6 +170,8 @@ impl IntoApiErrorExt for StatusListError {
         match self {
             AggregateNotFound => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
             FailedToSetIndex(_, _) => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
+            IndexAlreadyUsed(_) => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
+            IndexOutOfRange(_) => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
             JwtEncodeError => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
             StatusListEncodingError(_) => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
             StatusListNotFound(_) => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
@@ -209,6 +234,7 @@ impl IntoApiErrorExt for ReissuanceError {
                 .finish(),
             ReissuanceError::RefreshCapabilityFailed => create_refresh_capability_failed(self),
             ReissuanceError::Template(error) => error.into_api_error(),
+            ReissuanceError::SigningAtCreation(error) => error.into_api_error(),
             ReissuanceError::ReplacementRejected(error) => error.into_api_error(),
             ReissuanceError::Authorization(error) => error.into_api_error(),
             ReissuanceError::Persistence(error) => error.into_api_error(),
@@ -260,6 +286,17 @@ impl IntoApiErrorExt for CreateCredentialError {
     fn into_api_error(self) -> ApiError {
         match self {
             Self::RefreshCapability => create_refresh_capability_failed(self),
+            Self::Credential(error) => error.into_api_error(),
+        }
+    }
+}
+
+impl IntoApiErrorExt for SigningAtCreationError {
+    fn into_api_error(self) -> ApiError {
+        match self {
+            Self::IndexAllocation(_) => ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
+                .source(self)
+                .finish(),
             Self::Credential(error) => error.into_api_error(),
         }
     }
@@ -402,7 +439,12 @@ impl IntoPublicError for CredentialError {
             InvalidCredentialStatus => PublicError::InternalServerError,
             BuildCredentialError(_) => PublicError::InternalServerError,
             InvalidIssuerDidError => PublicError::InternalServerError,
-            KeyIdError => PublicError::InternalServerError,
+            KeyIdError
+            | SigningError(_)
+            | UnsupportedPreferredSigningAlgorithm(_)
+            | NoSigningKeyForAlgorithm { .. }
+            | UnsupportedSigningAlgorithmForFormat { .. } => PublicError::InternalServerError,
+            NoStatusListEntry => PublicError::InternalServerError,
             InvalidNotificationIdError => NotificationErrorResponse::InvalidNotificationId.into(),
         }
     }
@@ -447,7 +489,7 @@ impl IntoPublicError for OfferError {
                 PublicError::CredentialError(OID4VCError::new(CredentialErrorResponse::CredentialRequestDenied))
             }
             // Internal errors that shouldn't reach the public API
-            SendCredentialOfferError(_) => PublicError::InternalServerError,
+            SendCredentialOfferError(_) | CredentialOfferNotAcceptedError(_) => PublicError::InternalServerError,
             UnsupportedTokenRequestGrantTypeError => PublicError::InternalServerError,
             InvalidCredentialOfferUriError(_) => PublicError::InternalServerError,
         }
@@ -480,6 +522,8 @@ impl IntoPublicError for StatusListError {
         match self {
             AggregateNotFound => PublicError::InternalServerError,
             FailedToSetIndex(_, _) => PublicError::InternalServerError,
+            IndexAlreadyUsed(_) => PublicError::InternalServerError,
+            IndexOutOfRange(_) => PublicError::InternalServerError,
             JwtEncodeError => PublicError::InternalServerError,
             StatusListEncodingError(_) => PublicError::InternalServerError,
             StatusListNotFound(_) => PublicError::NotFoundError,
@@ -605,11 +649,49 @@ pub mod tests {
             ),
             (CredentialError::KeyIdError, StatusCode::INTERNAL_SERVER_ERROR, None),
             (
+                CredentialError::UnsupportedPreferredSigningAlgorithm(jsonwebtoken::Algorithm::HS256),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                None,
+            ),
+            (
+                CredentialError::SigningError("error".to_string()),
+                StatusCode::SERVICE_UNAVAILABLE,
+                Some("identity#signing-key-failed"),
+            ),
+            (
+                CredentialError::UnsupportedSigningAlgorithmForFormat {
+                    algorithm: identity_kit::jose::JwsAlgorithm::MlDsa65,
+                    format: "jwt_vc_json",
+                },
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Some("issuance#unsupported-signing-algorithm-for-format"),
+            ),
+            (
                 CredentialError::InvalidNotificationIdError,
                 StatusCode::BAD_REQUEST,
                 None,
             ),
         ]);
+    }
+
+    #[tokio::test]
+    async fn no_signing_key_for_algorithm_is_its_problem_type() {
+        let error = CredentialError::NoSigningKeyForAlgorithm {
+            algorithm: identity_kit::jose::JwsAlgorithm::MlDsa65,
+            did_method: agent_shared::config::SupportedDidMethod::Web,
+        };
+
+        let problem = into_json_value(error.into_api_error().into_axum_response()).await;
+
+        assert_eq!(
+            problem,
+            json!({
+                "type": type_url("issuance#no-signing-key-for-algorithm"),
+                "title": "No Signing Key For Algorithm",
+                "status": 422,
+                "detail": "The `did:web` document has no signing key for ML-DSA-65"
+            })
+        );
     }
 
     #[test]
@@ -786,6 +868,16 @@ pub mod tests {
                 CredentialError::BuildCredentialError("error".to_string()),
                 CredentialError::InvalidIssuerDidError,
                 CredentialError::KeyIdError,
+                CredentialError::SigningError("error".to_string()),
+                CredentialError::UnsupportedPreferredSigningAlgorithm(jsonwebtoken::Algorithm::HS256),
+                CredentialError::NoSigningKeyForAlgorithm {
+                    algorithm: identity_kit::jose::JwsAlgorithm::MlDsa65,
+                    did_method: agent_shared::config::SupportedDidMethod::Web,
+                },
+                CredentialError::UnsupportedSigningAlgorithmForFormat {
+                    algorithm: identity_kit::jose::JwsAlgorithm::MlDsa65,
+                    format: "jwt_vc_json",
+                },
             ]
             .map(|error| (error, StatusCode::INTERNAL_SERVER_ERROR, None))
             .into(),

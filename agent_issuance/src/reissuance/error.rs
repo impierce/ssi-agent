@@ -1,5 +1,6 @@
 use crate::{
-    application::template_issuance::TemplateIssuanceError, credential::error::CredentialError,
+    application::{signing_at_creation::SigningAtCreationError, template_issuance::TemplateIssuanceError},
+    credential::error::CredentialError,
     reissuance::policy::ReissuancePolicyError,
 };
 use cqrs_es::{persist::PersistenceError, AggregateError};
@@ -41,6 +42,10 @@ pub enum ReissuanceError {
     /// replacement was not created.
     #[error("Failed to create the refresh capability of the replacement")]
     RefreshCapabilityFailed,
+    /// The replacement's template is signed at creation, and signing it failed. The relation and the unsigned
+    /// replacement are already recorded; no offer is created.
+    #[error(transparent)]
+    SigningAtCreation(SigningAtCreationError),
     /// A relation with this identifier was already recorded.
     #[error("Reissuance relation already exists")]
     AlreadyExists,

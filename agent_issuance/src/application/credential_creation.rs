@@ -35,10 +35,12 @@ pub async fn create_credential(
     let command = match command {
         CredentialCommand::CreateUnsignedCredential {
             credential_id: _,
+            template_id,
             data,
             credential_configuration,
             expires_at,
             refresh_token: _,
+            signing_algorithm,
         } if credential_configuration.refresh_service.is_some() => {
             let refresh_token = RefreshToken::generate();
             public_command_handler(
@@ -56,10 +58,12 @@ pub async fn create_credential(
             })?;
             CredentialCommand::CreateUnsignedCredential {
                 credential_id: credential_id.to_owned(),
+                template_id,
                 data,
                 credential_configuration,
                 expires_at,
                 refresh_token: Some(refresh_token),
+                signing_algorithm,
             }
         }
         command => command,
@@ -101,6 +105,7 @@ mod tests {
     fn create_opted_in_credential() -> CredentialCommand {
         CredentialCommand::CreateUnsignedCredential {
             credential_id: "credential".to_owned(),
+            template_id: None,
             data: Data {
                 raw: json!({"first_name": "Ferris"}),
             },
@@ -112,6 +117,7 @@ mod tests {
             }),
             expires_at: CredentialExpiry::Never,
             refresh_token: None,
+            signing_algorithm: None,
         }
     }
 

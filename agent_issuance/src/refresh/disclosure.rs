@@ -1,9 +1,9 @@
 //! A refresh token leaves UniCore only inside the credential delivered to its holder.
 //!
 //! The credential's own events and views keep the token: the signed credential is stored for delivery and can't be
-//! changed without breaking its signature. Everything that leaves the store goes through this module first:
-//! published events ([`RefreshTokenDisclosure`], installed on the event bus) and the management API's credentials
-//! and offers ([`disclosed_credential`], [`disclosed_offer`]).
+//! changed without breaking its signature. The management API shows credentials and offers only through
+//! [`disclosed_credential`] and [`disclosed_offer`]. Published events need nothing here: they are integration events,
+//! which carry no credential content, and refresh capabilities have none.
 //!
 //! The rule fails closed, whatever the `refreshService.url`: from credential content, `refreshService.refreshToken`
 //! is removed whenever it is present. A signed credential is withheld whole when it carries a token: a JWT whose
@@ -14,7 +14,6 @@ use crate::{credential::aggregate::Credential, offer::aggregate::Offer};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use oid4vci::credential_response::{CredentialResponse, CredentialResponseType};
 use serde_json::Value;
-use shared_kernel::event_bus::{CloudEvent, EventDisclosure};
 
 /// The credential as the management API shows it: without the refresh token in its content, and without its signed
 /// credential (`null`) when that carries one.
@@ -33,37 +32,6 @@ pub fn disclosed_offer(mut offer: Offer) -> Offer {
         .credential_response
         .filter(|credential_response| !response_carries_token(credential_response));
     offer
-}
-
-/// The event bus's [`EventDisclosure`] for issuance: removes refresh tokens from credential and offer events, from
-/// the content of `UnsignedCredentialCreated`, and the whole `signed_credential` or `credential_response` (`null`)
-/// when it carries one. Events of other aggregates pass unchanged.
-pub struct RefreshTokenDisclosure;
-
-impl EventDisclosure for RefreshTokenDisclosure {
-    fn disclose(&self, event: &mut CloudEvent) {
-        if !matches!(event.source.as_str(), "/services/credential" | "/services/offer") {
-            return;
-        }
-        let Some(data) = event.data.as_mut() else {
-            return;
-        };
-        if let Some(content) = data.pointer_mut("/data/raw") {
-            withhold_from_content(content);
-        }
-        if let Some(signed) = data.get_mut("signed_credential") {
-            if signed_carries_token(signed) {
-                *signed = Value::Null;
-            }
-        }
-        if let Some(credential_response) = data.get_mut("credential_response") {
-            let carries = serde_json::from_value::<CredentialResponse>(credential_response.clone())
-                .is_ok_and(|credential_response| response_carries_token(&credential_response));
-            if carries {
-                *credential_response = Value::Null;
-            }
-        }
-    }
 }
 
 fn withhold_from_content(content: &mut Value) {

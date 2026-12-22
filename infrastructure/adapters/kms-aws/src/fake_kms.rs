@@ -9,6 +9,7 @@ use aws_sdk_kms::{
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use ed25519_dalek::{pkcs8::EncodePublicKey as _, Signer as _};
+use ml_dsa::{ExpandedSigningKey, MlDsa44, MlDsa65, MlDsa87};
 use p256::ecdsa::signature::hazmat::PrehashSigner as _;
 use serde_json::{json, Value};
 use std::{
@@ -23,6 +24,9 @@ const ARN_PREFIX: &str = "arn:aws:kms:eu-central-1:123456789012:key/";
 enum SigningKey {
     P256(p256::ecdsa::SigningKey),
     Ed25519(ed25519_dalek::SigningKey),
+    MlDsa44(Box<ExpandedSigningKey<MlDsa44>>),
+    MlDsa65(Box<ExpandedSigningKey<MlDsa65>>),
+    MlDsa87(Box<ExpandedSigningKey<MlDsa87>>),
 }
 
 struct FakeKey {
@@ -30,6 +34,7 @@ struct FakeKey {
     /// `None` for a key spec the fake does not sign with.
     signing_key: Option<SigningKey>,
     state: &'static str,
+    tags: Vec<(String, String)>,
 }
 
 impl FakeKey {
@@ -43,6 +48,15 @@ impl FakeKey {
             (SigningKey::Ed25519(key), Some("ED25519_SHA_512"), Some("RAW")) if message.len() <= 4096 => {
                 Some(key.sign(message).to_bytes().to_vec())
             }
+            (SigningKey::MlDsa44(key), Some("ML_DSA_SHAKE_256"), Some("EXTERNAL_MU")) => {
+                Some(key.sign_mu_deterministic(&mu(message)?.into()).encode().to_vec())
+            }
+            (SigningKey::MlDsa65(key), Some("ML_DSA_SHAKE_256"), Some("EXTERNAL_MU")) => {
+                Some(key.sign_mu_deterministic(&mu(message)?.into()).encode().to_vec())
+            }
+            (SigningKey::MlDsa87(key), Some("ML_DSA_SHAKE_256"), Some("EXTERNAL_MU")) => {
+                Some(key.sign_mu_deterministic(&mu(message)?.into()).encode().to_vec())
+            }
             _ => None,
         }
     }
@@ -54,9 +68,17 @@ impl FakeKey {
                 key.verifying_key().to_public_key_der().unwrap().as_bytes().to_vec()
             }
             Some(SigningKey::Ed25519(key)) => key.verifying_key().to_public_key_der().unwrap().as_bytes().to_vec(),
+            Some(SigningKey::MlDsa44(key)) => key.verifying_key().to_public_key_der().unwrap().as_bytes().to_vec(),
+            Some(SigningKey::MlDsa65(key)) => key.verifying_key().to_public_key_der().unwrap().as_bytes().to_vec(),
+            Some(SigningKey::MlDsa87(key)) => key.verifying_key().to_public_key_der().unwrap().as_bytes().to_vec(),
             None => Vec::new(),
         }
     }
+}
+
+/// The external μ an `EXTERNAL_MU` request signs, or `None` when it is not 64 bytes, which AWS KMS refuses.
+fn mu(message: &[u8]) -> Option<[u8; 64]> {
+    message.try_into().ok()
 }
 
 #[derive(Default)]
@@ -65,6 +87,12 @@ struct State {
     aliases: BTreeMap<String, String>,
     created: u8,
     refused: BTreeSet<&'static str>,
+    /// Operations refused only once a key has been created.
+    refused_once_created: BTreeSet<&'static str>,
+    /// Operations that take effect but answer with an error, as when their response is lost.
+    lost: BTreeSet<&'static str>,
+    /// An alias that another key takes just before the next key is created.
+    taken_on_create: Option<String>,
     delayed: BTreeMap<&'static str, Duration>,
 }
 
@@ -89,6 +117,57 @@ impl State {
         })
     }
 
+    /// Creates a key as a `CreateKey` request `body` asks, after letting another key take an alias if one was set.
+    fn create_key(&mut self, body: &Value) -> ResponseTemplate {
+        if let Some(alias) = self.taken_on_create.take() {
+            self.created += 1;
+            let seed = [self.created; 32];
+            let other = self.insert(
+                "ECC_NIST_P256",
+                Some(SigningKey::P256(p256::ecdsa::SigningKey::from_slice(&seed).unwrap())),
+            );
+            self.aliases.insert(alias, other);
+        }
+        self.created += 1;
+        let seed = [self.created; 32];
+        let (spec, signing_key) = match body["KeySpec"].as_str() {
+            Some("ECC_NIST_P256") => (
+                "ECC_NIST_P256",
+                SigningKey::P256(p256::ecdsa::SigningKey::from_slice(&seed).unwrap()),
+            ),
+            Some("ECC_NIST_EDWARDS25519") => (
+                "ECC_NIST_EDWARDS25519",
+                SigningKey::Ed25519(ed25519_dalek::SigningKey::from_bytes(&seed)),
+            ),
+            Some("ML_DSA_44") => (
+                "ML_DSA_44",
+                SigningKey::MlDsa44(Box::new(ExpandedSigningKey::from_seed(&seed.into()))),
+            ),
+            Some("ML_DSA_65") => (
+                "ML_DSA_65",
+                SigningKey::MlDsa65(Box::new(ExpandedSigningKey::from_seed(&seed.into()))),
+            ),
+            Some("ML_DSA_87") => (
+                "ML_DSA_87",
+                SigningKey::MlDsa87(Box::new(ExpandedSigningKey::from_seed(&seed.into()))),
+            ),
+            _ => return error("ValidationException"),
+        };
+        let id = self.insert(spec, Some(signing_key));
+        self.keys.get_mut(&id).unwrap().tags = body["Tags"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|tag| {
+                (
+                    tag["TagKey"].as_str().unwrap_or_default().to_string(),
+                    tag["TagValue"].as_str().unwrap_or_default().to_string(),
+                )
+            })
+            .collect();
+        ResponseTemplate::new(200).set_body_json(json!({ "KeyMetadata": self.metadata(&id) }))
+    }
+
     fn insert(&mut self, spec: &'static str, signing_key: Option<SigningKey>) -> String {
         let id = format!("00000000-0000-0000-0000-0000000000{:02x}", self.created);
         self.keys.insert(
@@ -97,6 +176,7 @@ impl State {
                 spec,
                 signing_key,
                 state: "Enabled",
+                tags: Vec::new(),
             },
         );
         id
@@ -148,6 +228,33 @@ impl FakeKms {
         self.state.lock().unwrap().refused.insert(operation);
     }
 
+    /// Makes every request for `operation` fail once a key has been created.
+    pub fn refuse_once_created(&self, operation: &'static str) {
+        self.state.lock().unwrap().refused_once_created.insert(operation);
+    }
+
+    /// Carries out every request for `operation`, but answers it with an error, as when its response is lost.
+    pub fn lose_responses(&self, operation: &'static str) {
+        self.state.lock().unwrap().lost.insert(operation);
+    }
+
+    /// Lets another key take `alias` just before the next key is created, as a concurrent request could.
+    pub fn take_on_create(&self, alias: &str) {
+        self.state.lock().unwrap().taken_on_create = Some(alias.to_string());
+    }
+
+    /// The key ID `alias` names, if any.
+    pub fn alias_target(&self, alias: &str) -> Option<String> {
+        self.state.lock().unwrap().aliases.get(alias).cloned()
+    }
+
+    /// The tags of the key `id` names, as key and value.
+    pub fn tags(&self, id: &str) -> Vec<(String, String)> {
+        let state = self.state.lock().unwrap();
+        let id = state.resolve(id).unwrap();
+        state.keys[&id].tags.clone()
+    }
+
     /// Answers requests for `operation` again.
     pub fn allow(&self, operation: &'static str) {
         self.state.lock().unwrap().refused.remove(operation);
@@ -163,6 +270,29 @@ impl FakeKms {
         let mut state = self.state.lock().unwrap();
         let target = state.resolve(id).unwrap();
         state.aliases.insert(alias.to_string(), target);
+    }
+
+    /// The body of every request for `operation`, such as `Sign`, in the order they were received.
+    pub async fn requests(&self, operation: &str) -> Vec<Value> {
+        self.server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .iter()
+            .filter(|request| self::operation(request) == operation)
+            .map(|request| serde_json::from_slice(&request.body).unwrap())
+            .collect()
+    }
+
+    /// Waits until `count` requests for `operation` have been answered. A delayed response is then still on its way.
+    pub async fn answered(&self, operation: &str, count: usize) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while self.requests(operation).await.len() < count {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("expected {count} {operation} requests"));
     }
 
     /// The state of every key, in the order they were created.
@@ -199,7 +329,9 @@ impl Respond for Responder {
     fn respond(&self, request: &Request) -> ResponseTemplate {
         let operation = operation(request);
         let delay = self.0.lock().unwrap().delayed.get(operation.as_str()).copied();
+        let lost = self.0.lock().unwrap().lost.contains(operation.as_str());
         let response = self.answer(&operation, request);
+        let response = if lost { error("KMSInternalException") } else { response };
         match delay {
             Some(delay) => response.set_delay(delay),
             None => response,
@@ -212,26 +344,12 @@ impl Responder {
         let body: Value = serde_json::from_slice(&request.body).unwrap_or_default();
         let mut state = self.0.lock().unwrap();
 
-        if state.refused.contains(operation) {
+        if state.refused.contains(operation) || (state.created > 0 && state.refused_once_created.contains(operation)) {
             return error("LimitExceededException");
         }
 
         if operation == "CreateKey" {
-            state.created += 1;
-            let seed = [state.created; 32];
-            let (spec, signing_key) = match body["KeySpec"].as_str() {
-                Some("ECC_NIST_P256") => (
-                    "ECC_NIST_P256",
-                    SigningKey::P256(p256::ecdsa::SigningKey::from_slice(&seed).unwrap()),
-                ),
-                Some("ECC_NIST_EDWARDS25519") => (
-                    "ECC_NIST_EDWARDS25519",
-                    SigningKey::Ed25519(ed25519_dalek::SigningKey::from_bytes(&seed)),
-                ),
-                _ => return error("ValidationException"),
-            };
-            let id = state.insert(spec, Some(signing_key));
-            return ResponseTemplate::new(200).set_body_json(json!({ "KeyMetadata": state.metadata(&id) }));
+            return state.create_key(&body);
         }
 
         if operation == "CreateAlias" {
@@ -244,6 +362,17 @@ impl Responder {
             };
             state.aliases.insert(alias, target);
             return ResponseTemplate::new(200).set_body_json(json!({}));
+        }
+
+        if operation == "ListAliases" {
+            let key = state.resolve(body["KeyId"].as_str().unwrap_or_default());
+            let aliases: Vec<Value> = state
+                .aliases
+                .iter()
+                .filter(|(_, target)| Some(*target) == key.as_ref())
+                .map(|(alias, target)| json!({ "AliasName": alias, "TargetKeyId": target }))
+                .collect();
+            return ResponseTemplate::new(200).set_body_json(json!({ "Aliases": aliases, "Truncated": false }));
         }
 
         if operation == "DeleteAlias" {
