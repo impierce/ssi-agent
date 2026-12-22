@@ -12,8 +12,6 @@ use thiserror::Error;
 pub struct PublishedKey {
     /// What names the published key, such as the verification method it is in the `did:web` document.
     pub name: String,
-    /// Whether the key is selected to sign for its algorithm.
-    pub selected_to_sign: bool,
 }
 
 /// Why a key could not be published.
@@ -24,7 +22,7 @@ pub struct PublishError(pub String);
 /// Why a key could not be withdrawn.
 #[derive(Debug, Error)]
 pub enum WithdrawError {
-    /// The key stays published, for the reason given, such as being selected to sign.
+    /// The key stays published, for the reason given, such as being in a `did:web` document that is not enabled.
     #[error("{0}")]
     Refused(String),
     #[error("{0}")]
@@ -32,7 +30,7 @@ pub enum WithdrawError {
 }
 
 /// Publishes the KMS's keys and withdraws them again, and tells the KMS which of its keys are published, so that a key
-/// is published as soon as it is recorded and never deleted while it is selected to sign.
+/// is published as soon as it is recorded and withdrawn before it is deleted.
 #[async_trait]
 pub trait KeyPublication: Send + Sync {
     /// Every published key, by the id the KMS names it.
@@ -56,7 +54,7 @@ pub trait KeyPublication: Send + Sync {
     ///
     /// # Errors
     ///
-    /// When the key stays published, such as while it is selected to sign, or can't be withdrawn.
+    /// When the key stays published, or can't be withdrawn.
     async fn withdraw(&self, id: &str) -> Result<(), WithdrawError>;
 }
 
@@ -90,23 +88,6 @@ pub struct PublishedInMemory {
 }
 
 #[cfg(any(test, feature = "test_utils"))]
-impl PublishedInMemory {
-    /// Selects the published key `id` to sign.
-    ///
-    /// # Panics
-    ///
-    /// When the key isn't published.
-    pub fn select_to_sign(&self, id: &str) {
-        self.keys
-            .lock()
-            .unwrap()
-            .get_mut(id)
-            .expect("the key should be published")
-            .selected_to_sign = true;
-    }
-}
-
-#[cfg(any(test, feature = "test_utils"))]
 #[async_trait]
 impl KeyPublication for PublishedInMemory {
     async fn published_keys(&self) -> Result<HashMap<String, PublishedKey>, PersistenceError> {
@@ -119,7 +100,6 @@ impl KeyPublication for PublishedInMemory {
         }
         let key = PublishedKey {
             name: format!("did:web:example.org#{id}"),
-            selected_to_sign: false,
         };
         self.keys.lock().unwrap().entry(id.to_string()).or_insert(key);
         Ok(())
@@ -129,15 +109,7 @@ impl KeyPublication for PublishedInMemory {
         if self.fails.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(WithdrawError::Failed("the document can't be written".to_string()));
         }
-        let mut keys = self.keys.lock().unwrap();
-        match keys.get(id) {
-            Some(key) if key.selected_to_sign => {
-                Err(WithdrawError::Refused(format!("`{}` is selected to sign", key.name)))
-            }
-            _ => {
-                keys.remove(id);
-                Ok(())
-            }
-        }
+        self.keys.lock().unwrap().remove(id);
+        Ok(())
     }
 }

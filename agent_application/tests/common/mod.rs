@@ -130,7 +130,7 @@ pub async fn assert_state_survives_a_restart(type_: EventStoreType, connection_s
     .await
     .unwrap();
 
-    // Added and selected directly, like the key: the AWS KMS provider can't be asked for it here.
+    // Added directly, like the key: the AWS KMS provider can't be asked for it here.
     let (status, documents) = send(
         &app,
         Request::get("/v0/documents?did_method=did:web")
@@ -144,7 +144,9 @@ pub async fn assert_state_survives_a_restart(type_: EventStoreType, connection_s
         "{}#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U",
         documents[0]["document"]["id"].as_str().unwrap()
     );
-    for command in [
+    agent_shared::handlers::public_command_handler(
+        &document_id,
+        &identity.command.document,
         DocumentCommand::AddPublicKey {
             public_key: Box::new(
                 serde_json::from_value(json!({
@@ -158,14 +160,9 @@ pub async fn assert_state_survives_a_restart(type_: EventStoreType, connection_s
             ),
             key_id: "persisted-key".to_string(),
         },
-        DocumentCommand::SelectSigningKey {
-            verification_method_id: method.parse().unwrap(),
-        },
-    ] {
-        agent_shared::handlers::public_command_handler(&document_id, &identity.command.document, command)
-            .await
-            .unwrap();
-    }
+    )
+    .await
+    .unwrap();
 
     let (status, catalog) = send(
         &app,
@@ -244,22 +241,7 @@ pub async fn assert_state_survives_a_restart(type_: EventStoreType, connection_s
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        (&documents[0]["added_keys"], &documents[0]["signing_methods"]),
-        (&json!({ &method: "persisted-key" }), &json!({ "ES256": &method }))
-    );
-
-    // The key can't be loaded from AWS KMS here, so the configured key signs instead of the selected one.
-    let (status, signing_keys) = send(&app, Request::get("/v0/get-signing-keys").body(Body::empty()).unwrap()).await;
-    assert_eq!(status, StatusCode::OK);
-    let es256 = signing_keys
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|signing_key| signing_key["algorithm"] == "ES256")
-        .unwrap();
-    assert_eq!(es256["selectedVerificationMethodId"], json!(&method));
-    assert_ne!(es256["verificationMethodId"], json!(&method));
+    assert_eq!(documents[0]["added_keys"], json!({ &method: "persisted-key" }));
 }
 
 async fn assert_reissuance_views(app: &Router) {

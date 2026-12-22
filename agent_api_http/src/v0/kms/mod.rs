@@ -403,10 +403,7 @@ mod tests {
         let (_, keys) = send(&app, "GET", "/v0/get-all-keys", None).await;
 
         let method = format!("did:web:example.org#{}", key["id"].as_str().unwrap());
-        assert_eq!(
-            (&key["verificationMethodId"], &key["selectedToSign"]),
-            (&json!(method), &json!(false))
-        );
+        assert_eq!(key["verificationMethodId"], json!(method));
         assert_eq!(keys, json!([key]));
     }
 
@@ -417,10 +414,7 @@ mod tests {
 
         let key = create(&app, "issuer").await;
 
-        assert_eq!(
-            (&key["verificationMethodId"], &key["selectedToSign"]),
-            (&Value::Null, &json!(false))
-        );
+        assert_eq!(key["verificationMethodId"], Value::Null);
     }
 
     #[tokio::test]
@@ -434,24 +428,6 @@ mod tests {
 
         assert_eq!(response, (StatusCode::NO_CONTENT, Value::Null));
         assert!(publication.published_keys().await.unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn deleting_a_key_that_is_selected_to_sign_is_a_conflict() {
-        let publication = Arc::new(PublishedInMemory::default());
-        let app = app_publishing_in(publication.clone()).await;
-        add(&app, "in_memory").await;
-        let key = create(&app, "issuer").await;
-        publication.select_to_sign(key["id"].as_str().unwrap());
-
-        let (status, problem) = send(&app, "POST", "/v0/delete-key", Some(json!({ "id": key["id"] }))).await;
-        let (_, keys) = send(&app, "GET", "/v0/get-all-keys", None).await;
-
-        assert_eq!(
-            (status, &problem["type"]),
-            (StatusCode::CONFLICT, &json!(crate::error::type_url("kms#key-in-use")))
-        );
-        assert_eq!(keys[0]["selectedToSign"], json!(true));
     }
 
     #[tokio::test]

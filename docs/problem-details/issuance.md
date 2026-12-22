@@ -291,7 +291,6 @@ The algorithm is the preferred signing algorithm. With the `kms` feature flag, i
 
 ### Resolution
 
-- Create a key of that algorithm with `create-key`, or import one with `import-key`, which adds it to the document, and select it with `select-signing-key`.
 - With the `kms` feature flag, `get-signing-algorithms` tells which algorithms are ready, and `update-signature-policy` changes the algorithms of a template.
 
 ## Unsupported Signing Algorithm For Format

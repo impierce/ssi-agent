@@ -47,11 +47,6 @@ pub struct Document {
     #[serde(default)]
     #[schema(value_type = std::collections::HashMap<String, String>)]
     pub added_keys: IndexMap<DidUrl, String>,
-    /// The verification method selected to sign with, per algorithm. Without one, an algorithm signs with the
-    /// configured issuer key.
-    #[serde(default)]
-    #[schema(value_type = std::collections::HashMap<String, String>)]
-    pub signing_methods: IndexMap<JwsAlgorithm, DidUrl>,
 }
 
 impl Aggregate for Document {
@@ -276,13 +271,6 @@ impl Aggregate for Document {
                 if !self.added_keys.contains_key(&verification_method_id) {
                     return Err(NotAnAddedKeyError(verification_method_id));
                 }
-                if self
-                    .signing_methods
-                    .values()
-                    .any(|method| *method == verification_method_id)
-                {
-                    return Err(SelectedSigningKeyError(verification_method_id));
-                }
 
                 let mut document = self.document.clone().ok_or(MissingDocumentError)?;
                 document.remove_verification_method(&verification_method_id);
@@ -290,34 +278,6 @@ impl Aggregate for Document {
                     document_id: self.document_id.clone(),
                     verification_method_id,
                     document,
-                }])
-            }
-            SelectSigningKey { verification_method_id } => {
-                let document = self.document.as_ref().ok_or(MissingDocumentError)?;
-                let Some(method) = document.verification_method(&verification_method_id) else {
-                    return Err(UnknownVerificationMethodError(verification_method_id));
-                };
-                let Some(algorithm) = key_algorithm(method) else {
-                    return Err(NoKeyAlgorithmError(verification_method_id));
-                };
-                if self.signing_methods.get(&algorithm) == Some(&verification_method_id) {
-                    return Ok(());
-                }
-
-                Ok(vec![SigningKeySelected {
-                    document_id: self.document_id.clone(),
-                    algorithm,
-                    verification_method_id,
-                }])
-            }
-            DeselectSigningKey { algorithm } => {
-                if !self.signing_methods.contains_key(&algorithm) {
-                    return Ok(());
-                }
-
-                Ok(vec![SigningKeyDeselected {
-                    document_id: self.document_id.clone(),
-                    algorithm,
                 }])
             }
         }?;
@@ -368,11 +328,6 @@ impl Aggregate for Document {
                     .iter()
                     .map(|(method, key_id)| (moved(method), key_id.clone()))
                     .collect();
-                self.signing_methods = self
-                    .signing_methods
-                    .iter()
-                    .map(|(algorithm, method)| (*algorithm, moved(method)))
-                    .collect();
                 self.document_id = document_id;
                 self.document.replace(document);
             }
@@ -409,18 +364,6 @@ impl Aggregate for Document {
                 self.added_verification_methods
                     .retain(|method| *method != verification_method_id);
                 self.added_keys.shift_remove(&verification_method_id);
-            }
-            SigningKeySelected {
-                document_id,
-                algorithm,
-                verification_method_id,
-            } => {
-                self.document_id = document_id;
-                self.signing_methods.insert(algorithm, verification_method_id);
-            }
-            SigningKeyDeselected { document_id, algorithm } => {
-                self.document_id = document_id;
-                self.signing_methods.shift_remove(&algorithm);
             }
         }
     }
@@ -793,14 +736,6 @@ pub mod document_tests {
         }
     }
 
-    fn kms_key_selected() -> DocumentEvent {
-        DocumentEvent::SigningKeySelected {
-            document_id: document_id::default(),
-            algorithm: JwsAlgorithm::ES256,
-            verification_method_id: kms_method(),
-        }
-    }
-
     #[serial_test::serial]
     #[tokio::test]
     async fn adds_a_public_key_named_by_its_thumbprint() {
@@ -995,120 +930,10 @@ pub mod document_tests {
             );
     }
 
-    #[serial_test::serial]
-    #[tokio::test]
-    async fn refuses_to_remove_the_selected_signing_key() {
-        DocumentTestFramework::with(IdentityServices::default())
-            .given([did_web_document(), vec![kms_key_added(), kms_key_selected()]].concat())
-            .when_async(DocumentCommand::RemovePublicKey {
-                verification_method_id: kms_method(),
-            })
-            .await
-            .then_expect_error_message(
-                "`did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U` is the selected signing \
-                 key of its algorithm; select another key or deselect it first",
-            );
-    }
-
-    #[serial_test::serial]
-    #[tokio::test]
-    async fn selects_a_signing_key_for_the_algorithm_of_its_verification_method() {
-        DocumentTestFramework::with(IdentityServices::default())
-            .given([did_web_document(), vec![kms_key_added()]].concat())
-            .when_async(DocumentCommand::SelectSigningKey {
-                verification_method_id: kms_method(),
-            })
-            .await
-            .then_expect_events(vec![kms_key_selected()]);
-    }
-
-    #[serial_test::serial]
-    #[tokio::test]
-    async fn selecting_the_selected_signing_key_again_selects_nothing() {
-        DocumentTestFramework::with(IdentityServices::default())
-            .given([did_web_document(), vec![kms_key_added(), kms_key_selected()]].concat())
-            .when_async(DocumentCommand::SelectSigningKey {
-                verification_method_id: kms_method(),
-            })
-            .await
-            .then_expect_events(vec![]);
-    }
-
-    #[serial_test::serial]
-    #[tokio::test]
-    async fn only_a_verification_method_of_the_document_can_sign() {
-        DocumentTestFramework::with(IdentityServices::default())
-            .given(did_web_document())
-            .when_async(DocumentCommand::SelectSigningKey {
-                verification_method_id: kms_method(),
-            })
-            .await
-            .then_expect_error_message(
-                "The document has no verification method \
-                 `did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U`",
-            );
-    }
-
-    #[serial_test::serial]
-    #[tokio::test]
-    async fn a_signing_key_must_name_its_algorithm() {
-        let method: DidUrl = "did:web:my-domain.example.org#no-algorithm".parse().unwrap();
-        let mut public_key = serde_json::to_value(kms_public_key()).unwrap();
-        public_key.as_object_mut().unwrap().remove("alg");
-
-        DocumentTestFramework::with(IdentityServices::default())
-            .given(vec![
-                did_web_document().remove(0),
-                DocumentEvent::PublicKeyUpdated {
-                    document_id: document_id::default(),
-                    document: with_method(VerificationMethod::new(
-                        method.clone(),
-                        MethodType::JSON_WEB_KEY_2020,
-                        document::default().id,
-                        VerificationMaterial::jwk(&serde_json::from_value(public_key).unwrap()),
-                    )),
-                },
-            ])
-            .when_async(DocumentCommand::SelectSigningKey {
-                verification_method_id: method,
-            })
-            .await
-            .then_expect_error_message(
-                "The key of `did:web:my-domain.example.org#no-algorithm` names no supported algorithm",
-            );
-    }
-
-    #[serial_test::serial]
-    #[tokio::test]
-    async fn deselects_the_signing_key_of_an_algorithm() {
-        DocumentTestFramework::with(IdentityServices::default())
-            .given([did_web_document(), vec![kms_key_added(), kms_key_selected()]].concat())
-            .when_async(DocumentCommand::DeselectSigningKey {
-                algorithm: JwsAlgorithm::ES256,
-            })
-            .await
-            .then_expect_events(vec![DocumentEvent::SigningKeyDeselected {
-                document_id: document_id::default(),
-                algorithm: JwsAlgorithm::ES256,
-            }]);
-    }
-
-    #[serial_test::serial]
-    #[tokio::test]
-    async fn deselecting_an_algorithm_without_a_selected_key_deselects_nothing() {
-        DocumentTestFramework::with(IdentityServices::default())
-            .given([did_web_document(), vec![kms_key_added()]].concat())
-            .when_async(DocumentCommand::DeselectSigningKey {
-                algorithm: JwsAlgorithm::ES256,
-            })
-            .await
-            .then_expect_events(vec![]);
-    }
-
     #[test]
-    fn overwriting_the_did_moves_the_added_keys_and_the_selection_to_it() {
+    fn overwriting_the_did_moves_the_added_keys_to_it() {
         let mut aggregate = Document::default();
-        for event in [did_web_document(), vec![kms_key_added(), kms_key_selected()]].concat() {
+        for event in [did_web_document(), vec![kms_key_added()]].concat() {
             aggregate.apply(event);
         }
 
@@ -1128,32 +953,8 @@ pub mod document_tests {
             (
                 aggregate.added_verification_methods,
                 aggregate.added_keys.keys().cloned().collect::<Vec<_>>(),
-                aggregate.signing_methods.values().cloned().collect::<Vec<_>>(),
             ),
-            (vec![moved.clone()], vec![moved.clone()], vec![moved])
-        );
-    }
-
-    /// Selections stored before the algorithm was IdentityKit's `JwsAlgorithm` name it as `jsonwebtoken` did.
-    #[test]
-    fn stored_signing_key_selection_events_still_load() {
-        let stored = serde_json::json!({
-            "SigningKeySelected": {
-                "document_id": "document-id",
-                "algorithm": "ES256",
-                "verification_method_id": "did:web:my-domain.example.org#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U"
-            }
-        });
-
-        let event: DocumentEvent = serde_json::from_value(stored).unwrap();
-
-        assert_eq!(
-            event,
-            DocumentEvent::SigningKeySelected {
-                document_id: "document-id".to_string(),
-                algorithm: JwsAlgorithm::ES256,
-                verification_method_id: kms_method(),
-            }
+            (vec![moved.clone()], vec![moved])
         );
     }
 }

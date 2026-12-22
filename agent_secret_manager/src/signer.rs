@@ -6,8 +6,8 @@ use identity_kit::jose::{JwsAlgorithm, SignError, Signer};
 use std::sync::Arc;
 
 /// Signs for one verification method of the [`Subject`], with that method as `kid`, as IdentityKit's [`Signer`]. It
-/// signs with the method's key even when another method is selected to sign in the meantime, so that its signatures
-/// always verify with the key their `kid` names.
+/// signs with the method's key even when another method signs for its algorithm in the meantime, so that its
+/// signatures always verify with the key their `kid` names.
 pub struct SubjectSigner {
     subject: Arc<Subject>,
     method: DidUrl,
@@ -103,7 +103,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn signs_with_the_key_its_kid_names_after_another_key_is_selected() {
+    async fn signs_with_the_key_its_kid_names_after_another_method_signs_for_its_algorithm() {
         let subject = Arc::new(Subject::test_subject().await);
         let store: Arc<dyn KeyStore> = Arc::new(InMemoryKeyStore::new());
         let key = store

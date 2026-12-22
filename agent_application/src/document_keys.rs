@@ -2,9 +2,7 @@
 //! document adds and signs with the KMS's keys, and the KMS publishes its keys in the document.
 
 use agent_identity::document::key_source::{KeySource, KeySourceError};
-use agent_identity::document::keys::{
-    publish_key, published_keys, withdraw_key, DidWebDocumentError, WithdrawKeyError,
-};
+use agent_identity::document::keys::{publish_key, published_keys, withdraw_key, WithdrawKeyError};
 use agent_identity::state::IdentityState;
 use agent_kms::key::publication::{KeyPublication, PublishError, PublishedKey, WithdrawError};
 use agent_kms::key::service::{signing_key, SigningKeyError};
@@ -54,10 +52,9 @@ impl KeyPublication for DocumentKeyPublication {
         Ok(published_keys(&self.0)
             .await?
             .into_iter()
-            .map(|(key_id, (method, selected_to_sign))| {
+            .map(|(key_id, method)| {
                 let key = PublishedKey {
                     name: method.to_string(),
-                    selected_to_sign,
                 };
                 (key_id, key)
             })
@@ -73,13 +70,10 @@ impl KeyPublication for DocumentKeyPublication {
 
     async fn withdraw(&self, id: &str) -> Result<(), WithdrawError> {
         withdraw_key(&self.0, id).await.map_err(|error| match error {
-            WithdrawKeyError::SelectedToSign(_) => {
-                WithdrawError::Refused(format!("{error}; select another key or deselect it first"))
-            }
-            WithdrawKeyError::Document(DidWebDocumentError::NoDidWebDocument) => {
+            WithdrawKeyError::NoDidWebDocument => {
                 WithdrawError::Refused("the `did:web` document it is a key of is not enabled".to_string())
             }
-            WithdrawKeyError::Document(_) => WithdrawError::Failed(error.to_string()),
+            WithdrawKeyError::Persistence(_) | WithdrawKeyError::Command(_) => WithdrawError::Failed(error.to_string()),
         })
     }
 }

@@ -48,7 +48,7 @@ This error occurs when `create-key` is called with a label that already names a 
 
 ## Key In Use
 
-This error occurs when `delete-key` names a key that is selected to sign for its algorithm. Deleting it would leave the algorithm without the key it signs with. Select another key with `select-signing-key`, or the configured one with `deselect-signing-key`, then delete the key. It also occurs for a key of a `did:web` document that is not enabled: enable the document first.
+This error occurs when `delete-key` names a key of a `did:web` document that is not enabled. Enable the document first.
 
 ## Key Not Withdrawn
 

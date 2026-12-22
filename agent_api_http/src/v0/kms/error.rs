@@ -507,7 +507,7 @@ mod tests {
             (
                 DeleteKeyError::InUse {
                     id: "key-id".to_string(),
-                    reason: "`did:web:example.org#key` is selected to sign".to_string(),
+                    reason: "the `did:web` document it is a key of is not enabled".to_string(),
                 },
                 StatusCode::CONFLICT,
                 Some("kms#key-in-use"),

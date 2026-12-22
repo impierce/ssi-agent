@@ -398,10 +398,10 @@ pub async fn state_at(subject: Arc<Subject>, clock: Clock) -> io::Result<Applica
     agent_authorization::state::initialize(&authorization_state)
         .await
         .unwrap();
-    let kms_keys = kms_state
-        .clone()
-        .map(|kms_state| Arc::new(KmsKeySource(kms_state)) as Arc<dyn KeySource>);
-    let key_source = kms_keys.clone().unwrap_or_else(|| Arc::new(NoKeys));
+    let key_source = kms_state.clone().map_or_else(
+        || Arc::new(NoKeys) as Arc<dyn KeySource>,
+        |kms_state| Arc::new(KmsKeySource(kms_state)),
+    );
     agent_identity::state::initialize(&identity_state, key_source.as_ref())
         .await
         .map_err(io::Error::other)?;
@@ -424,7 +424,6 @@ pub async fn state_at(subject: Arc<Subject>, clock: Clock) -> io::Result<Applica
                     .with_event_publishing(event_publishing_context),
             )),
             kms_state,
-            key_source: kms_keys,
         },
         event_bus,
         mongo_event_source,

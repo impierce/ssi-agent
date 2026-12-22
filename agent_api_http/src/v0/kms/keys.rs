@@ -35,10 +35,8 @@ pub struct KeyDto {
     pub settings: Option<KeyProviderSettings>,
     /// The verification method the key is in your organisation's `did:web` document, which a key is added to when it
     /// is created or imported. `null` while the key isn't in the document, such as a key recorded without an enabled
-    /// `did:web` document: `add-key-to-document` adds it.
+    /// `did:web` document.
     pub verification_method_id: Option<String>,
-    /// Whether the key is selected to sign for its algorithm. Such a key isn't deleted.
-    pub selected_to_sign: bool,
 }
 
 impl From<RecordedKey> for KeyDto {
@@ -50,7 +48,6 @@ impl From<RecordedKey> for KeyDto {
         }: RecordedKey,
     ) -> Self {
         Self {
-            selected_to_sign: published.as_ref().is_some_and(|key| key.selected_to_sign),
             verification_method_id: published.map(|key| key.name),
             id,
             provider_type: reference.provider_type,
@@ -118,9 +115,9 @@ pub struct DeleteKeyRequest {
 /// Create a key
 ///
 /// Creates a key in an added key provider and adds its public key to your organisation's `did:web` document, as the
-/// verification method the response names. The private key is generated in the provider and never leaves it. The key
-/// signs credentials once it is selected with `select-signing-key`. Without an enabled `did:web` document, or when the
-/// document can't be changed, the key is created all the same and `verificationMethodId` is `null`.
+/// verification method the response names. The private key is generated in the provider and never leaves it. Without
+/// an enabled `did:web` document, or when the document can't be changed, the key is created all the same and
+/// `verificationMethodId` is `null`.
 #[utoipa::path(
     post,
     path = "/create-key",
@@ -188,9 +185,8 @@ pub(crate) async fn import_key(
 ///
 /// Removes the verification method of a key from your organisation's `did:web` document and deletes the key from its
 /// provider, which schedules its deletion where the provider does so, and frees its label. It no longer signs, and
-/// credentials it signed no longer verify. The provider doesn't need to be added anymore. A key that is selected to
-/// sign isn't deleted: select another key with `select-signing-key`, or deselect it, first. When the provider fails
-/// to delete the key, it is no longer in the document and stays listed: delete it again.
+/// credentials it signed no longer verify. The provider doesn't need to be added anymore. When the provider fails to
+/// delete the key, it is no longer in the document and stays listed: delete it again.
 #[utoipa::path(
     post,
     path = "/delete-key",
@@ -200,7 +196,7 @@ pub(crate) async fn import_key(
     responses(
         (status = 204, description = "Key deleted"),
         (status = 404, description = "There is no such key"),
-        (status = 409, description = "The key is selected to sign, or its `did:web` document is not enabled"),
+        (status = 409, description = "The `did:web` document the key is in is not enabled"),
         (status = 502, description = "The provider could not delete the key"),
     )
 )]
@@ -220,7 +216,7 @@ pub(crate) async fn delete_key(
 /// List all keys
 ///
 /// Lists the keys this instance created or imported and didn't delete, in the order they were recorded, each with
-/// the verification method it is in your organisation's `did:web` document and whether it is selected to sign.
+/// the verification method it is in your organisation's `did:web` document.
 #[utoipa::path(
     get,
     path = "/get-all-keys",

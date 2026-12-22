@@ -290,7 +290,7 @@ pub enum DeleteKeyError {
     Persistence(#[from] PersistenceError),
     #[error("There is no key `{0}`")]
     NotFound(String),
-    /// The key stays published, as [`KeyPublication`] tells, such as while it is selected to sign.
+    /// The key stays published, as [`KeyPublication`] tells.
     #[error("Key `{id}` is in use: {reason}")]
     InUse { id: String, reason: String },
     /// The key is still published, because withdrawing it failed.
@@ -307,12 +307,11 @@ pub enum DeleteKeyError {
 /// Withdraws a key from where it is published, deletes it from its provider, which frees its label, and records that
 /// it is deleted. What the key signed no longer verifies. The provider doesn't need to be added anymore: the key is
 /// reached with the settings it was recorded with. A key that is withdrawn already, or that the provider no longer
-/// has, counts as withdrawn or deleted there, so an interrupted deletion can be retried. A key that is selected to sign
-/// is kept, and stays published.
+/// has, counts as withdrawn or deleted there, so an interrupted deletion can be retried.
 ///
 /// # Errors
 ///
-/// Fails when the caller isn't authorized, there is no such key, it is selected to sign or can't be withdrawn, this
+/// Fails when the caller isn't authorized, there is no such key, it stays published or can't be withdrawn, this
 /// instance has no adapter for its provider, or the provider fails to delete it.
 pub async fn delete_key(state: &KmsState, caller: Caller, id: &str) -> Result<(), DeleteKeyError> {
     authorize_command(
@@ -887,7 +886,6 @@ mod tests {
     fn published_as(id: &str) -> PublishedKey {
         PublishedKey {
             name: format!("did:web:example.org#{id}"),
-            selected_to_sign: false,
         }
     }
 
@@ -984,23 +982,14 @@ mod tests {
     async fn keys_are_listed_with_how_they_are_published() {
         let provider = Arc::new(TestProvider::default());
         let (state, publication) = publishing_state(&provider).await;
-        let signing = create(&state, Some("signing")).await.unwrap();
-        let spare = create(&state, Some("spare")).await.unwrap();
-        publication.select_to_sign(&signing.id);
+        let published = create(&state, Some("published")).await.unwrap();
+        publication.fails.store(true, std::sync::atomic::Ordering::Relaxed);
+        create(&state, Some("unpublished")).await.unwrap();
 
         let keys = get_keys(&state, Caller::Internal).await.unwrap();
 
-        let published: Vec<Option<PublishedKey>> = keys.into_iter().map(|key| key.published).collect();
-        assert_eq!(
-            published,
-            [
-                Some(PublishedKey {
-                    name: format!("did:web:example.org#{}", signing.id),
-                    selected_to_sign: true,
-                }),
-                Some(published_as(&spare.id)),
-            ]
-        );
+        let listed: Vec<Option<PublishedKey>> = keys.into_iter().map(|key| key.published).collect();
+        assert_eq!(listed, [Some(published_as(&published.id)), None]);
     }
 
     #[tokio::test]
@@ -1014,21 +1003,6 @@ mod tests {
         assert!(publication.published_keys().await.unwrap().is_empty());
         assert!(provider.store.key_ids().is_empty());
         assert!(recorded_ids(&state).await.is_empty());
-    }
-
-    #[tokio::test]
-    async fn refuses_to_delete_a_key_that_is_selected_to_sign() {
-        let provider = Arc::new(TestProvider::default());
-        let (state, publication) = publishing_state(&provider).await;
-        let key = create(&state, Some("issuer")).await.unwrap();
-        publication.select_to_sign(&key.id);
-
-        let result = delete_key(&state, Caller::Internal, &key.id).await;
-
-        let reason = format!("`did:web:example.org#{}` is selected to sign", key.id);
-        assert!(matches!(result, Err(DeleteKeyError::InUse { reason: given, .. }) if given == reason));
-        assert!(publication.published_keys().await.unwrap().contains_key(&key.id));
-        assert_eq!(provider.store.key_ids(), [KeyId::new("issuer")]);
     }
 
     #[tokio::test]

@@ -2,7 +2,6 @@ use super::aggregate::Status;
 use agent_shared::config::SupportedDidMethod;
 use cqrs_es::DomainEvent;
 use identity_kit::did::{Did, DidDocument, DidUrl};
-use identity_kit::jose::JwsAlgorithm;
 use jsonwebtoken::Algorithm;
 use serde::{Deserialize, Serialize};
 use strum::Display;
@@ -54,17 +53,6 @@ pub enum DocumentEvent {
         document_id: String,
         verification_method_id: DidUrl,
         document: DidDocument,
-    },
-    /// `verification_method_id` signs for `algorithm` from now on.
-    SigningKeySelected {
-        document_id: String,
-        algorithm: JwsAlgorithm,
-        verification_method_id: DidUrl,
-    },
-    /// The configured issuer key signs for `algorithm` again.
-    SigningKeyDeselected {
-        document_id: String,
-        algorithm: JwsAlgorithm,
     },
 }
 
