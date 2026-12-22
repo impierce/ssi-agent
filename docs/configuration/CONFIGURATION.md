@@ -399,8 +399,9 @@ and `signing_algorithms_supported` (`enabled`, `preferred`) is ignored:
   the holder as a W3C Verifiable Presentation carries compact credentials only. The wallet of UniCore verifies a
   received credential in this serialization, but does not store or present it.
 - The issuer metadata names the algorithms of the keys in force when it is read.
-- Authorization requests, access tokens, status list tokens and Domain Linkage Credentials are signed with the
-  built-in ES256 key, whatever the policies say. A Domain Linkage Credential is only issued for an ES256 verification method.
+- Authorization requests, access tokens and status list tokens are signed with the built-in ES256 key, and Domain
+  Linkage Credentials with ES256, whatever the policies say. A Domain Linkage Credential is only issued for an ES256
+  verification method.
 - `did:key` and `did:jwk` documents are created for ES256 and EdDSA.
 
 When UniCore first starts with the flag enabled, it creates the Default Signature Policy with one entry from that

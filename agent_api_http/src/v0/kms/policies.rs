@@ -271,8 +271,7 @@ pub struct ReplaceSigningKeyRequest {
 pub struct SigningKeyReplacementDto {
     /// From when the replacement signs instead.
     pub effective_from: DateTime<Utc>,
-    /// The Signature Policies that got an entry that names the replacement. Empty when no entry in force or yet to
-    /// start at `effectiveFrom` named the key.
+    /// The Signature Policies that got an entry that names the replacement.
     pub policy_ids: Vec<String>,
 }
 
@@ -417,8 +416,8 @@ pub(crate) async fn create_signature_policy(
 /// the entry in force add an entry from now instead of rewriting it. An entry from `now` with the keys in force adds
 /// nothing. A Schedule sent as it was read, every entry with its `effectiveFrom` and the IDs of its keys, is left as
 /// it is; an entry from `now` starts at the moment of saving, whatever was in force when the Schedule was read. A new
-/// entry names no key that was replaced with `replace-signing-key`. A refused draft is answered with every reason in
-/// the `errors` member of the problem.
+/// entry names no key that was replaced with `replace-signing-key`, and the Schedule keeps the entries that name its
+/// replacement. A refused draft is answered with every reason in the `errors` member of the problem.
 #[utoipa::path(
     post,
     path = "/update-signature-policy",
@@ -535,12 +534,14 @@ pub(crate) async fn get_template_signing_schedules(
 /// Replaces a key by another of its algorithm in every Signature Policy at once, such as when a key is rotated. From
 /// `effectiveFrom` on, every Schedule entry that names the key names the replacement instead: a policy whose entry in
 /// force then names the key gets an entry from that moment, and its later entries are changed. Until then the key
-/// keeps signing. Entries of the past are kept as they are.
+/// keeps signing. Entries of the past are kept as they are. A key no entry names from `effectiveFrom` on is not
+/// replaced.
 ///
-/// The replaced key is retired from the moment of the request: no new Schedule entry can name it, and what it signed
-/// keeps verifying until it is deleted. Replacing a key by the one it once replaced takes that one back into use. A
-/// replacement that signs from now has to be able to sign. A refused replacement changes nothing and is answered
-/// with every reason in the `errors` member of the problem.
+/// The replaced key is retired from the moment of the request: no new Schedule entry can name it, no Schedule can be
+/// saved that keeps it signing after `effectiveFrom`, and what it signed keeps verifying until it is deleted.
+/// Replacing a key by the one it once replaced takes that one back into use. A replacement that signs from now has to
+/// be able to sign. A refused replacement changes nothing and is answered with every reason in the `errors` member of
+/// the problem.
 #[utoipa::path(
     post,
     path = "/replace-signing-key",
@@ -1256,55 +1257,38 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn replacing_a_key_adds_an_entry_to_every_policy_that_names_it_and_retires_it() {
+    async fn a_refused_replacement_of_a_key_changes_nothing() {
         let world = world().await;
-        let created = create(
-            &world,
-            json!({ "templateIds": ["diploma"], "schedule": [naming("now", &["ES256", "EdDSA"])] }),
-        )
-        .await;
         world.clock.set(T1);
+        let policies = all_policies(&world).await;
+        let replace = |key: String, replacement: String| {
+            let body = json!({ "keyId": key, "replacementKeyId": replacement });
+            send(&world.app, "POST", "/v0/replace-signing-key", Some(body))
+        };
 
-        let body = json!({ "keyId": key_id("ES256"), "replacementKeyId": key_id("EdDSA") });
-        let other_algorithm = send(&world.app, "POST", "/v0/replace-signing-key", Some(body)).await;
-        let body = json!({ "keyId": "missing", "replacementKeyId": key_id("EdDSA") });
-        let missing = send(&world.app, "POST", "/v0/replace-signing-key", Some(body)).await;
-        // The only keys of an algorithm in this world are the built-in ones, so a key is retired by a replacement
-        // that no entry comes to name: it is scheduled for after the last entry that names the key.
-        let update = json!({ "id": "default", "templateIds": [], "schedule": [naming(T2, &["EdDSA"])] });
-        send(&world.app, "POST", "/v0/update-signature-policy", Some(update)).await;
-        let body =
-            json!({ "keyId": key_id("ML-DSA-65"), "replacementKeyId": key_id("ML-DSA-65"), "effectiveFrom": T2 });
-        let itself = send(&world.app, "POST", "/v0/replace-signing-key", Some(body)).await;
+        // The keys of this world are the built-in ones, one per algorithm.
+        let other_algorithm = replace(key_id("ES256"), key_id("EdDSA")).await;
+        let itself = replace(key_id("ES256"), key_id("ES256")).await;
+        let missing = replace("missing".to_string(), key_id("EdDSA")).await;
 
-        assert_eq!(
-            other_algorithm.0,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "{}",
-            other_algorithm.1
-        );
-        assert_problem(
-            &other_algorithm,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "kms#key-not-replaced",
-            "Key Not Replaced",
-        );
+        for refused in [&other_algorithm, &itself] {
+            assert_problem(
+                refused,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "kms#key-not-replaced",
+                "Key Not Replaced",
+            );
+        }
         assert_eq!(
             without_messages(&other_algorithm.1["errors"]),
             json!([{ "type": "replacement-not-allowed", "keyId": key_id("EdDSA"), "algorithm": "EdDSA" }])
         );
-        assert_problem(&missing, StatusCode::NOT_FOUND, "kms#key-not-found", "Key Not Found");
-        assert_problem(
-            &itself,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "kms#key-not-replaced",
-            "Key Not Replaced",
-        );
         assert_eq!(
-            all_policies(&world).await[1]["schedule"],
-            created["schedule"],
-            "a refused replacement changes nothing"
+            without_messages(&itself.1["errors"]),
+            json!([{ "type": "replacement-not-allowed", "keyId": key_id("ES256") }])
         );
+        assert_problem(&missing, StatusCode::NOT_FOUND, "kms#key-not-found", "Key Not Found");
+        assert_eq!(all_policies(&world).await, policies);
     }
 
     #[tokio::test]

@@ -218,7 +218,7 @@ pub(crate) async fn import_key(
 /// Removes the verification method of a key from your organisation's `did:web` document and deletes the key from its
 /// provider, which schedules its deletion where the provider does so, and frees its label. It no longer signs, and
 /// credentials it signed no longer verify. The provider doesn't need to be added anymore. When the provider fails to
-/// delete the key, it is no longer in the document and stays listed: delete it again.
+/// delete the key, it is no longer in the document, isn't added to it again, and stays listed: delete it again.
 ///
 /// A key stays while a Schedule entry of a Signature Policy that is in force or yet to start names it: name another
 /// key there first, such as with `replace-signing-key`. A built-in key isn't a key of a provider and can't be deleted.

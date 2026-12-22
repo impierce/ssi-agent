@@ -1,6 +1,7 @@
 use crate::key::aggregate::{Key, KeyReference};
+use crate::key::event::KeyEvent;
 use cqrs_es::{EventEnvelope, View};
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 use serde::{Deserialize, Serialize};
 use shared_kernel::authorization::QueryOperation;
 
@@ -12,7 +13,13 @@ pub struct KeyView {
 
 impl View<Key> for KeyView {
     fn update(&mut self, event: &EventEnvelope<Key>) {
-        self.reference = event.payload.recorded().cloned();
+        match &event.payload {
+            KeyEvent::KeyCreated { reference } | KeyEvent::KeyImported { reference } => {
+                self.reference = Some(reference.clone());
+            }
+            KeyEvent::KeyDeletionStarted => {}
+            KeyEvent::KeyDeleted => self.reference = None,
+        }
     }
 }
 
@@ -20,6 +27,10 @@ impl View<Key> for KeyView {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AllKeysView {
     pub keys: IndexMap<String, KeyReference>,
+    /// The keys among them that are being deleted: their provider has yet to delete them, and they aren't published
+    /// again.
+    #[serde(default)]
+    pub deleting: IndexSet<String>,
 }
 
 impl AllKeysView {
@@ -29,12 +40,16 @@ impl AllKeysView {
 
 impl View<Key> for AllKeysView {
     fn update(&mut self, event: &EventEnvelope<Key>) {
-        match event.payload.recorded() {
-            Some(reference) => {
+        match &event.payload {
+            KeyEvent::KeyCreated { reference } | KeyEvent::KeyImported { reference } => {
                 self.keys.insert(event.aggregate_id.clone(), reference.clone());
             }
-            None => {
+            KeyEvent::KeyDeletionStarted => {
+                self.deleting.insert(event.aggregate_id.clone());
+            }
+            KeyEvent::KeyDeleted => {
                 self.keys.shift_remove(&event.aggregate_id);
+                self.deleting.shift_remove(&event.aggregate_id);
             }
         }
     }

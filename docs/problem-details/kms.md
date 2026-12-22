@@ -48,7 +48,7 @@ This error occurs when `create-key` is called with a label that already names a 
 
 ## Key In Use
 
-This error occurs when `delete-key` names a key that a Schedule entry of a Signature Policy names, in force or yet to start, or a key of a `did:web` document that is not enabled. The message names the policy. Name another key in the policy first, such as with `replace-signing-key`, or enable the document.
+This error occurs when `delete-key` names a key that a Schedule entry of a Signature Policy names, in force or yet to start, or a key of a `did:web` document that is not enabled. The message names the policy to who may read it. Name another key in the policy first, such as with `replace-signing-key`, or enable the document.
 
 ## Key Not Withdrawn
 
@@ -86,7 +86,7 @@ This error occurs when the provider can't use the label to name a key, such as a
 
 This error occurs when `replace-signing-key` is refused. Nothing is changed. The extension member `errors` lists every reason, each with a `type`, a `message`, and what it is about (`keyId`, `algorithm`, `policyId`, `effectiveFrom`):
 
-- `replacement-not-allowed`: the replacement is the key itself, or a key of another algorithm.
+- `replacement-not-allowed`: the replacement is the key itself or a key of another algorithm, or no Signature Policy names the key from `effectiveFrom` on.
 - `entry-in-past`: the replacement is dated in the past.
 - `entries-too-close`: a Signature Policy would get an entry that starts less than a minute from another of its entries. `policyId` names it.
 - `key-not-ready`: the replacement signs from now and can't sign. `get-all-keys` tells why (`problem`).
@@ -119,7 +119,7 @@ This error occurs when a Signature Policy or the Default Verification Policy is 
 - `duplicate-algorithm`: an entry names an algorithm twice, or two keys of one algorithm.
 - `algorithm-not-allowed`: an entry names an algorithm policies can't name, or a key of one. Policies name `ES256`, `EdDSA` and `ML-DSA-65`.
 - `key-not-found`: an entry of a Signature Policy names a key that doesn't exist. `get-all-keys` lists the keys.
-- `key-retired`: a new entry names a key that was replaced with `replace-signing-key`.
+- `key-retired`: a new entry names a key that was replaced with `replace-signing-key`, or the Schedule leaves out the entries that name its replacement and would keep the key signing. Read the policy again and send its Schedule with those entries.
 - `past-entry-changed`: an entry of the past is changed.
 - `schedule-empty`: the Schedule has no entry.
 - `no-templates`: a Signature Policy other than the Default is created without templates.

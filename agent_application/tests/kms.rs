@@ -111,23 +111,31 @@ async fn a_kms_key_is_published_when_created_signs_for_the_policy_that_names_it_
     );
     assert_eq!(listed(&app, &key["id"]).await, key);
 
-    let template = post(
-        &app,
-        "/v0/create-new-template",
-        json!({
-            "title": "Diploma",
-            "dataModel": "w3c_vc_data_model_v2-0",
-            "holderType": "individual",
-            "status": "published",
-            "schema": { "type": "object", "properties": { "name": { "type": "string" } } }
-        }),
-    )
-    .await;
+    // One template whose credentials are issued as an SD-JWT, and one as `jwt_vc_json`.
+    let mut templates = vec![];
+    for (title, data_model) in [
+        ("Diploma", "w3c_vc_data_model_v2-0"),
+        ("Certificate", "w3c_vc_data_model_v1-1"),
+    ] {
+        let template = post(
+            &app,
+            "/v0/create-new-template",
+            json!({
+                "title": title,
+                "dataModel": data_model,
+                "holderType": "individual",
+                "status": "published",
+                "schema": { "type": "object", "properties": { "name": { "type": "string" } } }
+            }),
+        )
+        .await;
+        templates.push(template["id"].clone());
+    }
     let policy = post(
         &app,
         "/v0/create-signature-policy",
         json!({
-            "templateIds": [template["id"]],
+            "templateIds": templates,
             "schedule": [{ "effectiveFrom": "now", "keyIds": [key["id"]] }]
         }),
     )
@@ -138,28 +146,30 @@ async fn a_kms_key_is_published_when_created_signs_for_the_policy_that_names_it_
     );
     assert_eq!(listed(&app, &key["id"]).await["usage"], "signing");
 
-    // The key signs the credentials of the template, not the configured key of its algorithm.
-    let request = Request::post("/v0/credentials")
-        .header("Content-Type", "application/json")
-        .body(Body::from(
-            json!({
-                "templateId": template["id"],
-                "offerId": "offer",
-                "credential": { "credentialSubject": { "name": "Ferris" } }
-            })
-            .to_string(),
-        ))
-        .unwrap();
-    let response = app.clone().oneshot(request).await.unwrap();
-    assert!(response.status().is_success(), "{}", response.status());
-    let location = response.headers()["location"].to_str().unwrap().to_string();
-    let credential_id = location.rsplit('/').next().unwrap();
-    sign_at_creation(&issuance, credential_id).await.unwrap();
-    let credential = get(&app, &format!("/v0/credentials/{credential_id}")).await;
-    let jws = CompactJws::decode(credential["signed"].as_str().unwrap().split('~').next().unwrap()).unwrap();
+    // The key signs the credentials of both templates, not the configured key of its algorithm.
     let public_key: Jwk = serde_json::from_value(key["publicKey"].clone()).unwrap();
-    assert_eq!(Some(jws.kid().unwrap()), method.as_str());
-    assert!(jws.verify(&DefaultVerifier, &public_key).is_ok());
+    for (offer, template) in templates.iter().enumerate() {
+        let request = Request::post("/v0/credentials")
+            .header("Content-Type", "application/json")
+            .body(Body::from(
+                json!({
+                    "templateId": template,
+                    "offerId": format!("offer-{offer}"),
+                    "credential": { "credentialSubject": { "name": "Ferris" } }
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert!(response.status().is_success(), "{}", response.status());
+        let location = response.headers()["location"].to_str().unwrap().to_string();
+        let credential_id = location.rsplit('/').next().unwrap();
+        sign_at_creation(&issuance, credential_id).await.unwrap();
+        let credential = get(&app, &format!("/v0/credentials/{credential_id}")).await;
+        let jws = CompactJws::decode(credential["signed"].as_str().unwrap().split('~').next().unwrap()).unwrap();
+        assert_eq!(Some(jws.kid().unwrap()), method.as_str(), "{template}");
+        assert!(jws.verify(&DefaultVerifier, &public_key).is_ok(), "{template}");
+    }
 
     let (refused, problem) = try_post(&app, "/v0/delete-key", json!({ "id": key["id"] })).await;
     assert_eq!(refused, StatusCode::CONFLICT, "{problem}");

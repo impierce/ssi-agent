@@ -11,7 +11,7 @@ use agent_shared::algorithm_policies::{DEFAULT_SIGNATURE_POLICY_SEED, POLICY_ALG
 use chrono::{DateTime, Utc};
 use cqrs_es::{event_sink::EventSink, Aggregate};
 use identity_kit::jose::JwsAlgorithm;
-use indexmap::{IndexMap, IndexSet};
+use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 /// The ID of the Default Signature Policy.
@@ -109,9 +109,10 @@ pub enum Target<'a> {
 pub struct SignaturePolicies {
     /// The policies by ID: the Default first, the others in the order they were created.
     pub policies: IndexMap<String, SignaturePolicy>,
-    /// The keys that were replaced by another, in the order they were. A new entry names none of them.
+    /// The keys that were replaced by another, in the order they were, each with the moment its replacement signs
+    /// instead. A new entry names none of them, and none signs from that moment on.
     #[serde(default)]
-    pub retired_keys: IndexSet<String>,
+    pub retired_keys: IndexMap<String, DateTime<Utc>>,
 }
 
 impl SignaturePolicies {
@@ -272,8 +273,9 @@ impl SignaturePolicies {
     ///
     /// # Errors
     ///
-    /// Returns every reason `draft` is refused: those of the Schedule, and each new entry that names a key that
-    /// doesn't exist or was replaced.
+    /// Returns every reason `draft` is refused: those of the Schedule, each new entry that names a key that doesn't
+    /// exist or was replaced, and each stored entry that would keep a replaced key signing once its replacement signs
+    /// instead, such as when the entries a replacement gave the policy are left out.
     pub fn plan_schedule(
         &self,
         stored: &[SigningEntry],
@@ -291,8 +293,34 @@ impl SignaturePolicies {
 
         let schedule = schedule::merge_signing(stored, draft, now, &known)?;
 
+        let now = schedule::whole_seconds(now);
         let mut findings = Vec::new();
-        for entry in schedule.iter().filter(|entry| !stored.contains(entry)) {
+        for (index, entry) in schedule.iter().enumerate() {
+            if stored.contains(entry) {
+                let ends = schedule.get(index + 1).map(|next| next.effective_from);
+                let lasts_beyond = |moment: DateTime<Utc>| ends.is_none_or(|ends| ends > moment);
+                for key in &entry.keys {
+                    let Some(replaced_from) = self.retired_keys.get(&key.id).copied() else {
+                        continue;
+                    };
+                    if lasts_beyond(replaced_from) && lasts_beyond(now) {
+                        findings.push(
+                            Finding::new(
+                                FindingType::KeyRetired,
+                                format!(
+                                    "The key `{}` was replaced by another from {replaced_from}, and this Schedule \
+                                     would keep it signing after that.",
+                                    key.id
+                                ),
+                            )
+                            .with_key(&key.id)
+                            .with_algorithm(key.algorithm.as_str())
+                            .with_effective_from(entry.effective_from),
+                        );
+                    }
+                }
+                continue;
+            }
             for key in &entry.keys {
                 if !keys.iter().any(|known| known.id == key.id) {
                     findings.push(
@@ -300,7 +328,7 @@ impl SignaturePolicies {
                             .with_key(&key.id)
                             .with_effective_from(entry.effective_from),
                     );
-                } else if self.retired_keys.contains(&key.id) {
+                } else if self.retired_keys.contains_key(&key.id) {
                     findings.push(
                         Finding::new(
                             FindingType::KeyRetired,
@@ -447,28 +475,7 @@ impl SignaturePolicies {
         let start = effective_from.at(now);
         let mut findings = Vec::new();
 
-        if key.id == replacement.id {
-            findings.push(
-                Finding::new(
-                    FindingType::ReplacementNotAllowed,
-                    format!("The key `{}` can't replace itself.", key.id),
-                )
-                .with_key(&replacement.id),
-            );
-        } else if key.algorithm != replacement.algorithm {
-            findings.push(
-                Finding::new(
-                    FindingType::ReplacementNotAllowed,
-                    format!(
-                        "The key `{}` signs with {}, and the key `{}` with {}: a key is replaced by one of its \
-                         algorithm.",
-                        key.id, key.algorithm, replacement.id, replacement.algorithm
-                    ),
-                )
-                .with_key(&replacement.id)
-                .with_algorithm(replacement.algorithm.as_str()),
-            );
-        }
+        findings.extend(mismatch(key, replacement));
         if start < now {
             findings.push(
                 Finding::new(FindingType::EntryInPast, format!("{start} lies in the past.")).with_effective_from(start),
@@ -541,6 +548,17 @@ impl SignaturePolicies {
             }
         }
 
+        // A key no entry names from then on has nothing to be replaced in.
+        if findings.is_empty() && changed.is_empty() {
+            findings.push(
+                Finding::new(
+                    FindingType::ReplacementNotAllowed,
+                    format!("No Signature Policy names the key `{}` from {start} on.", key.id),
+                )
+                .with_key(&key.id)
+                .with_effective_from(start),
+            );
+        }
         if findings.is_empty() {
             Ok(changed)
         } else {
@@ -572,6 +590,35 @@ fn rank(usage: KeyUsage) -> u8 {
         KeyUsage::Scheduled => 1,
         KeyUsage::Past => 2,
         KeyUsage::Unused => 3,
+    }
+}
+
+/// Why `replacement` can't replace `key` whatever the policies say: it is the key itself, or signs with another
+/// algorithm.
+fn mismatch(key: &EntryKey, replacement: &EntryKey) -> Option<Finding> {
+    if key.id == replacement.id {
+        Some(
+            Finding::new(
+                FindingType::ReplacementNotAllowed,
+                format!("The key `{}` can't replace itself.", key.id),
+            )
+            .with_key(&replacement.id),
+        )
+    } else if key.algorithm != replacement.algorithm {
+        Some(
+            Finding::new(
+                FindingType::ReplacementNotAllowed,
+                format!(
+                    "The key `{}` signs with {}, and the key `{}` with {}: a key is replaced by one of its \
+                     algorithm.",
+                    key.id, key.algorithm, replacement.id, replacement.algorithm
+                ),
+            )
+            .with_key(&replacement.id)
+            .with_algorithm(replacement.algorithm.as_str()),
+        )
+    } else {
+        None
     }
 }
 
@@ -768,11 +815,12 @@ impl Aggregate for SignaturePolicies {
             SignaturePolicyEvent::SigningKeyReplaced {
                 key_id,
                 replacement_key_id,
+                effective_from,
                 ..
             } => {
                 // Replacing a key by the one it once replaced takes that one back into use.
                 self.retired_keys.shift_remove(&replacement_key_id);
-                self.retired_keys.insert(key_id);
+                self.retired_keys.insert(key_id, effective_from);
             }
         }
     }
@@ -1313,7 +1361,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn replacing_a_key_no_entry_names_only_retires_it() {
+    fn a_key_no_entry_names_from_then_on_is_not_replaced() {
         Framework::with(())
             .given(vec![
                 seeded(),
@@ -1324,7 +1372,15 @@ pub(crate) mod tests {
                 ),
             ])
             .when(replace(key("rotated", ES256), EffectiveFrom::Now))
-            .then_expect_events(vec![replaced("built-in-es256", "rotated", NOW)]);
+            .then_expect_error(SignaturePolicyError::ReplacementRefused(vec![Finding::new(
+                FindingType::ReplacementNotAllowed,
+                format!(
+                    "No Signature Policy names the key `built-in-es256` from {} on.",
+                    instant(NOW)
+                ),
+            )
+            .with_key("built-in-es256")
+            .with_effective_from(instant(NOW))]));
     }
 
     #[test]
@@ -1356,26 +1412,47 @@ pub(crate) mod tests {
         ];
 
         // The key keeps signing where an entry names it, and that entry can be sent as it was read.
-        assert_eq!(retired.retired_keys.iter().collect::<Vec<_>>(), [&old.id]);
+        assert_eq!(retired.retired_keys.keys().collect::<Vec<_>>(), [&old.id]);
         assert_eq!(
             plan(&retired, as_stored).unwrap().schedule,
             retired.policies[0].schedule
         );
-        let error = plan(&retired, vec![signing_at(instant(T2), &[ES256])]).unwrap_err();
-        let SignaturePolicyError::Refused(findings) = error else {
-            panic!("unexpected error");
-        };
-        assert_eq!(
+        let refused = |schedule: Vec<SigningEntryDraft>| {
+            let SignaturePolicyError::Refused(findings) = plan(&retired, schedule).unwrap_err() else {
+                panic!("unexpected error");
+            };
             findings
-                .iter()
-                .map(|finding| (finding.kind, finding.key_id.as_deref()))
-                .collect::<Vec<_>>(),
-            [(FindingType::KeyRetired, Some("built-in-es256"))]
+                .into_iter()
+                .map(|finding| (finding.kind, finding.key_id, finding.effective_from))
+                .collect::<Vec<_>>()
+        };
+        let retired_key = |effective_from: &str| {
+            (
+                FindingType::KeyRetired,
+                Some("built-in-es256".to_string()),
+                Some(instant(effective_from)),
+            )
+        };
+        // A new entry doesn't name the key.
+        assert_eq!(
+            refused(vec![
+                signing_at(instant(SEEDED), &[ES256]),
+                SigningEntryDraft::at(instant(T1), &["rotated"]),
+                signing_at(instant(T2), &[ES256]),
+            ]),
+            [retired_key(T2)]
         );
+        // Leaving out the entry the replacement gave the policy would keep the key signing.
+        assert_eq!(
+            refused(vec![signing_at(instant(SEEDED), &[ES256])]),
+            [retired_key(SEEDED)]
+        );
+        // Another key may sign from before the replacement on.
+        assert!(plan(&retired, vec![signing_now(&[EdDSA])]).is_ok());
 
         let mut back = retired.clone();
         back.apply(replaced("rotated", &old.id, NOW));
-        assert_eq!(back.retired_keys.iter().collect::<Vec<_>>(), ["rotated"]);
+        assert_eq!(back.retired_keys.keys().collect::<Vec<_>>(), ["rotated"]);
         assert!(plan(&back, vec![signing_at(instant(T2), &[ES256])]).is_ok());
     }
 

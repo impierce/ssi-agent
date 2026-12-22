@@ -1059,7 +1059,7 @@ paths:
         Removes the verification method of a key from your organisation's `did:web` document and deletes the key from its
         provider, which schedules its deletion where the provider does so, and frees its label. It no longer signs, and
         credentials it signed no longer verify. The provider doesn't need to be added anymore. When the provider fails to
-        delete the key, it is no longer in the document and stays listed: delete it again.
+        delete the key, it is no longer in the document, isn't added to it again, and stays listed: delete it again.
 
         A key stays while a Schedule entry of a Signature Policy that is in force or yet to start names it: name another
         key there first, such as with `replace-signing-key`. A built-in key isn't a key of a provider and can't be deleted.
@@ -2390,12 +2390,14 @@ paths:
         Replaces a key by another of its algorithm in every Signature Policy at once, such as when a key is rotated. From
         `effectiveFrom` on, every Schedule entry that names the key names the replacement instead: a policy whose entry in
         force then names the key gets an entry from that moment, and its later entries are changed. Until then the key
-        keeps signing. Entries of the past are kept as they are.
+        keeps signing. Entries of the past are kept as they are. A key no entry names from `effectiveFrom` on is not
+        replaced.
 
-        The replaced key is retired from the moment of the request: no new Schedule entry can name it, and what it signed
-        keeps verifying until it is deleted. Replacing a key by the one it once replaced takes that one back into use. A
-        replacement that signs from now has to be able to sign. A refused replacement changes nothing and is answered
-        with every reason in the `errors` member of the problem.
+        The replaced key is retired from the moment of the request: no new Schedule entry can name it, no Schedule can be
+        saved that keeps it signing after `effectiveFrom`, and what it signed keeps verifying until it is deleted.
+        Replacing a key by the one it once replaced takes that one back into use. A replacement that signs from now has to
+        be able to sign. A refused replacement changes nothing and is answered with every reason in the `errors` member of
+        the problem.
       operationId: replace_signing_key
       requestBody:
         content:
@@ -2602,8 +2604,8 @@ paths:
         the entry in force add an entry from now instead of rewriting it. An entry from `now` with the keys in force adds
         nothing. A Schedule sent as it was read, every entry with its `effectiveFrom` and the IDs of its keys, is left as
         it is; an entry from `now` starts at the moment of saving, whatever was in force when the Schedule was read. A new
-        entry names no key that was replaced with `replace-signing-key`. A refused draft is answered with every reason in
-        the `errors` member of the problem.
+        entry names no key that was replaced with `replace-signing-key`, and the Schedule keeps the entries that name its
+        replacement. A refused draft is answered with every reason in the `errors` member of the problem.
       operationId: update_signature_policy
       requestBody:
         content:
@@ -5627,9 +5629,7 @@ components:
           type: array
           items:
             type: string
-          description: |-
-            The Signature Policies that got an entry that names the replacement. Empty when no entry in force or yet to
-            start at `effectiveFrom` named the key.
+          description: The Signature Policies that got an entry that names the replacement.
     Source:
       type: string
       enum:

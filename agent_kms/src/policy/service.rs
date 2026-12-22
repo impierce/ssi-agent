@@ -735,6 +735,18 @@ async fn load_verification_policy(state: &KmsState) -> Result<VerificationPolicy
     )
 }
 
+/// How to tell `caller` of the Signature Policy `policy`: by its name, or its ID when it has none, to who may read
+/// it, and as a policy without a name to anyone else.
+pub(crate) async fn told_as(state: &KmsState, caller: &Caller, policy: &SignaturePolicy) -> String {
+    match authorize_query(state, caller, GET_OPERATION, Some(&policy.id)).await {
+        Ok(()) => format!(
+            "the Signature Policy `{}`",
+            policy.name.as_deref().unwrap_or(&policy.id)
+        ),
+        Err(_) => "a Signature Policy".to_string(),
+    }
+}
+
 async fn authorize_query(
     state: &KmsState,
     caller: &Caller,
@@ -2754,6 +2766,43 @@ mod tests {
                 .schedule,
             badges.schedule
         );
+    }
+
+    /// Lets everyone do everything but read a Signature Policy.
+    struct PoliciesUnreadable;
+
+    #[async_trait]
+    impl AuthorizationChecker for PoliciesUnreadable {
+        async fn is_authorized(&self, request: &AuthorizationRequest) -> Result<(), AuthorizationError> {
+            match &request.operation {
+                AuthorizationOperation::Query { operation_name, .. } if *operation_name == GET_OPERATION => {
+                    Err(AuthorizationError::Forbidden)
+                }
+                _ => Ok(()),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_key_in_use_is_told_with_its_policy_only_to_who_may_read_the_policy() {
+        let (mut world, _) = world_with_provider().await;
+        let key = provider_key(&world, ES256).await;
+        let named = SignaturePolicyDraft {
+            name: Some("Secret project".to_string()),
+            ..draft(&["diploma"], vec![SigningEntryDraft::now(&[&key])])
+        };
+        create_signature_policy(&world.state, user(), &named).await.unwrap();
+        let reason = |result: Result<(), DeleteKeyError>| match result {
+            Err(DeleteKeyError::InUse { reason, .. }) => reason,
+            other => panic!("expected a key in use, got {other:?}"),
+        };
+
+        let to_a_reader = reason(delete_key(&world.state, user(), &key).await);
+        world.state.authorization_checker = Arc::new(PoliciesUnreadable);
+        let to_anyone_else = reason(delete_key(&world.state, user(), &key).await);
+
+        assert_eq!(to_a_reader, "the Signature Policy `Secret project` names it");
+        assert_eq!(to_anyone_else, "a Signature Policy names it");
     }
 
     #[tokio::test]

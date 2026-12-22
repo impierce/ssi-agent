@@ -11,7 +11,10 @@ use crate::key::{
 };
 use crate::key_provider::aggregate::KeyProviderType;
 use crate::policy::keys::{kms_key, listed_keys, KeyUsage, ListedKey};
-use crate::policy::{schedule, service::load_signature_policies};
+use crate::policy::{
+    schedule,
+    service::{load_signature_policies, told_as},
+};
 use crate::state::{added_provider, all_keys, AddedProvider, KeyProviderAccessError, KmsState};
 use agent_shared::handlers::{
     authorize_command, command_handler, public_query_handler, query_handler, CommandHandlerError, QueryHandlerError,
@@ -266,7 +269,8 @@ async fn published(
 }
 
 /// Publishes every recorded key that isn't published, such as a key recorded while there was nothing to publish it in,
-/// and returns how many it published. A key that can't be published stays recorded, as a key that isn't published.
+/// and returns how many it published. A key that can't be published stays recorded, as a key that isn't published,
+/// and so does a key that is being deleted.
 ///
 /// # Errors
 ///
@@ -276,8 +280,9 @@ pub async fn publish_unpublished_keys(state: &KmsState) -> Result<usize, Persist
 
     let already = state.key_publication.published_keys().await?;
     let mut count = 0;
-    for (id, reference) in all_keys(state).await?.keys {
-        if already.contains_key(&id) {
+    let AllKeysView { keys, deleting } = all_keys(state).await?;
+    for (id, reference) in keys {
+        if already.contains_key(&id) || deleting.contains(&id) {
             continue;
         }
         let Some(adapter) = state.adapters.get(reference.provider_type, reference.settings.as_ref()) else {
@@ -368,10 +373,7 @@ pub async fn delete_key(state: &KmsState, caller: Caller, id: &str) -> Result<()
     if let (KeyUsage::Signing | KeyUsage::Scheduled, Some(policy)) = policies.usage(id, now) {
         return Err(DeleteKeyError::InUse {
             id: id.to_string(),
-            reason: format!(
-                "the Signature Policy `{}` names it",
-                policy.name.as_deref().unwrap_or(&policy.id)
-            ),
+            reason: format!("{} names it", told_as(state, &caller, policy).await),
         });
     }
     let Some(adapter) = state.adapters.get(reference.provider_type, reference.settings.as_ref()) else {
@@ -387,6 +389,15 @@ pub async fn delete_key(state: &KmsState, caller: Caller, id: &str) -> Result<()
             reason,
         },
     })?;
+    // Recorded once the key is withdrawn, so that a key its provider then fails to delete isn't published again.
+    command_handler(
+        state.authorization_checker.clone(),
+        caller.clone(),
+        id,
+        &state.command.keys,
+        KeyCommand::StartKeyDeletion,
+    )
+    .await?;
     match adapter.delete(&reference.provider_key_id).await {
         Ok(()) | Err(KeyStoreError::NotFound(_)) => {}
         Err(error) => return Err(DeleteKeyError::Provider(error)),
@@ -1105,6 +1116,11 @@ mod tests {
 
         assert!(matches!(result, Err(DeleteKeyError::Provider(_))));
         assert!(publication.published_keys().await.unwrap().is_empty());
+        // The key is being deleted, so it isn't published again, as a key that was never published is.
+        assert_eq!(publish_unpublished_keys(&state).await.unwrap(), 0);
+        assert!(publication.published_keys().await.unwrap().is_empty());
+        let again = delete_key(&state, Caller::Internal, &key.id).await;
+        assert!(matches!(again, Err(DeleteKeyError::Provider(_))));
         let keys = get_keys(&state, Caller::Internal).await.unwrap();
         assert_eq!(keys.len(), 1);
         assert_eq!(

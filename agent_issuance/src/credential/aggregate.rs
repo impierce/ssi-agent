@@ -21,8 +21,6 @@ use identity_kit::sd_jwt_vc::{
 };
 use identity_kit::status_list::{StatusListRef, StatusListToken, StatusType};
 use identity_kit::vc::Timestamp;
-use jsonwebtoken::Header;
-use oid4vc_core::{jwt, Sign as _};
 use oid4vci::credential_format_profiles::ietf_sd_jwt_vc::dc_sd_jwt::{DcSdJwt, DcSdJwtParameters};
 use oid4vci::credential_format_profiles::vc_jose_cose::vc_sd_jwt::{self, VcSdJwt, VcSdJwtParameters};
 use oid4vci::credential_format_profiles::w3c_verifiable_credentials::jwt_vc_json::{
@@ -371,22 +369,7 @@ impl Aggregate for Credential {
                         if !further_signers.is_empty() {
                             return Err(DualSigningUnsupportedForFormat { format: "jwt_vc_json" });
                         }
-                        let did_method = get_preferred_did_method().to_string();
-                        // `jwt::encode` looks the key identifier up again and fails as a whole, so a missing one is
-                        // told apart here: past this check, a failure is the key's.
-                        if services.issuer.key_id(&did_method, algorithm).await.is_none() {
-                            return Err(KeyIdError);
-                        }
-
-                        // jwt::encode sets the header by itself.
-                        json!(jwt::encode(
-                            services.issuer.clone(),
-                            Header::new(algorithm),
-                            vc_jwt_object,
-                            &did_method
-                        )
-                        .await
-                        .map_err(|error| CredentialError::SigningError(error.to_string()))?)
+                        json!(sign_jwt_vc_json(signer, algorithm, &vc_jwt_object).await?)
                     }
                     CredentialFormats::DcSdJwt(_) => {
                         let sd_jwt = sign_dc_sd_jwt(
@@ -1003,6 +986,36 @@ fn jwt_vc_json_algorithm(algorithm: JwsAlgorithm) -> Result<jsonwebtoken::Algori
         algorithm,
         format: "jwt_vc_json",
     })
+}
+
+/// The compact JWT of `claims`, signed by `signer` like every other format: with the key the policy names, as the
+/// verification method it signs as.
+async fn sign_jwt_vc_json(
+    signer: &SubjectSigner,
+    algorithm: jsonwebtoken::Algorithm,
+    claims: &serde_json::Map<String, serde_json::Value>,
+) -> Result<String, CredentialError> {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+
+    let header = jsonwebtoken::Header {
+        kid: signer.kid().map(str::to_owned),
+        ..jsonwebtoken::Header::new(algorithm)
+    };
+    let encoded = |part: Result<Vec<u8>, serde_json::Error>| {
+        part.map(|part| URL_SAFE_NO_PAD.encode(part))
+            .map_err(|error| BuildCredentialError(error.to_string()))
+    };
+    let signing_input = format!(
+        "{}.{}",
+        encoded(serde_json::to_vec(&header))?,
+        encoded(serde_json::to_vec(claims))?
+    );
+    let signature = signer
+        .sign(signing_input.as_bytes())
+        .await
+        .map_err(|error| SigningError(error.to_string()))?;
+
+    Ok(format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(signature)))
 }
 
 /// A failure of the signer is the key's ([`SigningError`]); any other failure to build the SD-JWT is
@@ -1885,9 +1898,15 @@ pub mod credential_tests {
         assert_eq!(result.unwrap_err().to_string(), refusal);
     }
 
+    #[rstest]
+    #[case::sd_jwt(VC2_SD_JWT_CREDENTIAL_CONFIGURATION.clone(), UNSIGNED_VC2_SD_JWT_CREDENTIAL.clone())]
+    #[case::jwt_vc_json(JWT_VC_JSON_VC1_1_CREDENTIAL_CONFIGURATION.clone(), UNSIGNED_VC1_1_CREDENTIAL.clone())]
     #[serial_test::serial]
     #[tokio::test]
-    async fn a_key_a_policy_names_signs_as_the_verification_method_it_is_published_as() {
+    async fn a_key_a_policy_names_signs_as_the_verification_method_it_is_published_as(
+        #[case] credential_configuration: CredentialConfigurationsSupportedObject,
+        #[case] unsigned_credential: serde_json::Value,
+    ) {
         use agent_secret_manager::subject::MethodKey;
         use agent_shared::algorithm_policies::{CredentialSigningKey, SigningKeyMethod};
         use identity_kit::jose::{CompactJws, DefaultVerifier};
@@ -1908,11 +1927,7 @@ pub mod credential_tests {
         let sign = |issuer: Arc<IssuerSubject>, method| {
             with_policies(
                 FixedPolicies::default().with_template_keys("template", &[key(method)]),
-                sign_credential(
-                    issuer,
-                    VC2_SD_JWT_CREDENTIAL_CONFIGURATION.clone(),
-                    UNSIGNED_VC2_SD_JWT_CREDENTIAL.clone(),
-                ),
+                sign_credential(issuer, credential_configuration.clone(), unsigned_credential.clone()),
             )
         };
 

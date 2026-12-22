@@ -156,7 +156,7 @@ pub(crate) async fn listed_keys(state: &KmsState) -> Result<Vec<ListedKey>, Pers
         .into_values()
         .map(|key| ListedKey {
             usage: policies.usage(&key.id, now).0,
-            retired: policies.retired_keys.contains(&key.id),
+            retired: policies.retired_keys.contains_key(&key.id),
             key,
         })
         .collect())
