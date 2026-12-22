@@ -142,13 +142,37 @@ impl Subject {
     /// Fails, naming `method`, when its key isn't available or fails to sign; then nothing else signs for it. A key that
     /// fails to sign becomes [`MethodKey::Unavailable`], naming the failure, and [`Subject::key_failures`] is notified.
     pub async fn sign_for_method(&self, method: &DidUrl, alg: JwsAlgorithm, message: &[u8]) -> anyhow::Result<Vec<u8>> {
+        self.sign_for(method, Some(alg), message).await
+    }
+
+    /// Signs `message` for the verification method `method` with its own key, and never with a configured issuer
+    /// key: for a method that is known to have a key of its own, such as a KMS key a Signature Policy names.
+    ///
+    /// # Errors
+    ///
+    /// Fails, naming `method`, when it has no key of its own, or its key isn't available or fails to sign; then
+    /// nothing else signs for it. A key that fails to sign becomes [`MethodKey::Unavailable`], like in
+    /// [`Subject::sign_for_method`].
+    pub async fn sign_with_method_key(&self, method: &DidUrl, message: &[u8]) -> anyhow::Result<Vec<u8>> {
+        self.sign_for(method, None, message).await
+    }
+
+    /// Signs for `method` with its own key. A method without one signs with the configured issuer key for
+    /// `configured`, or not at all without it.
+    async fn sign_for(
+        &self,
+        method: &DidUrl,
+        configured: Option<JwsAlgorithm>,
+        message: &[u8],
+    ) -> anyhow::Result<Vec<u8>> {
         let key = self.method_keys.lock().await.get(method).cloned();
-        let signer = match key {
-            None => return Ok(self.issuer_signer(alg).await?.sign(message).await?),
-            Some(MethodKey::Unavailable(reason) | MethodKey::Gone(reason)) => {
+        let signer = match (key, configured) {
+            (None, Some(alg)) => return Ok(self.issuer_signer(alg).await?.sign(message).await?),
+            (None, None) => bail!("The key of `{method}` can't sign: it isn't loaded"),
+            (Some(MethodKey::Unavailable(reason) | MethodKey::Gone(reason)), _) => {
                 bail!("The key of `{method}` can't sign: {reason}")
             }
-            Some(MethodKey::Available(signer)) => signer,
+            (Some(MethodKey::Available(signer)), _) => signer,
         };
 
         let error = match signer.sign(message).await {

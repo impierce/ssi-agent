@@ -10,6 +10,8 @@ use crate::key::{
     views::AllKeysView,
 };
 use crate::key_provider::aggregate::KeyProviderType;
+use crate::policy::keys::{kms_key, listed_keys, KeyUsage, ListedKey};
+use crate::policy::{schedule, service::load_signature_policies};
 use crate::state::{added_provider, all_keys, AddedProvider, KeyProviderAccessError, KmsState};
 use agent_shared::handlers::{
     authorize_command, command_handler, public_query_handler, query_handler, CommandHandlerError, QueryHandlerError,
@@ -263,6 +265,31 @@ async fn published(
     }
 }
 
+/// Publishes every recorded key that isn't published, such as a key recorded while there was nothing to publish it in,
+/// and returns how many it published. A key that can't be published stays recorded, as a key that isn't published.
+///
+/// # Errors
+///
+/// Fails when the keys or what they are published in can't be loaded.
+pub async fn publish_unpublished_keys(state: &KmsState) -> Result<usize, PersistenceError> {
+    let _guard = state.key_changes.lock().await;
+
+    let already = state.key_publication.published_keys().await?;
+    let mut count = 0;
+    for (id, reference) in all_keys(state).await?.keys {
+        if already.contains_key(&id) {
+            continue;
+        }
+        let Some(adapter) = state.adapters.get(reference.provider_type, reference.settings.as_ref()) else {
+            warn!(key_id = %id, provider_type = %reference.provider_type, "Recorded key not published: no adapter for its provider");
+            continue;
+        };
+        let key = published(state.key_publication.as_ref(), adapter, id, reference).await;
+        count += usize::from(key.published.is_some());
+    }
+    Ok(count)
+}
+
 /// The type of the keys created for `algorithm`, or `None` when keys aren't created for it: only for
 /// [`CREDENTIAL_SIGNING_ALGORITHMS`].
 fn key_type(algorithm: JwsAlgorithm) -> Option<KeyType> {
@@ -309,10 +336,13 @@ pub enum DeleteKeyError {
 /// reached with the settings it was recorded with. A key that is withdrawn already, or that the provider no longer
 /// has, counts as withdrawn or deleted there, so an interrupted deletion can be retried.
 ///
+/// A key stays while an entry of a Signature Policy that is in force or yet to start names it. An entry that ended
+/// doesn't keep it.
+///
 /// # Errors
 ///
-/// Fails when the caller isn't authorized, there is no such key, it stays published or can't be withdrawn, this
-/// instance has no adapter for its provider, or the provider fails to delete it.
+/// Fails when the caller isn't authorized, there is no such key, a Signature Policy names it, it stays published or
+/// can't be withdrawn, this instance has no adapter for its provider, or the provider fails to delete it.
 pub async fn delete_key(state: &KmsState, caller: Caller, id: &str) -> Result<(), DeleteKeyError> {
     authorize_command(
         state.authorization_checker.as_ref(),
@@ -330,6 +360,20 @@ pub async fn delete_key(state: &KmsState, caller: Caller, id: &str) -> Result<()
     else {
         return Err(DeleteKeyError::NotFound(id.to_string()));
     };
+
+    // No policy is saved in between: a key a policy comes to name stays.
+    let _saving = state.policy_saves.lock().await;
+    let policies = load_signature_policies(state).await?;
+    let now = schedule::whole_seconds((state.policy.clock)());
+    if let (KeyUsage::Signing | KeyUsage::Scheduled, Some(policy)) = policies.usage(id, now) {
+        return Err(DeleteKeyError::InUse {
+            id: id.to_string(),
+            reason: format!(
+                "the Signature Policy `{}` names it",
+                policy.name.as_deref().unwrap_or(&policy.id)
+            ),
+        });
+    }
     let Some(adapter) = state.adapters.get(reference.provider_type, reference.settings.as_ref()) else {
         return Err(DeleteKeyError::Unsupported(reference.provider_type));
     };
@@ -415,33 +459,33 @@ pub async fn signing_key(state: &KmsState, id: &str) -> Result<KeySigner<Arc<dyn
     .map_err(SigningKeyError::Unusable)
 }
 
-/// Returns the keys this instance recorded and didn't delete, in the order they were recorded, each with how it is
-/// published.
+/// Returns every key a Signature Policy can name: the built-in keys of the issuer, then the keys this instance
+/// recorded and didn't delete, in the order they were recorded. Each is told with how it is published, whether it can
+/// sign, and how the Signature Policies use it.
 ///
 /// # Errors
 ///
-/// Fails when the caller isn't authorized, or the keys or what they are published in can't be loaded.
-pub async fn get_keys(state: &KmsState, caller: Caller) -> Result<Vec<RecordedKey>, QueryHandlerError> {
-    let view = query_handler(
+/// Fails when the caller isn't authorized, or the keys, what they are published in or the policies can't be loaded.
+pub async fn get_keys(state: &KmsState, caller: Caller) -> Result<Vec<ListedKey>, QueryHandlerError> {
+    query_handler(
         state.authorization_checker.clone(),
         caller,
         AllKeysView::ID,
         None,
         &state.query.all_keys,
     )
-    .await?
-    .unwrap_or_default();
+    .await?;
 
-    let mut published = state.key_publication.published_keys().await?;
-    Ok(view
-        .keys
-        .into_iter()
-        .map(|(id, reference)| RecordedKey {
-            published: published.remove(&id),
-            id,
-            reference,
-        })
-        .collect())
+    Ok(listed_keys(state).await?)
+}
+
+/// A key that was just created or imported, as [`get_keys`] lists it: no policy names it yet.
+pub async fn listed(state: &KmsState, key: RecordedKey) -> ListedKey {
+    ListedKey {
+        key: kms_key(state, key.id, key.reference, key.published).await,
+        usage: KeyUsage::Unused,
+        retired: false,
+    }
 }
 
 #[cfg(test)]
@@ -634,7 +678,7 @@ mod tests {
             .await
             .unwrap()
             .into_iter()
-            .map(|key| key.id)
+            .map(|key| key.key.id)
             .collect()
     }
 
@@ -975,7 +1019,10 @@ mod tests {
         let key = create(&state, Some("issuer")).await.unwrap();
 
         assert_eq!(key.published, None);
-        assert_eq!(get_keys(&state, Caller::Internal).await.unwrap(), [key]);
+        assert_eq!(
+            get_keys(&state, Caller::Internal).await.unwrap(),
+            [listed(&state, key).await]
+        );
     }
 
     #[tokio::test]
@@ -988,8 +1035,33 @@ mod tests {
 
         let keys = get_keys(&state, Caller::Internal).await.unwrap();
 
-        let listed: Vec<Option<PublishedKey>> = keys.into_iter().map(|key| key.published).collect();
-        assert_eq!(listed, [Some(published_as(&published.id)), None]);
+        let listed: Vec<Option<String>> = keys.into_iter().map(|key| key.key.verification_method).collect();
+        assert_eq!(listed, [Some(published_as(&published.id).name), None]);
+    }
+
+    #[tokio::test]
+    async fn keys_that_are_not_published_are_published_later() {
+        let provider = Arc::new(TestProvider::default());
+        let (state, publication) = publishing_state(&provider).await;
+        let published = create(&state, Some("published")).await.unwrap();
+        publication.fails.store(true, std::sync::atomic::Ordering::Relaxed);
+        let unpublished = create(&state, Some("unpublished")).await.unwrap();
+
+        let failing = publish_unpublished_keys(&state).await.unwrap();
+        publication.fails.store(false, std::sync::atomic::Ordering::Relaxed);
+        let caught_up = publish_unpublished_keys(&state).await.unwrap();
+        let again = publish_unpublished_keys(&state).await.unwrap();
+
+        assert_eq!((failing, caught_up, again), (0, 1, 0));
+        let keys = get_keys(&state, Caller::Internal).await.unwrap();
+        let listed: Vec<Option<String>> = keys.into_iter().map(|key| key.key.verification_method).collect();
+        assert_eq!(
+            listed,
+            [
+                Some(published_as(&published.id).name),
+                Some(published_as(&unpublished.id).name)
+            ]
+        );
     }
 
     #[tokio::test]
@@ -1035,7 +1107,10 @@ mod tests {
         assert!(publication.published_keys().await.unwrap().is_empty());
         let keys = get_keys(&state, Caller::Internal).await.unwrap();
         assert_eq!(keys.len(), 1);
-        assert_eq!((keys[0].id.as_str(), &keys[0].published), (key.id.as_str(), &None));
+        assert_eq!(
+            (keys[0].key.id.as_str(), &keys[0].key.verification_method),
+            (key.id.as_str(), &None)
+        );
     }
 
     #[tokio::test]

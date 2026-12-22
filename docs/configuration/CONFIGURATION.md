@@ -356,28 +356,34 @@ needs them created by hand, until the KMS leaves development and gets an upgrade
 
 ##### Signature Policies and the Default Verification Policy
 
-With the flag enabled, policies decide which algorithms sign and verify credentials, and
-`signing_algorithms_supported` (`enabled`, `preferred`) is ignored:
+With the flag enabled, policies decide which keys sign credentials and which algorithms are accepted when verifying,
+and `signing_algorithms_supported` (`enabled`, `preferred`) is ignored:
 
-- A **Signature Policy** names the algorithms the credentials of its templates are signed with, as a Schedule:
-  entries of a start (`effectiveFrom`) and one or two of `ES256`, `EdDSA` and `ML-DSA-65`. The entry in force when a
-  credential is signed decides, so an offer created under one entry and redeemed under the next is signed under the
-  next. The **Default Signature Policy** covers every template no other policy names. At most one other policy names
-  a template.
-- An entry with two algorithms signs one credential with both, from the same issuer DID and each with its own `kid`,
+- A **Signature Policy** names the keys the credentials of its templates are signed with, as a Schedule: entries of a
+  start (`effectiveFrom`) and one key, or two keys of different algorithms. The algorithm of a signature follows from
+  its key: `ES256`, `EdDSA` or `ML-DSA-65`. The entry in force when a credential is signed decides, so an offer
+  created under one entry and redeemed under the next is signed under the next. The **Default Signature Policy**
+  covers every template no other policy names. At most one other policy names a template.
+- `get-all-keys` lists the keys a policy can name: the **built-in keys** the issuer is configured with (`ES256` and
+  `EdDSA`), then the keys created in a key provider or imported from one. A key of a provider is added to the
+  `did:web` document when it is created or imported, and signs as that verification method.
+- `replace-signing-key` replaces a key by another of its algorithm in every Signature Policy at once, from now or
+  from a later moment, such as when a key is rotated. The replaced key is **retired**: no new entry names it, and what
+  it signed keeps verifying until the key is deleted. A key stays while an entry in force or yet to start names it.
+- An entry with two keys signs one credential with both, from the same issuer DID and each with its own `kid`,
   in JWS General JSON Serialization (RFC 7515, section 7.2.1, as SD-JWT allows it in RFC 9901, section 8). An entry
-  with one algorithm signs in compact serialization. Wallets and verifiers that only read compact JWS can't read a
-  credential signed with two algorithms. A `jwt_vc_json` credential can't be signed with two algorithms, nor with
-  ML-DSA.
+  with one key signs in compact serialization. Wallets and verifiers that only read compact JWS can't read a
+  credential signed with two keys. A `jwt_vc_json` credential can't be signed with two keys, nor with ML-DSA.
 - The credentials of a template with the data model `w3c_vc_data_model_v1-1` or the holder type `organization` are
-  issued as `jwt_vc_json`. Saving or deleting a policy is refused when an entry with ML-DSA or two algorithms would
+  issued as `jwt_vc_json`. Saving or deleting a policy is refused when an entry with ML-DSA or two keys would
   then come to decide for such a template, or decide for it longer than it does (`format-not-signable`), unless the
   template is archived. What is stored refuses nothing: a template created under such an entry is warned about in the
   summary of the policy the entry belongs to, and its credentials are not issued.
-- When an algorithm of the entry in force has no key that can sign for the issuing DID, credentials of the affected
-  templates are not issued ([No Signing Key For Algorithm](../problem-details/issuance.md#no-signing-key-for-algorithm)).
-  No other algorithm signs instead. `did:key` and `did:jwk` issuers sign with ES256 or EdDSA only, and never with two
-  algorithms. `get-signing-algorithms` tells which algorithms are ready.
+- When a key of the entry in force can't sign for the issuing DID, credentials of the affected templates are not
+  issued ([Signing Key Unusable](../problem-details/issuance.md#signing-key-unusable),
+  [No Signing Key For Algorithm](../problem-details/issuance.md#no-signing-key-for-algorithm)). No other key signs
+  instead. `did:key` and `did:jwk` issuers sign with a built-in key only, and never with two keys. `get-all-keys`
+  tells which keys can sign.
 - The **Default Verification Policy** names the algorithms accepted when credentials and presentations are verified,
   as a Schedule too. The entry in force when a response is verified decides, also when its request advertised other
   algorithms. It holds for the issuer's signature of a credential, for the holder's signature of a presentation and
@@ -392,22 +398,22 @@ With the flag enabled, policies decide which algorithms sign and verify credenti
   for `dc+sd-jwt` queries and for `vc+sd-jwt` queries without cryptographic holder binding. A presentation signed by
   the holder as a W3C Verifiable Presentation carries compact credentials only. The wallet of UniCore verifies a
   received credential in this serialization, but does not store or present it.
-- The issuer metadata names the algorithms in force when it is read.
-- Authorization requests, access tokens, status list tokens and Domain Linkage Credentials are signed with ES256,
-  whatever the policies say. A Domain Linkage Credential is only issued for an ES256 verification method.
+- The issuer metadata names the algorithms of the keys in force when it is read.
+- Authorization requests, access tokens, status list tokens and Domain Linkage Credentials are signed with the
+  built-in ES256 key, whatever the policies say. A Domain Linkage Credential is only issued for an ES256 verification method.
 - `did:key` and `did:jwk` documents are created for ES256 and EdDSA.
 
 When UniCore first starts with the flag enabled, it creates the Default Signature Policy with one entry from that
-moment, `ES256`, and the Default Verification Policy with one entry from that moment, `ES256` and `EdDSA`. Nothing is
+moment, the built-in `ES256` key, and the Default Verification Policy with one entry from that moment, `ES256` and `EdDSA`. Nothing is
 read from the configuration for this.
 
 **Upgrade note:** a deployment that prefers EdDSA (`signing_algorithms_supported.eddsa.preferred`) signs credentials
-with ES256 once the flag is enabled. To keep EdDSA, change the Default Signature Policy with
-`update-signature-policy` after the first start. Authorization requests, access tokens, status list tokens and Domain
+with ES256 once the flag is enabled. To keep EdDSA, name the built-in `EdDSA` key in the Default Signature Policy
+with `update-signature-policy` after the first start. Authorization requests, access tokens, status list tokens and Domain
 Linkage Credentials are then signed with ES256 either way.
 
 The policies are read and changed with the `*-signature-policy`, `get-template-signing-schedules`,
-`get-signing-algorithms` and `*-verification-policy` endpoints (see the OpenAPI document), and their changes are
+`replace-signing-key` and `*-verification-policy` endpoints (see the OpenAPI document), and their changes are
 published as [integration events](../integration-events.md).
 
 Progress:

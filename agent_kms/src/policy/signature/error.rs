@@ -12,6 +12,9 @@ pub enum SignaturePolicyError {
     /// The policy isn't saved, for every reason listed.
     #[error("The Signature Policy is refused: {}", messages(.0))]
     Refused(Vec<Finding>),
+    /// The key isn't replaced, for every reason listed.
+    #[error("The key can't be replaced: {}", messages(.0))]
+    ReplacementRefused(Vec<Finding>),
     /// The policy isn't deleted, for every reason listed.
     #[error("The Signature Policy can't be deleted: {}", messages(.0))]
     DeletionRefused(Vec<Finding>),

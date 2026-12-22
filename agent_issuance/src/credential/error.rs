@@ -36,6 +36,10 @@ pub enum CredentialError {
         algorithm: JwsAlgorithm,
         did_method: SupportedDidMethod,
     },
+    /// A key the Signature Policy in force names can't sign, for the given reason, so nothing signs the credential; no
+    /// other key signs instead.
+    #[error("{0}")]
+    SigningKeyUnusable(String),
     /// The configured preferred signing algorithm, which signs credentials, is one UniCore can't sign credentials with,
     /// such as HS256: a configuration error.
     #[error("The preferred signing algorithm {0:?} can't sign credentials")]
@@ -52,6 +56,6 @@ pub enum CredentialError {
     #[error("A `{format}` credential can't be signed with two algorithms")]
     DualSigningUnsupportedForFormat { format: &'static str },
     /// The Signature Policies could not be read, so nothing is signed.
-    #[error("The algorithms to sign the credential with are unknown: {0}")]
+    #[error("The keys to sign the credential with are unknown: {0}")]
     SigningPoliciesUnavailable(String),
 }

@@ -70,12 +70,6 @@ async fn issues_an_ml_dsa_credential_with_an_in_memory_kms_key() {
         json!({ "providerType": "in_memory", "algorithm": "ML-DSA-65" }),
     )
     .await;
-    post(
-        &app,
-        "/v0/select-signing-key",
-        json!({ "verificationMethodId": key["verificationMethodId"] }),
-    )
-    .await;
     let (_, template) = post(
         &app,
         "/v0/create-new-template",
@@ -93,7 +87,7 @@ async fn issues_an_ml_dsa_credential_with_an_in_memory_kms_key() {
         "/v0/create-signature-policy",
         json!({
             "templateIds": [template["id"]],
-            "schedule": [{ "effectiveFrom": "now", "algorithms": ["ML-DSA-65"] }]
+            "schedule": [{ "effectiveFrom": "now", "keyIds": [key["id"]] }]
         }),
     )
     .await;
@@ -118,5 +112,6 @@ async fn issues_an_ml_dsa_credential_with_an_in_memory_kms_key() {
     let method: DidUrl = serde_json::from_value(key["verificationMethodId"].clone()).unwrap();
     let public_key = document.verification_method(&method).unwrap().public_key_jwk().unwrap();
     let jws = CompactJws::decode(issuer_signed_jwt).unwrap();
+    assert_eq!(jws.kid(), Some(method.as_str()));
     assert!(jws.verify(&DefaultVerifier, public_key).is_ok());
 }

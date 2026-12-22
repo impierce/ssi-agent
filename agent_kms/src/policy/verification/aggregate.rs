@@ -43,7 +43,7 @@ impl VerificationPolicy {
         if self.schedule.is_empty() {
             return Err(VerificationPolicyError::NotSeeded);
         }
-        schedule::merge(&self.schedule, draft, now, None).map_err(VerificationPolicyError::Refused)
+        schedule::merge(&self.schedule, draft, now).map_err(VerificationPolicyError::Refused)
     }
 }
 

@@ -1,5 +1,5 @@
 use crate::policy::ports::TemplateInfo;
-use crate::policy::schedule::ScheduleEntryDraft;
+use crate::policy::schedule::{EffectiveFrom, EntryKey, SigningEntryDraft};
 use chrono::{DateTime, Utc};
 use shared_kernel::authorization::CommandOperation;
 
@@ -12,7 +12,7 @@ pub struct SignaturePolicyDraft {
     /// The templates the policy names. Ignored for the Default, which covers every template no other policy names.
     pub template_ids: Vec<String>,
     /// The entries from now on; those of the past are kept as they are.
-    pub schedule: Vec<ScheduleEntryDraft>,
+    pub schedule: Vec<SigningEntryDraft>,
 }
 
 #[derive(Debug)]
@@ -25,19 +25,30 @@ pub enum SignaturePolicyCommand {
         /// The moment of saving: where entries "from now" start, and what tells past entries from future ones.
         now: DateTime<Utc>,
         /// The templates as they are known at `now`. No entry may come to decide for one whose credentials its
-        /// algorithms can't sign.
+        /// keys can't sign.
         templates: Vec<TemplateInfo>,
+        /// The keys that exist at `now`. A new entry names no other.
+        keys: Vec<EntryKey>,
     },
     UpdatePolicy {
         policy_id: String,
         draft: SignaturePolicyDraft,
         now: DateTime<Utc>,
         templates: Vec<TemplateInfo>,
+        keys: Vec<EntryKey>,
     },
     DeletePolicy {
         policy_id: String,
         now: DateTime<Utc>,
         templates: Vec<TemplateInfo>,
+    },
+    /// Replaces a key by another of its algorithm in every policy: from `effective_from` on, the entries that name
+    /// `key` name `replacement` instead. `key` is retired from the moment of saving.
+    ReplaceKey {
+        key: EntryKey,
+        replacement: EntryKey,
+        effective_from: EffectiveFrom,
+        now: DateTime<Utc>,
     },
 }
 
@@ -48,6 +59,7 @@ impl CommandOperation for SignaturePolicyCommand {
             Self::CreatePolicy { .. } => CREATE_OPERATION,
             Self::UpdatePolicy { .. } => UPDATE_OPERATION,
             Self::DeletePolicy { .. } => "kms.signature_policies.delete",
+            Self::ReplaceKey { .. } => "kms.signature_policies.replace_key",
         }
     }
 }

@@ -407,6 +407,14 @@ pub async fn state_at(subject: Arc<Subject>, clock: Clock) -> io::Result<Applica
         .map_err(io::Error::other)?;
     agent_identity::service::lifecycle::spawn_maintenance(&identity_state);
     agent_identity::document::keys::spawn_key_retry(&identity_state, key_source);
+    if let Some(kms_state) = &kms_state {
+        // A key recorded while the `did:web` document wasn't enabled is published now that it may be.
+        match agent_kms::key::service::publish_unpublished_keys(kms_state).await {
+            Ok(0) => {}
+            Ok(count) => info!(count, "Recorded keys published in the `did:web` document"),
+            Err(error) => warn!(%error, "Publishing recorded keys failed"),
+        }
+    }
     agent_issuance::state::initialize(&issuance_state).await.unwrap();
     // Templates published under an earlier version are advertised as this version derives them.
     resync_credential_configurations(issuance_state.clone(), &library_state).await;

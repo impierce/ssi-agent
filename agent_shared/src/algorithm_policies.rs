@@ -1,7 +1,7 @@
-//! Which algorithms sign and which are accepted, for the code that signs and verifies.
+//! Which keys and algorithms sign and which algorithms are accepted, for the code that signs and verifies.
 //!
 //! Without the `kms` feature flag, the configuration decides (`signing_algorithms_supported`). With it, Signature
-//! Policies decide how credentials of templates are signed, the Default Verification Policy decides which algorithms
+//! Policies decide which keys sign the credentials of templates, the Default Verification Policy decides which algorithms
 //! are accepted when verifying, and everything else is signed with [`PROTOCOL_SIGNING_ALGORITHM`]. The functions of
 //! this module answer for either case, so their callers don't tell the two apart.
 
@@ -31,7 +31,8 @@ pub const PROTOCOL_SIGNING_ALGORITHM: JwsAlgorithm = JwsAlgorithm::ES256;
 /// `AKP` key of ML-DSA-65 are those of RFC 9964.
 pub const POLICY_ALGORITHMS: [JwsAlgorithm; 3] = [JwsAlgorithm::ES256, JwsAlgorithm::EdDSA, JwsAlgorithm::MlDsa65];
 
-/// The algorithms of the first entry of the Default Signature Policy.
+/// The algorithms of the first entry of the Default Signature Policy, which names the issuer key configured for
+/// each.
 pub const DEFAULT_SIGNATURE_POLICY_SEED: [JwsAlgorithm; 1] = [JwsAlgorithm::ES256];
 
 /// The algorithms of the first entry of the Default Verification Policy.
@@ -46,9 +47,60 @@ pub const ISSUER_DOCUMENT_ALGORITHMS: [jsonwebtoken::Algorithm; 2] =
 #[error("The policies can't be read: {0}")]
 pub struct PoliciesUnavailable(pub String);
 
+/// How the key of a credential signature signs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SigningKeyMethod {
+    /// As the issuer key configured for its algorithm.
+    Configured,
+    /// As this verification method of the issuer's DID document, which only this key signs for.
+    Published(String),
+    /// Not at all, for this reason. Nothing signs in its place.
+    Unusable(String),
+}
+
+/// A key a credential is signed with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CredentialSigningKey {
+    /// The key as a Signature Policy names it. `None` when no policy decides.
+    pub key_id: Option<String>,
+    pub algorithm: JwsAlgorithm,
+    pub method: SigningKeyMethod,
+}
+
+impl CredentialSigningKey {
+    /// The issuer key configured for `algorithm`.
+    #[must_use]
+    pub fn configured(algorithm: JwsAlgorithm) -> Self {
+        Self {
+            key_id: None,
+            algorithm,
+            method: SigningKeyMethod::Configured,
+        }
+    }
+}
+
 /// The policies of this instance, resolved for the current time.
 #[async_trait]
 pub trait AlgorithmPolicies: Send + Sync {
+    /// The keys credentials of `template_id` are signed with now: one, or two of different algorithms for Dual
+    /// Signing. Without a template, those of the Default Signature Policy. Unless told otherwise, the issuer keys
+    /// configured for [`credential_signing_algorithms`](Self::credential_signing_algorithms).
+    ///
+    /// # Errors
+    ///
+    /// Fails when the policies can't be read.
+    async fn credential_signing_keys(
+        &self,
+        template_id: Option<&str>,
+    ) -> Result<Vec<CredentialSigningKey>, PoliciesUnavailable> {
+        Ok(self
+            .credential_signing_algorithms(template_id)
+            .await?
+            .into_iter()
+            .map(CredentialSigningKey::configured)
+            .collect())
+    }
+
     /// The algorithms credentials of `template_id` are signed with now: one, or two for Dual Signing. Without a
     /// template, those of the Default Signature Policy.
     ///
@@ -125,6 +177,28 @@ pub async fn credential_signing_algorithms(
     }
 }
 
+/// The keys credentials of `template_id` are signed with now.
+///
+/// When policies decide, those of the Signature Policy entry in force for the template; before any policy is
+/// installed, the issuer keys configured for [`DEFAULT_SIGNATURE_POLICY_SEED`]. Otherwise the issuer key configured
+/// for the preferred signing algorithm.
+///
+/// # Errors
+///
+/// Fails when the policies can't be read, or the preferred signing algorithm can't sign credentials.
+pub async fn credential_signing_keys(
+    template_id: Option<&str>,
+) -> Result<Vec<CredentialSigningKey>, CredentialSigningAlgorithmsError> {
+    match installed().filter(|_| policies_decide()) {
+        Some(policies) => Ok(policies.credential_signing_keys(template_id).await?),
+        None => Ok(credential_signing_algorithms(template_id)
+            .await?
+            .into_iter()
+            .map(CredentialSigningKey::configured)
+            .collect()),
+    }
+}
+
 /// The algorithms accepted now when verifying the issuer's signature of a credential or the holder's signature of a
 /// presentation. `None` when no policy restricts them: the `kms` feature flag is disabled.
 ///
@@ -185,8 +259,8 @@ pub fn issuer_document_algorithms() -> Vec<jsonwebtoken::Algorithm> {
 #[cfg(feature = "test_utils")]
 pub mod test_utils {
     use super::{
-        async_trait, install_algorithm_policies, remove_algorithm_policies, AlgorithmPolicies, Arc, JwsAlgorithm,
-        PoliciesUnavailable,
+        async_trait, install_algorithm_policies, remove_algorithm_policies, AlgorithmPolicies, Arc,
+        CredentialSigningKey, JwsAlgorithm, PoliciesUnavailable,
     };
     use crate::config::set_config;
     use std::collections::HashMap;
@@ -197,6 +271,8 @@ pub mod test_utils {
     #[derive(Debug, Clone, Default)]
     pub struct FixedPolicies {
         pub by_template: HashMap<String, Vec<JwsAlgorithm>>,
+        /// The keys that sign per template, where they aren't the configured issuer keys of its algorithms.
+        pub keys_by_template: HashMap<String, Vec<CredentialSigningKey>>,
         pub default: Vec<JwsAlgorithm>,
         pub accepted: Vec<JwsAlgorithm>,
         pub unavailable: bool,
@@ -220,6 +296,14 @@ pub mod test_utils {
             self
         }
 
+        /// These policies, with the credentials of `template_id` signed with `keys`.
+        #[must_use]
+        pub fn with_template_keys(mut self, template_id: &str, keys: &[CredentialSigningKey]) -> Self {
+            let algorithms: Vec<JwsAlgorithm> = keys.iter().map(|key| key.algorithm).collect();
+            self.keys_by_template.insert(template_id.to_string(), keys.to_vec());
+            self.with_template(template_id, &algorithms)
+        }
+
         fn checked(&self) -> Result<(), PoliciesUnavailable> {
             if self.unavailable {
                 return Err(PoliciesUnavailable("the policies are not seeded".to_string()));
@@ -230,6 +314,22 @@ pub mod test_utils {
 
     #[async_trait]
     impl AlgorithmPolicies for FixedPolicies {
+        async fn credential_signing_keys(
+            &self,
+            template_id: Option<&str>,
+        ) -> Result<Vec<CredentialSigningKey>, PoliciesUnavailable> {
+            if let Some(keys) = template_id.and_then(|template_id| self.keys_by_template.get(template_id)) {
+                self.checked()?;
+                return Ok(keys.clone());
+            }
+            Ok(self
+                .credential_signing_algorithms(template_id)
+                .await?
+                .into_iter()
+                .map(CredentialSigningKey::configured)
+                .collect())
+        }
+
         async fn credential_signing_algorithms(
             &self,
             template_id: Option<&str>,

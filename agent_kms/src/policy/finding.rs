@@ -16,14 +16,22 @@ pub enum FindingType {
     EntryInPast,
     /// Two entries are less than a minute apart.
     EntriesTooClose,
-    /// An entry names no algorithm.
+    /// An entry of the Default Verification Policy names no algorithm.
     EntryWithoutAlgorithm,
-    /// An entry of a Signature Policy names more than two algorithms.
-    TooManyAlgorithms,
-    /// An entry names an algorithm twice.
+    /// An entry of a Signature Policy names no key.
+    EntryWithoutKey,
+    /// An entry of a Signature Policy names more than two keys.
+    TooManyKeys,
+    /// An entry names an algorithm twice, or two keys of one algorithm.
     DuplicateAlgorithm,
-    /// An entry names an algorithm that policies can't name.
+    /// An entry names an algorithm that policies can't name, or a key of one.
     AlgorithmNotAllowed,
+    /// An entry names a key that doesn't exist.
+    KeyNotFound,
+    /// A new entry names a key that was replaced by another.
+    KeyRetired,
+    /// A key is replaced by itself, or by a key of another algorithm.
+    ReplacementNotAllowed,
     /// An entry in the past is changed.
     PastEntryChanged,
     /// The Schedule has no entry.
@@ -34,14 +42,13 @@ pub enum FindingType {
     TemplateNotFound,
     /// A template is newly named whose status isn't `draft` or `published`.
     TemplateNotNameable,
-    /// No key of an algorithm can sign for the issuing DID: an error for an entry that starts now, a warning for a
-    /// later one.
-    AlgorithmNotReady,
+    /// A key can't sign for the issuing DID: an error for an entry that starts now, a warning for a later one.
+    KeyNotReady,
     /// The credentials of a template are issued in a format the algorithms of an entry can't sign: an error when a
     /// save or a deletion makes the entry decide for the template, a warning for what is stored.
     FormatNotSignable,
-    /// The issuing DID method has one DID per algorithm, and an entry changes the algorithm.
-    DidChangesWithAlgorithm,
+    /// The issuing DID method has one DID per key, and an entry changes the key.
+    DidChangesWithKey,
     /// Every template the policy named was deleted.
     CoversNoTemplates,
     /// A named template is archived.
@@ -61,6 +68,10 @@ pub struct Finding {
     /// The other policy of a Policy Conflict.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy_id: Option<String>,
+    /// The key the finding is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_id: Option<String>,
+    /// The algorithm the finding is about, or that of its key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub algorithm: Option<String>,
     /// The start of the entry the finding is about.
@@ -76,6 +87,7 @@ impl Finding {
             message: message.into(),
             template_id: None,
             policy_id: None,
+            key_id: None,
             algorithm: None,
             effective_from: None,
         }
@@ -90,6 +102,12 @@ impl Finding {
     #[must_use]
     pub fn with_policy(mut self, policy_id: impl Into<String>) -> Self {
         self.policy_id = Some(policy_id.into());
+        self
+    }
+
+    #[must_use]
+    pub fn with_key(mut self, key_id: impl Into<String>) -> Self {
+        self.key_id = Some(key_id.into());
         self
     }
 

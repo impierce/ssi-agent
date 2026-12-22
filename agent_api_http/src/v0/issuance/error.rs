@@ -72,6 +72,11 @@ impl IntoApiErrorExt for CredentialError {
                 .type_url(type_url("issuance#no-signing-key-for-algorithm"))
                 .source(self)
                 .finish(),
+            SigningKeyUnusable(_) => ApiError::builder(StatusCode::UNPROCESSABLE_ENTITY)
+                .title("Signing Key Unusable")
+                .type_url(type_url("issuance#signing-key-unusable"))
+                .source(self)
+                .finish(),
             UnsupportedSigningAlgorithmForFormat { .. } | DualSigningUnsupportedForFormat { .. } => {
                 ApiError::builder(StatusCode::UNPROCESSABLE_ENTITY)
                     .title("Unsupported Signing Algorithm For Format")
@@ -407,6 +412,7 @@ impl IntoPublicError for CredentialError {
             | SigningError(_)
             | UnsupportedPreferredSigningAlgorithm(_)
             | NoSigningKeyForAlgorithm { .. }
+            | SigningKeyUnusable(_)
             | UnsupportedSigningAlgorithmForFormat { .. }
             | DualSigningUnsupportedForFormat { .. }
             | SigningPoliciesUnavailable(_) => PublicError::InternalServerError,
@@ -635,6 +641,25 @@ pub mod tests {
     }
 
     #[tokio::test]
+    async fn a_signing_key_that_cannot_sign_is_its_problem_type() {
+        let error = CredentialError::SigningKeyUnusable(
+            "The key `issuer` can't sign: It isn't in the `did:web` document".to_string(),
+        );
+
+        let problem = into_json_value(error.into_api_error().into_axum_response()).await;
+
+        assert_eq!(
+            problem,
+            json!({
+                "type": type_url("issuance#signing-key-unusable"),
+                "title": "Signing Key Unusable",
+                "status": 422,
+                "detail": "The key `issuer` can't sign: It isn't in the `did:web` document"
+            })
+        );
+    }
+
+    #[tokio::test]
     async fn no_signing_key_for_algorithm_is_its_problem_type() {
         let error = CredentialError::NoSigningKeyForAlgorithm {
             algorithm: identity_kit::jose::JwsAlgorithm::MlDsa65,
@@ -824,6 +849,7 @@ pub mod tests {
                     algorithm: identity_kit::jose::JwsAlgorithm::MlDsa65,
                     did_method: agent_shared::config::SupportedDidMethod::Web,
                 },
+                CredentialError::SigningKeyUnusable("error".to_string()),
                 CredentialError::UnsupportedSigningAlgorithmForFormat {
                     algorithm: identity_kit::jose::JwsAlgorithm::MlDsa65,
                     format: "jwt_vc_json",

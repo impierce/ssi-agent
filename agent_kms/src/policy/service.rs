@@ -1,23 +1,25 @@
-//! The three jobs of the policy engine: resolve the algorithms in force, validate a drafted policy, and summarise what
-//! each template is signed with, now and next. Everything a caller sees of policies is computed here.
+//! The three jobs of the policy engine: resolve the keys and algorithms in force, validate a drafted policy, and
+//! summarise what each template is signed with, now and next. Everything a caller sees of policies is computed here.
 
 use crate::policy::finding::{messages, Finding, FindingType};
-use crate::policy::ports::{TemplateInfo, TemplateLogo, TemplateStatus};
-use crate::policy::schedule::{self, ScheduleEntry, ScheduleEntryDraft};
+use crate::policy::keys::{kms_key, signing_keys, SigningKey};
+use crate::policy::ports::{is_built_in_key, TemplateInfo, TemplateLogo, TemplateStatus};
+use crate::policy::schedule::{self, EffectiveFrom, EntryKey, ScheduleEntry, ScheduleEntryDraft, SigningEntry};
 use crate::policy::signature::{
     aggregate::{
         ResolvedEntry, SignaturePolicies, SignaturePolicy, Target, Unsignable, DEFAULT_POLICY_ID, DEFAULT_POLICY_NAME,
-        MAX_SIGNING_ALGORITHMS,
     },
     command::{SignaturePolicyCommand, SignaturePolicyDraft, ValidateSignaturePolicy},
     error::SignaturePolicyError,
-    views::{SignaturePoliciesView, GET_OPERATION, SIGNING_ALGORITHMS_OPERATION},
+    views::{SignaturePoliciesView, GET_OPERATION},
 };
 use crate::policy::verification::{
     aggregate::VerificationPolicy, command::VerificationPolicyCommand, error::VerificationPolicyError,
 };
-use crate::state::KmsState;
-use agent_shared::algorithm_policies::{AlgorithmPolicies, PoliciesUnavailable, POLICY_ALGORITHMS};
+use crate::state::{all_keys, KmsState};
+use agent_shared::algorithm_policies::{
+    AlgorithmPolicies, CredentialSigningKey, PoliciesUnavailable, SigningKeyMethod,
+};
 use agent_shared::config::SupportedDidMethod;
 use agent_shared::handlers::{
     authorize_command, command_handler, public_query_handler, query_handler, CommandHandlerError, QueryHandlerError,
@@ -30,7 +32,7 @@ use indexmap::IndexMap;
 use shared_kernel::authorization::{
     AuthorizationError, AuthorizationOperation, AuthorizationRequest, Caller, QueryOperation,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 use thiserror::Error;
 use tracing::info;
@@ -50,6 +52,11 @@ pub enum PolicyError {
     NotFound(String),
     #[error("The Default Signature Policy can't be deleted")]
     DefaultNotDeletable,
+    #[error("No key `{0}` exists")]
+    KeyNotFound(String),
+    /// The key isn't replaced, for every reason listed.
+    #[error("The key can't be replaced: {}", messages(.0))]
+    ReplacementRefused(Vec<Finding>),
     /// The policy isn't saved, for every reason listed.
     #[error("The policy is refused: {}", messages(.0))]
     Refused(Vec<Finding>),
@@ -83,6 +90,7 @@ impl From<CommandHandlerError<SignaturePolicyError>> for PolicyError {
                 SignaturePolicyError::DefaultNotDeletable => Self::DefaultNotDeletable,
                 SignaturePolicyError::Refused(findings) => Self::Refused(findings),
                 SignaturePolicyError::DeletionRefused(findings) => Self::DeletionRefused(findings),
+                SignaturePolicyError::ReplacementRefused(findings) => Self::ReplacementRefused(findings),
                 error @ SignaturePolicyError::AlreadyExists(_) => {
                     Self::SignaturePolicies(AggregateError::UserError(error))
                 }
@@ -118,7 +126,7 @@ pub struct SignaturePolicyReport {
     pub template_ids: Vec<String>,
     /// How many templates the policy names that the caller can't read.
     pub hidden_template_count: usize,
-    pub schedule: Vec<ScheduleEntry>,
+    pub schedule: Vec<SigningEntry>,
     /// What needs attention about the policy as it is stored, at the moment it is read.
     pub warnings: Vec<Finding>,
     pub created_at: DateTime<Utc>,
@@ -166,13 +174,13 @@ pub struct TemplateSchedules {
     pub hidden_template_count: usize,
 }
 
-/// Whether a key of an algorithm can sign for the issuing DID now.
+/// What replacing a key in the Signature Policies changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AlgorithmReadiness {
-    pub algorithm: JwsAlgorithm,
-    pub ready: bool,
-    /// Why it isn't ready.
-    pub problem: Option<String>,
+pub struct KeyReplacement {
+    /// From when the replacement signs instead.
+    pub effective_from: DateTime<Utc>,
+    /// The policies with an entry that names the replacement from then on.
+    pub policy_ids: Vec<String>,
 }
 
 /// What a caller sees of the world around the policies, at one moment.
@@ -183,8 +191,8 @@ struct Facts {
     /// The templates the caller can read.
     readable: HashSet<String>,
     did_method: SupportedDidMethod,
-    /// Why each algorithm that isn't ready can't sign.
-    obstacles: HashMap<JwsAlgorithm, String>,
+    /// Every key a policy can name, by ID.
+    keys: IndexMap<String, SigningKey>,
 }
 
 impl Facts {
@@ -212,19 +220,12 @@ impl Facts {
             }
         }
 
-        let mut obstacles = HashMap::new();
-        for algorithm in POLICY_ALGORITHMS {
-            if let Some(obstacle) = state.policy.readiness.obstacle(algorithm).await {
-                obstacles.insert(algorithm, obstacle);
-            }
-        }
-
         Ok(Self {
             now: schedule::whole_seconds((state.policy.clock)()),
             templates,
             readable,
             did_method: state.policy.readiness.issuing_did_method(),
-            obstacles,
+            keys: signing_keys(state).await?,
         })
     }
 
@@ -234,6 +235,18 @@ impl Facts {
 
     fn all_templates(&self) -> Vec<TemplateInfo> {
         self.templates.values().cloned().collect()
+    }
+
+    /// The keys that exist, as an entry names them.
+    fn entry_keys(&self) -> Vec<EntryKey> {
+        self.keys.values().map(SigningKey::entry_key).collect()
+    }
+
+    /// `key` as messages tell it.
+    fn described(&self, key: &EntryKey) -> String {
+        self.keys
+            .get(&key.id)
+            .map_or_else(|| format!("The key `{}`", key.id), SigningKey::described)
     }
 
     fn is_readable(&self, template_id: &str) -> bool {
@@ -258,19 +271,19 @@ impl Facts {
         (visible, hidden)
     }
 
-    /// Why the algorithms of `entry` can't sign together for the issuing DID, by algorithm. Empty when they can.
-    fn obstacles_of(&self, entry: &ScheduleEntry) -> Vec<(JwsAlgorithm, String)> {
+    /// Why the keys of `entry` can't sign together for the issuing DID, by key. Empty when they can.
+    fn obstacles_of<'a>(&self, entry: &'a SigningEntry) -> Vec<(&'a EntryKey, String)> {
         // Both signatures of a dual-signed credential come from the same issuer DID, and these methods have one DID
         // per key.
-        if entry.algorithms.len() > 1 && self.did_method != SupportedDidMethod::Web {
+        if entry.keys.len() > 1 && self.did_method != SupportedDidMethod::Web {
             return entry
-                .algorithms
+                .keys
                 .iter()
-                .map(|algorithm| {
+                .map(|key| {
                     (
-                        *algorithm,
+                        key,
                         format!(
-                            "A `{}` DID has one key, so it can't sign a credential with two algorithms",
+                            "A `{}` DID has one key, so it can't sign a credential with two keys",
                             self.did_method
                         ),
                     )
@@ -278,9 +291,12 @@ impl Facts {
                 .collect();
         }
         entry
-            .algorithms
+            .keys
             .iter()
-            .filter_map(|algorithm| Some((*algorithm, self.obstacles.get(algorithm)?.clone())))
+            .filter_map(|key| match self.keys.get(&key.id) {
+                Some(known) => Some((key, known.obstacle.clone()?)),
+                None => Some((key, "It no longer exists".to_string())),
+            })
             .collect()
     }
 }
@@ -297,11 +313,11 @@ fn told(findings: Vec<Finding>, facts: &Facts) -> Vec<Finding> {
     told
 }
 
-fn label(entry: &ScheduleEntry) -> String {
+fn label(entry: &SigningEntry) -> String {
     entry
-        .algorithms
+        .keys
         .iter()
-        .map(|algorithm| algorithm.as_str())
+        .map(|key| key.algorithm.as_str())
         .collect::<Vec<_>>()
         .join(" + ")
 }
@@ -316,9 +332,13 @@ fn generated_name(policy: &SignaturePolicy, facts: &Facts) -> String {
     let current = schedule::entry_at(&policy.schedule, facts.now);
     let next = schedule::next_after(&policy.schedule, facts.now);
     let algorithms = match (current, next) {
-        (Some(current), Some(next)) => format!("{} → {}", label(current), label(next)),
+        // Another key of the same algorithms changes nothing a name tells.
+        (Some(current), Some(next)) if label(current) != label(next) => {
+            format!("{} → {}", label(current), label(next))
+        }
+        (Some(current), Some(_)) => label(current),
         (Some(entry), None) | (None, Some(entry)) => label(entry),
-        (None, None) => "No algorithm".to_string(),
+        (None, None) => "No key".to_string(),
     };
 
     let (visible, hidden) = facts.templates_of(policy);
@@ -372,7 +392,7 @@ fn template_signing(
     })
 }
 
-/// The entries of `policies` that decide, now or later, for a template whose credentials their algorithms can't sign.
+/// The entries of `policies` that decide, now or later, for a template whose credentials their keys can't sign.
 /// Worked out once for all policies of a request.
 fn unsignable(policies: &SignaturePolicies, facts: &Facts) -> Vec<Unsignable> {
     policies.unsignable(&facts.all_templates(), facts.now)
@@ -394,18 +414,20 @@ fn warnings(
         .iter()
         .filter(|entry| entry.effective_from > facts.now || Some(*entry) == in_force)
     {
-        for (algorithm, obstacle) in facts.obstacles_of(entry) {
+        for (key, obstacle) in facts.obstacles_of(entry) {
+            let described = facts.described(key);
             let message = if entry.effective_from > facts.now {
                 format!(
-                    "{algorithm} can't sign yet: {obstacle}. It signs from {}.",
+                    "{described} can't sign yet: {obstacle}. It signs from {}.",
                     entry.effective_from
                 )
             } else {
-                format!("{algorithm} can't sign: {obstacle}. Credentials of the affected templates aren't issued.")
+                format!("{described} can't sign: {obstacle}. Credentials of the affected templates aren't issued.")
             };
             warnings.push(
-                Finding::new(FindingType::AlgorithmNotReady, message)
-                    .with_algorithm(algorithm.as_str())
+                Finding::new(FindingType::KeyNotReady, message)
+                    .with_key(&key.id)
+                    .with_algorithm(key.algorithm.as_str())
                     .with_effective_from(entry.effective_from),
             );
         }
@@ -430,12 +452,12 @@ fn warnings(
             let just_before = entry.effective_from - Duration::seconds(1);
             let before = schedule::entry_at(&policy.schedule, just_before)
                 .or_else(|| schedule::entry_at(&policies.default_policy()?.schedule, just_before));
-            if before.is_some_and(|before| before.algorithms != entry.algorithms) {
+            if before.is_some_and(|before| before.keys != entry.keys) {
                 warnings.push(
                     Finding::new(
-                        FindingType::DidChangesWithAlgorithm,
+                        FindingType::DidChangesWithKey,
                         format!(
-                            "The issuing DID method is `{}`: changing the algorithm changes your issuer DID.",
+                            "The issuing DID method is `{}`: changing the key changes your issuer DID.",
                             facts.did_method
                         ),
                     )
@@ -638,7 +660,8 @@ fn evaluate(
         ..draft.clone()
     };
 
-    let planned = match policies.plan(target, &draft, facts.now) {
+    let keys = facts.entry_keys();
+    let planned = match policies.plan(target, &draft, facts.now, &keys) {
         Ok(policy) => Some(policy),
         Err(SignaturePolicyError::Refused(findings)) => {
             errors.extend(redact(findings, facts));
@@ -649,13 +672,9 @@ fn evaluate(
 
     let stored_schedule = stored.map_or(&[][..], |stored| stored.schedule.as_slice());
     // The Schedule is told even when the draft is refused for another reason, so that every finding is reported.
-    let schedule = schedule::merge(
-        stored_schedule,
-        &draft.schedule,
-        facts.now,
-        Some(MAX_SIGNING_ALGORITHMS),
-    )
-    .ok();
+    let schedule = policies
+        .plan_schedule(stored_schedule, &draft.schedule, facts.now, &keys)
+        .ok();
     for entry in schedule
         .iter()
         .flatten()
@@ -664,13 +683,14 @@ fn evaluate(
         if entry.effective_from > facts.now {
             continue;
         }
-        for (algorithm, obstacle) in facts.obstacles_of(entry) {
+        for (key, obstacle) in facts.obstacles_of(entry) {
             errors.push(
                 Finding::new(
-                    FindingType::AlgorithmNotReady,
-                    format!("{algorithm} can't sign from now: {obstacle}."),
+                    FindingType::KeyNotReady,
+                    format!("{} can't sign from now: {obstacle}.", facts.described(key)),
                 )
-                .with_algorithm(algorithm.as_str())
+                .with_key(&key.id)
+                .with_algorithm(key.algorithm.as_str())
                 .with_effective_from(entry.effective_from),
             );
         }
@@ -699,7 +719,7 @@ fn evaluate(
     Ok(Evaluation { errors, draft, policy })
 }
 
-async fn load_signature_policies(state: &KmsState) -> Result<SignaturePolicies, PersistenceError> {
+pub(crate) async fn load_signature_policies(state: &KmsState) -> Result<SignaturePolicies, PersistenceError> {
     Ok(
         public_query_handler(SignaturePolicies::ID, &state.query.signature_policies)
             .await?
@@ -905,6 +925,7 @@ async fn save_signature_policy(
                     draft,
                     now,
                     templates: facts.all_templates(),
+                    keys: facts.entry_keys(),
                 }
             } else {
                 SignaturePolicyCommand::UpdatePolicy {
@@ -912,6 +933,7 @@ async fn save_signature_policy(
                     draft,
                     now,
                     templates: facts.all_templates(),
+                    keys: facts.entry_keys(),
                 }
             }
         };
@@ -1056,24 +1078,100 @@ pub async fn get_template_signing_schedules(
     })
 }
 
-/// The algorithms policies can name, and whether a key of each can sign for the issuing DID now.
+/// Replaces the key `key_id` by `replacement_key_id`, a key of its algorithm, in every Signature Policy: from
+/// `effective_from` on, the entries that name the key name the replacement instead. Until then the key keeps signing.
+/// From the moment of saving the key is retired: no new entry can name it.
 ///
 /// # Errors
 ///
-/// Fails when the caller isn't authorized.
-pub async fn get_signing_algorithms(state: &KmsState, caller: Caller) -> Result<Vec<AlgorithmReadiness>, PolicyError> {
-    authorize_query(state, &caller, SIGNING_ALGORITHMS_OPERATION, None).await?;
+/// Fails when the caller isn't authorized, a key doesn't exist, with [`PolicyError::ReplacementRefused`] and every
+/// reason when the replacement is refused, or when the policies can't be loaded or stored.
+pub async fn replace_signing_key(
+    state: &KmsState,
+    caller: Caller,
+    key_id: &str,
+    replacement_key_id: &str,
+    effective_from: EffectiveFrom,
+) -> Result<KeyReplacement, PolicyError> {
+    let _saving = state.policy_saves.lock().await;
 
-    let mut algorithms = Vec::new();
-    for algorithm in POLICY_ALGORITHMS {
-        let problem = state.policy.readiness.obstacle(algorithm).await;
-        algorithms.push(AlgorithmReadiness {
-            algorithm,
-            ready: problem.is_none(),
-            problem,
-        });
+    let command = |key, replacement, now| SignaturePolicyCommand::ReplaceKey {
+        key,
+        replacement,
+        effective_from,
+        now,
+    };
+    // Authorized before the keys are looked at, so that a caller who may not replace learns nothing from them.
+    let unknown = || EntryKey {
+        id: String::new(),
+        algorithm: JwsAlgorithm::ES256,
+    };
+    authorize_command(
+        state.authorization_checker.as_ref(),
+        caller.clone(),
+        SignaturePolicies::ID,
+        &command(unknown(), unknown(), (state.policy.clock)()),
+    )
+    .await
+    .map_err(PolicyError::Authorization)?;
+
+    let mut attempt = 1;
+    loop {
+        let policies = load_signature_policies(state).await?;
+        let facts = Facts::gather(state, &caller).await?;
+        let known = |key_id: &str| {
+            facts
+                .keys
+                .get(key_id)
+                .ok_or_else(|| PolicyError::KeyNotFound(key_id.to_string()))
+        };
+        let (key, replacement) = (known(key_id)?, known(replacement_key_id)?);
+
+        let changed =
+            match policies.plan_replacement(&key.entry_key(), &replacement.entry_key(), effective_from, facts.now) {
+                Ok(changed) => changed,
+                Err(SignaturePolicyError::ReplacementRefused(findings)) => {
+                    return Err(PolicyError::ReplacementRefused(findings));
+                }
+                Err(error) => return Err(CommandHandlerError::Aggregate(AggregateError::UserError(error)).into()),
+            };
+        let start = effective_from.at(facts.now);
+        // A replacement that signs from now has to be able to.
+        if let Some(obstacle) = replacement
+            .obstacle
+            .as_ref()
+            .filter(|_| start <= facts.now && !changed.is_empty())
+        {
+            return Err(PolicyError::ReplacementRefused(vec![Finding::new(
+                FindingType::KeyNotReady,
+                format!("{} can't sign from now: {obstacle}.", replacement.described()),
+            )
+            .with_key(&replacement.id)
+            .with_algorithm(replacement.algorithm.as_str())
+            .with_effective_from(start)]));
+        }
+
+        let result = command_handler(
+            state.authorization_checker.clone(),
+            caller.clone(),
+            SignaturePolicies::ID,
+            &state.command.signature_policies,
+            command(key.entry_key(), replacement.entry_key(), facts.now),
+        )
+        .await;
+        match result {
+            Ok(()) => {
+                return Ok(KeyReplacement {
+                    effective_from: start,
+                    policy_ids: changed.into_iter().map(|policy| policy.id).collect(),
+                });
+            }
+            Err(CommandHandlerError::Aggregate(AggregateError::AggregateConflict)) if attempt < SAVE_ATTEMPTS => {
+                attempt += 1;
+            }
+            Err(error) => return Err(error.into()),
+        }
     }
-    Ok(algorithms)
 }
 
 /// The Default Verification Policy.
@@ -1165,15 +1263,63 @@ pub async fn resolve_verification_entry(state: &KmsState, at: DateTime<Utc>) -> 
 /// The policies of a Key Management System, resolved at the time of its clock, for the code that signs and verifies.
 pub struct KmsAlgorithmPolicies(pub Arc<KmsState>);
 
+impl KmsAlgorithmPolicies {
+    /// How `key` signs now. A built-in key signs as the issuer key configured for its algorithm. A key of the Key
+    /// Management System signs as the verification method it is published as, and not at all when it can't sign for
+    /// the issuing DID.
+    async fn signing_key(&self, key: EntryKey) -> Result<CredentialSigningKey, PersistenceError> {
+        let method = if is_built_in_key(&key.id) {
+            SigningKeyMethod::Configured
+        } else {
+            match all_keys(&self.0).await?.keys.swap_remove(&key.id) {
+                None => SigningKeyMethod::Unusable(format!("The key `{}` no longer exists", key.id)),
+                Some(reference) => {
+                    let published = self.0.key_publication.published_keys().await?.remove(&key.id);
+                    let key = kms_key(&self.0, key.id.clone(), reference, published).await;
+                    let described = key.described();
+                    match (key.obstacle, key.verification_method) {
+                        (None, Some(verification_method)) => SigningKeyMethod::Published(verification_method),
+                        (obstacle, _) => SigningKeyMethod::Unusable(format!(
+                            "{described} can't sign: {}",
+                            obstacle.unwrap_or_else(|| "It isn't in the `did:web` document".to_string())
+                        )),
+                    }
+                }
+            }
+        };
+        Ok(CredentialSigningKey {
+            key_id: Some(key.id),
+            algorithm: key.algorithm,
+            method,
+        })
+    }
+}
+
 #[async_trait]
 impl AlgorithmPolicies for KmsAlgorithmPolicies {
+    async fn credential_signing_keys(
+        &self,
+        template_id: Option<&str>,
+    ) -> Result<Vec<CredentialSigningKey>, PoliciesUnavailable> {
+        let unavailable = |error: &dyn std::fmt::Display| PoliciesUnavailable(error.to_string());
+        let resolved = resolve_signing_entry(&self.0, template_id, (self.0.policy.clock)())
+            .await
+            .map_err(|error| unavailable(&error))?;
+
+        let mut keys = Vec::with_capacity(resolved.entry.keys.len());
+        for key in resolved.entry.keys {
+            keys.push(self.signing_key(key).await.map_err(|error| unavailable(&error))?);
+        }
+        Ok(keys)
+    }
+
     async fn credential_signing_algorithms(
         &self,
         template_id: Option<&str>,
     ) -> Result<Vec<JwsAlgorithm>, PoliciesUnavailable> {
         resolve_signing_entry(&self.0, template_id, (self.0.policy.clock)())
             .await
-            .map(|resolved| resolved.entry.algorithms)
+            .map(|resolved| resolved.entry.algorithms())
             .map_err(|error| PoliciesUnavailable(error.to_string()))
     }
 
@@ -1188,15 +1334,22 @@ impl AlgorithmPolicies for KmsAlgorithmPolicies {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapter::KeyProviderAdapters;
-    use crate::key::publication::NowherePublished;
+    use crate::adapter::{InMemoryKeyStore, KeyProviderAdapter, KeyProviderAdapters};
+    use crate::key::publication::{KeyPublication, NowherePublished, PublishedInMemory};
+    use crate::key::service::{create_key, delete_key, DeleteKeyError};
+    use crate::key_provider::aggregate::{KeyProviderType, KeyProviders};
+    use crate::key_provider::command::KeyProviderCommand;
     use crate::kms_state;
-    use crate::policy::ports::test_utils::{Ready, Templates, TestClock};
+    use crate::policy::keys::{listed_keys, KeyUsage, ListedKey};
+    use crate::policy::ports::test_utils::{signing_at, signing_entry, signing_now, Ready, Templates, TestClock};
     use crate::policy::ports::{CredentialFormat, PolicyPorts};
     use crate::policy::schedule::tests::{entry, instant};
+    use crate::policy::schedule::SigningEntryDraft;
+    use agent_shared::algorithm_policies::{CredentialSigningKey, SigningKeyMethod};
     use agent_store::in_memory::InMemory;
     use shared_kernel::authorization::{Actor, AuthorizationChecker};
     use shared_kernel::event_bus::EventBusHandle;
+    use std::sync::atomic::Ordering;
     use JwsAlgorithm::{EdDSA, MlDsa65, ES256};
 
     const T0: &str = "2026-01-01T00:00:00Z";
@@ -1242,6 +1395,50 @@ mod tests {
     /// A seeded Key Management System at `T0`, issuing with `did_method`, with keys of ES256 and `EdDSA`, and the
     /// templates `diploma`, `badge`, `secret` and the archived `old`.
     async fn world_with(did_method: SupportedDidMethod) -> World {
+        world_of(did_method, KeyProviderAdapters::default(), Arc::new(NowherePublished)).await
+    }
+
+    /// A world whose in-memory key provider is added, and whose `did:web` document is kept in memory.
+    async fn world_with_provider() -> (World, Arc<PublishedInMemory>) {
+        let document = Arc::new(PublishedInMemory::default());
+        let provider: Arc<dyn KeyProviderAdapter> = Arc::new(InMemoryKeyStore::default());
+        let adapters = [(KeyProviderType::InMemory, provider)].into();
+        let world = world_of(SupportedDidMethod::Web, adapters, document.clone()).await;
+        command_handler(
+            world.state.authorization_checker.clone(),
+            Caller::Internal,
+            KeyProviders::ID,
+            &world.state.command.key_providers,
+            KeyProviderCommand::AddKeyProvider {
+                provider_type: KeyProviderType::InMemory,
+                name: "Local keys".to_string(),
+                settings: None,
+            },
+        )
+        .await
+        .unwrap();
+        (world, document)
+    }
+
+    /// The ID of a key created in the in-memory provider.
+    async fn provider_key(world: &World, algorithm: JwsAlgorithm) -> String {
+        create_key(
+            &world.state,
+            Caller::Internal,
+            KeyProviderType::InMemory,
+            algorithm,
+            None,
+        )
+        .await
+        .unwrap()
+        .id
+    }
+
+    async fn world_of(
+        did_method: SupportedDidMethod,
+        adapters: KeyProviderAdapters,
+        publication: Arc<dyn KeyPublication>,
+    ) -> World {
         let clock = TestClock::at(T0);
         let ready = Arc::new(Ready::with(did_method, &[ES256, EdDSA]));
         let templates = Arc::new(Templates::of(&[
@@ -1259,8 +1456,8 @@ mod tests {
             &InMemory,
             &EventBusHandle::default(),
             true,
-            KeyProviderAdapters::default(),
-            Arc::new(NowherePublished),
+            adapters,
+            publication,
             policy,
         )
         .await;
@@ -1302,7 +1499,7 @@ mod tests {
         Caller::Actor(Actor::user("admin"))
     }
 
-    fn draft(template_ids: &[&str], schedule: Vec<ScheduleEntryDraft>) -> SignaturePolicyDraft {
+    fn draft(template_ids: &[&str], schedule: Vec<SigningEntryDraft>) -> SignaturePolicyDraft {
         SignaturePolicyDraft {
             template_ids: template_ids.iter().map(ToString::to_string).collect(),
             schedule,
@@ -1340,7 +1537,7 @@ mod tests {
         assert_eq!(policies.len(), 1);
         assert!(policies[0].is_default);
         assert_eq!(policies[0].name, "Default");
-        assert_eq!(policies[0].schedule, [entry(T0, &[ES256])]);
+        assert_eq!(policies[0].schedule, [signing_entry(T0, &[ES256])]);
         assert_eq!(verification.schedule, [entry(T0, &[ES256, EdDSA])]);
     }
 
@@ -1371,8 +1568,8 @@ mod tests {
             &draft(
                 &["diploma"],
                 vec![
-                    ScheduleEntryDraft::at(instant(T1), &[ES256, MlDsa65]),
-                    ScheduleEntryDraft::at(instant(T2), &[MlDsa65]),
+                    signing_at(instant(T1), &[ES256, MlDsa65]),
+                    signing_at(instant(T2), &[MlDsa65]),
                 ],
             ),
         )
@@ -1397,7 +1594,7 @@ mod tests {
         let created = create_signature_policy(
             &world.state,
             user(),
-            &draft(&["diploma"], vec![ScheduleEntryDraft::at(instant(T1), &[MlDsa65])]),
+            &draft(&["diploma"], vec![signing_at(instant(T1), &[MlDsa65])]),
         )
         .await
         .unwrap();
@@ -1408,7 +1605,7 @@ mod tests {
         assert!(report.has_generated_name);
         assert_eq!(summary.templates.len(), 1);
         assert_eq!(summary.templates[0].current.policy_id, DEFAULT_POLICY_ID);
-        assert_eq!(summary.templates[0].current.entry.algorithms, [ES256]);
+        assert_eq!(summary.templates[0].current.entry.algorithms(), [ES256]);
         let next = summary.templates[0].next.as_ref().unwrap();
         assert_eq!(
             (next.policy_id.as_str(), next.entry.effective_from),
@@ -1425,22 +1622,22 @@ mod tests {
             create_signature_policy(
                 &world.state,
                 user(),
-                &draft(&["diploma"], vec![ScheduleEntryDraft::now(&[MlDsa65])]),
+                &draft(&["diploma"], vec![signing_now(&[MlDsa65])]),
             )
             .await,
         );
         let later = create_signature_policy(
             &world.state,
             user(),
-            &draft(&["diploma"], vec![ScheduleEntryDraft::at(instant(T1), &[MlDsa65])]),
+            &draft(&["diploma"], vec![signing_at(instant(T1), &[MlDsa65])]),
         )
         .await
         .unwrap();
         let (_, summary) = get_signature_policy(&world.state, user(), &later.id).await.unwrap();
 
-        assert_eq!(kinds(&refused), [FindingType::AlgorithmNotReady]);
+        assert_eq!(kinds(&refused), [FindingType::KeyNotReady]);
         assert_eq!(refused[0].algorithm.as_deref(), Some("ML-DSA-65"));
-        assert_eq!(kinds(&summary.warnings), [FindingType::AlgorithmNotReady]);
+        assert_eq!(kinds(&summary.warnings), [FindingType::KeyNotReady]);
         assert_eq!(summary.warnings[0].effective_from, Some(instant(T1)));
     }
 
@@ -1450,10 +1647,7 @@ mod tests {
         create_signature_policy(
             &world.state,
             user(),
-            &draft(
-                &["diploma"],
-                vec![ScheduleEntryDraft::at(instant(T1), &[ES256, MlDsa65])],
-            ),
+            &draft(&["diploma"], vec![signing_at(instant(T1), &[ES256, MlDsa65])]),
         )
         .await
         .unwrap();
@@ -1472,15 +1666,12 @@ mod tests {
             create_signature_policy(
                 &world.state,
                 user(),
-                &draft(&["diploma"], vec![ScheduleEntryDraft::now(&[ES256, EdDSA])]),
+                &draft(&["diploma"], vec![signing_now(&[ES256, EdDSA])]),
             )
             .await,
         );
 
-        assert_eq!(
-            kinds(&refused),
-            [FindingType::AlgorithmNotReady, FindingType::AlgorithmNotReady]
-        );
+        assert_eq!(kinds(&refused), [FindingType::KeyNotReady, FindingType::KeyNotReady]);
     }
 
     #[tokio::test]
@@ -1491,13 +1682,13 @@ mod tests {
             &world.state,
             user(),
             Some(DEFAULT_POLICY_ID),
-            &draft(&[], vec![ScheduleEntryDraft::at(instant(T1), &[EdDSA])]),
+            &draft(&[], vec![signing_at(instant(T1), &[EdDSA])]),
         )
         .await
         .unwrap();
 
         assert!(validation.errors.is_empty());
-        assert_eq!(kinds(&validation.warnings), [FindingType::DidChangesWithAlgorithm]);
+        assert_eq!(kinds(&validation.warnings), [FindingType::DidChangesWithKey]);
     }
 
     #[tokio::test]
@@ -1506,7 +1697,7 @@ mod tests {
         let first = create_signature_policy(
             &world.state,
             user(),
-            &draft(&["diploma"], vec![ScheduleEntryDraft::at(instant(T1), &[EdDSA])]),
+            &draft(&["diploma"], vec![signing_at(instant(T1), &[EdDSA])]),
         )
         .await
         .unwrap();
@@ -1515,10 +1706,7 @@ mod tests {
             create_signature_policy(
                 &world.state,
                 user(),
-                &draft(
-                    &["diploma", "badge"],
-                    vec![ScheduleEntryDraft::at(instant(T2), &[EdDSA])],
-                ),
+                &draft(&["diploma", "badge"], vec![signing_at(instant(T2), &[EdDSA])]),
             )
             .await,
         );
@@ -1532,7 +1720,7 @@ mod tests {
     #[tokio::test]
     async fn of_two_concurrent_saves_naming_one_template_one_is_refused() {
         let world = world().await;
-        let diploma = draft(&["diploma"], vec![ScheduleEntryDraft::now(&[EdDSA])]);
+        let diploma = draft(&["diploma"], vec![signing_now(&[EdDSA])]);
 
         let (first, second) = tokio::join!(
             create_signature_policy(&world.state, user(), &diploma),
@@ -1553,7 +1741,7 @@ mod tests {
         let created = create_signature_policy(
             &world.state,
             Caller::Internal,
-            &draft(&["secret", "diploma"], vec![ScheduleEntryDraft::now(&[EdDSA])]),
+            &draft(&["secret", "diploma"], vec![signing_now(&[EdDSA])]),
         )
         .await
         .unwrap();
@@ -1561,20 +1749,10 @@ mod tests {
         let (report, summary) = get_signature_policy(&world.state, user(), &created.id).await.unwrap();
         let schedules = get_template_signing_schedules(&world.state, user()).await.unwrap();
         let refused = refusal(
-            create_signature_policy(
-                &world.state,
-                user(),
-                &draft(&["secret"], vec![ScheduleEntryDraft::now(&[EdDSA])]),
-            )
-            .await,
+            create_signature_policy(&world.state, user(), &draft(&["secret"], vec![signing_now(&[EdDSA])])).await,
         );
         let unknown = refusal(
-            create_signature_policy(
-                &world.state,
-                user(),
-                &draft(&["nothing"], vec![ScheduleEntryDraft::now(&[EdDSA])]),
-            )
-            .await,
+            create_signature_policy(&world.state, user(), &draft(&["nothing"], vec![signing_now(&[EdDSA])])).await,
         );
 
         assert_eq!(
@@ -1605,7 +1783,7 @@ mod tests {
         let created = create_signature_policy(
             &world.state,
             Caller::Internal,
-            &draft(&["secret", "diploma"], vec![ScheduleEntryDraft::now(&[EdDSA])]),
+            &draft(&["secret", "diploma"], vec![signing_now(&[EdDSA])]),
         )
         .await
         .unwrap();
@@ -1623,13 +1801,9 @@ mod tests {
     #[tokio::test]
     async fn validating_reports_everything_and_stores_nothing() {
         let world = world().await;
-        create_signature_policy(
-            &world.state,
-            user(),
-            &draft(&["diploma"], vec![ScheduleEntryDraft::now(&[EdDSA])]),
-        )
-        .await
-        .unwrap();
+        create_signature_policy(&world.state, user(), &draft(&["diploma"], vec![signing_now(&[EdDSA])]))
+            .await
+            .unwrap();
         let before = get_signature_policies(&world.state, user()).await.unwrap();
 
         let validation = validate_signature_policy(
@@ -1639,12 +1813,9 @@ mod tests {
             &draft(
                 &["diploma", "old", "badge"],
                 vec![
-                    ScheduleEntryDraft::at(instant("2025-12-31T00:00:00Z"), &[ES256]),
-                    ScheduleEntryDraft {
-                        effective_from: schedule::EffectiveFrom::At(instant(T1)),
-                        algorithms: vec!["RS256".to_string()],
-                    },
-                    ScheduleEntryDraft::at(instant(T2), &[ES256, EdDSA, MlDsa65]),
+                    signing_at(instant("2025-12-31T00:00:00Z"), &[ES256]),
+                    SigningEntryDraft::at(instant(T1), &["no-such-key"]),
+                    signing_at(instant(T2), &[ES256, EdDSA, MlDsa65]),
                 ],
             ),
         )
@@ -1656,8 +1827,8 @@ mod tests {
             FindingType::TemplateNotNameable,
             FindingType::PolicyConflict,
             FindingType::EntryInPast,
-            FindingType::AlgorithmNotAllowed,
-            FindingType::TooManyAlgorithms,
+            FindingType::KeyNotFound,
+            FindingType::TooManyKeys,
         ] {
             assert!(errors.contains(&expected), "{expected:?} missing in {errors:?}");
         }
@@ -1668,7 +1839,7 @@ mod tests {
     async fn validating_is_allowed_to_whoever_may_save_and_to_nobody_else() {
         let world = world().await;
         let reader = Caller::Actor(Actor::user("reader"));
-        let diploma = draft(&["diploma"], vec![ScheduleEntryDraft::now(&[EdDSA])]);
+        let diploma = draft(&["diploma"], vec![signing_now(&[EdDSA])]);
 
         let validation = validate_signature_policy(&world.state, reader.clone(), None, &diploma).await;
         let saved = create_signature_policy(&world.state, reader, &diploma).await;
@@ -1687,7 +1858,7 @@ mod tests {
     async fn validating_changes_to_a_policy_is_allowed_to_whoever_may_update_it() {
         let world = world().await;
         let creator = Caller::Actor(Actor::user("creator"));
-        let diploma = draft(&["diploma"], vec![ScheduleEntryDraft::now(&[EdDSA])]);
+        let diploma = draft(&["diploma"], vec![signing_now(&[EdDSA])]);
         let created = create_signature_policy(&world.state, creator.clone(), &diploma)
             .await
             .unwrap();
@@ -1705,13 +1876,9 @@ mod tests {
     #[tokio::test]
     async fn a_policy_left_without_templates_and_an_archived_template_are_warned_about() {
         let world = world().await;
-        let created = create_signature_policy(
-            &world.state,
-            user(),
-            &draft(&["diploma"], vec![ScheduleEntryDraft::now(&[EdDSA])]),
-        )
-        .await
-        .unwrap();
+        let created = create_signature_policy(&world.state, user(), &draft(&["diploma"], vec![signing_now(&[EdDSA])]))
+            .await
+            .unwrap();
 
         let emptied = validate_signature_policy(&world.state, user(), Some(&created.id), &draft(&[], vec![]))
             .await
@@ -1726,10 +1893,7 @@ mod tests {
         let world = world().await;
         let unchanged = draft(
             &["diploma"],
-            vec![
-                ScheduleEntryDraft::now(&[ES256]),
-                ScheduleEntryDraft::at(instant(T2), &[MlDsa65]),
-            ],
+            vec![signing_now(&[ES256]), signing_at(instant(T2), &[MlDsa65])],
         );
         let created = create_signature_policy(&world.state, user(), &unchanged).await.unwrap();
         world.clock.set(T1);
@@ -1743,7 +1907,7 @@ mod tests {
         let with_a_key = get_signature_policies(&world.state, user()).await.unwrap();
 
         assert_eq!(listed[0].warnings, []);
-        assert_eq!(kinds(&listed[1].warnings), [FindingType::AlgorithmNotReady]);
+        assert_eq!(kinds(&listed[1].warnings), [FindingType::KeyNotReady]);
         assert_eq!(listed[1].warnings[0].effective_from, Some(instant(T2)));
         assert_eq!(listed[1].warnings[0].algorithm.as_deref(), Some("ML-DSA-65"));
         assert_eq!(read.warnings, listed[1].warnings);
@@ -1756,13 +1920,9 @@ mod tests {
     #[tokio::test]
     async fn a_listed_policy_warns_about_its_templates_as_they_are_now() {
         let world = world().await;
-        let created = create_signature_policy(
-            &world.state,
-            user(),
-            &draft(&["diploma"], vec![ScheduleEntryDraft::now(&[EdDSA])]),
-        )
-        .await
-        .unwrap();
+        let created = create_signature_policy(&world.state, user(), &draft(&["diploma"], vec![signing_now(&[EdDSA])]))
+            .await
+            .unwrap();
 
         world.templates.set(
             Templates::of(&[("diploma", "Diploma", TemplateStatus::Archived)])
@@ -1787,13 +1947,13 @@ mod tests {
             &world.state,
             user(),
             DEFAULT_POLICY_ID,
-            &draft(&[], vec![ScheduleEntryDraft::at(instant(T1), &[EdDSA])]),
+            &draft(&[], vec![signing_at(instant(T1), &[EdDSA])]),
         )
         .await
         .unwrap();
         let listed = get_signature_policies(&world.state, user()).await.unwrap();
 
-        assert_eq!(kinds(&listed[0].warnings), [FindingType::DidChangesWithAlgorithm]);
+        assert_eq!(kinds(&listed[0].warnings), [FindingType::DidChangesWithKey]);
         assert_eq!(listed[0].warnings[0].effective_from, Some(instant(T1)));
         assert_eq!(default.warnings, listed[0].warnings);
     }
@@ -1805,15 +1965,12 @@ mod tests {
             name: Some("Post-quantum".to_string()),
             ..draft(
                 &["diploma", "badge", "secret"],
-                vec![
-                    ScheduleEntryDraft::now(&[ES256]),
-                    ScheduleEntryDraft::at(instant(T1), &[EdDSA]),
-                ],
+                vec![signing_now(&[ES256]), signing_at(instant(T1), &[EdDSA])],
             )
         };
-        let one = draft(&["diploma"], vec![ScheduleEntryDraft::now(&[EdDSA])]);
+        let one = draft(&["diploma"], vec![signing_now(&[EdDSA])]);
         let refused = draft(&[], vec![]);
-        let default = draft(&[], vec![ScheduleEntryDraft::now(&[EdDSA])]);
+        let default = draft(&[], vec![signing_now(&[EdDSA])]);
 
         let mut suggested = Vec::new();
         for (caller, policy_id, draft) in [
@@ -1835,7 +1992,7 @@ mod tests {
             [
                 "ES256 → EdDSA for 3 templates",
                 "EdDSA for Diploma",
-                "No algorithm for no templates",
+                "No key for no templates",
                 "Default",
                 "ES256 → EdDSA for 2 templates"
             ]
@@ -1848,12 +2005,12 @@ mod tests {
         let created = create_signature_policy(
             &world.state,
             user(),
-            &draft(&["diploma"], vec![ScheduleEntryDraft::now(&[EdDSA, ES256])]),
+            &draft(&["diploma"], vec![signing_now(&[EdDSA, ES256])]),
         )
         .await
         .unwrap();
         world.clock.set(T1);
-        let in_force = ScheduleEntryDraft::now(&[ES256, EdDSA]);
+        let in_force = signing_now(&[ES256, EdDSA]);
 
         let renamed = update_signature_policy(
             &world.state,
@@ -1863,7 +2020,7 @@ mod tests {
                 name: Some("Diplomas".to_string()),
                 ..draft(
                     &["diploma", "badge"],
-                    vec![in_force.clone(), ScheduleEntryDraft::at(instant(T2), &[EdDSA])],
+                    vec![in_force.clone(), signing_at(instant(T2), &[EdDSA])],
                 )
             },
         )
@@ -1873,28 +2030,35 @@ mod tests {
             &world.state,
             user(),
             DEFAULT_POLICY_ID,
-            &draft(&[], vec![ScheduleEntryDraft::now(&[ES256])]),
+            &draft(&[], vec![signing_now(&[ES256])]),
         )
         .await
         .unwrap();
-        let verification = update_verification_policy(&world.state, user(), vec![in_force])
-            .await
-            .unwrap();
+        let verification =
+            update_verification_policy(&world.state, user(), vec![ScheduleEntryDraft::now(&[ES256, EdDSA])])
+                .await
+                .unwrap();
         let changed = update_signature_policy(
             &world.state,
             user(),
             &created.id,
-            &draft(&["diploma"], vec![ScheduleEntryDraft::now(&[EdDSA])]),
+            &draft(&["diploma"], vec![signing_now(&[EdDSA])]),
         )
         .await
         .unwrap();
 
         assert_eq!(renamed.name, "Diplomas");
         assert_eq!(renamed.template_ids, ["diploma", "badge"]);
-        assert_eq!(renamed.schedule, [entry(T0, &[ES256, EdDSA]), entry(T2, &[EdDSA])]);
-        assert_eq!(default.schedule, [entry(T0, &[ES256])]);
+        assert_eq!(
+            renamed.schedule,
+            [signing_entry(T0, &[ES256, EdDSA]), signing_entry(T2, &[EdDSA])]
+        );
+        assert_eq!(default.schedule, [signing_entry(T0, &[ES256])]);
         assert_eq!(verification.schedule, [entry(T0, &[ES256, EdDSA])]);
-        assert_eq!(changed.schedule, [entry(T0, &[ES256, EdDSA]), entry(T1, &[EdDSA])]);
+        assert_eq!(
+            changed.schedule,
+            [signing_entry(T0, &[ES256, EdDSA]), signing_entry(T1, &[EdDSA])]
+        );
     }
 
     #[tokio::test]
@@ -1932,13 +2096,9 @@ mod tests {
     #[tokio::test]
     async fn the_templates_of_a_deleted_policy_follow_the_default() {
         let world = world().await;
-        let created = create_signature_policy(
-            &world.state,
-            user(),
-            &draft(&["diploma"], vec![ScheduleEntryDraft::now(&[EdDSA])]),
-        )
-        .await
-        .unwrap();
+        let created = create_signature_policy(&world.state, user(), &draft(&["diploma"], vec![signing_now(&[EdDSA])]))
+            .await
+            .unwrap();
         assert_eq!(signing(&world, "diploma").await, [EdDSA]);
 
         delete_signature_policy(&world.state, user(), &created.id)
@@ -1953,17 +2113,17 @@ mod tests {
     #[tokio::test]
     async fn algorithms_that_cannot_sign_the_format_of_a_template_refuse_the_policy() {
         let world = world_with_card().await;
-        let create = |template: &'static str, entry: ScheduleEntryDraft| {
+        let create = |template: &'static str, entry: SigningEntryDraft| {
             let state = &world.state;
             async move { create_signature_policy(state, user(), &draft(&[template], vec![entry])).await }
         };
 
-        let ml_dsa = refusal(create("card", ScheduleEntryDraft::now(&[MlDsa65])).await);
-        let later = refusal(create("card", ScheduleEntryDraft::at(instant(T1), &[MlDsa65])).await);
-        let two = refusal(create("card", ScheduleEntryDraft::now(&[ES256, EdDSA])).await);
-        let both = refusal(create("card", ScheduleEntryDraft::now(&[ES256, MlDsa65])).await);
-        let sd_jwt = create("diploma", ScheduleEntryDraft::now(&[ES256, MlDsa65])).await;
-        let signable = create("card", ScheduleEntryDraft::now(&[EdDSA])).await;
+        let ml_dsa = refusal(create("card", signing_now(&[MlDsa65])).await);
+        let later = refusal(create("card", signing_at(instant(T1), &[MlDsa65])).await);
+        let two = refusal(create("card", signing_now(&[ES256, EdDSA])).await);
+        let both = refusal(create("card", signing_now(&[ES256, MlDsa65])).await);
+        let sd_jwt = create("diploma", signing_now(&[ES256, MlDsa65])).await;
+        let signable = create("card", signing_now(&[EdDSA])).await;
 
         assert_eq!(
             ml_dsa,
@@ -2001,7 +2161,7 @@ mod tests {
     async fn the_default_policy_takes_no_algorithm_that_cannot_sign_a_template_it_decides_for() {
         let world = world_with_card().await;
         world.clock.set(T1);
-        let to_ml_dsa = draft(&[], vec![ScheduleEntryDraft::now(&[MlDsa65])]);
+        let to_ml_dsa = draft(&[], vec![signing_now(&[MlDsa65])]);
 
         let refused = refusal(update_signature_policy(&world.state, user(), DEFAULT_POLICY_ID, &to_ml_dsa).await);
 
@@ -2009,7 +2169,7 @@ mod tests {
         let cards = create_signature_policy(
             &world.state,
             user(),
-            &draft(&["card"], vec![ScheduleEntryDraft::at(instant(T2), &[ES256])]),
+            &draft(&["card"], vec![signing_at(instant(T2), &[ES256])]),
         )
         .await
         .unwrap();
@@ -2019,7 +2179,7 @@ mod tests {
             &world.state,
             user(),
             &cards.id,
-            &draft(&["card"], vec![ScheduleEntryDraft::now(&[ES256])]),
+            &draft(&["card"], vec![signing_now(&[ES256])]),
         )
         .await
         .unwrap();
@@ -2038,18 +2198,14 @@ mod tests {
     async fn world_with_card_under_its_own_policy() -> (World, SignaturePolicyReport) {
         let world = world_with_card().await;
         world.clock.set(T1);
-        let cards = create_signature_policy(
-            &world.state,
-            user(),
-            &draft(&["card"], vec![ScheduleEntryDraft::now(&[ES256])]),
-        )
-        .await
-        .unwrap();
+        let cards = create_signature_policy(&world.state, user(), &draft(&["card"], vec![signing_now(&[ES256])]))
+            .await
+            .unwrap();
         update_signature_policy(
             &world.state,
             user(),
             DEFAULT_POLICY_ID,
-            &draft(&[], vec![ScheduleEntryDraft::now(&[MlDsa65])]),
+            &draft(&[], vec![signing_now(&[MlDsa65])]),
         )
         .await
         .unwrap();
@@ -2085,13 +2241,9 @@ mod tests {
     #[tokio::test]
     async fn a_policy_is_deleted_when_the_default_can_sign_for_its_templates() {
         let world = world_with_card().await;
-        let cards = create_signature_policy(
-            &world.state,
-            user(),
-            &draft(&["card"], vec![ScheduleEntryDraft::now(&[EdDSA])]),
-        )
-        .await
-        .unwrap();
+        let cards = create_signature_policy(&world.state, user(), &draft(&["card"], vec![signing_now(&[EdDSA])]))
+            .await
+            .unwrap();
 
         let deleted = delete_signature_policy(&world.state, user(), &cards.id).await;
 
@@ -2109,7 +2261,7 @@ mod tests {
             &world.state,
             user(),
             DEFAULT_POLICY_ID,
-            &draft(&[], vec![ScheduleEntryDraft::at(instant(T2), &[ES256, MlDsa65])]),
+            &draft(&[], vec![signing_at(instant(T2), &[ES256, MlDsa65])]),
         )
         .await;
         let (_, summary) = get_signature_policy(&world.state, user(), DEFAULT_POLICY_ID)
@@ -2128,13 +2280,13 @@ mod tests {
         create_signature_policy(
             &world.state,
             user(),
-            &draft(&["card"], vec![ScheduleEntryDraft::at(instant(T2), &[ES256])]),
+            &draft(&["card"], vec![signing_at(instant(T2), &[ES256])]),
         )
         .await
         .unwrap();
         let default_to_ml_dsa = |at: &'static str| {
             let state = &world.state;
-            let entry = ScheduleEntryDraft::at(instant(at), &[MlDsa65]);
+            let entry = signing_at(instant(at), &[MlDsa65]);
             async move { update_signature_policy(state, user(), DEFAULT_POLICY_ID, &draft(&[], vec![entry])).await }
         };
 
@@ -2155,7 +2307,7 @@ mod tests {
             &world.state,
             user(),
             DEFAULT_POLICY_ID,
-            &draft(&[], vec![ScheduleEntryDraft::now(&[MlDsa65])]),
+            &draft(&[], vec![signing_now(&[MlDsa65])]),
         )
         .await
         .unwrap();
@@ -2164,14 +2316,14 @@ mod tests {
         let cards = create_signature_policy(
             &world.state,
             user(),
-            &draft(&["card"], vec![ScheduleEntryDraft::at(instant(T2), &[ES256])]),
+            &draft(&["card"], vec![signing_at(instant(T2), &[ES256])]),
         )
         .await
         .unwrap();
         let starting = |at: &'static str| {
             let state = &world.state;
             let id = cards.id.clone();
-            let entry = ScheduleEntryDraft::at(instant(at), &[ES256]);
+            let entry = signing_at(instant(at), &[ES256]);
             async move { update_signature_policy(state, user(), &id, &draft(&["card"], vec![entry])).await }
         };
 
@@ -2205,7 +2357,7 @@ mod tests {
         let secrets = create_signature_policy(
             &world.state,
             Caller::Internal,
-            &draft(&["secret"], vec![ScheduleEntryDraft::now(&[ES256])]),
+            &draft(&["secret"], vec![signing_now(&[ES256])]),
         )
         .await
         .unwrap();
@@ -2213,7 +2365,7 @@ mod tests {
             &world.state,
             user(),
             DEFAULT_POLICY_ID,
-            &draft(&[], vec![ScheduleEntryDraft::now(&[MlDsa65])]),
+            &draft(&[], vec![signing_now(&[MlDsa65])]),
         )
         .await
         .unwrap();
@@ -2239,12 +2391,12 @@ mod tests {
         let world = world().await;
         world.ready.set(&[ES256, EdDSA, MlDsa65]);
         world.clock.set(T1);
-        let dual_later = ScheduleEntryDraft::at(instant(T2), &[ES256, MlDsa65]);
+        let dual_later = signing_at(instant(T2), &[ES256, MlDsa65]);
         update_signature_policy(
             &world.state,
             user(),
             DEFAULT_POLICY_ID,
-            &draft(&[], vec![ScheduleEntryDraft::now(&[MlDsa65]), dual_later.clone()]),
+            &draft(&[], vec![signing_now(&[MlDsa65]), dual_later.clone()]),
         )
         .await
         .unwrap();
@@ -2266,7 +2418,7 @@ mod tests {
                 &world.state,
                 user(),
                 DEFAULT_POLICY_ID,
-                &draft(&[], vec![dual_later, ScheduleEntryDraft::at(instant(T3), &[MlDsa65])]),
+                &draft(&[], vec![dual_later, signing_at(instant(T3), &[MlDsa65])]),
             )
             .await,
         );
@@ -2320,7 +2472,7 @@ mod tests {
                 ..card(TemplateStatus::Published)
             },
         ]);
-        let to_ml_dsa = draft(&[], vec![ScheduleEntryDraft::now(&[MlDsa65])]);
+        let to_ml_dsa = draft(&[], vec![signing_now(&[MlDsa65])]);
 
         let refused = refusal(update_signature_policy(&world.state, user(), DEFAULT_POLICY_ID, &to_ml_dsa).await);
         let validation = validate_signature_policy(&world.state, user(), Some(DEFAULT_POLICY_ID), &to_ml_dsa)
@@ -2361,12 +2513,15 @@ mod tests {
             &world.state,
             user(),
             DEFAULT_POLICY_ID,
-            &draft(&[], vec![ScheduleEntryDraft::now(&[EdDSA])]),
+            &draft(&[], vec![signing_now(&[EdDSA])]),
         )
         .await
         .unwrap();
 
-        assert_eq!(default.schedule, [entry(T0, &[ES256]), entry(T1, &[EdDSA])]);
+        assert_eq!(
+            default.schedule,
+            [signing_entry(T0, &[ES256]), signing_entry(T1, &[EdDSA])]
+        );
         assert_eq!(signing(&world, "diploma").await, [EdDSA]);
     }
 
@@ -2407,17 +2562,33 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tells_which_algorithms_can_sign() {
+    async fn lists_the_built_in_keys_with_whether_they_can_sign_and_how_policies_use_them() {
         let world = world().await;
+        update_signature_policy(
+            &world.state,
+            user(),
+            DEFAULT_POLICY_ID,
+            &draft(&[], vec![signing_at(instant(T1), &[EdDSA])]),
+        )
+        .await
+        .unwrap();
 
-        let algorithms = get_signing_algorithms(&world.state, user()).await.unwrap();
+        let keys = listed_keys(&world.state).await.unwrap();
 
-        let ready: Vec<_> = algorithms
+        let listed: Vec<_> = keys
             .iter()
-            .map(|algorithm| (algorithm.algorithm, algorithm.ready))
+            .map(|listed| (listed.key.id.as_str(), listed.key.obstacle.is_none(), listed.usage))
             .collect();
-        assert_eq!(ready, [(ES256, true), (EdDSA, true), (MlDsa65, false)]);
-        assert!(algorithms[2].problem.as_deref().unwrap().contains("ML-DSA-65"));
+        assert_eq!(
+            listed,
+            [
+                ("built-in-es256", true, KeyUsage::Signing),
+                ("built-in-eddsa", true, KeyUsage::Scheduled),
+                ("built-in-ml-dsa-65", false, KeyUsage::Unused),
+            ]
+        );
+        assert!(keys.iter().all(|listed| listed.key.is_built_in() && !listed.retired));
+        assert!(keys[2].key.obstacle.as_deref().unwrap().contains("ML-DSA-65"));
     }
 
     #[tokio::test]
@@ -2435,5 +2606,189 @@ mod tests {
 
         assert!(policies.credential_signing_algorithms(None).await.is_err());
         assert!(policies.accepted_algorithms().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_policy_names_a_key_of_a_provider_which_signs_as_its_verification_method() {
+        let (world, _) = world_with_provider().await;
+        let key = provider_key(&world, ES256).await;
+        let schedule = vec![SigningEntryDraft::now(&[&key])];
+        let created = create_signature_policy(&world.state, user(), &draft(&["diploma"], schedule))
+            .await
+            .unwrap();
+        let policies = KmsAlgorithmPolicies(Arc::new(world.state.clone()));
+
+        let diploma = policies.credential_signing_keys(Some("diploma")).await.unwrap();
+        let badge = policies.credential_signing_keys(Some("badge")).await.unwrap();
+        let listed = listed_keys(&world.state).await.unwrap();
+        let named = listed.iter().find(|listed| listed.key.id == key).unwrap();
+
+        assert_eq!(created.warnings, []);
+        assert_eq!(
+            diploma,
+            [CredentialSigningKey {
+                key_id: Some(key.clone()),
+                algorithm: ES256,
+                method: SigningKeyMethod::Published(format!("did:web:example.org#{key}")),
+            }]
+        );
+        assert_eq!(
+            badge,
+            [CredentialSigningKey {
+                key_id: Some("built-in-es256".to_string()),
+                algorithm: ES256,
+                method: SigningKeyMethod::Configured,
+            }]
+        );
+        assert_eq!(
+            (named.usage, named.retired, &named.key.obstacle),
+            (KeyUsage::Signing, false, &None)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_key_that_is_not_in_the_document_signs_for_no_policy() {
+        let (world, document) = world_with_provider().await;
+        document.fails.store(true, Ordering::Relaxed);
+        let key = provider_key(&world, ES256).await;
+        let policies = KmsAlgorithmPolicies(Arc::new(world.state.clone()));
+
+        let from_now = vec![SigningEntryDraft::now(&[&key])];
+        let now = refusal(create_signature_policy(&world.state, user(), &draft(&["diploma"], from_now)).await);
+        let later = vec![SigningEntryDraft::at(instant(T1), &[&key])];
+        let scheduled = create_signature_policy(&world.state, user(), &draft(&["diploma"], later))
+            .await
+            .unwrap();
+        world.clock.set(T1);
+        let replacement = replace_signing_key(&world.state, user(), "built-in-es256", &key, EffectiveFrom::Now).await;
+        let unusable = policies.credential_signing_keys(Some("diploma")).await.unwrap();
+
+        assert_eq!(kinds(&now), [FindingType::KeyNotReady]);
+        assert_eq!(now[0].key_id.as_deref(), Some(key.as_str()));
+        assert_eq!(kinds(&scheduled.warnings), [FindingType::KeyNotReady]);
+        let Err(PolicyError::ReplacementRefused(findings)) = replacement else {
+            panic!("expected a refusal, got {replacement:?}");
+        };
+        assert_eq!(kinds(&findings), [FindingType::KeyNotReady]);
+        // No other key signs in its place.
+        let [CredentialSigningKey {
+            method: SigningKeyMethod::Unusable(reason),
+            ..
+        }] = unusable.as_slice()
+        else {
+            panic!("expected a key that can't sign, got {unusable:?}");
+        };
+        assert!(
+            reason.ends_with("can't sign: It isn't in the `did:web` document"),
+            "{reason}"
+        );
+    }
+
+    #[tokio::test]
+    async fn replacing_a_key_moves_every_policy_to_the_replacement_and_retires_the_key() {
+        let (world, _) = world_with_provider().await;
+        let (old, new) = (provider_key(&world, ES256).await, provider_key(&world, ES256).await);
+        let schedule = vec![
+            SigningEntryDraft::now(&[&old]),
+            SigningEntryDraft::at(instant(T2), &[&old]),
+        ];
+        let diplomas = create_signature_policy(&world.state, user(), &draft(&["diploma"], schedule))
+            .await
+            .unwrap();
+        let badges = create_signature_policy(&world.state, user(), &draft(&["badge"], vec![signing_now(&[EdDSA])]))
+            .await
+            .unwrap();
+        world.clock.set(T1);
+        let policies = KmsAlgorithmPolicies(Arc::new(world.state.clone()));
+        let usage = |listed: &[ListedKey], id: &str| {
+            let listed = listed.iter().find(|listed| listed.key.id == id).unwrap();
+            (listed.usage, listed.retired)
+        };
+
+        let in_use = delete_key(&world.state, Caller::Internal, &old).await;
+        let replaced = replace_signing_key(&world.state, user(), &old, &new, EffectiveFrom::Now)
+            .await
+            .unwrap();
+        let listed = listed_keys(&world.state).await.unwrap();
+        let signing = policies.credential_signing_keys(Some("diploma")).await.unwrap();
+        let again = vec![
+            SigningEntryDraft::now(&[&new]),
+            SigningEntryDraft::at(instant(T3), &[&old]),
+        ];
+        let retired =
+            refusal(update_signature_policy(&world.state, user(), &diplomas.id, &draft(&["diploma"], again)).await);
+        let deleted = delete_key(&world.state, Caller::Internal, &old).await;
+        let (stored, _) = get_signature_policy(&world.state, user(), &diplomas.id).await.unwrap();
+
+        assert!(
+            matches!(&in_use, Err(DeleteKeyError::InUse { reason, .. }) if reason.contains("names it")),
+            "{in_use:?}"
+        );
+        assert_eq!(
+            (replaced.effective_from, &replaced.policy_ids),
+            (instant(T1), &vec![diplomas.id.clone()])
+        );
+        assert_eq!(usage(&listed, &old), (KeyUsage::Past, true));
+        assert_eq!(usage(&listed, &new), (KeyUsage::Signing, false));
+        assert_eq!(signing[0].key_id.as_deref(), Some(new.as_str()));
+        assert_eq!(kinds(&retired), [FindingType::KeyRetired]);
+        // Only entries of the past name the key, so it can go: they stay as they are.
+        assert!(deleted.is_ok(), "{deleted:?}");
+        assert_eq!(
+            stored
+                .schedule
+                .iter()
+                .map(|entry| (entry.effective_from, entry.keys[0].id.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (instant(T0), old.as_str()),
+                (instant(T1), new.as_str()),
+                (instant(T2), new.as_str())
+            ]
+        );
+        assert_eq!(
+            get_signature_policy(&world.state, user(), &badges.id)
+                .await
+                .unwrap()
+                .0
+                .schedule,
+            badges.schedule
+        );
+    }
+
+    #[tokio::test]
+    async fn a_key_is_replaced_only_by_who_may_and_only_by_a_key_that_exists() {
+        let (world, _) = world_with_provider().await;
+        let key = provider_key(&world, ES256).await;
+        let reader = Caller::Actor(Actor::user("reader"));
+
+        let forbidden = replace_signing_key(&world.state, reader, "missing", &key, EffectiveFrom::Now).await;
+        let missing = replace_signing_key(&world.state, user(), "built-in-es256", "missing", EffectiveFrom::Now).await;
+        let scheduled = replace_signing_key(
+            &world.state,
+            user(),
+            "built-in-es256",
+            &key,
+            EffectiveFrom::At(instant(T1)),
+        )
+        .await
+        .unwrap();
+
+        // Who may not replace keys doesn't learn which exist.
+        assert!(
+            matches!(
+                forbidden,
+                Err(PolicyError::Authorization(AuthorizationError::Forbidden))
+            ),
+            "{forbidden:?}"
+        );
+        assert!(
+            matches!(&missing, Err(PolicyError::KeyNotFound(id)) if id == "missing"),
+            "{missing:?}"
+        );
+        assert_eq!(scheduled.policy_ids, [DEFAULT_POLICY_ID]);
+        let listed = listed_keys(&world.state).await.unwrap();
+        let built_in = listed.iter().find(|listed| listed.key.id == "built-in-es256").unwrap();
+        assert_eq!((built_in.usage, built_in.retired), (KeyUsage::Signing, true));
     }
 }

@@ -18,7 +18,7 @@ use key_providers::{
 use keys::{create_key, delete_key, get_all_keys, import_key};
 use policies::{
     create_signature_policy, delete_signature_policy, get_all_signature_policies, get_signature_policy,
-    get_signing_algorithms, get_template_signing_schedules, get_verification_policy, update_signature_policy,
+    get_template_signing_schedules, get_verification_policy, replace_signing_key, update_signature_policy,
     update_verification_policy, validate_signature_policy,
 };
 use std::sync::Arc;
@@ -39,10 +39,10 @@ pub fn router(kms_state: Arc<KmsState>) -> Router {
                 .route("/get-all-signature-policies", get(get_all_signature_policies))
                 .route("/get-key-provider-keys/{provider_type}", get(get_key_provider_keys))
                 .route("/get-signature-policy/{id}", get(get_signature_policy))
-                .route("/get-signing-algorithms", get(get_signing_algorithms))
                 .route("/get-template-signing-schedules", get(get_template_signing_schedules))
                 .route("/get-verification-policy", get(get_verification_policy))
                 .route("/remove-key-provider", post(remove_key_provider))
+                .route("/replace-signing-key", post(replace_signing_key))
                 .route("/test-key-provider-connection", post(test_key_provider_connection))
                 .route("/update-signature-policy", post(update_signature_policy))
                 .route("/update-verification-policy", post(update_verification_policy))
@@ -153,7 +153,7 @@ mod tests {
             ("POST", "/v0/delete-signature-policy"),
             ("POST", "/v0/validate-signature-policy"),
             ("GET", "/v0/get-template-signing-schedules"),
-            ("GET", "/v0/get-signing-algorithms"),
+            ("POST", "/v0/replace-signing-key"),
             ("GET", "/v0/get-verification-policy"),
             ("POST", "/v0/update-verification-policy"),
         ] {

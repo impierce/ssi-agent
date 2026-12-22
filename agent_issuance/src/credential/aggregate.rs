@@ -7,7 +7,9 @@ use crate::services::IssuanceServices;
 use agent_library::json_schema_validation::{CredentialType, JsonSchemaError};
 use agent_secret_manager::signer::SubjectSigner;
 use agent_secret_manager::subject::Subject;
-use agent_shared::algorithm_policies::{credential_signing_algorithms, CredentialSigningAlgorithmsError};
+use agent_shared::algorithm_policies::{
+    credential_signing_keys, CredentialSigningAlgorithmsError, CredentialSigningKey, SigningKeyMethod,
+};
 use agent_shared::config::{config, get_preferred_did_method};
 use agent_shared::sd_jwt_json::SdJwtJson;
 use agent_shared::serde_json_value_ext::SerdeJsonValueExt;
@@ -950,12 +952,13 @@ fn build_unsigned_w3c_credential_data(
 }
 
 impl Credential {
-    /// The signers of this credential, one per algorithm its credentials are signed with now: those of the Signature
-    /// Policy entry in force for its template, or the preferred signing algorithm when no policy decides. Each is the
-    /// issuer's key of the preferred DID method for that algorithm, and all of them sign for the same issuer DID.
-    /// Nothing else signs when the document has no key for an algorithm.
+    /// The signers of this credential, one per key its credentials are signed with now: those of the Signature Policy
+    /// entry in force for its template, or the issuer key configured for the preferred signing algorithm when no
+    /// policy decides. A configured issuer key signs as the verification method of the preferred DID method for its
+    /// algorithm, a key of the Key Management System as the verification method it is published as, and all of them
+    /// sign for the same issuer DID. Nothing else signs when a key can't.
     async fn signers(&self, issuer: &Arc<Subject>) -> Result<Vec<SubjectSigner>, CredentialError> {
-        let algorithms = credential_signing_algorithms(self.template_id.as_deref())
+        let keys = credential_signing_keys(self.template_id.as_deref())
             .await
             .map_err(|error| match error {
                 CredentialSigningAlgorithmsError::UnsupportedPreferred(preferred) => {
@@ -965,10 +968,21 @@ impl Credential {
             })?;
         let did_method = get_preferred_did_method();
 
-        let mut signers: Vec<SubjectSigner> = Vec::with_capacity(algorithms.len());
-        for algorithm in algorithms {
-            let signer = SubjectSigner::new(issuer.clone(), did_method, algorithm)
-                .await
+        let mut signers: Vec<SubjectSigner> = Vec::with_capacity(keys.len());
+        for CredentialSigningKey { algorithm, method, .. } in keys {
+            let signer = match method {
+                SigningKeyMethod::Configured => SubjectSigner::new(issuer.clone(), did_method, algorithm).await,
+                SigningKeyMethod::Published(method) => {
+                    let method = method.parse().map_err(|_| {
+                        SigningKeyUnusable(format!(
+                            "The verification method `{method}` of a signing key isn't a DID URL"
+                        ))
+                    })?;
+                    Some(SubjectSigner::for_own_key(issuer.clone(), method, algorithm))
+                }
+                SigningKeyMethod::Unusable(reason) => return Err(SigningKeyUnusable(reason)),
+            };
+            let signer = signer
                 // A DID method with one DID per key has no key of a second algorithm for the DID of the first.
                 .filter(|signer| {
                     signers
@@ -1869,6 +1883,64 @@ pub mod credential_tests {
         .await;
 
         assert_eq!(result.unwrap_err().to_string(), refusal);
+    }
+
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn a_key_a_policy_names_signs_as_the_verification_method_it_is_published_as() {
+        use agent_secret_manager::subject::MethodKey;
+        use agent_shared::algorithm_policies::{CredentialSigningKey, SigningKeyMethod};
+        use identity_kit::jose::{CompactJws, DefaultVerifier};
+
+        // The issuer has a configured key of ES256 and a key of its own for the method the named key is published as.
+        let (issuer, mut keys) = issuer_with_keys(&[JwsAlgorithm::ES256, JwsAlgorithm::ES256]).await;
+        // The first of the two keys: the second took its place as the key of the method that signs for ES256.
+        let named = keys.remove(0);
+        let method: identity_kit::did::DidUrl = "did:web:example.org#named".parse().unwrap();
+        issuer
+            .set_method_key(method.clone(), MethodKey::Available(Box::new(named.clone())))
+            .await;
+        let key = |method| CredentialSigningKey {
+            key_id: Some("named".to_string()),
+            algorithm: JwsAlgorithm::ES256,
+            method,
+        };
+        let sign = |issuer: Arc<IssuerSubject>, method| {
+            with_policies(
+                FixedPolicies::default().with_template_keys("template", &[key(method)]),
+                sign_credential(
+                    issuer,
+                    VC2_SD_JWT_CREDENTIAL_CONFIGURATION.clone(),
+                    UNSIGNED_VC2_SD_JWT_CREDENTIAL.clone(),
+                ),
+            )
+        };
+
+        let signed = sign(issuer.clone(), SigningKeyMethod::Published(method.to_string()))
+            .await
+            .unwrap();
+        // Nothing signs in the place of a key that can't: not the configured key of its algorithm either.
+        let unusable = sign(
+            issuer.clone(),
+            SigningKeyMethod::Unusable("The key `named` can't sign".into()),
+        )
+        .await;
+        let not_loaded = sign(issuer, SigningKeyMethod::Published("did:web:example.org#other".into())).await;
+
+        let jwt = signed_credential(&signed).split('~').next().unwrap();
+        let jws = CompactJws::decode(jwt).unwrap();
+        assert_eq!(jws.header().kid.as_deref(), Some(method.as_str()));
+        assert!(jws.verify(&DefaultVerifier, named.public_jwk()).is_ok());
+        assert_eq!(
+            unusable.unwrap_err().to_string(),
+            CredentialError::SigningKeyUnusable("The key `named` can't sign".into()).to_string()
+        );
+        assert!(
+            not_loaded
+                .as_ref()
+                .is_err_and(|error| error.to_string().contains("it isn't loaded")),
+            "{not_loaded:?}"
+        );
     }
 
     #[serial_test::serial]

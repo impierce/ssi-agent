@@ -234,6 +234,18 @@ fn refused<E: std::error::Error + Send + Sync + 'static>(refusal: ApiErrorBuilde
     refusal.message(error.to_string()).source(error).finish()
 }
 
+/// The problem of a key that isn't replaced in the Signature Policies. Every reason is listed in the extension
+/// member `errors`.
+fn replacement_refused<E: std::error::Error + Send + Sync + 'static>(findings: &[Finding], error: E) -> ApiError {
+    ApiError::builder(StatusCode::UNPROCESSABLE_ENTITY)
+        .title("Key Not Replaced")
+        .type_url(type_url("kms#key-not-replaced"))
+        .field("errors", findings)
+        .message(error.to_string())
+        .source(error)
+        .finish()
+}
+
 fn signature_policy_not_found<E: std::error::Error + Send + Sync + 'static>(error: E) -> ApiError {
     problem(
         StatusCode::NOT_FOUND,
@@ -276,6 +288,7 @@ impl IntoApiErrorExt for SignaturePolicyError {
             SignaturePolicyError::Refused(findings) | SignaturePolicyError::DeletionRefused(findings) => {
                 refused(refusal(findings), self)
             }
+            SignaturePolicyError::ReplacementRefused(findings) => replacement_refused(&findings.clone(), self),
         }
     }
 }
@@ -296,9 +309,11 @@ impl IntoApiErrorExt for PolicyError {
             PolicyError::Persistence(error) => error.into_api_error(),
             PolicyError::NotFound(_) => signature_policy_not_found(self),
             PolicyError::DefaultNotDeletable => default_signature_policy_not_deletable(self),
+            PolicyError::KeyNotFound(_) => problem(StatusCode::NOT_FOUND, "Key Not Found", "key-not-found", self),
             PolicyError::Refused(ref findings) | PolicyError::DeletionRefused(ref findings) => {
                 refused(refusal(findings), self)
             }
+            PolicyError::ReplacementRefused(ref findings) => replacement_refused(&findings.clone(), self),
             PolicyError::NotSeeded => policies_not_seeded(self),
             PolicyError::SignaturePolicies(error) => error.into_api_error(),
             PolicyError::VerificationPolicy(error) => error.into_api_error(),

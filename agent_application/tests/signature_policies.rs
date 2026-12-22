@@ -1,11 +1,11 @@
-//! Signature Policies and the Default Verification Policy in the running application: which algorithms sign the
-//! credentials of a template at a moment a test clock tells.
+//! Signature Policies and the Default Verification Policy in the running application: which keys sign the credentials
+//! of a template at a moment a test clock tells.
 
 use agent_application::{router, state_at};
 use agent_issuance::application::signing_at_creation::sign_at_creation;
 use agent_issuance::state::IssuanceState;
 use agent_kms::policy::ports::test_utils::TestClock;
-use agent_secret_manager::subject::Subject;
+use agent_secret_manager::subject::{MethodKey, Subject};
 use agent_shared::config::{config_mut, SupportedDidMethod, ToggleOptions};
 use agent_shared::sd_jwt_json::SdJwtJson;
 use axum::{
@@ -28,6 +28,7 @@ const T2: &str = "2030-03-01T00:00:00Z";
 struct Application {
     app: Router,
     issuance: Arc<IssuanceState>,
+    issuer: Arc<Subject>,
     clock: TestClock,
 }
 
@@ -48,14 +49,14 @@ async fn application() -> Application {
     .into();
 
     let clock = TestClock::at(T0);
-    let application = state_at(Arc::new(Subject::test_subject().await), clock.clock())
-        .await
-        .unwrap();
+    let issuer = Arc::new(Subject::test_subject().await);
+    let application = state_at(issuer.clone(), clock.clock()).await.unwrap();
     let issuance = application.api.issuance_state.clone().unwrap();
 
     Application {
         app: router(application),
         issuance,
+        issuer,
         clock,
     }
 }
@@ -90,8 +91,11 @@ async fn get(app: &Router, uri: &str) -> Value {
     body
 }
 
-/// Adds an ML-DSA-65 key of the in-memory provider to the `did:web` document and selects it to sign.
-async fn add_ml_dsa_key(app: &Router) {
+/// The configured ES256 key of the issuer, as policies name it.
+const BUILT_IN_ES256: &str = "built-in-es256";
+
+/// Creates a key of the in-memory provider, which adds it to the `did:web` document.
+async fn create_key(app: &Router, algorithm: &str) -> Value {
     post(
         app,
         "/v0/add-key-provider",
@@ -101,15 +105,10 @@ async fn add_ml_dsa_key(app: &Router) {
     let (_, key) = post(
         app,
         "/v0/create-key",
-        json!({ "providerType": "in_memory", "algorithm": "ML-DSA-65" }),
+        json!({ "providerType": "in_memory", "algorithm": algorithm }),
     )
     .await;
-    post(
-        app,
-        "/v0/select-signing-key",
-        json!({ "verificationMethodId": key["verificationMethodId"] }),
-    )
-    .await;
+    key
 }
 
 async fn template(app: &Router, title: &str) -> String {
@@ -188,7 +187,7 @@ async fn a_fresh_deployment_is_seeded_and_signs_with_es256() {
     assert_eq!(policies[0]["isDefault"], true);
     assert_eq!(
         policies[0]["schedule"],
-        json!([{ "effectiveFrom": T0, "algorithms": ["ES256"] }])
+        json!([{ "effectiveFrom": T0, "keys": [{ "id": BUILT_IN_ES256, "algorithm": "ES256" }] }])
     );
     assert_eq!(
         get(app, "/v0/get-verification-policy").await["schedule"],
@@ -226,7 +225,7 @@ async fn a_fresh_deployment_is_seeded_and_signs_with_es256() {
 async fn a_template_moves_from_es256_over_dual_signing_to_ml_dsa() {
     let application = application().await;
     let app = &application.app;
-    add_ml_dsa_key(app).await;
+    let ml_dsa = create_key(app, "ML-DSA-65").await["id"].clone();
     let moving = template(app, "Diploma").await;
     let staying = template(app, "Membership").await;
 
@@ -237,9 +236,9 @@ async fn a_template_moves_from_es256_over_dual_signing_to_ml_dsa() {
             "name": "Diplomas",
             "templateIds": [moving],
             "schedule": [
-                { "effectiveFrom": "now", "algorithms": ["ES256"] },
-                { "effectiveFrom": T1, "algorithms": ["ES256", "ML-DSA-65"] },
-                { "effectiveFrom": T2, "algorithms": ["ML-DSA-65"] }
+                { "effectiveFrom": "now", "keyIds": [BUILT_IN_ES256] },
+                { "effectiveFrom": T1, "keyIds": [BUILT_IN_ES256, ml_dsa] },
+                { "effectiveFrom": T2, "keyIds": [ml_dsa] }
             ]
         }),
     )
@@ -289,51 +288,70 @@ async fn a_template_moves_from_es256_over_dual_signing_to_ml_dsa() {
 
 #[tokio::test]
 #[serial]
-async fn an_entry_without_a_key_is_saved_with_a_warning_and_refuses_to_issue_once_in_force() {
+async fn a_key_that_cannot_sign_refuses_to_issue_until_it_is_replaced() {
     let application = application().await;
     let app = &application.app;
+    let key = create_key(app, "ES256").await;
+    let method: DidUrl = serde_json::from_value(key["verificationMethodId"].clone()).unwrap();
     let affected = template(app, "Diploma").await;
     let other = template(app, "Membership").await;
-
     let (_, policy) = post(
         app,
         "/v0/create-signature-policy",
         json!({
             "templateIds": [affected],
-            "schedule": [
-                { "effectiveFrom": "now", "algorithms": ["ES256"] },
-                { "effectiveFrom": T1, "algorithms": ["ES256", "ML-DSA-65"] }
-            ]
+            "schedule": [{ "effectiveFrom": "now", "keyIds": [key["id"]] }]
         }),
     )
     .await;
-    let summary = get(
-        app,
-        &format!("/v0/get-signature-policy/{}", policy["id"].as_str().unwrap()),
-    )
-    .await;
-    let warnings = summary["summary"]["warnings"].as_array().unwrap();
-    assert_eq!(warnings.len(), 1, "{warnings:?}");
-    assert_eq!(warnings[0]["algorithm"], "ML-DSA-65");
+    let policy_uri = format!("/v0/get-signature-policy/{}", policy["id"].as_str().unwrap());
 
     let credential = issue(&application, &affected, "offer-1").await;
-    assert_eq!(compact_algorithm(app, &credential).await, JwsAlgorithm::ES256);
+    assert_eq!(verified(app, credential.split('~').next().unwrap()).await.1, method);
 
-    application.clock.set(T1);
+    // The provider of the key stops answering. The configured key of the same algorithm doesn't sign in its place.
+    application
+        .issuer
+        .set_method_key(
+            method.clone(),
+            MethodKey::Unavailable("its provider is unreachable".into()),
+        )
+        .await;
+    let warnings = get(app, &policy_uri).await["summary"]["warnings"].clone();
+    assert_eq!(warnings.as_array().unwrap().len(), 1, "{warnings}");
+    assert_eq!(
+        (&warnings[0]["type"], &warnings[0]["keyId"]),
+        (&json!("key-not-ready"), &key["id"])
+    );
     let credential_id = offered_credential(app, &affected, "offer-2").await;
     let refusal = sign_at_creation(&application.issuance, &credential_id)
         .await
         .unwrap_err()
         .to_string();
-    assert!(
-        refusal.contains("ML-DSA-65") && refusal.contains("did:web"),
-        "{refusal}"
-    );
+    assert!(refusal.contains("its provider is unreachable"), "{refusal}");
     let unsigned = get(app, &format!("/v0/credentials/{credential_id}")).await;
     assert!(unsigned["signed"].is_null());
-
     let credential = issue(&application, &other, "offer-3").await;
     assert_eq!(compact_algorithm(app, &credential).await, JwsAlgorithm::ES256);
+
+    // Replacing the key in every policy at once takes the template back to a key that signs.
+    application.clock.set(T1);
+    let (_, replacement) = post(
+        app,
+        "/v0/replace-signing-key",
+        json!({ "keyId": key["id"], "replacementKeyId": BUILT_IN_ES256 }),
+    )
+    .await;
+    assert_eq!(replacement, json!({ "effectiveFrom": T1, "policyIds": [policy["id"]] }));
+    let credential = redeem(&application, &credential_id).await;
+    assert_ne!(verified(app, credential.split('~').next().unwrap()).await.1, method);
+    assert_eq!(get(app, &policy_uri).await["summary"]["warnings"], json!([]));
+    let keys = get(app, "/v0/get-all-keys").await;
+    let retired = keys.as_array().unwrap().iter().find(|listed| listed["id"] == key["id"]);
+    assert_eq!(
+        retired.map(|key| (&key["retired"], &key["usage"])),
+        Some((&json!(true), &json!("past")))
+    );
 }
 
 #[tokio::test]
@@ -344,7 +362,7 @@ async fn one_of_two_concurrent_policies_naming_a_template_is_refused() {
     let template_id = template(app, "Diploma").await;
     let draft = json!({
         "templateIds": [template_id],
-        "schedule": [{ "effectiveFrom": "now", "algorithms": ["ES256"] }]
+        "schedule": [{ "effectiveFrom": "now", "keyIds": [BUILT_IN_ES256] }]
     });
 
     let (first, second) = tokio::join!(

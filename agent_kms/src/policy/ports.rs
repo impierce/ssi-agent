@@ -1,11 +1,11 @@
-//! What the policies ask of the rest of the application: which templates exist, and which algorithms can sign.
+//! What the policies ask of the rest of the application: which templates exist, and which keys can sign.
 
 use agent_shared::algorithm_policies::{system_clock, Clock};
 use agent_shared::config::SupportedDidMethod;
 use agent_shared::signing_algorithms::JWT_VC_JSON_SIGNING_ALGORITHMS;
 use async_trait::async_trait;
 use cqrs_es::persist::PersistenceError;
-use identity_kit::jose::JwsAlgorithm;
+use identity_kit::jose::{Jwk, JwsAlgorithm};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use strum::Display;
@@ -89,14 +89,47 @@ pub trait TemplateCatalog: Send + Sync {
     async fn templates(&self) -> Result<Vec<TemplateInfo>, PersistenceError>;
 }
 
-/// Tells the policies whether a key of an algorithm can sign credentials, without telling where keys live.
+/// The ID of the built-in key of `algorithm`: the key the issuer is configured with for it, outside the Key
+/// Management System.
+#[must_use]
+pub fn built_in_key_id(algorithm: JwsAlgorithm) -> String {
+    format!("{BUILT_IN_KEY_PREFIX}{}", algorithm.as_str().to_lowercase())
+}
+
+const BUILT_IN_KEY_PREFIX: &str = "built-in-";
+
+/// Whether `key_id` names a built-in key. No key of the Key Management System has such an ID.
+#[must_use]
+pub fn is_built_in_key(key_id: &str) -> bool {
+    key_id.starts_with(BUILT_IN_KEY_PREFIX)
+}
+
+/// A key the issuer is configured with, outside the Key Management System.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltInKey {
+    /// The [`built_in_key_id`] of its algorithm.
+    pub id: String,
+    pub algorithm: JwsAlgorithm,
+    pub public_key: Option<Jwk>,
+    /// The verification method it signs as for the issuing DID.
+    pub verification_method: Option<String>,
+    /// Why it can't sign for the issuing DID now.
+    pub obstacle: Option<String>,
+}
+
+/// Tells the policies which keys the issuer has outside the Key Management System, and whether a key can sign
+/// credentials for the issuing DID.
 #[async_trait]
 pub trait SigningReadiness: Send + Sync {
     /// The DID method credentials are issued with.
     fn issuing_did_method(&self) -> SupportedDidMethod;
 
-    /// Why no key of `algorithm` can sign for the issuing DID now, or `None` when one can.
-    async fn obstacle(&self, algorithm: JwsAlgorithm) -> Option<String>;
+    /// The keys the issuer is configured with, in the order of the algorithms policies can name.
+    async fn built_in_keys(&self) -> Vec<BuiltInKey>;
+
+    /// Why the key of the Key Management System published as `verification_method` can't sign for the issuing DID
+    /// now, such as an issuing DID of another method than the one the key is published in, or `None` when it can.
+    async fn obstacle(&self, verification_method: &str) -> Option<String>;
 }
 
 /// What the policies are connected to.
@@ -109,7 +142,7 @@ pub struct PolicyPorts {
 }
 
 impl Default for PolicyPorts {
-    /// The clock of the system, no templates, and no algorithm ready to sign: for a Key Management System that isn't
+    /// The clock of the system, no templates, and no key ready to sign: for a Key Management System that isn't
     /// connected to templates and issuer keys.
     fn default() -> Self {
         Self {
@@ -134,7 +167,7 @@ impl TemplateCatalog for NoTemplates {
     }
 }
 
-/// No key of any algorithm can sign.
+/// The issuer has no built-in key, and no key can sign.
 pub struct NothingReady;
 
 #[async_trait]
@@ -143,7 +176,11 @@ impl SigningReadiness for NothingReady {
         agent_shared::config::get_preferred_did_method()
     }
 
-    async fn obstacle(&self, _algorithm: JwsAlgorithm) -> Option<String> {
+    async fn built_in_keys(&self) -> Vec<BuiltInKey> {
+        Vec::new()
+    }
+
+    async fn obstacle(&self, _verification_method: &str) -> Option<String> {
         Some("No issuer keys are connected".to_string())
     }
 }
@@ -152,9 +189,11 @@ impl SigningReadiness for NothingReady {
 #[cfg(any(test, feature = "test_utils"))]
 pub mod test_utils {
     use super::{
-        async_trait, Arc, Clock, CredentialFormat, JwsAlgorithm, PersistenceError, SigningReadiness,
-        SupportedDidMethod, TemplateCatalog, TemplateInfo, TemplateStatus,
+        async_trait, built_in_key_id, Arc, BuiltInKey, Clock, CredentialFormat, JwsAlgorithm, PersistenceError,
+        SigningReadiness, SupportedDidMethod, TemplateCatalog, TemplateInfo, TemplateStatus,
     };
+    use crate::policy::schedule::{EntryKey, SigningEntry, SigningEntryDraft};
+    use agent_shared::algorithm_policies::POLICY_ALGORITHMS;
     use chrono::{DateTime, Utc};
     use std::sync::Mutex;
 
@@ -255,7 +294,51 @@ pub mod test_utils {
         }
     }
 
-    /// Keys of the algorithms it was last given can sign, for one issuing DID method.
+    /// The IDs of the built-in keys of `algorithms`, the keys [`Ready`] has.
+    #[must_use]
+    pub fn keys_of(algorithms: &[JwsAlgorithm]) -> Vec<String> {
+        algorithms.iter().copied().map(built_in_key_id).collect()
+    }
+
+    /// A drafted entry that starts when it is saved, with the built-in keys of `algorithms`.
+    #[must_use]
+    pub fn signing_now(algorithms: &[JwsAlgorithm]) -> SigningEntryDraft {
+        SigningEntryDraft::now(&keys_of(algorithms))
+    }
+
+    /// A drafted entry that starts at `effective_from`, with the built-in keys of `algorithms`.
+    #[must_use]
+    pub fn signing_at(effective_from: DateTime<Utc>, algorithms: &[JwsAlgorithm]) -> SigningEntryDraft {
+        SigningEntryDraft::at(effective_from, &keys_of(algorithms))
+    }
+
+    /// The built-in keys of `algorithms`, as an entry names them.
+    #[must_use]
+    pub fn entry_keys(algorithms: &[JwsAlgorithm]) -> Vec<EntryKey> {
+        algorithms
+            .iter()
+            .map(|algorithm| EntryKey {
+                id: built_in_key_id(*algorithm),
+                algorithm: *algorithm,
+            })
+            .collect()
+    }
+
+    /// An entry that starts at `effective_from`, an RFC 3339 date-time, with the built-in keys of `algorithms`.
+    ///
+    /// # Panics
+    ///
+    /// When `effective_from` isn't an RFC 3339 date-time.
+    #[must_use]
+    pub fn signing_entry(effective_from: &str, algorithms: &[JwsAlgorithm]) -> SigningEntry {
+        SigningEntry {
+            effective_from: effective_from.parse().expect("an RFC 3339 date-time"),
+            keys: entry_keys(algorithms),
+        }
+    }
+
+    /// The issuer has a built-in key for every algorithm policies can name, of which those of the algorithms it was
+    /// last given can sign, for one issuing DID method.
     pub struct Ready {
         pub did_method: SupportedDidMethod,
         pub algorithms: Mutex<Vec<JwsAlgorithm>>,
@@ -286,13 +369,23 @@ pub mod test_utils {
             self.did_method
         }
 
-        async fn obstacle(&self, algorithm: JwsAlgorithm) -> Option<String> {
-            let ready = self
-                .algorithms
-                .lock()
-                .expect("readiness lock poisoned")
-                .contains(&algorithm);
-            (!ready).then(|| format!("The `{}` document has no signing key for {algorithm}", self.did_method))
+        async fn built_in_keys(&self) -> Vec<BuiltInKey> {
+            let ready = self.algorithms.lock().expect("readiness lock poisoned").clone();
+            POLICY_ALGORITHMS
+                .into_iter()
+                .map(|algorithm| BuiltInKey {
+                    id: built_in_key_id(algorithm),
+                    algorithm,
+                    public_key: None,
+                    verification_method: Some(format!("did:example:issuer#{algorithm}")),
+                    obstacle: (!ready.contains(&algorithm))
+                        .then(|| format!("The `{}` document has no signing key for {algorithm}", self.did_method)),
+                })
+                .collect()
+        }
+
+        async fn obstacle(&self, _verification_method: &str) -> Option<String> {
+            None
         }
     }
 }

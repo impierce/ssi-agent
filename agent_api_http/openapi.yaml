@@ -814,9 +814,11 @@ paths:
       - Policies
       summary: Create a Signature Policy
       description: |-
-        Creates a Signature Policy for templates no other policy names. An entry with `effectiveFrom` set to `now` starts
-        when the policy is saved. Until the first entry starts, the templates follow the Default Signature Policy. A
-        refused draft is answered with every reason in the `errors` member of the problem.
+        Creates a Signature Policy for templates no other policy names. Each entry names the keys that sign by their IDs,
+        as `get-all-keys` lists them: one key, or two keys of different algorithms for Dual Signing. An entry with
+        `effectiveFrom` set to `now` starts when the policy is saved, and names only keys that can sign. Until the first
+        entry starts, the templates follow the Default Signature Policy. A refused draft is answered with every reason in
+        the `errors` member of the problem.
       operationId: create_signature_policy
       requestBody:
         content:
@@ -1058,6 +1060,9 @@ paths:
         provider, which schedules its deletion where the provider does so, and frees its label. It no longer signs, and
         credentials it signed no longer verify. The provider doesn't need to be added anymore. When the provider fails to
         delete the key, it is no longer in the document and stays listed: delete it again.
+
+        A key stays while a Schedule entry of a Signature Policy that is in force or yet to start names it: name another
+        key there first, such as with `replace-signing-key`. A built-in key isn't a key of a provider and can't be deleted.
       operationId: delete_key
       requestBody:
         content:
@@ -1073,7 +1078,7 @@ paths:
         '404':
           description: There is no such key
         '409':
-          description: The `did:web` document the key is in is not enabled
+          description: A Signature Policy names the key, or the `did:web` document the key is in is not enabled
         '413':
           description: Request body larger than `max_request_body_bytes` (2 MiB by default)
         '415':
@@ -1361,8 +1366,9 @@ paths:
       - Key Management
       summary: List all keys
       description: |-
-        Lists the keys this instance created or imported and didn't delete, in the order they were recorded, each with
-        the verification method it is in your organisation's `did:web` document.
+        Lists every key a Signature Policy can name: the built-in keys the issuer is configured with, then the keys this
+        instance created or imported and didn't delete, in the order they were recorded. Each is listed with the
+        verification method it signs as, whether it can sign credentials now, and how the Signature Policies use it.
       operationId: get_all_keys
       responses:
         '200':
@@ -1557,23 +1563,6 @@ paths:
           description: Invalid path parameter
         '404':
           description: There is no such Signature Policy
-  /v0/get-signing-algorithms:
-    get:
-      tags:
-      - Key Management
-      - Policies
-      summary: List the signing algorithms
-      description: Lists the algorithms policies can name, and whether a key of each can sign for the issuing DID now.
-      operationId: get_signing_algorithms
-      responses:
-        '200':
-          description: The signing algorithms retrieved successfully
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/SigningAlgorithm'
   /v0/get-template-by-id/{id}:
     get:
       tags:
@@ -2391,6 +2380,46 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+  /v0/replace-signing-key:
+    post:
+      tags:
+      - Key Management
+      - Policies
+      summary: Replace a signing key
+      description: |-
+        Replaces a key by another of its algorithm in every Signature Policy at once, such as when a key is rotated. From
+        `effectiveFrom` on, every Schedule entry that names the key names the replacement instead: a policy whose entry in
+        force then names the key gets an entry from that moment, and its later entries are changed. Until then the key
+        keeps signing. Entries of the past are kept as they are.
+
+        The replaced key is retired from the moment of the request: no new Schedule entry can name it, and what it signed
+        keeps verifying until it is deleted. Replacing a key by the one it once replaced takes that one back into use. A
+        replacement that signs from now has to be able to sign. A refused replacement changes nothing and is answered
+        with every reason in the `errors` member of the problem.
+      operationId: replace_signing_key
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReplaceSigningKeyRequest'
+        required: true
+      responses:
+        '200':
+          description: Key replaced
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SigningKeyReplacement'
+        '400':
+          description: Malformed JSON request body
+        '404':
+          description: There is no such key
+        '413':
+          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
+        '415':
+          description: Missing or unsupported `Content-Type`; the request body must be `application/json`
+        '422':
+          description: The replacement is refused, or the request body does not match the expected schema
   /v0/services:
     get:
       tags:
@@ -2569,11 +2598,12 @@ paths:
       summary: Update a Signature Policy
       description: |-
         Changes a Signature Policy; the ID `default` names the Default Signature Policy, whose name and templates can't be
-        changed. The Schedule holds the entries from now on: entries of the past are kept as they are, and other
-        algorithms for the entry in force add an entry from now instead of rewriting it. An entry from `now` with the
-        algorithms in force adds nothing. A Schedule sent as it was read, every entry with its `effectiveFrom`, is left as
-        it is; an entry from `now` starts at the moment of saving, whatever was in force when the Schedule was read. A
-        refused draft is answered with every reason in the `errors` member of the problem.
+        changed. The Schedule holds the entries from now on: entries of the past are kept as they are, and other keys for
+        the entry in force add an entry from now instead of rewriting it. An entry from `now` with the keys in force adds
+        nothing. A Schedule sent as it was read, every entry with its `effectiveFrom` and the IDs of its keys, is left as
+        it is; an entry from `now` starts at the moment of saving, whatever was in force when the Schedule was read. A new
+        entry names no key that was replaced with `replace-signing-key`. A refused draft is answered with every reason in
+        the `errors` member of the problem.
       operationId: update_signature_policy
       requestBody:
         content:
@@ -4052,6 +4082,18 @@ components:
           type: string
         recipientEmail:
           type: string
+    EntryKey:
+      type: object
+      description: A key as an entry of a Signature Policy names it, with the algorithm it signs with, which a key keeps for good.
+      required:
+      - id
+      - algorithm
+      properties:
+        algorithm:
+          type: string
+          example: ES256
+        id:
+          type: string
     EventPublisher:
       type: object
       description: Published read model for a configured event publisher.
@@ -4179,12 +4221,18 @@ components:
           type:
           - string
           - 'null'
+          description: The algorithm the finding is about, or that of its key.
         effectiveFrom:
           type:
           - string
           - 'null'
           format: date-time
           description: The start of the entry the finding is about.
+        keyId:
+          type:
+          - string
+          - 'null'
+          description: The key the finding is about.
         message:
           type: string
         policyId:
@@ -4207,17 +4255,21 @@ components:
       - entry-in-past
       - entries-too-close
       - entry-without-algorithm
-      - too-many-algorithms
+      - entry-without-key
+      - too-many-keys
       - duplicate-algorithm
       - algorithm-not-allowed
+      - key-not-found
+      - key-retired
+      - replacement-not-allowed
       - past-entry-changed
       - schedule-empty
       - no-templates
       - template-not-found
       - template-not-nameable
-      - algorithm-not-ready
+      - key-not-ready
       - format-not-signable
-      - did-changes-with-algorithm
+      - did-changes-with-key
       - covers-no-templates
       - template-archived
     FormFieldType:
@@ -4414,13 +4466,16 @@ components:
       pattern: ^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*$
     Key:
       type: object
-      description: A key this instance created in one of its key providers, or imported from one.
+      description: |-
+        A key a Signature Policy can name: a built-in key of the issuer, or a key this instance created in one of its key
+        providers or imported from one.
       required:
       - id
-      - providerType
-      - providerKeyId
+      - builtIn
       - algorithm
-      - publicKey
+      - ready
+      - usage
+      - retired
       properties:
         algorithm:
           type: string
@@ -4430,33 +4485,65 @@ components:
           - ML-DSA-44
           - ML-DSA-65
           - ML-DSA-87
+        builtIn:
+          type: boolean
+          description: Whether the issuer is configured with the key, outside every key provider. A built-in key can't be deleted.
         id:
           type: string
+          description: What a Schedule entry of a Signature Policy names the key by.
         label:
           type:
           - string
           - 'null'
           description: The label the key was created with, which also names it in the provider unless it is moved to another key.
+        problem:
+          type:
+          - string
+          - 'null'
+          description: Why the key can't sign.
         providerKeyId:
-          type: string
-          description: The provider's identifier for the key, which names this key for good.
+          type:
+          - string
+          - 'null'
+          description: The provider's identifier for the key, which names this key for good. `null` for a built-in key.
         providerType:
-          $ref: '#/components/schemas/KeyProviderType'
+          oneOf:
+          - $ref: '#/components/schemas/KeyProviderType'
+            description: '`null` for a built-in key.'
+          - type: 'null'
         publicKey:
-          $ref: '#/components/schemas/Jwk'
+          oneOf:
+          - $ref: '#/components/schemas/Jwk'
+          - type: 'null'
+        ready:
+          type: boolean
+          description: |-
+            Whether the key can sign credentials now. An entry of a Signature Policy that starts now names only keys that
+            can.
+        retired:
+          type: boolean
+          description: |-
+            Whether the key was replaced by another with `replace-signing-key`. A retired key is no longer offered for new
+            Schedule entries: it keeps signing where an entry still names it, and what it signed keeps verifying.
         settings:
           oneOf:
           - $ref: '#/components/schemas/KeyProviderSettings'
             description: The settings the provider had when the key was recorded, which say where in the provider the key is.
           - type: 'null'
+        usage:
+          $ref: '#/components/schemas/KeyUsage'
+          description: |-
+            How the Signature Policies use the key: `signing` when an entry in force names it, else `scheduled` when an
+            entry yet to start does, else `past` when only entries that ended do, else `unused`. A key that is `signing` or
+            `scheduled` can't be deleted. Credentials signed with a key no longer verify once it is deleted.
         verificationMethodId:
           type:
           - string
           - 'null'
           description: |-
-            The verification method the key is in your organisation's `did:web` document, which a key is added to when it
-            is created or imported. `null` while the key isn't in the document, such as a key recorded without an enabled
-            `did:web` document.
+            The verification method the key signs as. A key of a provider is added to your organisation's `did:web`
+            document when it is created or imported, and is `null` here while it isn't in the document, such as a key
+            recorded without an enabled `did:web` document.
     KeyProvider:
       type: object
       description: A key provider this instance is connected to.
@@ -4492,6 +4579,16 @@ components:
       properties:
         providerType:
           $ref: '#/components/schemas/KeyProviderType'
+    KeyUsage:
+      type: string
+      description: |-
+        How the Signature Policies use a key, told by the entry that uses it most: one in force, else one yet to start,
+        else one of the past.
+      enum:
+      - signing
+      - scheduled
+      - past
+      - unused
     LinkedCredentialValidation:
       type: object
       required:
@@ -5160,9 +5257,27 @@ components:
           items:
             type: string
           default: []
+    ReplaceSigningKeyRequest:
+      type: object
+      required:
+      - keyId
+      - replacementKeyId
+      properties:
+        effectiveFrom:
+          type:
+          - string
+          - 'null'
+          description: 'From when the replacement signs instead: `now`, or an RFC 3339 date-time. Without it, from now.'
+          example: now
+        keyId:
+          type: string
+          description: The key to replace, as `get-all-keys` lists it.
+        replacementKeyId:
+          type: string
+          description: 'The key that signs instead: one of the same algorithm.'
     ResolvedScheduleEntry:
       allOf:
-      - $ref: '#/components/schemas/ScheduleEntry'
+      - $ref: '#/components/schemas/SigningEntry'
       - type: object
         required:
         - policyId
@@ -5173,7 +5288,9 @@ components:
       description: An entry of a Schedule, and the Signature Policy it comes from.
     ScheduleEntry:
       type: object
-      description: 'One entry of a Schedule: the algorithms that apply from its start until the next entry starts.'
+      description: |-
+        One entry of the Schedule of the Default Verification Policy: the algorithms accepted from its start until the
+        next entry starts.
       required:
       - effectiveFrom
       - algorithms
@@ -5193,8 +5310,8 @@ components:
     ScheduleEntryDraft:
       type: object
       description: |-
-        An entry as a caller drafts it. Its algorithms are checked when the draft is validated, so one that can't be named
-        is reported instead of failing to parse.
+        An entry of the Default Verification Policy as a caller drafts it. Its algorithms are checked when the draft is
+        validated, so one that can't be named is reported instead of failing to parse.
       required:
       - effectiveFrom
       - algorithms
@@ -5305,7 +5422,9 @@ components:
           - type: 'null'
     SignaturePolicy:
       type: object
-      description: Names the algorithms the credentials of a set of templates are signed with, as a Schedule.
+      description: |-
+        Names the keys the credentials of a set of templates are signed with, as a Schedule. The algorithm of a signature
+        follows from its key.
       required:
       - id
       - isDefault
@@ -5346,7 +5465,7 @@ components:
         schedule:
           type: array
           items:
-            $ref: '#/components/schemas/ScheduleEntry'
+            $ref: '#/components/schemas/SigningEntry'
           description: Every entry, those of the past included, ordered by `effectiveFrom`.
         templateIds:
           type: array
@@ -5358,8 +5477,8 @@ components:
           items:
             $ref: '#/components/schemas/Finding'
           description: |-
-            What needs attention about the policy as it is stored, such as an entry of the future whose algorithm has no
-            key yet. Told as of the moment of the request, like `validate-signature-policy` tells it for the unchanged
+            What needs attention about the policy as it is stored, such as an entry of the future with a key that can't
+            sign yet. Told as of the moment of the request, like `validate-signature-policy` tells it for the unchanged
             policy.
     SignaturePolicyDraft:
       type: object
@@ -5380,7 +5499,7 @@ components:
         schedule:
           type: array
           items:
-            $ref: '#/components/schemas/ScheduleEntryDraft'
+            $ref: '#/components/schemas/SigningEntryDraft'
           description: The entries from now on. Those of the past are kept as they are.
         templateIds:
           type: array
@@ -5457,23 +5576,60 @@ components:
       - $ref: '#/components/schemas/Jwt'
       - $ref: '#/components/schemas/SdJwt'
       description: 'A credential in the compact serialization an issuer sent it in: a JWT or an SD-JWT.'
-    SigningAlgorithm:
+    SigningEntry:
       type: object
-      description: An algorithm policies can name, and whether a key of it can sign for the issuing DID now.
+      description: 'One entry of the Schedule of a Signature Policy: the keys that sign from its start until the next entry starts.'
       required:
-      - algorithm
-      - ready
+      - effectiveFrom
+      - keys
       properties:
-        algorithm:
+        effectiveFrom:
           type: string
-          example: ML-DSA-65
-        problem:
-          type:
-          - string
-          - 'null'
-          description: Why it isn't ready.
-        ready:
-          type: boolean
+          format: date-time
+          description: An instant in UTC, in whole seconds.
+        keys:
+          type: array
+          items:
+            $ref: '#/components/schemas/EntryKey'
+          description: One key, or two of different algorithms for Dual Signing, in the order of the algorithms policies can name.
+    SigningEntryDraft:
+      type: object
+      description: |-
+        An entry of a Signature Policy as a caller drafts it: it names its keys by ID. The keys are checked when the draft
+        is validated, so one that can't be named is reported instead of failing to parse.
+      required:
+      - effectiveFrom
+      - keyIds
+      properties:
+        effectiveFrom:
+          type: string
+          description: '`now`, or an RFC 3339 date-time.'
+          example: now
+        keyIds:
+          type: array
+          items:
+            type: string
+          description: The IDs of one key, or of two keys of different algorithms for Dual Signing, as `get-all-keys` lists them.
+          example:
+          - built-in-es256
+    SigningKeyReplacement:
+      type: object
+      description: What replacing a key changed in the Signature Policies.
+      required:
+      - effectiveFrom
+      - policyIds
+      properties:
+        effectiveFrom:
+          type: string
+          format: date-time
+          description: From when the replacement signs instead.
+        policyIds:
+          type: array
+          items:
+            type: string
+          description: |-
+            The Signature Policies that got an entry that names the replacement. Empty when no entry in force or yet to
+            start at `effectiveFrom` named the key.
     Source:
       type: string
       enum:
@@ -6284,7 +6440,7 @@ tags:
 - name: Key Management
   description: Connect key providers and create keys in them that never leave the provider. Only available when the `kms` feature flag is enabled.
 - name: Policies
-  description: Decide which algorithms sign the credentials of templates, and which are accepted when verifying, each as a Schedule. Only available when the `kms` feature flag is enabled.
+  description: Decide which keys sign the credentials of templates, and which algorithms are accepted when verifying, each as a Schedule. Only available when the `kms` feature flag is enabled.
 - name: Authorization Requests
   description: Manage requests for verifiable presentations and their responses.
 - name: Public
