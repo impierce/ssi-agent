@@ -16,6 +16,9 @@ A decentralized identifier (DID) serves as a pointer to a corresponding DID Docu
 ✅ = Supported
 ❌ = Not recommended
 
+ML-DSA keys (`ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87`) are supported in **did:web** documents only. **did:key** and
+**did:jwk** have no representation for them, so a document of either method can't carry one.
+
 ### Self-contained DID Methods
 
 DID Methods such as **did:key** and **did:jwk** are self-contained, meaning that the public key information needed for

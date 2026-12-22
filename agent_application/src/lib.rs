@@ -1,3 +1,4 @@
+mod document_keys;
 pub mod event_verification;
 mod metadata;
 pub mod openapi;
@@ -6,9 +7,8 @@ pub mod telemetry;
 
 use agent_api_http::{app, metrics::track_metrics, ApiState, API_VERSION};
 use agent_authorization::services::{AuthorizationServices, OAuth2AuthorizationRequestDomainServices};
-use agent_event_publisher_http::HttpEventPublisher;
-use agent_event_publisher_nats::NatsEventPublisher;
 use agent_holder::{presentation::aggregate::Presentation, services::HolderServices};
+use agent_identity::document::key_source::{KeySource, NoKeys};
 use agent_identity::services::{IdentityServices, LinkedVerifiablePresentationSource};
 use agent_issuance::{
     application::credential_configuration_projection::{
@@ -18,6 +18,7 @@ use agent_issuance::{
 };
 use agent_kms::{
     adapter::{InMemoryKeyStore, KeyProviderAdapter, KeyProviderAdapters},
+    key::usage::KeyUsage,
     key_provider::aggregate::KeyProviderType,
     kms_state, KmsState,
 };
@@ -28,13 +29,25 @@ use agent_shared::{
 };
 use agent_store::{in_memory::InMemory, mongodb::MongoDB, postgres::Postgres, CqrsComponentBuilder};
 use agent_verification::services::VerificationServices;
+use bc_event_publishing::{
+    application::{
+        builder::EventPublishingContextBuilder, service::EventPublishingContext, views::EventPublisherViewRepositories,
+    },
+    domain::event_publisher::services::KnownEventTypes,
+};
+use document_keys::{DocumentKeyUsage, KmsKeySource};
 pub use event_verification::{core_event_verifiers, EventVerificationError, EventVerificationReport, EventVerifier};
 use kms_aws::AwsKmsAmbientKeyProvider;
+use kms_stackit::StackitKmsFactory;
 use probes::{
     liveness::{healthz, livez},
     readiness::{readyz, ReadinessState},
 };
-use shared_kernel::authorization::{ActorExtractor, NoActorExtractor};
+use shared_kernel::{
+    authorization::{ActorExtractor, NoActorExtractor},
+    command_handler::CommandHandlerFactory,
+    view_repository::ViewRepositoryFactory,
+};
 use std::sync::Arc;
 use tokio::io;
 use tower_http::cors::CorsLayer;
@@ -55,9 +68,16 @@ use agent_identity::identity_state;
 use agent_issuance::issuance_state;
 use agent_library::library_state;
 use agent_verification::verification_state;
+pub mod integration_projector;
+pub use integration_projector::{
+    core_event_projectors, core_integration_event_docs, EventProjector, IntegrationEventGroupDoc,
+};
 
 pub struct ApplicationState {
     pub api: ApiState,
+    pub event_bus: shared_kernel::event_bus::EventBusHandle,
+    mongo_event_source: Option<agent_store::MongoEventSource>,
+    known_event_types: KnownEventTypes,
     pub event_verification: EventVerification,
     readiness: ReadinessState,
 }
@@ -77,6 +97,18 @@ impl LinkedVerifiablePresentationSource for HolderPresentations {
 }
 
 impl ApplicationState {
+    #[must_use]
+    pub fn event_bus(&self) -> shared_kernel::event_bus::EventBusHandle {
+        self.event_bus.clone()
+    }
+
+    pub fn register_event_projectors(&self, projectors: &[EventProjector]) {
+        self.known_event_types.extend_from_projectors(projectors);
+        if let Some(source) = &self.mongo_event_source {
+            source.register_projectors(projectors);
+        }
+    }
+
     pub async fn verify_persisted_events(&self) {
         verify_persisted_events(self.event_verification.verify_events().await, &self.readiness);
     }
@@ -145,16 +177,8 @@ pub async fn state(subject: Arc<Subject>) -> io::Result<ApplicationState> {
     let verification_services = Arc::new(VerificationServices::new(subject.clone()));
 
     let event_bus = shared_kernel::event_bus::EventBusHandle::default();
-
-    if let Some(publisher) = HttpEventPublisher::from_config(&event_bus) {
-        publisher.spawn();
-    }
-    if let Some(publisher) = NatsEventPublisher::from_config(&event_bus)
-        .await
-        .map_err(|err| io::Error::other(format!("Failed to connect to NATS: {err}")))?
-    {
-        publisher.spawn();
-    }
+    let known_event_types = KnownEventTypes::from_projectors(core_event_projectors());
+    let mut mongo_event_source = None;
 
     let event_store_type = config().event_store.type_.clone();
     let event_verification;
@@ -162,162 +186,180 @@ pub async fn state(subject: Arc<Subject>) -> io::Result<ApplicationState> {
     let readiness = ReadinessState::default();
 
     // TODO: Refactor this to reduce code duplication.
-    let (identity_state, library_state, authorization_state, issuance_state, holder_state, verification_state) =
-        match event_store_type {
-            EventStoreType::Postgres => {
-                let builder = Postgres::new().await;
+    let (
+        identity_state,
+        library_state,
+        authorization_state,
+        issuance_state,
+        holder_state,
+        verification_state,
+        event_publishing_context,
+    ) = match event_store_type {
+        EventStoreType::Postgres => {
+            let builder = Postgres::new().await;
 
-                let issuance_state = Arc::new(issuance_state(&builder, issuance_services, &event_bus).await);
+            let issuance_state = Arc::new(issuance_state(&builder, issuance_services, &event_bus).await);
 
-                let (credential_configuration_projection, template_view_handle) =
-                    CredentialConfigurationProjection::new(issuance_state.clone());
+            let (credential_configuration_projection, template_view_handle) =
+                CredentialConfigurationProjection::new(issuance_state.clone());
 
-                let library_state = Arc::new(
-                    library_state(
+            let library_state = Arc::new(
+                library_state(
+                    &builder,
+                    &event_bus,
+                    vec![Box::new(credential_configuration_projection)],
+                )
+                .await,
+            );
+            assert!(
+                template_view_handle.set(library_state.query.template.clone()).is_ok(),
+                "template view already initialized"
+            );
+
+            let verification_state = Arc::new(verification_state(&builder, verification_services, &event_bus).await);
+
+            let oauth2_authorization_request_domain_services = OAuth2AuthorizationRequestDomainServices::new(Box::new(
+                VerificationAuthorizationAdapter::new(verification_state.clone()),
+            ));
+
+            let holder_state = Arc::new(holder_state(&builder, holder_services, &event_bus).await);
+            let event_publishing_context =
+                build_event_publishing_context(&builder, &event_bus, known_event_types.clone()).await?;
+
+            let states = (
+                Arc::new(identity_state(&builder, identity_services(&holder_state), &event_bus).await),
+                library_state,
+                Arc::new(
+                    authorization_state(
                         &builder,
+                        authorization_services,
                         &event_bus,
-                        vec![Box::new(credential_configuration_projection)],
+                        oauth2_authorization_request_domain_services,
                     )
                     .await,
-                );
-                assert!(
-                    template_view_handle.set(library_state.query.template.clone()).is_ok(),
-                    "template view already initialized"
-                );
+                ),
+                issuance_state,
+                holder_state,
+                verification_state,
+                event_publishing_context,
+            );
+            kms_state =
+                kms_state_if_enabled(&builder, &event_bus, Arc::new(DocumentKeyUsage(states.0.clone()))).await?;
+            event_verification = EventVerification::Postgres(builder);
+            states
+        }
+        EventStoreType::MongoDb => {
+            let builder = MongoDB::new().await;
+            let mongo_source =
+                agent_store::MongoEventSource::new(builder.client.clone()).with_projectors(core_event_projectors());
+            // 1. Stream live database writes from MongoDB Change Stream into the local EventBus.
+            event_bus.attach_source(mongo_source.clone());
+            // 2. Register MongoDB as the persistent history reader for complete historical catch-up queries.
+            event_bus.set_history_reader(Arc::new(mongo_source.clone()));
+            mongo_event_source = Some(mongo_source);
 
-                let verification_state =
-                    Arc::new(verification_state(&builder, verification_services, &event_bus).await);
+            let issuance_state = Arc::new(issuance_state(&builder, issuance_services, &event_bus).await);
 
-                let oauth2_authorization_request_domain_services = OAuth2AuthorizationRequestDomainServices::new(
-                    Box::new(VerificationAuthorizationAdapter::new(verification_state.clone())),
-                );
+            let (credential_configuration_projection, template_view_handle) =
+                CredentialConfigurationProjection::new(issuance_state.clone());
 
-                let holder_state = Arc::new(holder_state(&builder, holder_services, &event_bus).await);
+            let library_state = Arc::new(
+                library_state(
+                    &builder,
+                    &event_bus,
+                    vec![Box::new(credential_configuration_projection)],
+                )
+                .await,
+            );
+            assert!(
+                template_view_handle.set(library_state.query.template.clone()).is_ok(),
+                "template view already initialized"
+            );
 
-                let states = (
-                    Arc::new(identity_state(&builder, identity_services(&holder_state), &event_bus).await),
-                    library_state,
-                    Arc::new(
-                        authorization_state(
-                            &builder,
-                            authorization_services,
-                            &event_bus,
-                            oauth2_authorization_request_domain_services,
-                        )
-                        .await,
-                    ),
-                    issuance_state,
-                    holder_state,
-                    verification_state,
-                );
-                kms_state = kms_state_if_enabled(&builder, &event_bus).await;
-                event_verification = EventVerification::Postgres(builder);
-                states
-            }
-            EventStoreType::MongoDb => {
-                let builder = MongoDB::new().await;
-                let mongo_source = agent_store::MongoEventSource::new(builder.client.clone());
-                // 1. Stream live database writes from MongoDB Change Stream into the local EventBus.
-                event_bus.attach_source(mongo_source.clone());
-                // 2. Register MongoDB as the persistent history reader for complete historical catch-up queries.
-                event_bus.set_history_reader(Arc::new(mongo_source));
+            let verification_state = Arc::new(verification_state(&builder, verification_services, &event_bus).await);
 
-                let issuance_state = Arc::new(issuance_state(&builder, issuance_services, &event_bus).await);
+            let oauth2_authorization_request_domain_services = OAuth2AuthorizationRequestDomainServices::new(Box::new(
+                VerificationAuthorizationAdapter::new(verification_state.clone()),
+            ));
 
-                let (credential_configuration_projection, template_view_handle) =
-                    CredentialConfigurationProjection::new(issuance_state.clone());
+            let holder_state = Arc::new(holder_state(&builder, holder_services, &event_bus).await);
+            let event_publishing_context =
+                build_event_publishing_context(&builder, &event_bus, known_event_types.clone()).await?;
 
-                let library_state = Arc::new(
-                    library_state(
+            let states = (
+                Arc::new(identity_state(&builder, identity_services(&holder_state), &event_bus).await),
+                library_state,
+                Arc::new(
+                    authorization_state(
                         &builder,
+                        authorization_services,
                         &event_bus,
-                        vec![Box::new(credential_configuration_projection)],
+                        oauth2_authorization_request_domain_services,
                     )
                     .await,
-                );
-                assert!(
-                    template_view_handle.set(library_state.query.template.clone()).is_ok(),
-                    "template view already initialized"
-                );
+                ),
+                issuance_state,
+                holder_state,
+                verification_state,
+                event_publishing_context,
+            );
+            kms_state =
+                kms_state_if_enabled(&builder, &event_bus, Arc::new(DocumentKeyUsage(states.0.clone()))).await?;
+            event_verification = EventVerification::MongoDb(builder);
+            states
+        }
+        EventStoreType::InMemory => {
+            let issuance_state = Arc::new(issuance_state(&InMemory, issuance_services, &event_bus).await);
 
-                let verification_state =
-                    Arc::new(verification_state(&builder, verification_services, &event_bus).await);
+            let (credential_configuration_projection, template_view_handle) =
+                CredentialConfigurationProjection::new(issuance_state.clone());
 
-                let oauth2_authorization_request_domain_services = OAuth2AuthorizationRequestDomainServices::new(
-                    Box::new(VerificationAuthorizationAdapter::new(verification_state.clone())),
-                );
+            let library_state = Arc::new(
+                library_state(
+                    &InMemory,
+                    &event_bus,
+                    vec![Box::new(credential_configuration_projection)],
+                )
+                .await,
+            );
+            assert!(
+                template_view_handle.set(library_state.query.template.clone()).is_ok(),
+                "template view already initialized"
+            );
 
-                let holder_state = Arc::new(holder_state(&builder, holder_services, &event_bus).await);
+            let verification_state = Arc::new(verification_state(&InMemory, verification_services, &event_bus).await);
 
-                let states = (
-                    Arc::new(identity_state(&builder, identity_services(&holder_state), &event_bus).await),
-                    library_state,
-                    Arc::new(
-                        authorization_state(
-                            &builder,
-                            authorization_services,
-                            &event_bus,
-                            oauth2_authorization_request_domain_services,
-                        )
-                        .await,
-                    ),
-                    issuance_state,
-                    holder_state,
-                    verification_state,
-                );
-                kms_state = kms_state_if_enabled(&builder, &event_bus).await;
-                event_verification = EventVerification::MongoDb(builder);
-                states
-            }
-            EventStoreType::InMemory => {
-                let issuance_state = Arc::new(issuance_state(&InMemory, issuance_services, &event_bus).await);
+            let oauth2_authorization_request_domain_services = OAuth2AuthorizationRequestDomainServices::new(Box::new(
+                VerificationAuthorizationAdapter::new(verification_state.clone()),
+            ));
 
-                let (credential_configuration_projection, template_view_handle) =
-                    CredentialConfigurationProjection::new(issuance_state.clone());
+            let holder_state = Arc::new(holder_state(&InMemory, holder_services, &event_bus).await);
+            let event_publishing_context =
+                build_event_publishing_context(&InMemory, &event_bus, known_event_types.clone()).await?;
 
-                let library_state = Arc::new(
-                    library_state(
+            let states = (
+                Arc::new(identity_state(&InMemory, identity_services(&holder_state), &event_bus).await),
+                library_state,
+                Arc::new(
+                    authorization_state(
                         &InMemory,
+                        authorization_services,
                         &event_bus,
-                        vec![Box::new(credential_configuration_projection)],
+                        oauth2_authorization_request_domain_services,
                     )
                     .await,
-                );
-                assert!(
-                    template_view_handle.set(library_state.query.template.clone()).is_ok(),
-                    "template view already initialized"
-                );
-
-                let verification_state =
-                    Arc::new(verification_state(&InMemory, verification_services, &event_bus).await);
-
-                let oauth2_authorization_request_domain_services = OAuth2AuthorizationRequestDomainServices::new(
-                    Box::new(VerificationAuthorizationAdapter::new(verification_state.clone())),
-                );
-
-                let holder_state = Arc::new(holder_state(&InMemory, holder_services, &event_bus).await);
-
-                let states = (
-                    Arc::new(identity_state(&InMemory, identity_services(&holder_state), &event_bus).await),
-                    library_state,
-                    Arc::new(
-                        authorization_state(
-                            &InMemory,
-                            authorization_services,
-                            &event_bus,
-                            oauth2_authorization_request_domain_services,
-                        )
-                        .await,
-                    ),
-                    issuance_state,
-                    holder_state,
-                    verification_state,
-                );
-                kms_state = kms_state_if_enabled(&InMemory, &event_bus).await;
-                event_verification = EventVerification::InMemory;
-                states
-            }
-        };
+                ),
+                issuance_state,
+                holder_state,
+                verification_state,
+                event_publishing_context,
+            );
+            kms_state =
+                kms_state_if_enabled(&InMemory, &event_bus, Arc::new(DocumentKeyUsage(states.0.clone()))).await?;
+            event_verification = EventVerification::InMemory;
+            states
+        }
+    };
 
     info!(configuration = %config().redacted(), "Configuration");
     if agent_shared::config::log_sensitive_values() {
@@ -327,10 +369,15 @@ pub async fn state(subject: Arc<Subject>) -> io::Result<ApplicationState> {
     agent_authorization::state::initialize(&authorization_state)
         .await
         .unwrap();
-    agent_identity::state::initialize(&identity_state)
+    let kms_keys = kms_state
+        .clone()
+        .map(|kms_state| Arc::new(KmsKeySource(kms_state)) as Arc<dyn KeySource>);
+    let key_source = kms_keys.clone().unwrap_or_else(|| Arc::new(NoKeys));
+    agent_identity::state::initialize(&identity_state, key_source.as_ref())
         .await
         .map_err(io::Error::other)?;
     agent_identity::service::lifecycle::spawn_maintenance(&identity_state);
+    agent_identity::document::keys::spawn_key_retry(&identity_state, key_source);
     agent_issuance::state::initialize(&issuance_state).await.unwrap();
     // Templates published under an earlier version are advertised as this version derives them.
     resync_credential_configurations(issuance_state.clone(), &library_state).await;
@@ -343,41 +390,79 @@ pub async fn state(subject: Arc<Subject>) -> io::Result<ApplicationState> {
             issuance_state: Some(issuance_state),
             holder_state: Some(holder_state),
             verification_state: Some(verification_state),
-            events_state: Some(Arc::new(agent_api_http::v0::events::EventsState::from(event_bus))),
+            events_state: Some(Arc::new(
+                agent_api_http::v0::events::EventsState::from(event_bus.clone())
+                    .with_event_publishing(event_publishing_context),
+            )),
             kms_state,
+            key_source: kms_keys,
         },
+        event_bus,
+        mongo_event_source,
+        known_event_types,
         event_verification,
         readiness,
     })
 }
 
-/// Builds the Key Management System, which stays hidden unless the `kms` feature flag is enabled.
+async fn build_event_publishing_context<F>(
+    store: &F,
+    event_bus: &shared_kernel::event_bus::EventBusHandle,
+    known_event_types: KnownEventTypes,
+) -> io::Result<Arc<EventPublishingContext>>
+where
+    F: ViewRepositoryFactory + CommandHandlerFactory,
+{
+    let views = EventPublisherViewRepositories::from_factory(store);
+    EventPublishingContextBuilder::new()
+        .with_views(views)
+        .with_event_bus(event_bus.clone())
+        .with_known_event_types(known_event_types)
+        .build(store)
+        .await
+        .map(Arc::new)
+        .map_err(|err| io::Error::other(format!("Failed to build EventPublishingContext: {err}")))
+}
+
+/// Builds the Key Management System, which stays hidden unless the `kms` feature flag is enabled. `key_usage`, the
+/// identity's documents, keeps a key from being deleted while it signs for them.
+///
+/// Fails when the deployment alias can't scope keys in AWS KMS, so that keys are never created outside it.
 async fn kms_state_if_enabled<CCB: CqrsComponentBuilder>(
     builder: &CCB,
     event_bus: &shared_kernel::event_bus::EventBusHandle,
-) -> Option<Arc<KmsState>> {
+    key_usage: Arc<dyn KeyUsage>,
+) -> io::Result<Option<Arc<KmsState>>> {
     if !config().feature.kms {
-        return None;
+        return Ok(None);
     }
 
     info!("Key Management System enabled");
 
-    let adapters: KeyProviderAdapters = [
+    let deployment_alias = config().deployment_alias.clone();
+    let aws_kms = match deployment_alias {
+        Some(alias) => AwsKmsAmbientKeyProvider::new()
+            .with_deployment_alias(&alias)
+            .map_err(io::Error::other)?,
+        None => AwsKmsAmbientKeyProvider::new(),
+    };
+
+    let adapters = KeyProviderAdapters::from([
         (
             KeyProviderType::InMemory,
             Arc::new(InMemoryKeyStore::new()) as Arc<dyn KeyProviderAdapter>,
         ),
-        (
-            KeyProviderType::AwsKmsAmbient,
-            Arc::new(AwsKmsAmbientKeyProvider::new()),
-        ),
-    ]
-    .into();
+        (KeyProviderType::AwsKmsAmbient, Arc::new(aws_kms)),
+    ])
+    .with_factory(
+        KeyProviderType::StackitKms,
+        StackitKmsFactory::new(config().stackit_federated_token_file.clone()),
+    );
     let development_providers_allowed = matches!(ApplicationProfile::load(), ApplicationProfile::Development);
 
-    Some(Arc::new(
-        kms_state(builder, event_bus, development_providers_allowed, adapters).await,
-    ))
+    Ok(Some(Arc::new(
+        kms_state(builder, event_bus, development_providers_allowed, adapters, key_usage).await,
+    )))
 }
 
 /// Builds the full core SSI agent Router (app + metadata + probes).
@@ -393,6 +478,9 @@ where
 {
     let ApplicationState {
         api,
+        event_bus: _,
+        mongo_event_source: _,
+        known_event_types: _,
         event_verification: _,
         readiness,
     } = application_state;
@@ -493,18 +581,40 @@ pub async fn start_server(alias: String, router: axum::Router, port: u16) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use agent_kms::key::usage::Unused;
     use agent_shared::config::set_config;
+    use serial_test::serial;
 
     #[tokio::test]
+    #[serial]
     async fn builds_the_kms_only_when_its_feature_flag_is_enabled() {
         let event_bus = shared_kernel::event_bus::EventBusHandle::default();
 
         set_config().feature.kms = false;
-        assert!(kms_state_if_enabled(&InMemory, &event_bus).await.is_none());
+        assert!(kms_state_if_enabled(&InMemory, &event_bus, Arc::new(Unused))
+            .await
+            .unwrap()
+            .is_none());
 
         set_config().feature.kms = true;
-        let enabled = kms_state_if_enabled(&InMemory, &event_bus).await;
+        let enabled = kms_state_if_enabled(&InMemory, &event_bus, Arc::new(Unused))
+            .await
+            .unwrap();
         set_config().feature.kms = false;
         assert!(enabled.is_some());
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn refuses_to_build_the_kms_under_a_deployment_alias_aws_kms_cannot_scope_keys_to() {
+        let event_bus = shared_kernel::event_bus::EventBusHandle::default();
+        set_config().feature.kms = true;
+        set_config().deployment_alias = Some("eridani/eu".to_string());
+
+        let result = kms_state_if_enabled(&InMemory, &event_bus, Arc::new(Unused)).await;
+        set_config().feature.kms = false;
+        set_config().deployment_alias = None;
+
+        assert!(result.is_err());
     }
 }

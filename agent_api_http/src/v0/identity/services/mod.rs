@@ -116,7 +116,7 @@ pub(crate) async fn service(
 mod tests {
     use agent_identity::{
         dns::CnameResolver,
-        document::aggregate::Document,
+        document::{aggregate::Document, key_source::NoKeys},
         service::lifecycle::{maintain_services, spawn_maintenance},
         services::{IdentityServices, LinkedVerifiablePresentationSource},
         state::{initialize_documents, IdentityState},
@@ -132,12 +132,12 @@ mod tests {
     use identity_kit::{
         did::{Did, DidDocument, DidUrl, Uri},
         domain_linkage::{DomainLinkageConfiguration, DomainLinkageValidator},
-        jose::{DefaultVerifier, Jwk},
+        jose::{DefaultVerifier, Jwk, JwsAlgorithm},
         linked_vp::LinkedPresentationBuilder,
         resolver::{KeyReference, KeyResolutionError, KeyResolver, KeyRole},
         vc::{
             validation::{CredentialValidationOptions, TimeOptions},
-            Credential, Jwt, Subject as CredentialSubject,
+            Credential, Jwt, Subject as CredentialSubject, Timestamp,
         },
     };
     use jsonwebtoken::Algorithm;
@@ -301,7 +301,7 @@ mod tests {
             let event_bus = shared_kernel::EventBusHandle::default();
             let mut state =
                 agent_identity::identity_state(&agent_store::in_memory::InMemory, Arc::new(services), &event_bus).await;
-            initialize_documents(&state, &configuration).await.unwrap();
+            initialize_documents(&state, &configuration, &NoKeys).await.unwrap();
             let authorization = Arc::new(RecordingAuthorization::default());
             state.authorization_checker = authorization.clone();
             let state = Arc::new(state);
@@ -349,7 +349,7 @@ mod tests {
             for credential_subject in credential_subjects {
                 let credential = Credential::new(
                     holder.clone(),
-                    chrono::Utc::now(),
+                    Timestamp::now(),
                     CredentialSubject::new(credential_subject.parse::<Uri>().unwrap()),
                 );
                 let claims = serde_json::to_vec(&credential.to_jwt_claims().unwrap()).unwrap();
@@ -359,7 +359,7 @@ mod tests {
             }
             let kid: DidUrl = subject.key_id(&method, algorithm).await.unwrap().parse().unwrap();
             let signed_presentation = presentation
-                .sign(&kid, &subject.issuer_signer(algorithm).await.unwrap())
+                .sign(&kid, &subject.issuer_signer(JwsAlgorithm::EdDSA).await.unwrap())
                 .await
                 .unwrap();
             self.presentations
@@ -458,7 +458,9 @@ mod tests {
 
         async fn restart(&self) {
             self.state.services.subject.verification_method_ids.lock().await.clear();
-            initialize_documents(&self.state, &self.configuration).await.unwrap();
+            initialize_documents(&self.state, &self.configuration, &NoKeys)
+                .await
+                .unwrap();
             maintain_services(&self.state).await.unwrap();
         }
 
@@ -471,7 +473,7 @@ mod tests {
         async fn validate(&self, origins: &[&str]) {
             let document: DidDocument = serde_json::from_slice(&self.did().await).unwrap();
             let configuration: DomainLinkageConfiguration = serde_json::from_slice(&self.linkage().await).unwrap();
-            let now = chrono::DateTime::from_timestamp(self.clock.load(Ordering::SeqCst), 0).unwrap();
+            let now = Timestamp::from_unix_seconds(self.clock.load(Ordering::SeqCst)).unwrap();
             let options = CredentialValidationOptions::new().with_time(TimeOptions::at(now));
             let did = document.id.clone();
             let validator = DomainLinkageValidator::new(DocumentKeys(document), DefaultVerifier);
@@ -562,7 +564,7 @@ mod tests {
             .state
             .services
             .subject
-            .get_verification_method_id(StorageKey::new(SupportedDidMethod::Web, jsonwebtoken::Algorithm::EdDSA))
+            .get_verification_method_id(StorageKey::new(SupportedDidMethod::Web, JwsAlgorithm::EdDSA))
             .await
             .is_some());
 
@@ -859,7 +861,9 @@ mod tests {
         let mut configuration = fixture.configuration.clone();
         configuration.public_url = "https://new.example.org/".parse().unwrap();
 
-        let error = initialize_documents(&fixture.state, &configuration).await.unwrap_err();
+        let error = initialize_documents(&fixture.state, &configuration, &NoKeys)
+            .await
+            .unwrap_err();
 
         assert!(error.to_string().contains("did:web:example.org"));
         assert!(error.to_string().contains("new.example.org"));
@@ -879,7 +883,9 @@ mod tests {
             .unwrap()
             .enabled = false;
 
-        let error = initialize_documents(&fixture.state, &configuration).await.unwrap_err();
+        let error = initialize_documents(&fixture.state, &configuration, &NoKeys)
+            .await
+            .unwrap_err();
 
         assert!(error.to_string().contains("did:web:example.org"));
         assert!(error.to_string().contains("new.example.org"));
@@ -895,7 +901,9 @@ mod tests {
         configuration.public_url = "https://new.example.org/".parse().unwrap();
         configuration.overwrite_previous_did_web = Some("did:web:example.org".into());
 
-        initialize_documents(&fixture.state, &configuration).await.unwrap();
+        initialize_documents(&fixture.state, &configuration, &NoKeys)
+            .await
+            .unwrap();
 
         let replacement: Value = serde_json::from_slice(&fixture.did().await).unwrap();
         assert_eq!(replacement["id"], "did:web:new.example.org");
@@ -922,7 +930,9 @@ mod tests {
         configuration.public_url = "https://new.example.org/".parse().unwrap();
         configuration.overwrite_previous_did_web = Some("did:web:somewhere-else.example".into());
 
-        let error = initialize_documents(&fixture.state, &configuration).await.unwrap_err();
+        let error = initialize_documents(&fixture.state, &configuration, &NoKeys)
+            .await
+            .unwrap_err();
 
         assert!(error.to_string().contains("did:web:somewhere-else.example"));
         assert!(error.to_string().contains("did:web:example.org"));
@@ -1058,7 +1068,9 @@ mod tests {
             .get_mut(&SupportedDidMethod::Web)
             .unwrap()
             .enabled = false;
-        initialize_documents(&fixture.state, &configuration).await.unwrap();
+        initialize_documents(&fixture.state, &configuration, &NoKeys)
+            .await
+            .unwrap();
         fixture
             .remove_linked_domains(&[fixture.configuration.public_url.as_str()], 204)
             .await;

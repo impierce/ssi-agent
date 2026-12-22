@@ -4,6 +4,7 @@ pub use super::aggregate::{DataModel, Display, Expiration, HolderType, PropertyA
 pub use super::origin::TemplateOrigin;
 pub use super::public_content::PublicTemplateContent;
 use agent_shared::config::Authorization;
+use identity_kit::jose::JwsAlgorithm;
 use serde::Deserialize;
 use shared_kernel::authorization::CommandOperation;
 
@@ -21,6 +22,9 @@ pub enum TemplateCommand {
         status: Status,
         visibility: Visibility,
         credential_expiration: Option<Expiration>,
+        /// The algorithm credentials of the template are signed with; without one, the preferred signing algorithm.
+        #[serde(default)]
+        signing_algorithm: Option<JwsAlgorithm>,
         description: Option<String>,
         r#type: Vec<String>,
         schema: Box<Option<serde_json::Value>>,
@@ -73,6 +77,15 @@ pub enum TemplateCommand {
         template_id: String,
         holder_authorization: Authorization,
     },
+    /// Signs the template's credentials with `signing_algorithm` from now on, or with the preferred signing algorithm
+    /// when it is `None`. Credentials created before keep the algorithm they were created with.
+    UpdateSigningAlgorithm {
+        template_id: String,
+        // Required, though nullable: an absent `signing_algorithm` must not match this variant, or the untagged
+        // deserialization would read `DeleteTemplate` as clearing it.
+        #[serde(deserialize_with = "Option::deserialize")]
+        signing_algorithm: Option<JwsAlgorithm>,
+    },
     /// Replaces the template's content with `content` and its origin with `origin` in one step: every field is
     /// validated first, and the events of all fields are committed together or not at all. Only fields that change
     /// emit an event; the origin always does, last. A schema can't be removed, so a `content` without one keeps the
@@ -113,6 +126,7 @@ impl CommandOperation for TemplateCommand {
             Self::UpdateSchemaPropertiesAttributes { .. } => "library.templates.schema_properties.update",
             Self::UpdateCredentialExpiration { .. } => "library.templates.credential_expiration.update",
             Self::UpdateHolderAuthorization { .. } => "library.templates.holder_authorization.update",
+            Self::UpdateSigningAlgorithm { .. } => "library.templates.signing_algorithm.update",
             Self::ReplaceContent { .. } => "library.templates.content.replace",
             Self::UpdateOrigin { .. } => "library.templates.origin.update",
             Self::DeleteTemplate { .. } => "library.templates.delete",

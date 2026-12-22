@@ -264,6 +264,7 @@ mod tests {
             &state.command.credential,
             CredentialCommand::CreateUnsignedCredential {
                 credential_id: "11111111-1111-4111-8111-111111111111".to_string(),
+                template_id: Some("template".to_string()),
                 data: Data {
                     raw: json!({
                         "first_name": "Ferris",
@@ -273,6 +274,7 @@ mod tests {
                 },
                 credential_configuration: Box::new(credential_configuration),
                 expires_at: CredentialExpiry::Never,
+                signing_algorithm: None,
             },
         )
         .await
@@ -315,6 +317,7 @@ mod tests {
                 schema: Box::new(None),
                 schema_properties_attributes: None,
                 holder_authorization: Default::default(),
+                signing_algorithm: None,
                 origin: None,
             },
         )

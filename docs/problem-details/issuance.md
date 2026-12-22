@@ -121,7 +121,8 @@ Verify that a Credential Offer with the specified `offerId` exists before procee
 ## Send Credential Offer Error
 
 This error is raised when UniCore fails to send the Credential Offer to the specified target URL. It is triggered
-when the HTTP request does not complete successfully.
+when the HTTP request fails or the final response, after following redirects, has anything but a `2xx` status (e.g.
+`304`), and is returned with status `502 Bad Gateway`.
 
 ### Resolution
 
@@ -281,6 +282,27 @@ This error occurs when a template is used for a public offer but its schema cont
 - Restrict the template schema to constant leaf values only.
 - If the credential content must remain dynamic, use a regular offer flow instead of a public offer.
 
+
+## No Signing Key For Algorithm
+
+This error occurs when a credential is created from a template whose signing algorithm has no signing key in the organisation's DID document for the preferred DID method. It also occurs when a credential is signed and its algorithm, or the preferred signing algorithm when its template named none, has no such key anymore. The message names the algorithm and the DID method. No credential is created or issued. Add a key of that algorithm to the document with `add-key-to-document` and select it with `select-signing-key`, or change the template's signing algorithm. A credential keeps the algorithm its template had when it was created.
+
+## Unsupported Signing Algorithm For Format
+
+This error occurs when a credential is issued from a template whose signing algorithm its credential format can't be signed with, such as a `jwt_vc_json` credential with an ML-DSA algorithm. The message names the algorithm and the format. No credential is issued. Use a template that issues SD-JWT VCs, or change the template's signing algorithm.
+
+## No Status List Entry
+
+This error occurs when a status update (`PATCH /v0/credentials/{credential_id}`) finds no status list entry for the
+credential. UniCore assigns the entry when it signs the credential: when a wallet redeems its offer, or at creation
+for templates signed at creation. So a credential has none before it is issued, and credentials created already signed
+(`isSigned`) have none at all. It also occurs when the credential is signed while the request runs, so the entry the
+request read is no longer the credential's. The request leaves the credential unchanged.
+
+### Resolution
+
+Update the status once UniCore has issued the credential, or repeat the request if the credential was just signed.
+The status of a credential signed outside UniCore is managed by its signer.
 
 ## Original Credential Not Found
 

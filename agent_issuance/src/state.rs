@@ -11,6 +11,7 @@ use shared_kernel::view_repository::DynViewRepository;
 use std::sync::Arc;
 use tracing::{debug, info};
 
+use crate::application::signing_at_creation::{SignOnRedemption, SigningAtCreationPolicy};
 use crate::credential::aggregate::Credential;
 use crate::credential::views::all_credentials::AllCredentialsView;
 use crate::credential::views::CredentialView;
@@ -24,7 +25,7 @@ use crate::public_offer::views::{AllPublicOffersView, PublicOfferView};
 use crate::reissuance::aggregate::Reissuance;
 use crate::reissuance::views::all_reissuances::AllReissuancesView;
 use crate::reissuance::views::ReissuanceView;
-use crate::server_config::aggregate::{credential_signing_alg_values_supported, ServerConfig};
+use crate::server_config::aggregate::ServerConfig;
 use crate::server_config::command::ServerConfigCommand;
 use crate::server_config::views::ServerConfigView;
 use crate::status_list::aggregate::StatusListAggregate;
@@ -82,6 +83,8 @@ impl QueryOperation for AllPublicOffersView {
 #[derive(Clone)]
 pub struct IssuanceState {
     pub authorization_checker: Arc<dyn AuthorizationChecker>,
+    /// Which templates' Credentials are signed when they are created. None by default.
+    pub signing_at_creation: Arc<dyn SigningAtCreationPolicy>,
     pub command: CommandHandlers,
     pub query: Queries,
     pub subject: Arc<Subject>,
@@ -338,17 +341,7 @@ pub async fn update_signing_algorithms(state: &IssuanceState) -> anyhow::Result<
     if let Some(server_config_view) = public_query_handler(SERVER_CONFIG_ID, &state.query.server_config).await? {
         let signing_algorithms_supported = get_all_enabled_signing_algorithms_supported();
 
-        let credential_signing_alg_values_supported = credential_signing_alg_values_supported();
-        let advertises_other_credential_signing_algorithms = server_config_view.credential_configurations.values().any(
-            |(_provisioned, credential_configuration, _authorization_grant)| {
-                credential_configuration.credential_signing_alg_values_supported
-                    != credential_signing_alg_values_supported
-            },
-        );
-
-        if server_config_view.signing_algorithms_supported != signing_algorithms_supported
-            || advertises_other_credential_signing_algorithms
-        {
+        if server_config_view.signing_algorithms_supported != signing_algorithms_supported {
             let command = ServerConfigCommand::UpdateSigningAlgorithms {
                 signing_algorithms_supported,
             };
@@ -394,26 +387,21 @@ pub async fn issuance_state<CCB: CqrsComponentBuilder>(
         .commands_and_queries::<OfferView, Offer, AllOffersView>(services.clone(), vec![event_bus.query()])
         .await;
     let (public_offer_command_handler, public_offer, all_public_offers) = builder
-        .commands_and_queries::<PublicOfferView, PublicOffer, AllPublicOffersView>(
-            services.clone(),
-            vec![event_bus.query()],
-        )
+        .commands_and_queries::<PublicOfferView, PublicOffer, AllPublicOffersView>(services.clone(), vec![])
         .await;
     let (server_config_command_handler, server_config, _all_server_configs) = builder
-        .commands_and_queries::<ServerConfigView, ServerConfig, ServerConfig>(services.clone(), vec![event_bus.query()])
+        .commands_and_queries::<ServerConfigView, ServerConfig, ServerConfig>(services.clone(), vec![])
         .await;
     let (nonce_command_handler, nonce, _) = builder
-        .commands_and_queries::<NonceView, Nonce, NonceView>(services.clone(), vec![event_bus.query()])
+        .commands_and_queries::<NonceView, Nonce, NonceView>(services.clone(), vec![])
         .await;
     let (status_list_command_handler, status_list, all_status_lists) = builder
-        .commands_and_queries::<StatusListView, StatusListAggregate, AllStatusListsView>(
-            services.clone(),
-            vec![event_bus.query()],
-        )
+        .commands_and_queries::<StatusListView, StatusListAggregate, AllStatusListsView>(services.clone(), vec![])
         .await;
 
     IssuanceState {
         authorization_checker: Arc::new(AllowAllAuthorizationChecker),
+        signing_at_creation: Arc::new(SignOnRedemption),
         command: CommandHandlers {
             credential: credential_command_handler,
             reissuance: reissuance_command_handler,
