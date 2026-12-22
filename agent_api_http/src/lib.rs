@@ -23,8 +23,8 @@ use axum::{
     Router,
 };
 use http::{
-    header::{AUTHORIZATION, COOKIE, PROXY_AUTHORIZATION, SET_COOKIE},
-    HeaderMap, HeaderName,
+    header::{AUTHORIZATION, COOKIE, PROXY_AUTHORIZATION, SET_COOKIE, X_CONTENT_TYPE_OPTIONS},
+    HeaderMap, HeaderName, HeaderValue,
 };
 use http_api_problem::ApiError;
 use http_body_util::{BodyExt as _, Collected, Limited};
@@ -32,7 +32,7 @@ use hyper::StatusCode;
 use shared_kernel::authorization::{ActorExtractor, ToActor};
 use std::{sync::Arc, time::Instant};
 use tower::ServiceBuilder;
-use tower_http::{sensitive_headers::SetSensitiveHeadersLayer, trace::TraceLayer};
+use tower_http::{sensitive_headers::SetSensitiveHeadersLayer, set_header::SetResponseHeaderLayer, trace::TraceLayer};
 use tracing::{debug, error, field, info, info_span, Span};
 
 pub const API_VERSION: &str = "/v0";
@@ -149,7 +149,8 @@ where
 /// - every response gets one line ([`log_response`]): `debug` for success, `info` for client errors and `error` for
 ///   server errors, with the problem type and title but without headers or bodies;
 /// - requests carrying a `NUL` are turned away ([`reject_null_bytes`]), since the event store cannot hold one;
-/// - request bodies larger than `max_request_body_bytes` are turned away with `413 Payload Too Large`.
+/// - request bodies larger than `max_request_body_bytes` are turned away with `413 Payload Too Large`;
+/// - every response carries `X-Content-Type-Options: nosniff`, so that browsers don't guess another content type.
 ///
 /// Merge routes whose traffic must not be logged, such as event streams, after calling this.
 pub fn with_request_logging<S>(router: Router<S>) -> Router<S>
@@ -165,6 +166,10 @@ where
 {
     router.layer(
         ServiceBuilder::new()
+            .layer(SetResponseHeaderLayer::overriding(
+                X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            ))
             .layer(
                 TraceLayer::new_for_http()
                     .make_span_with(|request: &Request<Body>| {
@@ -535,6 +540,23 @@ mod tests {
             .identifier(did_method, jsonwebtoken::Algorithm::EdDSA)
             .await
             .unwrap()
+    }
+
+    #[rstest::rstest]
+    #[case::success("/ok", StatusCode::OK)]
+    #[case::rejected_by_a_layer("/ok?value=%00", StatusCode::BAD_REQUEST)]
+    #[case::unmatched_route("/unknown", StatusCode::NOT_FOUND)]
+    #[tokio::test]
+    async fn responses_disable_content_type_sniffing(#[case] uri: &str, #[case] status: StatusCode) {
+        let app = with_request_logging_and_body_limit(Router::new().route("/ok", get(|| async { "ok" })), 1024);
+
+        let response = app
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), status);
+        assert_eq!(response.headers()[X_CONTENT_TYPE_OPTIONS], "nosniff");
     }
 
     #[test]

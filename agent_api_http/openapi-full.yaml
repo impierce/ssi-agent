@@ -256,8 +256,6 @@ paths:
                 $ref: '#/components/schemas/OID4VCError_TokenErrorResponse'
         '415':
           description: The request body is not `application/x-www-form-urlencoded`
-        '422':
-          description: The request body is not a valid token request
   /credential_offer:
     get:
       tags:
