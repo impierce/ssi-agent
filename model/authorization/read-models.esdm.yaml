@@ -43,10 +43,11 @@ scope:
   boundedContext: authorization
 description: >-
   Every OAuth2 authorization request whose expiry has not passed by the time of the latest event applied, by its ID,
-  with every field of the request, `id` for its ID and its consent status. Each instance keeps it in memory and
-  rebuilds it from the first event at every start; a request is taken out by the first event applied after its expiry,
-  its own included, decided by the time of the event, so that a rebuild keeps the same requests. The `get-consent-page`
-  query needs it.
+  with every field of the request, `id` for its ID and its consent status. No running instance keeps it: requests are
+  pushed without authentication, so keeping them in memory would let anyone exhaust it. `get-consent-page` is answered
+  from the events of the request, `get-oauth2-authorization-request-by-id`, which has no route, for tests from the
+  projection over them. A request is taken out by the first event applied after its expiry, its own included, decided
+  by the time of the event.
 paradigm: document
 schema:
   type: object

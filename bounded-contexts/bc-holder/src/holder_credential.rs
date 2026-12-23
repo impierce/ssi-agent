@@ -152,6 +152,7 @@ mod tests {
     use agent_secret_manager::service::Service as _;
     use architecturekit::testing::given;
     use architecturekit::ExecuteError;
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 
     /// The validity period of a `vc+sd-jwt` credential is checked at the injected time, not at the system clock.
     #[tokio::test]
@@ -175,5 +176,37 @@ mod tests {
             .when(command)
             .await
             .then_some_event(|HolderCredentialEvent::CredentialAdded(_)| true);
+    }
+
+    /// The claims of a credential are kept one level deeper than they are received, so claims that can just be parsed
+    /// would become an event that cannot.
+    #[tokio::test]
+    async fn refuses_claims_nested_too_deep_to_be_read_back() {
+        let services = HolderServices::default().await;
+        let add = |levels: usize| {
+            let vc = format!("{}1{}", "[".repeat(levels), "]".repeat(levels));
+            let encode = |part: &str| URL_SAFE_NO_PAD.encode(part);
+            let jwt = format!(
+                "{}.{}.{}",
+                encode(r#"{"alg":"EdDSA"}"#),
+                encode(&format!(r#"{{"vc":{vc}}}"#)),
+                encode("signature")
+            );
+            AddCredential {
+                holder_credential_id: Id::new("credential-1").unwrap(),
+                received_offer_id: None,
+                credential: SignedCredential::Jwt(serde_json::from_value(serde_json::json!(jwt)).unwrap()),
+            }
+        };
+        let size = EventSize::new("https://unicore.test");
+
+        given(&add_credential(Arc::clone(&services), Utc::now, size.clone()), [])
+            .when(add(125))
+            .await
+            .then_some_event(|HolderCredentialEvent::CredentialAdded(_)| true);
+        given(&add_credential(services, Utc::now, size), [])
+            .when(add(126))
+            .await
+            .then_failed_matching(|error| matches!(error, ExecuteError::Decider(CredentialTooLarge)));
     }
 }
