@@ -1,0 +1,29 @@
+apiVersion: schema.esdm.io/core/v1
+kind: bounded-context
+name: holder
+scope:
+  domain: unicore
+description: >-
+  Receives credential offers from credential issuers, obtains and keeps the offered credentials, and signs
+  presentations of them.
+language: en
+ubiquitousLanguage:
+  - term: Holder
+    definition: The organisation that runs this UniCore instance, in its role of receiving, keeping and presenting credentials.
+  - term: Received Offer
+    definition: A credential offer a credential issuer delivered to the holder, with what the holder did about it.
+    avoid:
+      - term: Offer
+        reason: Names the credential offer the issuance context creates.
+  - term: Holder Credential
+    definition: A signed credential the holder keeps, obtained through a received offer or added directly.
+    avoid:
+      - term: Credential
+        reason: Names the credential the issuance context creates and signs.
+  - term: Presentation
+    definition: A JWT signed by the holder that carries one or more holder credentials.
+  - term: Credential Issuer
+    definition: The party that offers and issues a credential to the holder over OpenID4VCI.
+metadata:
+  annotations:
+    unicore.crate: agent_holder

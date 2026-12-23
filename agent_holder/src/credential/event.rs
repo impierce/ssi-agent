@@ -1,11 +1,11 @@
 use cqrs_es::DomainEvent;
 use serde::{Deserialize, Serialize};
-use strum::Display;
+use strum::{Display, VariantNames};
 
 use super::aggregate::Data;
 use super::signed::SignedCredential;
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Display)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Display, VariantNames)]
 pub enum CredentialEvent {
     CredentialAdded {
         holder_credential_id: String,

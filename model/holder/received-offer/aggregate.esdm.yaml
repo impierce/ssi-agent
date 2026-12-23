@@ -1,0 +1,65 @@
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: received-offer
+scope:
+  domain: unicore
+  boundedContext: holder
+description: >-
+  A credential offer delivered to the holder, from its receipt to the credentials obtained for it or its rejection.
+identifiedBy:
+  source: generated
+  generator: uuid
+state:
+  type: object
+  properties:
+    status:
+      type: string
+      enum: [Pending, Accepted, CredentialsReceived, Rejected]
+      default: Pending
+    credential_offer:
+      type: object
+      description: The OpenID4VCI Credential Offer parameters. Absent until the offer is received.
+    credential_configurations:
+      type: object
+      description: >-
+        The issuer's Credential Configurations for the offered `credential_configuration_ids`, by identifier.
+      additionalProperties:
+        type: object
+    token_response:
+      type: object
+      description: The OAuth 2.0 token response obtained when the offer was accepted.
+    credentials:
+      type: array
+      items:
+        type: object
+        properties:
+          holder_credential_id: { type: string }
+          credential: { type: string, description: A credential JWT or a `vc+sd-jwt` credential. }
+        required: [holder_credential_id, credential]
+  required: [status, credentials]
+invariants:
+  - name: credential-offer-present
+    rule: >-
+      An offer can be accepted or rejected only after it has been received
+      (`OfferError::MissingCredentialOfferError`). An offer that was never received has the status `Pending`, so its
+      credentials are not requested either (`accepted-before-credential-request`).
+  - name: pre-authorized-code-grant
+    rule: >-
+      An offer can be accepted only if its credential offer carries a pre-authorized code grant
+      (`OfferError::MissingPreAuthorizedCodeError`).
+  - name: accepted-before-credential-request
+    rule: >-
+      Credentials are requested only while the status is `Accepted`
+      (`OfferError::CredentialOfferStatusNotAcceptedError`).
+  - name: single-credential-configuration
+    rule: >-
+      Credentials are requested only for an offer of one credential configuration
+      (`OfferError::BatchCredentialRequestError`).
+  - name: pending-before-rejection
+    rule: >-
+      An offer is rejected only while the status is `Pending`
+      (`OfferError::CredentialOfferStatusNotPendingError`).
+metadata:
+  annotations:
+    unicore.rust-type: agent_holder::offer::aggregate::Offer
+    unicore.aggregate-type: received_offer

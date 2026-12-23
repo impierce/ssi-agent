@@ -49,6 +49,7 @@ agent_secret_manager = { path = "../agent_secret_manager", features = [
 ] }
 agent_shared = { path = "../agent_shared", features = ["test_utils"] }
 agent_store = { path = "../agent_store" }
+model-conformance = { path = "../model-conformance" }
 
 axum.workspace = true
 chrono.workspace = true
