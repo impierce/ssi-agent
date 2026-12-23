@@ -518,18 +518,20 @@ pub mod tests {
         async fn a_pkce_method_without_a_code_challenge_is_rejected() {
             let app = app().await;
 
-            let (status, body) = post_par(
-                &app,
-                &interactive_request(AuthorizationRequest {
-                    code_challenge: None,
-                    code_challenge_method: Some(CodeChallengeMethod::S256),
-                    ..authorization_request()
-                }),
-            )
-            .await;
+            let without_code_challenge = AuthorizationRequest {
+                code_challenge: None,
+                code_challenge_method: Some(CodeChallengeMethod::S256),
+                ..authorization_request()
+            };
 
-            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-            assert_eq!(body["error"], "invalid_request");
+            for (case, body) in [
+                ("pushed", json!(without_code_challenge)),
+                ("interactive", interactive_request(without_code_challenge)),
+            ] {
+                let (status, body) = post_par(&app, &body).await;
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{case}: {body}");
+                assert_eq!(body["error"], "invalid_request", "{case}");
+            }
         }
 
         #[tokio::test]
