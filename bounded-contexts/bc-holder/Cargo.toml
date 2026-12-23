@@ -50,6 +50,7 @@ architecturekit = { version = "1.0.2", features = ["testing"] }
 jsonschema.workspace = true
 serial_test = "3.0"
 tokio.workspace = true
+tracing-test.workspace = true
 url.workspace = true
 
 [features]
