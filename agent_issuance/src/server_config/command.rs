@@ -1,5 +1,5 @@
 use agent_shared::config::CredentialConfiguration;
-use jsonwebtoken::Algorithm;
+use identity_kit::jose::JwsAlgorithm;
 use oid4vci::credential_issuer::{
     authorization_server_metadata::AuthorizationServerMetadata, credential_issuer_metadata::CredentialIssuerMetadata,
 };
@@ -14,7 +14,7 @@ pub enum ServerConfigCommand {
         authorization_server_metadata: Box<AuthorizationServerMetadata>,
         credential_issuer_metadata: Box<CredentialIssuerMetadata>,
         cryptographic_binding_methods_supported: Vec<String>,
-        signing_algorithms_supported: Vec<Algorithm>,
+        signing_algorithms_supported: Vec<JwsAlgorithm>,
     },
     UpdateIssuerUrl {
         url: url::Url,
@@ -26,7 +26,7 @@ pub enum ServerConfigCommand {
         cryptographic_binding_methods_supported: Vec<String>,
     },
     UpdateSigningAlgorithms {
-        signing_algorithms_supported: Vec<Algorithm>,
+        signing_algorithms_supported: Vec<JwsAlgorithm>,
     },
     UpdateCredentialConfiguration {
         credential_configuration: CredentialConfiguration,

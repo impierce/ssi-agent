@@ -3,8 +3,8 @@ mod provisioned;
 
 use agent_macros::Config;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use identity_kit::jose::JwsAlgorithm;
 use identity_kit::keys::KeyId;
-use jsonwebtoken::Algorithm;
 use oid4vc_core::SubjectSyntaxType;
 use oid4vci::credential_issuer::credential_configurations_supported::CredentialMetadata;
 use oid4vci::credential_offer::TxCodeConstraints;
@@ -271,14 +271,14 @@ pub struct ApplicationConfiguration {
         HashMap::from(
             [
                 (
-                    Algorithm::EdDSA,
+                    JwsAlgorithm::EdDSA,
                     ToggleOptions {
                         enabled: true,
                         preferred: None
                     }
                 ),
                 (
-                    Algorithm::ES256,
+                    JwsAlgorithm::ES256,
                     ToggleOptions {
                         enabled: true,
                         preferred: Some(true)
@@ -286,7 +286,7 @@ pub struct ApplicationConfiguration {
                 )
             ]
         )")]
-    pub signing_algorithms_supported: HashMap<Algorithm, ToggleOptions>,
+    pub signing_algorithms_supported: HashMap<JwsAlgorithm, ToggleOptions>,
     #[config(
         default,
         development_default = r#"vec![
@@ -305,16 +305,16 @@ pub struct ApplicationConfiguration {
     pub display: Vec<Display>,
     #[config(default = "VpFormatsSupported {
         jwt_vc_json: Some(JwtVcJsonParameters {
-            alg_values: Some(AlgValues::try_new(vec![Algorithm::ES256, Algorithm::EdDSA]).unwrap())
+            alg_values: Some(AlgValues::of([JwsAlgorithm::ES256, JwsAlgorithm::EdDSA]).unwrap())
         }),
         jwt_vp_json: None,
         dc_sd_jwt: Some(DcSdJwtParameters {
-            sd_jwt_alg_values: Some(AlgValues::try_new(vec![Algorithm::ES256]).unwrap()),
-            kb_jwt_alg_values: Some(AlgValues::try_new(vec![Algorithm::ES256]).unwrap())
+            sd_jwt_alg_values: Some(AlgValues::of([JwsAlgorithm::ES256]).unwrap()),
+            kb_jwt_alg_values: Some(AlgValues::of([JwsAlgorithm::ES256]).unwrap())
                 }),
         vc_sd_jwt: Some(VcSdJwtParameters {
-            sd_jwt_alg_values: Some(AlgValues::try_new(vec![Algorithm::ES256]).unwrap()),
-            kb_jwt_alg_values: Some(AlgValues::try_new(vec![Algorithm::ES256]).unwrap())
+            sd_jwt_alg_values: Some(AlgValues::of([JwsAlgorithm::ES256]).unwrap()),
+            kb_jwt_alg_values: Some(AlgValues::of([JwsAlgorithm::ES256]).unwrap())
                 }),
         ldp_vc: None,
         di_vp: None,
@@ -601,7 +601,7 @@ pub struct CredentialConfiguration {
     /// the preferred signing algorithm.
     #[serde(default)]
     #[schema(schema_with = crate::signing_algorithms::credential_signing_algorithm_schema)]
-    pub signing_algorithm: Option<identity_kit::jose::JwsAlgorithm>,
+    pub signing_algorithm: Option<JwsAlgorithm>,
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq, utoipa::ToSchema)]
@@ -744,7 +744,7 @@ pub fn get_all_enabled_did_methods() -> Vec<SupportedDidMethod> {
 }
 
 // TODO: should fail when none is enabled
-pub fn get_all_enabled_signing_algorithms_supported() -> Vec<Algorithm> {
+pub fn get_all_enabled_signing_algorithms_supported() -> Vec<JwsAlgorithm> {
     let mut signing_algorithms_supported: Vec<_> = config()
         .signing_algorithms_supported
         .iter()
@@ -752,9 +752,7 @@ pub fn get_all_enabled_signing_algorithms_supported() -> Vec<Algorithm> {
         .map(|(k, _)| *k)
         .collect();
 
-    // `jsonwebtoken::Algorithm` does not implement `Display` so we need to serialize it through `serde_json` first in
-    // order to sort.
-    signing_algorithms_supported.sort_by(|a, b| json!(a).as_str().cmp(&json!(b).as_str()));
+    signing_algorithms_supported.sort_by_key(|algorithm| algorithm.as_str());
 
     signing_algorithms_supported
 }
@@ -773,43 +771,17 @@ pub fn get_preferred_did_method() -> SupportedDidMethod {
         .expect("Please set a DID method as `preferred` in the configuration")
 }
 
-pub fn get_preferred_signing_algorithm() -> jsonwebtoken::Algorithm {
+pub fn get_preferred_signing_algorithm() -> JwsAlgorithm {
     config()
         .signing_algorithms_supported
         .iter()
         .filter(|(_, v)| v.enabled)
         .filter(|(_, v)| v.preferred.unwrap_or(false))
         .map(|(k, _)| *k)
-        .collect::<Vec<jsonwebtoken::Algorithm>>()
+        .collect::<Vec<JwsAlgorithm>>()
         .first()
         .cloned()
         .expect("Please set a signing algorithm as `preferred` in the configuration")
-}
-
-/// Extension trait for `jsonwebtoken::Algorithm` to provide a method to get the string representation.
-pub trait AlgorithmExt {
-    fn as_str(&self) -> &str;
-}
-
-impl AlgorithmExt for jsonwebtoken::Algorithm {
-    fn as_str(&self) -> &str {
-        match self {
-            jsonwebtoken::Algorithm::HS256 => "HS256",
-            jsonwebtoken::Algorithm::HS384 => "HS384",
-            jsonwebtoken::Algorithm::HS512 => "HS512",
-            jsonwebtoken::Algorithm::RS256 => "RS256",
-            jsonwebtoken::Algorithm::RS384 => "RS384",
-            jsonwebtoken::Algorithm::RS512 => "RS512",
-            jsonwebtoken::Algorithm::ES256 => "ES256",
-            jsonwebtoken::Algorithm::ES384 => "ES384",
-            jsonwebtoken::Algorithm::PS256 => "PS256",
-            jsonwebtoken::Algorithm::PS384 => "PS384",
-            jsonwebtoken::Algorithm::PS512 => "PS512",
-            jsonwebtoken::Algorithm::EdDSA => "EdDSA",
-            // `Algorithm` is `non_exhaustive`; all variants of jsonwebtoken 11 are listed above.
-            _ => unreachable!("unknown algorithm {self:?}"),
-        }
-    }
 }
 
 /// Serializes the passed `String` into the value `"<REDACTED>"` to prevent leaking secrets.
@@ -1340,7 +1312,7 @@ mod tests {
                 let config =
                     ApplicationConfiguration::load(provisioned_config, ApplicationProfile::Development).unwrap();
 
-                assert!(config.signing_algorithms_supported[&Algorithm::EdDSA].enabled);
+                assert!(config.signing_algorithms_supported[&JwsAlgorithm::EdDSA].enabled);
             },
         );
     }

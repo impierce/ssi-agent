@@ -10,8 +10,7 @@ use agent_shared::{
     config::{config, get_preferred_did_method, get_preferred_signing_algorithm},
     handlers::{public_command_handler, public_query_handler},
 };
-use jsonwebtoken;
-use oid4vc_core::jwt;
+use oid4vc_core::jwt::{self, JwsHeader};
 use oid4vci::{token_request::TokenRequest, token_response::TokenResponse};
 use thiserror::Error;
 use tracing::warn;
@@ -222,7 +221,7 @@ impl TokenIssuanceService {
             issuer_state,
         };
 
-        let header = jsonwebtoken::Header::new(get_preferred_signing_algorithm());
+        let header = JwsHeader::new(get_preferred_signing_algorithm()).with_typ("JWT");
         let access_token = jwt::encode(
             authorization_state.signer.clone(),
             header,

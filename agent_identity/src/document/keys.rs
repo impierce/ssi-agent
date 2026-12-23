@@ -1238,8 +1238,8 @@ mod tests {
             preferred: None,
         };
         configuration.signing_algorithms_supported = [
-            (jsonwebtoken::Algorithm::ES256, enabled.clone()),
-            (jsonwebtoken::Algorithm::EdDSA, enabled),
+            (identity_kit::jose::JwsAlgorithm::ES256, enabled.clone()),
+            (identity_kit::jose::JwsAlgorithm::EdDSA, enabled),
         ]
         .into();
         initialize_documents(&identity, &configuration, &NoKeys).await.unwrap();

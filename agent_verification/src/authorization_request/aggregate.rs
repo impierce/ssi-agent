@@ -194,9 +194,19 @@ impl Aggregate for AuthorizationRequest {
 
                 match authorization_response {
                     GenericAuthorizationResponse::SIOPv2(authorization_response) => {
-                        #[allow(deprecated)]
-                        let _ = relying_party
-                            .validate_response(&authorization_response)
+                        let authorization_request = self
+                            .authorization_request
+                            .as_ref()
+                            .ok_or(MissingAuthorizationRequest)?
+                            .as_siopv2_authorization_request()
+                            .ok_or_else(|| {
+                                InvalidSIOPv2AuthorizationResponse(anyhow::anyhow!(
+                                    "The authorization request is not a SIOPv2 authorization request."
+                                ))
+                            })?;
+
+                        relying_party
+                            .validate_response(authorization_request, &authorization_response)
                             .await
                             .map_err(InvalidSIOPv2AuthorizationResponse)?;
 
@@ -214,7 +224,12 @@ impl Aggregate for AuthorizationRequest {
                         {
                             let dcql_query = &authorization_request.body.extension.dcql_query;
 
-                            let vp_token = &oid4vp_authorization_response.extension.vp_token;
+                            // UniCore never asks for an encrypted response, so it has no key to decrypt one with.
+                            let vp_token = oid4vp_authorization_response.extension.vp_token().ok_or_else(|| {
+                                InvalidOID4VPAuthorizationResponse(anyhow::anyhow!(
+                                    "The authorization response is encrypted, which the request did not ask for."
+                                ))
+                            })?;
 
                             let nonce = &authorization_request.body.extension.nonce;
                             let client_id = &authorization_request.body.client_id;
@@ -302,11 +317,9 @@ pub mod tests {
     use chrono::{Duration, Utc};
     use cqrs_es::test::TestFramework;
     use identity_kit::did::Did;
-    use identity_kit::jose::{JwsAlgorithm, KeyType};
+    use identity_kit::jose::{JwsAlgorithm, JwsHeader, KeyType};
     use identity_kit::keys::{InMemoryKeyStore, KeySpec, KeyStore as _};
     use identity_kit::vc::{Jwt, Presentation};
-    use jsonwebtoken::Algorithm;
-    use jsonwebtoken::Header;
     use lazy_static::lazy_static;
     use oid4vc_core::claim_path_pointer::{ClaimPathElement, ClaimPathPointer};
     use oid4vc_core::client_metadata::ClientMetadataResource;
@@ -329,6 +342,7 @@ pub mod tests {
     use std::sync::Arc;
 
     use super::*;
+    use AuthorizationRequestError::{InvalidOID4VPAuthorizationResponse, InvalidSIOPv2AuthorizationResponse};
 
     type AuthorizationRequestTestFramework = TestFramework<AuthorizationRequest>;
 
@@ -562,6 +576,141 @@ pub mod tests {
             );
     }
 
+    /// Verifies `authorization_response` against `authorization_request` and expects it to be refused with `error`.
+    async fn assert_refused(
+        verification_services: Arc<VerificationServices>,
+        authorization_request: GenericAuthorizationRequest,
+        authorization_response: GenericAuthorizationResponse,
+        error: &str,
+    ) {
+        AuthorizationRequestTestFramework::with(verification_services)
+            .given(vec![AuthorizationRequestEvent::AuthorizationRequestCreated {
+                authorization_request: Box::new(authorization_request),
+            }])
+            .when_async(AuthorizationRequestCommand::VerifyAuthorizationResponse { authorization_response })
+            .await
+            .then_expect_error_message(error);
+    }
+
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn refuses_a_siopv2_response_that_answers_another_request() {
+        let verification_services = VerificationServices::default().await;
+        let sent = siopv2_authorization_request("did:key", verification_services.siopv2_client_metadata.clone()).await;
+
+        let mut other_nonce = sent.clone();
+        other_nonce.body.extension.nonce = "other-nonce".to_string();
+        let mut other_verifier = sent.clone();
+        other_verifier.body.client_id = "did:example:other-verifier".to_string();
+
+        for (answered, error) in [
+            (
+                other_nonce,
+                "The `nonce` of the ID Token is not the one of the request.",
+            ),
+            (
+                other_verifier,
+                "The `aud` of the ID Token is not the `client_id` of the request.",
+            ),
+        ] {
+            let response = authorization_response(
+                "did:key",
+                &GenericAuthorizationRequest::SIOPv2(Box::new(answered)),
+                "nonce",
+            )
+            .await;
+
+            assert_refused(
+                verification_services.clone(),
+                GenericAuthorizationRequest::SIOPv2(Box::new(sent.clone())),
+                response,
+                &InvalidSIOPv2AuthorizationResponse(anyhow::anyhow!(error)).to_string(),
+            )
+            .await;
+        }
+    }
+
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn refuses_an_expired_siopv2_id_token() {
+        let verification_services = VerificationServices::default().await;
+        let request =
+            siopv2_authorization_request("did:key", verification_services.siopv2_client_metadata.clone()).await;
+        let holder = Arc::new(Subject::test_subject().await);
+        let holder_did = holder.identifier("did:key", JwsAlgorithm::ES256).await.unwrap();
+        let id_token = jwt::encode(
+            holder,
+            JwsHeader::new(JwsAlgorithm::ES256).with_typ("JWT"),
+            serde_json::json!({
+                "iss": holder_did,
+                "sub": holder_did,
+                "aud": request.body.client_id,
+                "nonce": request.body.extension.nonce,
+                "iat": 1_262_304_000,
+                "exp": 1_262_304_600,
+            }),
+            "did:key",
+        )
+        .await
+        .unwrap();
+        let response = serde_json::from_value(serde_json::json!({ "id_token": id_token, "state": "state" })).unwrap();
+
+        assert_refused(
+            verification_services,
+            GenericAuthorizationRequest::SIOPv2(Box::new(request)),
+            response,
+            &InvalidSIOPv2AuthorizationResponse(anyhow::anyhow!("The ID Token is expired or has no `exp`."))
+                .to_string(),
+        )
+        .await;
+    }
+
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn refuses_a_siopv2_response_to_an_oid4vp_request() {
+        let verification_services = VerificationServices::default().await;
+        let siopv2_request = GenericAuthorizationRequest::SIOPv2(Box::new(
+            siopv2_authorization_request("did:key", verification_services.siopv2_client_metadata.clone()).await,
+        ));
+        let oid4vp_request = GenericAuthorizationRequest::OID4VP(Box::new(
+            oid4vp_authorization_request("did:key", verification_services.oid4vp_client_metadata.clone()).await,
+        ));
+        let response = authorization_response("did:key", &siopv2_request, "nonce").await;
+
+        assert_refused(
+            verification_services,
+            oid4vp_request,
+            response,
+            &InvalidSIOPv2AuthorizationResponse(anyhow::anyhow!(
+                "The authorization request is not a SIOPv2 authorization request."
+            ))
+            .to_string(),
+        )
+        .await;
+    }
+
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn refuses_an_encrypted_oid4vp_response() {
+        let verification_services = VerificationServices::default().await;
+        let request = GenericAuthorizationRequest::OID4VP(Box::new(
+            oid4vp_authorization_request("did:key", verification_services.oid4vp_client_metadata.clone()).await,
+        ));
+        let response =
+            serde_json::from_value(serde_json::json!({ "response": "a.b.c.d.e", "state": "state" })).unwrap();
+
+        assert_refused(
+            verification_services,
+            request,
+            response,
+            &InvalidOID4VPAuthorizationResponse(anyhow::anyhow!(
+                "The authorization response is encrypted, which the request did not ask for."
+            ))
+            .to_string(),
+        )
+        .await;
+    }
+
     async fn authorization_response(
         provider_did_method: &str,
         authorization_request: &GenericAuthorizationRequest,
@@ -570,7 +719,7 @@ pub mod tests {
         let provider_manager = ProviderManager::new(
             Arc::new(Subject::test_subject().await),
             vec![provider_did_method],
-            vec![Algorithm::ES256],
+            vec![JwsAlgorithm::ES256],
         )
         .unwrap();
 
@@ -598,7 +747,7 @@ pub mod tests {
     pub async fn verifier_did(did_method: &str) -> String {
         Subject::test_subject()
             .await
-            .identifier(did_method, Algorithm::EdDSA)
+            .identifier(did_method, JwsAlgorithm::EdDSA)
             .await
             .unwrap()
     }
@@ -650,10 +799,16 @@ pub mod tests {
 
     async fn create_simple_vp_token(provider_did_method: &str, nonce: &str, audience: String) -> VpToken {
         let issuer = Arc::new(key_subject(*b"test-issuer-key.................").await);
-        let issuer_did = issuer.identifier(provider_did_method, Algorithm::EdDSA).await.unwrap();
+        let issuer_did = issuer
+            .identifier(provider_did_method, JwsAlgorithm::EdDSA)
+            .await
+            .unwrap();
 
         let subject = Arc::new(key_subject(*b"test-subject-key................").await);
-        let subject_did = subject.identifier(provider_did_method, Algorithm::EdDSA).await.unwrap();
+        let subject_did = subject
+            .identifier(provider_did_method, JwsAlgorithm::EdDSA)
+            .await
+            .unwrap();
 
         let issuance_date = issuance_date();
 
@@ -681,10 +836,7 @@ pub mod tests {
         // Encode as JWT with proper headers
         let vc_jwt = jwt::encode(
             issuer.clone(),
-            Header {
-                alg: Algorithm::EdDSA,
-                ..Default::default()
-            },
+            JwsHeader::new(JwsAlgorithm::EdDSA).with_typ("JWT"),
             &verifiable_credential,
             provider_did_method,
         )
@@ -708,10 +860,7 @@ pub mod tests {
 
         let vp_jwt = jwt::encode(
             subject.clone(),
-            Header {
-                alg: Algorithm::EdDSA,
-                ..Default::default()
-            },
+            JwsHeader::new(JwsAlgorithm::EdDSA).with_typ("JWT"),
             &vp_jwt_claims,
             provider_did_method,
         )
@@ -833,6 +982,6 @@ pub mod tests {
         openid://?\
             client_id=did%3Ajwk%3AeyJhbGciOiJFZERTQSIsImNydiI6IkVkMjU1MTkiLCJraWQiOiJiUUtRUnphb3A3Q2dFdnFWcThVbGdMR3NkRi1SLWhuTEZrS0ZacVcyVk4wIiwia3R5IjoiT0tQIiwieCI6Ikdsbks5ZVBzODAyWHhBZ2xST1F6b0d1cm05UXB2MElGUEViZE1DSUxOX1UifQ&\
             request_uri=https%3A%2F%2Fmy-domain.example.org%2Frequest%2Fstate";
-    const SIGNED_AUTHORIZATION_REQUEST_OBJECT_DID_KEY: &str = "eyJ0eXAiOiJvYXV0aC1hdXRoei1yZXErand0IiwiYWxnIjoiRVMyNTYiLCJraWQiOiJkaWQ6a2V5OnpEbmFlUndUNGc2QVpDSHp4dk5MN0RManFUYVQ4OGFtNFhSNlRVR3JLcjZEWGo2VHojekRuYWVSd1Q0ZzZBWkNIenh2Tkw3RExqcVRhVDg4YW00WFI2VFVHcktyNkRYajZUeiJ9.eyJjbGllbnRfaWQiOiJkaWQ6a2V5Ono2TWtnRTg0TkNNcE1lQXg5aks5Y2Y1VzRHOGdjWjl4dXdKdkcxZTd3Tms4S0NndCIsInJlZGlyZWN0X3VyaSI6Imh0dHBzOi8vbXktZG9tYWluLmV4YW1wbGUub3JnL3JlZGlyZWN0Iiwic3RhdGUiOiJzdGF0ZSIsInJlc3BvbnNlX3R5cGUiOiJpZF90b2tlbiIsInNjb3BlIjoib3BlbmlkIiwicmVzcG9uc2VfbW9kZSI6ImRpcmVjdF9wb3N0Iiwibm9uY2UiOiJub25jZSIsImNsaWVudF9tZXRhZGF0YSI6eyJjbGllbnRfbmFtZSI6IlVuaUNvcmUiLCJsb2dvX3VyaSI6Imh0dHBzOi8vd3d3LmltcGllcmNlLmNvbS9leHRlcm5hbC9pbXBpZXJjZS1pY29uLnBuZyIsInN1YmplY3Rfc3ludGF4X3R5cGVzX3N1cHBvcnRlZCI6WyJkaWQ6andrIiwiZGlkOmtleSJdLCJpZF90b2tlbl9zaWduZWRfcmVzcG9uc2VfYWxnIjoiRVMyNTYiLCJpZF90b2tlbl9zaWduaW5nX2FsZ192YWx1ZXNfc3VwcG9ydGVkIjpbIkVTMjU2IiwiRWREU0EiXX19.blBC3CrvKp2lTEsT-L_LwssLyeUm00JD0__n0TiEsDR63iQY__QOKjWG5eqEnDtmHhxgE7aRh9Nf5INo20mFEw";
-    const SIGNED_AUTHORIZATION_REQUEST_OBJECT_DID_JWK: &str = "eyJ0eXAiOiJvYXV0aC1hdXRoei1yZXErand0IiwiYWxnIjoiRVMyNTYiLCJraWQiOiJkaWQ6andrOmV5SmhiR2NpT2lKRlV6STFOaUlzSW1OeWRpSTZJbEF0TWpVMklpd2lhMmxrSWpvaWIwOVpNbVJOVmxVM1IwczFZV3d4Y1RkRlFYaDFiMWxzYjNoTlVXeDJOVnBPV2s5aGRHbFZXRkZJWnlJc0ltdDBlU0k2SWtWRElpd2llQ0k2SWtadGF6RXpaMDh5VTBkTVluVllaVXd5TkhGS1VFaERUbTVqYmtrMmJFSjFObHBSVERKRlZscDJORVVpTENKNUlqb2labm95UzNaTmFIVm1lbFZ3VFdWTU9TMUxNbkpsT1daM1FUTnRlbWN4WW5CbVltTmxTVkZUZFdsb1dTSjkjMCJ9.eyJjbGllbnRfaWQiOiJkaWQ6andrOmV5SmhiR2NpT2lKRlpFUlRRU0lzSW1OeWRpSTZJa1ZrTWpVMU1Ua2lMQ0pyYVdRaU9pSmlVVXRSVW5waGIzQTNRMmRGZG5GV2NUaFZiR2RNUjNOa1JpMVNMV2h1VEVaclMwWmFjVmN5Vms0d0lpd2lhM1I1SWpvaVQwdFFJaXdpZUNJNklrZHNia3M1WlZCek9EQXlXSGhCWjJ4U1QxRjZiMGQxY20wNVVYQjJNRWxHVUVWaVpFMURTVXhPWDFVaWZRIiwicmVkaXJlY3RfdXJpIjoiaHR0cHM6Ly9teS1kb21haW4uZXhhbXBsZS5vcmcvcmVkaXJlY3QiLCJzdGF0ZSI6InN0YXRlIiwicmVzcG9uc2VfdHlwZSI6ImlkX3Rva2VuIiwic2NvcGUiOiJvcGVuaWQiLCJyZXNwb25zZV9tb2RlIjoiZGlyZWN0X3Bvc3QiLCJub25jZSI6Im5vbmNlIiwiY2xpZW50X21ldGFkYXRhIjp7ImNsaWVudF9uYW1lIjoiVW5pQ29yZSIsImxvZ29fdXJpIjoiaHR0cHM6Ly93d3cuaW1waWVyY2UuY29tL2V4dGVybmFsL2ltcGllcmNlLWljb24ucG5nIiwic3ViamVjdF9zeW50YXhfdHlwZXNfc3VwcG9ydGVkIjpbImRpZDpqd2siLCJkaWQ6a2V5Il0sImlkX3Rva2VuX3NpZ25lZF9yZXNwb25zZV9hbGciOiJFUzI1NiIsImlkX3Rva2VuX3NpZ25pbmdfYWxnX3ZhbHVlc19zdXBwb3J0ZWQiOlsiRVMyNTYiLCJFZERTQSJdfX0.Ts-MAI9gGZcX12RtANn-3B6vvRWinElNqmfnx0YkDUIe6cLC3TudLuQLbjcLahvwyVSbz_46oIPWpll19W3ylA";
+    const SIGNED_AUTHORIZATION_REQUEST_OBJECT_DID_KEY: &str = "eyJhbGciOiJFUzI1NiIsInR5cCI6Im9hdXRoLWF1dGh6LXJlcStqd3QiLCJraWQiOiJkaWQ6a2V5OnpEbmFlUndUNGc2QVpDSHp4dk5MN0RManFUYVQ4OGFtNFhSNlRVR3JLcjZEWGo2VHojekRuYWVSd1Q0ZzZBWkNIenh2Tkw3RExqcVRhVDg4YW00WFI2VFVHcktyNkRYajZUeiJ9.eyJjbGllbnRfaWQiOiJkaWQ6a2V5Ono2TWtnRTg0TkNNcE1lQXg5aks5Y2Y1VzRHOGdjWjl4dXdKdkcxZTd3Tms4S0NndCIsInJlZGlyZWN0X3VyaSI6Imh0dHBzOi8vbXktZG9tYWluLmV4YW1wbGUub3JnL3JlZGlyZWN0Iiwic3RhdGUiOiJzdGF0ZSIsInJlc3BvbnNlX3R5cGUiOiJpZF90b2tlbiIsInNjb3BlIjoib3BlbmlkIiwicmVzcG9uc2VfbW9kZSI6ImRpcmVjdF9wb3N0Iiwibm9uY2UiOiJub25jZSIsImNsaWVudF9tZXRhZGF0YSI6eyJjbGllbnRfbmFtZSI6IlVuaUNvcmUiLCJsb2dvX3VyaSI6Imh0dHBzOi8vd3d3LmltcGllcmNlLmNvbS9leHRlcm5hbC9pbXBpZXJjZS1pY29uLnBuZyIsInN1YmplY3Rfc3ludGF4X3R5cGVzX3N1cHBvcnRlZCI6WyJkaWQ6andrIiwiZGlkOmtleSJdLCJpZF90b2tlbl9zaWduZWRfcmVzcG9uc2VfYWxnIjoiRVMyNTYiLCJpZF90b2tlbl9zaWduaW5nX2FsZ192YWx1ZXNfc3VwcG9ydGVkIjpbIkVTMjU2IiwiRWREU0EiXX19.UPwfkqGNvadgqLHi4t9fT0yx4aYeUSNUmHD0y2ob2fqY_RSpK4Wh2YYobEFAHDa8MznqhGzPHueqw4jJGUWWfA";
+    const SIGNED_AUTHORIZATION_REQUEST_OBJECT_DID_JWK: &str = "eyJhbGciOiJFUzI1NiIsInR5cCI6Im9hdXRoLWF1dGh6LXJlcStqd3QiLCJraWQiOiJkaWQ6andrOmV5SmhiR2NpT2lKRlV6STFOaUlzSW1OeWRpSTZJbEF0TWpVMklpd2lhMmxrSWpvaWIwOVpNbVJOVmxVM1IwczFZV3d4Y1RkRlFYaDFiMWxzYjNoTlVXeDJOVnBPV2s5aGRHbFZXRkZJWnlJc0ltdDBlU0k2SWtWRElpd2llQ0k2SWtadGF6RXpaMDh5VTBkTVluVllaVXd5TkhGS1VFaERUbTVqYmtrMmJFSjFObHBSVERKRlZscDJORVVpTENKNUlqb2labm95UzNaTmFIVm1lbFZ3VFdWTU9TMUxNbkpsT1daM1FUTnRlbWN4WW5CbVltTmxTVkZUZFdsb1dTSjkjMCJ9.eyJjbGllbnRfaWQiOiJkaWQ6andrOmV5SmhiR2NpT2lKRlpFUlRRU0lzSW1OeWRpSTZJa1ZrTWpVMU1Ua2lMQ0pyYVdRaU9pSmlVVXRSVW5waGIzQTNRMmRGZG5GV2NUaFZiR2RNUjNOa1JpMVNMV2h1VEVaclMwWmFjVmN5Vms0d0lpd2lhM1I1SWpvaVQwdFFJaXdpZUNJNklrZHNia3M1WlZCek9EQXlXSGhCWjJ4U1QxRjZiMGQxY20wNVVYQjJNRWxHVUVWaVpFMURTVXhPWDFVaWZRIiwicmVkaXJlY3RfdXJpIjoiaHR0cHM6Ly9teS1kb21haW4uZXhhbXBsZS5vcmcvcmVkaXJlY3QiLCJzdGF0ZSI6InN0YXRlIiwicmVzcG9uc2VfdHlwZSI6ImlkX3Rva2VuIiwic2NvcGUiOiJvcGVuaWQiLCJyZXNwb25zZV9tb2RlIjoiZGlyZWN0X3Bvc3QiLCJub25jZSI6Im5vbmNlIiwiY2xpZW50X21ldGFkYXRhIjp7ImNsaWVudF9uYW1lIjoiVW5pQ29yZSIsImxvZ29fdXJpIjoiaHR0cHM6Ly93d3cuaW1waWVyY2UuY29tL2V4dGVybmFsL2ltcGllcmNlLWljb24ucG5nIiwic3ViamVjdF9zeW50YXhfdHlwZXNfc3VwcG9ydGVkIjpbImRpZDpqd2siLCJkaWQ6a2V5Il0sImlkX3Rva2VuX3NpZ25lZF9yZXNwb25zZV9hbGciOiJFUzI1NiIsImlkX3Rva2VuX3NpZ25pbmdfYWxnX3ZhbHVlc19zdXBwb3J0ZWQiOlsiRVMyNTYiLCJFZERTQSJdfX0.XB-u65knSfUs-zDPHaUxNHMZb0bHIwCgBzhN2VrRxdhblQBr1KL583aizmK-n8952Nj8SJGSk_XrhnwzZSbkBg";
 }

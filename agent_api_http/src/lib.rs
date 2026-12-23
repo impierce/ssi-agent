@@ -512,7 +512,7 @@ mod tests {
         let holder = Arc::new(agent_secret_manager::subject::Subject::test_subject().await);
         let mut proof_builder = oid4vci::Proof::builder()
             .proof_type(oid4vci::proof::ProofType::Jwt)
-            .algorithm(jsonwebtoken::Algorithm::EdDSA)
+            .algorithm(identity_kit::jose::JwsAlgorithm::EdDSA)
             .signer(holder)
             .aud(config().public_url.to_string())
             .iat(chrono::Utc::now().timestamp())
@@ -532,7 +532,7 @@ mod tests {
 
         agent_secret_manager::subject::Subject::test_subject()
             .await
-            .identifier(did_method, jsonwebtoken::Algorithm::EdDSA)
+            .identifier(did_method, identity_kit::jose::JwsAlgorithm::EdDSA)
             .await
             .unwrap()
     }

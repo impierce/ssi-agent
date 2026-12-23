@@ -3,7 +3,6 @@ use agent_shared::config::SupportedDidMethod;
 use cqrs_es::DomainEvent;
 use identity_kit::did::{Did, DidDocument, DidUrl};
 use identity_kit::jose::JwsAlgorithm;
-use jsonwebtoken::Algorithm;
 use serde::{Deserialize, Serialize};
 use strum::Display;
 
@@ -14,7 +13,7 @@ pub enum DocumentEvent {
         did_method: SupportedDidMethod,
         status: Status,
         document: DidDocument,
-        with_fixed_algorithm: Option<Algorithm>,
+        with_fixed_algorithm: Option<JwsAlgorithm>,
     },
     DocumentDidWebOverwritten {
         document_id: String,

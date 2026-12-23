@@ -99,7 +99,7 @@ pub(crate) async fn issue_vc_sd_jwt(
     };
     use oid4vc_core::{Sign as _, Subject as _};
 
-    let algorithm = jsonwebtoken::Algorithm::EdDSA;
+    let algorithm = identity_kit::jose::JwsAlgorithm::EdDSA;
     let did: Did = holder.identifier("did:key", algorithm).await.unwrap().parse().unwrap();
     let kid = holder.key_id("did:key", algorithm).await.unwrap();
     let credential = CredentialV2::new(did.clone(), Subject::new(did).with_property("name", "Example LLC"))

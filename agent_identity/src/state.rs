@@ -21,8 +21,8 @@ use agent_shared::{
     handlers::public_query_handler,
 };
 use cqrs_es::persist::PersistenceError;
+use identity_kit::jose::JwsAlgorithm;
 use itertools::iproduct;
-use jsonwebtoken::Algorithm;
 use shared_kernel::authorization::{AllowAllAuthorizationChecker, AuthorizationChecker, Caller, QueryOperation};
 use shared_kernel::event_bus::EventBusHandle;
 use shared_kernel::view_repository::DynViewRepository;
@@ -610,12 +610,12 @@ pub async fn initialize_documents(
 ///
 /// A `Vec` of tuples where:
 /// - The first element is a tuple of a `SupportedDidMethod` and its `ToggleOptions`.
-/// - The second element is an `Option<Algorithm>`, where:
+/// - The second element is an `Option<JwsAlgorithm>`, where:
 ///   - `Some(algorithm)` indicates a fixed signing algorithm for non-update supporting DID methods.
 ///   - `None` indicates that the DID method supports updates and does not require a fixed algorithm.
 fn get_did_methods_with_or_without_fixed_algorithm(
     configuration: &agent_shared::config::ApplicationConfiguration,
-) -> Vec<((SupportedDidMethod, ToggleOptions), Option<Algorithm>)> {
+) -> Vec<((SupportedDidMethod, ToggleOptions), Option<JwsAlgorithm>)> {
     // Retrieve all the configured DID methods.
     let did_methods = configuration.did_methods.clone();
 

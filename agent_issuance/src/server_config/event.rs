@@ -1,6 +1,6 @@
-use agent_shared::config::Authorization;
+use agent_shared::{config::Authorization, signing_algorithms::deserialize_known_algorithms};
 use cqrs_es::DomainEvent;
-use jsonwebtoken::Algorithm;
+use identity_kit::jose::JwsAlgorithm;
 use oid4vci::credential_issuer::{
     authorization_server_metadata::AuthorizationServerMetadata,
     credential_configurations_supported::CredentialConfigurationsSupportedObject,
@@ -16,7 +16,8 @@ pub enum ServerConfigEvent {
         authorization_server_metadata: Box<AuthorizationServerMetadata>,
         credential_issuer_metadata: Box<CredentialIssuerMetadata>,
         cryptographic_binding_methods_supported: Vec<String>,
-        signing_algorithms_supported: Vec<Algorithm>,
+        #[serde(deserialize_with = "deserialize_known_algorithms")]
+        signing_algorithms_supported: Vec<JwsAlgorithm>,
     },
     IssuerUrlUpdated {
         authorization_server_metadata: Box<AuthorizationServerMetadata>,
@@ -31,7 +32,8 @@ pub enum ServerConfigEvent {
         credential_configurations: HashMap<String, (bool, CredentialConfigurationsSupportedObject, Authorization)>,
     },
     SigningAlgorithmsUpdated {
-        signing_algorithms_supported: Vec<Algorithm>,
+        #[serde(deserialize_with = "deserialize_known_algorithms")]
+        signing_algorithms_supported: Vec<JwsAlgorithm>,
         credential_issuer_metadata: Box<CredentialIssuerMetadata>,
         credential_configurations: HashMap<String, (bool, CredentialConfigurationsSupportedObject, Authorization)>,
     },
@@ -54,5 +56,34 @@ impl DomainEvent for ServerConfigEvent {
 
     fn event_version(&self) -> String {
         "1".to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Events stored when the algorithms were `jsonwebtoken`'s may name one that is no `JwsAlgorithm`.
+    #[test]
+    fn stored_signing_algorithms_events_still_load() {
+        let stored = json!({
+            "SigningAlgorithmsUpdated": {
+                "signing_algorithms_supported": ["ES256", "HS256", "EdDSA", "RS512"],
+                "credential_issuer_metadata": CredentialIssuerMetadata::default(),
+                "credential_configurations": {}
+            }
+        });
+
+        let event: ServerConfigEvent = serde_json::from_value(stored).unwrap();
+
+        assert_eq!(
+            event,
+            ServerConfigEvent::SigningAlgorithmsUpdated {
+                signing_algorithms_supported: vec![JwsAlgorithm::ES256, JwsAlgorithm::EdDSA],
+                credential_issuer_metadata: Box::default(),
+                credential_configurations: HashMap::new(),
+            }
+        );
     }
 }

@@ -13,7 +13,7 @@ use agent_shared::config::{
 use agent_shared::handlers::{public_command_handler, public_query_handler};
 use agent_shared::UrlAppendHelpers as _;
 use agent_store::in_memory::InMemory;
-use jsonwebtoken::Algorithm;
+use identity_kit::jose::JwsAlgorithm;
 use oid4vci::credential_issuer::credential_configurations_supported::AlgIdentifier;
 use serde_json::{json, Value};
 
@@ -88,7 +88,7 @@ async fn reinitialization_restores_server_metadata_that_drifted_from_the_configu
             cryptographic_binding_methods_supported: vec!["did:example".to_string()],
         },
         ServerConfigCommand::UpdateSigningAlgorithms {
-            signing_algorithms_supported: vec![Algorithm::HS256],
+            signing_algorithms_supported: vec![JwsAlgorithm::ES384],
         },
     ] {
         public_command_handler(SERVER_CONFIG_ID, &state.command.server_config, command)
@@ -133,7 +133,7 @@ async fn reinitialization_restores_endpoints_that_point_to_a_previous_issuer_url
     assert_eq!(server_config_json(&state).await, configured);
 }
 
-fn set_preferred_signing_algorithm(algorithm: Algorithm) {
+fn set_preferred_signing_algorithm(algorithm: JwsAlgorithm) {
     for (enabled_algorithm, options) in config_mut().signing_algorithms_supported.iter_mut() {
         options.preferred = Some(*enabled_algorithm == algorithm);
     }
@@ -190,7 +190,7 @@ async fn reinitialization_keeps_the_credential_signing_algorithm_of_each_configu
     set_preferred_signing_algorithm(preferred);
     result.unwrap();
 
-    let alg = |algorithm: Algorithm| {
+    let alg = |algorithm: JwsAlgorithm| {
         vec![AlgIdentifier::String(
             serde_json::to_value(algorithm).unwrap().as_str().unwrap().to_string(),
         )]

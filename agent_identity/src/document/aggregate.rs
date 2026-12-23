@@ -12,7 +12,6 @@ use identity_kit::did::{
 use identity_kit::jose::{Jwk, JwsAlgorithm};
 use identity_kit::methods::{jwk::DidJwk, key::DidKey};
 use indexmap::IndexMap;
-use jsonwebtoken::Algorithm;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -34,7 +33,7 @@ pub struct Document {
     // Applicable only for DID documents whose methods mandate a fixed verification algorithm,
     // such as `did:key` and `did:jwk`.
     #[schema(schema_with = algorithm)]
-    pub with_fixed_algorithm: Option<Algorithm>,
+    pub with_fixed_algorithm: Option<JwsAlgorithm>,
     #[schema(inline)]
     pub status: Status,
     /// The verification methods of keys that aren't configured issuer keys, such as KMS keys, in the order they were
@@ -95,8 +94,8 @@ impl Aggregate for Document {
                     SupportedDidMethod::Jwk | SupportedDidMethod::Key => {
                         let algorithm = with_fixed_algorithm.ok_or(MissingFixedAlgorithmError(did_method))?;
                         let key_id = match algorithm {
-                            Algorithm::EdDSA => config().secret_manager.issuer_eddsa_key_id.clone(),
-                            Algorithm::ES256 => config().secret_manager.issuer_es256_key_id.clone(),
+                            JwsAlgorithm::EdDSA => config().secret_manager.issuer_eddsa_key_id.clone(),
+                            JwsAlgorithm::ES256 => config().secret_manager.issuer_es256_key_id.clone(),
                             algorithm => return Err(UnsupportedSigningAlgorithmError(algorithm)),
                         };
 
@@ -156,9 +155,9 @@ impl Aggregate for Document {
                     .map(|signing_algorithm| vec![signing_algorithm])
                     .unwrap_or_else(get_all_enabled_signing_algorithms_supported)
                 {
-                    let (key_id, alg) = match signing_algorithm {
-                        Algorithm::EdDSA => (config().secret_manager.issuer_eddsa_key_id.clone(), JwsAlgorithm::EdDSA),
-                        Algorithm::ES256 => (config().secret_manager.issuer_es256_key_id.clone(), JwsAlgorithm::ES256),
+                    let key_id = match signing_algorithm {
+                        JwsAlgorithm::EdDSA => config().secret_manager.issuer_eddsa_key_id.clone(),
+                        JwsAlgorithm::ES256 => config().secret_manager.issuer_es256_key_id.clone(),
                         algorithm => return Err(UnsupportedSigningAlgorithmError(algorithm)),
                     };
 
@@ -170,7 +169,10 @@ impl Aggregate for Document {
                     let verification_method = verification_method(&did, did_method, &public_key_jwk)?;
 
                     subject
-                        .insert_verification_method_id(StorageKey::new(did_method, alg), verification_method.id.clone())
+                        .insert_verification_method_id(
+                            StorageKey::new(did_method, signing_algorithm),
+                            verification_method.id.clone(),
+                        )
                         .await
                         .map_err(|err| VerificationMethodInsertionError(err.to_string()))?;
 
@@ -524,22 +526,22 @@ pub mod document_tests {
     #[rstest]
     #[case::did_key_eddsa(
         SupportedDidMethod::Key,
-        Algorithm::EdDSA,
+        JwsAlgorithm::EdDSA,
         "did:key:z6MkgE84NCMpMeAx9jK9cf5W4G8gcZ9xuwJvG1e7wNk8KCgt"
     )]
     #[case::did_key_es256(
         SupportedDidMethod::Key,
-        Algorithm::ES256,
+        JwsAlgorithm::ES256,
         "did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz"
     )]
     #[case::did_jwk_eddsa(
         SupportedDidMethod::Jwk,
-        Algorithm::EdDSA,
+        JwsAlgorithm::EdDSA,
         "did:jwk:eyJhbGciOiJFZERTQSIsImNydiI6IkVkMjU1MTkiLCJraWQiOiJiUUtRUnphb3A3Q2dFdnFWcThVbGdMR3NkRi1SLWhuTEZrS0ZacVcyVk4wIiwia3R5IjoiT0tQIiwieCI6Ikdsbks5ZVBzODAyWHhBZ2xST1F6b0d1cm05UXB2MElGUEViZE1DSUxOX1UifQ"
     )]
     #[case::did_jwk_es256(
         SupportedDidMethod::Jwk,
-        Algorithm::ES256,
+        JwsAlgorithm::ES256,
         "did:jwk:eyJhbGciOiJFUzI1NiIsImNydiI6IlAtMjU2Iiwia2lkIjoib09ZMmRNVlU3R0s1YWwxcTdFQXh1b1lsb3hNUWx2NVpOWk9hdGlVWFFIZyIsImt0eSI6IkVDIiwieCI6IkZtazEzZ08yU0dMYnVYZUwyNHFKUEhDTm5jbkk2bEJ1NlpRTDJFVlp2NEUiLCJ5IjoiZnoyS3ZNaHVmelVwTWVMOS1LMnJlOWZ3QTNtemcxYnBmYmNlSVFTdWloWSJ9"
     )]
     #[serial_test::serial]
@@ -547,7 +549,7 @@ pub mod document_tests {
     async fn test_create_document_derives_the_did_from_the_issuer_key(
         document_id: String,
         #[case] did_method: SupportedDidMethod,
-        #[case] algorithm: Algorithm,
+        #[case] algorithm: JwsAlgorithm,
         #[case] expected_did: &str,
     ) {
         let events = DocumentTestFramework::with(IdentityServices::default())
@@ -867,7 +869,7 @@ pub mod document_tests {
                         .unwrap(),
                 ),
                 status: Status::SignAndValidate,
-                with_fixed_algorithm: Some(Algorithm::ES256),
+                with_fixed_algorithm: Some(JwsAlgorithm::ES256),
             }])
             .when_async(DocumentCommand::AddPublicKey {
                 public_key: Box::new(kms_public_key()),
@@ -903,7 +905,7 @@ pub mod document_tests {
                         .unwrap(),
                 ),
                 status: Status::SignAndValidate,
-                with_fixed_algorithm: Some(Algorithm::ES256),
+                with_fixed_algorithm: Some(JwsAlgorithm::ES256),
             }])
             .when_async(DocumentCommand::AddPublicKey {
                 public_key: Box::new(ml_dsa_public_key().await),

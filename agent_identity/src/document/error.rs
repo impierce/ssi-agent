@@ -1,7 +1,7 @@
 use agent_shared::config::SupportedDidMethod;
 use identity_kit::did::DidUrl;
+use identity_kit::jose::JwsAlgorithm;
 use identity_kit::keys::KeyId;
-use jsonwebtoken::Algorithm;
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -22,7 +22,7 @@ pub enum DocumentError {
     #[error("Error while building Verification Method: {0}")]
     VerificationMethodBuilderError(String),
     #[error("Unsupported signing algorithm: {0:?}")]
-    UnsupportedSigningAlgorithmError(Algorithm),
+    UnsupportedSigningAlgorithmError(JwsAlgorithm),
     #[error("A fixed algorithm is required for this DID method: `{0}`")]
     MissingFixedAlgorithmError(SupportedDidMethod),
     #[error("Key not found: {0}")]
