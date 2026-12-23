@@ -1,10 +1,8 @@
 use crate::{
-    error::type_url,
     extractors::RequestActor,
     v0::events::{queries::get_event_publisher_by_id::EventPublisherDto, EventsState},
 };
-use axum::{extract::State, http::StatusCode, Json};
-use bc_event_publishing::application::{query::EventPublishingQuery, views::EventPublishingView};
+use axum::{extract::State, Json};
 use http_api_problem::ApiError;
 use serde::{Deserialize, Serialize};
 use shared_kernel::authorization::Caller;
@@ -15,26 +13,6 @@ use utoipa::ToSchema;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[schema(as = EventPublisherList)]
 pub struct EventPublisherListDto(pub Vec<EventPublisherDto>);
-
-impl TryFrom<EventPublishingView> for EventPublisherListDto {
-    type Error = ApiError;
-
-    fn try_from(view: EventPublishingView) -> Result<Self, Self::Error> {
-        let EventPublishingView::EventPublisherList(views) = view else {
-            return Err(ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
-                .title("Unexpected View Type")
-                .type_url(type_url("unexpected#unexpected-error"))
-                .message("Expected EventPublisher list view")
-                .finish());
-        };
-
-        views
-            .into_iter()
-            .map(EventPublisherDto::try_from)
-            .collect::<Result<_, _>>()
-            .map(Self)
-    }
-}
 
 /// List all Event Publishers
 ///
@@ -54,10 +32,17 @@ pub async fn get_event_publisher_list(
     State(state): State<Arc<EventsState>>,
     RequestActor(actor): RequestActor,
 ) -> Result<Json<EventPublisherListDto>, ApiError> {
-    let caller = actor.map_or(Caller::Anonymous, Caller::Actor);
-    let view = state
-        .dispatch_query(caller, EventPublishingQuery::GetEventPublisherList)
-        .await?;
+    let access = state.access(actor.map_or(Caller::Anonymous, Caller::Actor));
+    let items = state
+        .event_publishing()?
+        .event_publishers(&access)
+        .await
+        .map_err(crate::error::IntoApiErrorExt::into_api_error)?;
 
-    Ok(Json(EventPublisherListDto::try_from(view)?))
+    Ok(Json(EventPublisherListDto(
+        items
+            .into_iter()
+            .map(EventPublisherDto::try_from)
+            .collect::<Result<_, _>>()?,
+    )))
 }

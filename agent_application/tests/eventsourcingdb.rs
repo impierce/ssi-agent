@@ -18,6 +18,12 @@ use tower::ServiceExt;
 
 const SOURCE: &str = "https://unicore.test";
 
+/// The position in EventSourcingDB an integration event ID names: the ID of the stored event it comes from.
+fn position(id: &str) -> u64 {
+    id.parse()
+        .unwrap_or_else(|_| panic!("`{id}` is the ID of a stored event"))
+}
+
 async fn send(app: &Router, request: Request<Body>) -> (StatusCode, Value) {
     let response = app.clone().oneshot(request).await.unwrap();
     let status = response.status();
@@ -203,10 +209,10 @@ async fn the_application_does_not_start_without_an_eventsourcingdb_section() {
     assert!(message.contains("UNICORE__EVENTSOURCINGDB__URL"), "{message}");
 }
 
-/// The library context on EventSourcingDB, with the reaction of issuance and the bridge to the event bus: a template
+/// The library context on EventSourcingDB, with the reaction of issuance and the integration event stream: a template
 /// published over HTTP is advertised by the issuer as soon as the request is answered, and its integration event
-/// reaches the event bus. A new start on the same database advertises it again from its events, publishes none of the
-/// events before the start, and goes on numbering the events of the template.
+/// reaches a subscriber of the stream. A new start on the same database advertises it again from its events, publishes
+/// none of the events before the start, and gives the later events the IDs of their stored events, in their order.
 #[tokio::test]
 #[serial]
 async fn the_application_runs_the_library_context_on_eventsourcingdb() {
@@ -239,7 +245,7 @@ async fn the_application_runs_the_library_context_on_eventsourcingdb() {
     let state = state_with_holder_services(Arc::new(Subject::test_subject().await), HolderServices::default().await)
         .await
         .unwrap();
-    let mut events = state.event_bus().subscribe(templates());
+    let mut events = state.integration_events().subscribe(templates());
     let app = router(state);
     let (status, template) = post(
         &app,
@@ -252,11 +258,12 @@ async fn the_application_runs_the_library_context_on_eventsourcingdb() {
     assert!(advertised(&app, &template_id).await);
     let created = tokio::time::timeout(Duration::from_secs(10), events.next())
         .await
-        .expect("the integration event reaches the event bus")
+        .expect("the integration event reaches a subscriber of the stream")
         .unwrap()
         .unwrap();
     assert_eq!(created.event_type, "com.impierce.unicore.template.created");
-    assert_eq!(created.id, format!("template:{template_id}:1"));
+    // The ID is that of the stored event: a position in EventSourcingDB (`model/event-publishing/BEHAVIOUR-CHANGES.md`).
+    let created_at = position(&created.id);
     assert_eq!(created.subject.as_deref(), Some(template_id.as_str()));
     drop(app);
 
@@ -265,12 +272,8 @@ async fn the_application_runs_the_library_context_on_eventsourcingdb() {
     let state = state_with_holder_services(Arc::new(Subject::test_subject().await), HolderServices::default().await)
         .await
         .unwrap();
-    // The bridge had caught up when the state was built: whatever it published is in the history of the bus.
-    assert!(
-        state.event_bus().history(&templates(), 100).is_empty(),
-        "no event from before the start is published"
-    );
-    let mut events = state.event_bus().subscribe(templates());
+    // The stream starts from the last event stored: nothing of before reaches a subscriber, and it keeps no history.
+    let mut events = state.integration_events().subscribe(templates());
     let app = router(state);
     // The reaction had converged the configurations before the application serves.
     assert!(advertised(&app, &template_id).await);
@@ -283,13 +286,13 @@ async fn the_application_runs_the_library_context_on_eventsourcingdb() {
     assert_eq!(status, StatusCode::NO_CONTENT);
     let updated = tokio::time::timeout(Duration::from_secs(10), events.next())
         .await
-        .expect("the integration event reaches the event bus")
+        .expect("the integration event reaches a subscriber of the stream")
         .unwrap()
         .unwrap();
     assert_eq!(updated.event_type, "com.impierce.unicore.template.title_updated");
-    assert_eq!(updated.id, format!("template:{template_id}:2"));
+    let updated_at = position(&updated.id);
 
-    // An event written to EventSourcingDB by other means than the routes is reacted to and bridged as well.
+    // An event written to EventSourcingDB by other means than the routes is reacted to and published as well.
     database
         .client()
         .write_events(
@@ -305,10 +308,10 @@ async fn the_application_runs_the_library_context_on_eventsourcingdb() {
         .unwrap();
     let archived = tokio::time::timeout(Duration::from_secs(10), events.next())
         .await
-        .expect("the integration event of the written event reaches the event bus")
+        .expect("the integration event of the written event reaches a subscriber of the stream")
         .unwrap()
         .unwrap();
-    assert_eq!(archived.id, format!("template:{template_id}:3"));
+    assert!(created_at < updated_at && updated_at < position(&archived.id));
     let withdrawn = async {
         while advertised(&app, &template_id).await {
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -343,9 +346,9 @@ async fn the_application_does_not_start_without_an_api_token() {
     assert!(message.contains("UNICORE__EVENTSOURCINGDB__API_TOKEN"), "{message}");
 }
 
-/// The identity context on EventSourcingDB, with the bridge to the event bus: a connection event committed before the
-/// start is not published, one written after it is, with the type of the event store before and the ID of the event
-/// counted from the first event of the connection; a removal has no integration event. The routes serve the context.
+/// The identity context on EventSourcingDB, with the integration event stream: a connection event committed before the
+/// start is not published, one written after it is, with the type of the event store before and the ID of its stored
+/// event; a removal has no integration event. The routes serve the context.
 #[tokio::test]
 #[serial]
 async fn the_application_bridges_the_connection_events_after_its_start() {
@@ -399,12 +402,8 @@ async fn the_application_bridges_the_connection_events_after_its_start() {
     let state = state_with_holder_services(Arc::new(Subject::test_subject().await), HolderServices::default().await)
         .await
         .unwrap();
-    // The bridge had caught up when the state was built: whatever it published is in the history of the bus.
-    assert!(
-        state.event_bus().history(&connections(), 100).is_empty(),
-        "no event from before the start is published"
-    );
-    let mut events = state.event_bus().subscribe(connections());
+    // The stream starts from the last event stored: nothing of before reaches a subscriber, and it keeps no history.
+    let mut events = state.integration_events().subscribe(connections());
     state.verify_persisted_events().await;
     let app = router(state);
     let (status, connection) = get(&app, "/v0/connections/conn-1").await;
@@ -426,21 +425,21 @@ async fn the_application_bridges_the_connection_events_after_its_start() {
     write("removed", json!({ "connection_id": "conn-1" })).await;
     let established = tokio::time::timeout(Duration::from_secs(10), events.next())
         .await
-        .expect("the integration event reaches the event bus")
+        .expect("the integration event reaches a subscriber of the stream")
         .unwrap()
         .unwrap();
     assert_eq!(established.event_type, "com.impierce.unicore.connection.established");
-    assert_eq!(established.id, "connection:conn-1:2");
+    position(&established.id);
     assert_eq!(established.subject.as_deref(), Some("conn-1"));
 
     let (status, _) = get(&app, "/readyz").await;
     assert_eq!(status, StatusCode::OK);
 }
 
-/// The verification context on EventSourcingDB, with the bridge to the event bus: a request created before the start
+/// The verification context on EventSourcingDB, with the integration event stream: a request created before the start
 /// is not published, one created after it is, through the routes, as `presentation.requested`, and its verified
-/// response as `presentation.verified`, with the IDs of the event store before, counted from the first event of the
-/// request. The routes serve the context, and `/readyz` shows its projections.
+/// response as `presentation.verified`, with the IDs of their stored events. The routes serve the context, and
+/// `/readyz` shows its projections.
 #[tokio::test]
 #[serial]
 async fn the_application_bridges_the_verification_events_after_its_start() {
@@ -488,11 +487,7 @@ async fn the_application_bridges_the_verification_events_after_its_start() {
     let state = state_with_holder_services(Arc::new(Subject::test_subject().await), HolderServices::default().await)
         .await
         .unwrap();
-    assert!(
-        state.event_bus().history(&presentations(), 100).is_empty(),
-        "no event from before the start is published"
-    );
-    let mut events = state.event_bus().subscribe(presentations());
+    let mut events = state.integration_events().subscribe(presentations());
     state.verify_persisted_events().await;
     let app = router(state);
     let (status, before) = get(&app, "/v0/authorization_requests/before").await;
@@ -528,21 +523,23 @@ async fn the_application_bridges_the_verification_events_after_its_start() {
     for _ in 0..2 {
         let event = tokio::time::timeout(Duration::from_secs(10), events.next())
             .await
-            .expect("the integration event reaches the event bus")
+            .expect("the integration event reaches a subscriber of the stream")
             .unwrap()
             .unwrap();
-        published.push((event.id, event.event_type, event.subject));
+        published.push((position(&event.id), event.event_type, event.subject));
     }
+    assert!(published[0].0 < published[1].0);
     assert_eq!(
-        published,
+        published
+            .into_iter()
+            .map(|(_, event_type, subject)| (event_type, subject))
+            .collect::<Vec<_>>(),
         [
             (
-                "authorization_request:after:1".to_string(),
                 "com.impierce.unicore.verification.presentation.requested".to_string(),
                 Some("after".to_string())
             ),
             (
-                "authorization_request:after:4".to_string(),
                 "com.impierce.unicore.verification.presentation.verified".to_string(),
                 Some("after".to_string())
             ),
@@ -578,10 +575,11 @@ async fn key_proof(nonce: &str) -> String {
     jwt
 }
 
-/// The integration events of the issuance context, as a subscriber of the event bus sees them: the types, the IDs,
-/// the subjects and the payloads of an offer created with a credential and emailed, the credential issued to the
-/// holder and revoked, and a reissuance of it with its new offer, published by the bridge of the application. Random
-/// values (codes, the IDs the instance generates) are replaced by placeholders.
+/// The integration events of the issuance context, as a subscriber of the integration event stream sees them: the
+/// types, the subjects and the payloads of an offer created with a credential and emailed, the credential issued to
+/// the holder and revoked, and a reissuance of it with its new offer, which the bridge published before; their IDs are
+/// those of their stored events, in the order received. Random values (codes, the IDs the instance generates) are
+/// replaced by placeholders.
 #[tokio::test]
 #[serial]
 async fn the_application_publishes_the_issuance_integration_events() {
@@ -602,7 +600,7 @@ async fn the_application_publishes_the_issuance_integration_events() {
     let state = state_with_holder_services(Arc::new(Subject::test_subject().await), HolderServices::default().await)
         .await
         .unwrap();
-    let mut events = state.event_bus().subscribe(EventFilter {
+    let mut events = state.integration_events().subscribe(EventFilter {
         sources: vec!["/services/issuance".to_string()],
         ..EventFilter::default()
     });
@@ -612,7 +610,6 @@ async fn the_application_publishes_the_issuance_integration_events() {
         .supervision()
         .runs()
         .iter()
-        .chain(state.issuance_tasks.supervision().runs())
         .chain(state.library_tasks.supervision().runs())
         .filter_map(|run| run.name())
         .collect();
@@ -624,9 +621,6 @@ async fn the_application_publishes_the_issuance_integration_events() {
         "issuance-offers",
         "issuance-server-configs",
         "issuance-template-reaction",
-        "event-bus-issuance-offer-bridge",
-        "event-bus-issuance-credential-bridge",
-        "event-bus-issuance-reissuance-bridge",
     ] {
         assert!(watched.contains(&name), "`/readyz` watches {name}: {watched:?}");
     }
@@ -779,12 +773,14 @@ async fn the_application_publishes_the_issuance_integration_events() {
     let new_offer_id = reissued["offerId"].as_str().unwrap().to_string();
 
     let mut published = Vec::new();
+    let mut positions = Vec::new();
     for _ in 0..7 {
         let event = tokio::time::timeout(Duration::from_secs(10), events.next())
             .await
-            .expect("the integration event reaches the event bus")
+            .expect("the integration event reaches a subscriber of the stream")
             .unwrap()
             .unwrap();
+        positions.push(position(&event.id));
         let shown = serde_json::to_string(&event)
             .unwrap()
             .replace(&credential_id, "<credential ID>")
@@ -795,6 +791,7 @@ async fn the_application_publishes_the_issuance_integration_events() {
         let mut shown: Value = serde_json::from_str(&shown).unwrap();
         let object = shown.as_object_mut().unwrap();
         assert!(object.remove("time").is_some_and(|time| time.is_string()), "{event:?}");
+        object.insert("id".to_string(), json!("<ID>"));
         if let Some(data) = object.get_mut("data").and_then(Value::as_object_mut) {
             for (member, placeholder) in [
                 ("pre_authorized_code", "<pre-authorized code>"),
@@ -808,22 +805,23 @@ async fn the_application_publishes_the_issuance_integration_events() {
         }
         published.push(shown);
     }
-    published.sort_by_key(|event| event["id"].as_str().unwrap().to_string());
+    assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{positions:?}");
+    published.sort_by_key(|event| format!("{}|{}", event["type"], event["subject"]));
     let (status, _) = get(&app, "/readyz").await;
     assert_eq!(
         status,
         StatusCode::OK,
-        "the projections and the bridge of issuance are ready"
+        "the projections of issuance and the integration event stream are ready"
     );
-    let event = |id: &str, ty: &str, subject: &str, data: Value| {
+    let event = |ty: &str, subject: &str, data: Value| {
         json!({
             "specversion": "1.0",
-            "id": id,
+            "id": "<ID>",
             "type": ty,
             "source": "/services/issuance",
             "subject": subject,
             "datacontenttype": "application/json",
-            // `agent_issuance` added the caller, `callertype` `anonymous`; the bridge publishes none
+            // `agent_issuance` added the caller, `callertype` `anonymous`; the stream publishes none, as the bridge
             // (`model/issuance/BEHAVIOUR-CHANGES.md`, S-B-26).
             "data": data
         })
@@ -832,19 +830,11 @@ async fn the_application_publishes_the_issuance_integration_events() {
         published,
         [
             event(
-                "credential:<credential ID>:2",
                 "com.impierce.unicore.issuance.credential.issued",
                 "<credential ID>",
                 json!({ "credential_id": "<credential ID>", "status": "issued" })
             ),
             event(
-                "credential:<credential ID>:3",
-                "com.impierce.unicore.issuance.credential.revoked",
-                "<credential ID>",
-                json!({ "credential_id": "<credential ID>" })
-            ),
-            event(
-                "offer:<new offer ID>:1",
                 "com.impierce.unicore.issuance.credential.offered",
                 "<new offer ID>",
                 json!({
@@ -854,7 +844,6 @@ async fn the_application_publishes_the_issuance_integration_events() {
                 })
             ),
             event(
-                "offer:offer-1:1",
                 "com.impierce.unicore.issuance.credential.offered",
                 "offer-1",
                 json!({
@@ -864,24 +853,6 @@ async fn the_application_publishes_the_issuance_integration_events() {
                 })
             ),
             event(
-                "offer:offer-1:5",
-                "com.impierce.unicore.issuance.offer.email_sent",
-                "offer-1",
-                json!({
-                    "offer_id": "offer-1",
-                    "recipient_email": "holder@example.org",
-                    "form_url_encoded_credential_offer": "<credential offer>",
-                    "offer_link": "https://my-domain.example.org/public/offers/offer-1"
-                })
-            ),
-            event(
-                "offer:offer-1:6",
-                "com.impierce.unicore.issuance.credential.request_verified",
-                "offer-1",
-                json!({ "offer_id": "offer-1", "subject_id": "did:key:z6MkgE84NCMpMeAx9jK9cf5W4G8gcZ9xuwJvG1e7wNk8KCgt" })
-            ),
-            event(
-                "reissuance:<reissuance ID>:1",
                 "com.impierce.unicore.issuance.credential.reissued",
                 "<reissuance ID>",
                 json!({
@@ -891,6 +862,260 @@ async fn the_application_publishes_the_issuance_integration_events() {
                     "offer_id": "<new offer ID>"
                 })
             ),
+            event(
+                "com.impierce.unicore.issuance.credential.request_verified",
+                "offer-1",
+                json!({ "offer_id": "offer-1", "subject_id": "did:key:z6MkgE84NCMpMeAx9jK9cf5W4G8gcZ9xuwJvG1e7wNk8KCgt" })
+            ),
+            event(
+                "com.impierce.unicore.issuance.credential.revoked",
+                "<credential ID>",
+                json!({ "credential_id": "<credential ID>" })
+            ),
+            event(
+                "com.impierce.unicore.issuance.offer.email_sent",
+                "offer-1",
+                json!({
+                    "offer_id": "offer-1",
+                    "recipient_email": "holder@example.org",
+                    "form_url_encoded_credential_offer": "<credential offer>",
+                    "offer_link": "https://my-domain.example.org/public/offers/offer-1"
+                })
+            ),
+        ]
+    );
+}
+
+/// Event publishing on EventSourcingDB, through the application's router: a publisher is created, listed and deleted
+/// through its routes, and `GET /v0/events` serves the integration events of the other contexts from EventSourcingDB,
+/// with the IDs of their stored events, also those stored before the start of the instance. `/readyz` shows the stream,
+/// the read model of the publishers and their workers.
+#[tokio::test]
+#[serial]
+async fn the_application_publishes_from_eventsourcingdb() {
+    let database = Database::start().await;
+    config_mut().event_store = EventStoreConfig {
+        type_: EventStoreType::InMemory,
+        connection_string: None,
+    };
+    config_mut().eventsourcingdb = Some(EventSourcingDbConfig {
+        url: database.url().clone(),
+        api_token: database.api_token().to_string(),
+        source: Some(SOURCE.to_string()),
+        start_timeout_ms: None,
+    });
+    let start = || async {
+        let state =
+            state_with_holder_services(Arc::new(Subject::test_subject().await), HolderServices::default().await)
+                .await
+                .unwrap();
+        state.verify_persisted_events().await;
+        let events_state = state.api.events_state.as_ref().unwrap();
+        let watched: Vec<String> = state
+            .integration_events
+            .supervision()
+            .runs()
+            .iter()
+            .chain(events_state.event_publishing.as_ref().unwrap().supervision().runs())
+            .chain(state.publisher_workers.supervision().runs())
+            .filter_map(|run| run.name().map(str::to_string))
+            .collect();
+        assert_eq!(
+            watched,
+            [
+                "integration-event-stream",
+                "event-publishing-event-publishers",
+                "event-publishing-workers"
+            ],
+            "`/readyz` watches the stream, the read model of the publishers and their workers"
+        );
+        router(state)
+    };
+    let app = start().await;
+    let (status, template) = post(
+        &app,
+        "/v0/create-new-template",
+        json!({ "title": "Diploma", "status": "published", "dataModel": "w3c_vc_data_model_v2-0" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{template}");
+    let template_id = template["id"].as_str().unwrap().to_string();
+
+    let (status, publisher) = post(
+        &app,
+        "/v0/create-event-publisher",
+        json!({
+            "name": "Webhook",
+            "enabled": false,
+            "filter": { "types": ["com.impierce.unicore.template.*"] },
+            "config": { "publisherType": "http", "targetUrl": "https://webhook.example.org/unicore" }
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{publisher}");
+    let (status, list) = get(&app, "/v0/get-event-publisher-list").await;
+    assert_eq!((status, list.as_array().map(Vec::len)), (StatusCode::OK, Some(1)));
+    let (status, _) = get(&app, "/readyz").await;
+    assert_eq!(status, StatusCode::OK);
+    drop(app);
+
+    // A new start: the template of before is in the catch-up, read from EventSourcingDB; the publisher is kept.
+    let app = start().await;
+    let response = app
+        .clone()
+        .oneshot(
+            Request::get("/v0/events?sources=template&limit=10")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut body = response.into_body().into_data_stream();
+    let frame = tokio::time::timeout(Duration::from_secs(10), futures::StreamExt::next(&mut body))
+        .await
+        .expect("a frame within 10 seconds")
+        .unwrap()
+        .unwrap();
+    let frame = String::from_utf8(frame.to_vec()).unwrap();
+    let id = frame
+        .lines()
+        .find_map(|line| line.strip_prefix("id: "))
+        .unwrap_or_else(|| panic!("a frame with an ID: {frame}"));
+    position(id);
+    assert!(
+        frame.contains("event: com.impierce.unicore.template.created\n"),
+        "{frame}"
+    );
+    assert!(frame.contains(&template_id), "{frame}");
+
+    let publisher_id = publisher["id"].as_str().unwrap();
+    let (status, _) = get(&app, &format!("/v0/get-event-publisher-by-id/{publisher_id}")).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = post(&app, "/v0/delete-event-publisher", json!({ "id": publisher_id })).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = get(&app, &format!("/v0/get-event-publisher-by-id/{publisher_id}")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// The stored event type of a context of this test, which `agent_application` does not know.
+const MADE_UP_STORED: &str = "com.impierce.unicore.made-up.thing.happened";
+/// Its integration event type.
+const MADE_UP: &str = "com.impierce.unicore.made_up.thing.happened";
+
+fn made_up_integration_event(
+    event_type: &str,
+    data: &Value,
+) -> Result<Option<shared_kernel::event_bus::CloudEvent>, serde_json::Error> {
+    Ok((event_type == MADE_UP_STORED).then(|| {
+        shared_kernel::event_bus::CloudEvent::new(MADE_UP, "/services/made-up")
+            .with_subject(data["id"].as_str().unwrap_or_default())
+            .with_data(data.clone())
+    }))
+}
+
+const MADE_UP_CONTEXT: agent_application::ContextIntegrationEvents = agent_application::ContextIntegrationEvents {
+    docs: agent_application::IntegrationEventGroupDoc {
+        name: "MadeUpIntegrationEvent",
+        source: "/services/made-up",
+        description: "",
+        variants: &[shared_kernel::IntegrationEventVariantDoc {
+            variant_name: "Happened",
+            event_type: MADE_UP,
+            description: "",
+            subject_field: Some("id"),
+            fields: &[],
+        }],
+    },
+    stored_event_types: &[&[MADE_UP_STORED]],
+    integration_event: made_up_integration_event,
+};
+
+/// An application built on `agent_application` adds the integration events of a context of its own: a stored event
+/// of that context is an integration event on `GET /v0/events`, with the ID of the stored event, a publisher's filter
+/// may name its type, and its documentation follows that of the core contexts.
+#[tokio::test]
+#[serial]
+async fn an_application_adds_the_integration_events_of_its_own_contexts() {
+    let database = Database::start().await;
+    config_mut().event_store = EventStoreConfig {
+        type_: EventStoreType::InMemory,
+        connection_string: None,
+    };
+    config_mut().eventsourcingdb = Some(EventSourcingDbConfig {
+        url: database.url().clone(),
+        api_token: database.api_token().to_string(),
+        source: Some(SOURCE.to_string()),
+        start_timeout_ms: None,
+    });
+    let state = agent_application::state_with_integration_events(
+        Arc::new(Subject::test_subject().await),
+        vec![MADE_UP_CONTEXT],
+    )
+    .await
+    .unwrap();
+    state.verify_persisted_events().await;
+    let app = router(state);
+
+    let (status, publisher) = post(
+        &app,
+        "/v0/create-event-publisher",
+        json!({
+            "name": "Webhook",
+            "enabled": false,
+            "filter": { "types": [MADE_UP] },
+            "config": { "publisherType": "http", "targetUrl": "https://webhook.example.org/unicore" }
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{publisher}");
+    assert_eq!(publisher["filter"]["types"], json!([MADE_UP]));
+
+    let written = database
+        .client()
+        .write_events(
+            vec![EventCandidate::builder()
+                .source(SOURCE.to_string())
+                .subject("/made-up/thing/t-1".to_string())
+                .ty(MADE_UP_STORED.to_string())
+                .data(json!({ "id": "t-1" }))
+                .build()],
+            vec![],
+        )
+        .await
+        .unwrap();
+    let response = app
+        .clone()
+        .oneshot(
+            Request::get(format!("/v0/events?types={MADE_UP}&limit=10"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut body = response.into_body().into_data_stream();
+    let frame = tokio::time::timeout(Duration::from_secs(10), futures::StreamExt::next(&mut body))
+        .await
+        .expect("a frame within 10 seconds")
+        .unwrap()
+        .unwrap();
+    let frame = String::from_utf8(frame.to_vec()).unwrap();
+    assert!(
+        frame.starts_with(&format!("id: {}\nevent: {MADE_UP}\n", written[0].id())),
+        "{frame}"
+    );
+    assert!(frame.contains(r#""subject":"t-1""#), "{frame}");
+
+    let docs = agent_application::integration_event_docs(&[MADE_UP_CONTEXT]);
+    assert_eq!(
+        docs.iter().map(|group| group.source).collect::<Vec<_>>(),
+        [
+            "/services/issuance",
+            "/services/verification",
+            "/services/connection",
+            "/services/template",
+            "/services/made-up"
         ]
     );
 }

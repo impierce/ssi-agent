@@ -1,7 +1,8 @@
-//! The integration events of offers, credentials and reissuances, with the types, payloads and IDs
-//! `docs/integration-events.md` documents, from the stored events of this crate. The application publishes them to its
-//! event bus with projections of the trees of the three aggregates ([`crate::facade::Issuance::start_projection_of`]),
-//! numbering them with [`IntegrationEvents`].
+//! The integration events of offers, credentials and reissuances, with the types and payloads
+//! `docs/integration-events.md` documents, from the stored events of this crate. The integration event stream of the
+//! application turns each stored event of the three aggregates into its integration event through
+//! [`INTEGRATION_EVENTS`], with the ID and time of the stored event. [`cloud_event`] and [`IntegrationEvents`], which
+//! number them per aggregate as the event bus did, are no longer used by the application.
 
 use crate::credential::{CredentialEvent, Status};
 use crate::offer::{DeliveryOptions, OfferEvent};
@@ -252,6 +253,40 @@ impl IntegrationEvents {
     }
 }
 
+/// The integration events of the issuance context, for the integration event stream of the application.
+pub const INTEGRATION_EVENTS: shared_kernel::ContextIntegrationEvents = shared_kernel::ContextIntegrationEvents {
+    docs: <IssuanceIntegrationEvent as IntegrationEvent>::DOCS,
+    stored_event_types: &[
+        <OfferEvent as architecturekit::Events>::EVENT_TYPES,
+        <CredentialEvent as architecturekit::Events>::EVENT_TYPES,
+        <ReissuanceEvent as architecturekit::Events>::EVENT_TYPES,
+    ],
+    integration_event,
+};
+
+/// The integration event of a stored event of an offer, a credential or a reissuance, by its type and data, with the
+/// payload, type and subject of [`WithIntegrationEvent::integration_event`]; the stream sets its ID and time.
+/// `Ok(None)` for an event of another aggregate or context, or of a type without integration event.
+///
+/// # Errors
+///
+/// If the data of an event of an offer, a credential or a reissuance does not decode.
+pub fn integration_event(event_type: &str, data: &serde_json::Value) -> Result<Option<CloudEvent>, serde_json::Error> {
+    use architecturekit::Events as _;
+    let integration_event = if let Some(event) = OfferEvent::from_data(event_type, data.clone()) {
+        event?.integration_event()
+    } else if let Some(event) = CredentialEvent::from_data(event_type, data.clone()) {
+        event?.integration_event()
+    } else if let Some(event) = ReissuanceEvent::from_data(event_type, data.clone()) {
+        event?.integration_event()
+    } else {
+        return Ok(None);
+    };
+    integration_event
+        .map(|integration_event| integration_event.into_cloud_event(None, None))
+        .transpose()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -428,5 +463,49 @@ mod tests {
             [first.id, other.id, again.id],
             ["offer:offer-1:1", "offer:offer-1:1", "offer:offer-1:2"]
         );
+    }
+
+    /// The pure function of the stream gives the integration event of a stored event, with the payload, type and
+    /// subject of the bridge before, and none for a type without integration event or of another context.
+    #[test]
+    fn the_integration_event_of_a_stored_event_is_that_of_its_typed_event() {
+        use architecturekit::Events as _;
+        let event = ReissuanceEvent::Created(ReissuanceCreated {
+            reissuance_id: "reissue-1".to_string(),
+            original_credential_id: "cred-old".to_string(),
+            new_credential_id: "cred-new".to_string(),
+            offer_id: "offer-1".to_string(),
+            credential_configuration_id: "config-1".to_string(),
+            reason: None,
+            trigger_type: None,
+            triggered_by: None,
+            created_at: time(),
+        });
+        let projected = integration_event(event.event_type(), &event.to_data().unwrap())
+            .unwrap()
+            .unwrap();
+        let expected = event.integration_event().unwrap().into_cloud_event(None, None).unwrap();
+        assert_eq!(
+            (
+                &projected.event_type,
+                &projected.source,
+                &projected.subject,
+                &projected.data
+            ),
+            (
+                &expected.event_type,
+                &expected.source,
+                &expected.subject,
+                &expected.data
+            )
+        );
+        assert!(INTEGRATION_EVENTS
+            .event_types()
+            .any(|event_type| event_type == "com.impierce.unicore.issuance.credential.reissued"));
+        assert_eq!(
+            integration_event("com.impierce.unicore.library.template.created", &serde_json::json!({})).unwrap(),
+            None
+        );
+        assert!(integration_event(event.event_type(), &serde_json::json!({ "unexpected": true })).is_err());
     }
 }

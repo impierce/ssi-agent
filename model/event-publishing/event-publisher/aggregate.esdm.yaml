@@ -6,7 +6,9 @@ scope:
   boundedContext: event-publishing
 description: >-
   A configured forwarder of integration events, from its creation to its deletion; after deletion the same ID can be
-  created again. Its ID is a UUID the route generates.
+  created again. Its ID is a UUID the facade generates. Subject `/event-publishing/event-publisher/<ID>`. On
+  `ArchitectureKit`, a command whose event would not fit into an event of 64 KiB is refused
+  (`EventPublisherError::TooLarge`).
 identifiedBy:
   source: generated
   generator: uuid
@@ -90,5 +92,5 @@ invariants:
       token between dots (`InvalidPublisherConfig::InvalidNatsSubject`).
 metadata:
   annotations:
-    unicore.rust-type: bc_event_publishing::domain::event_publisher::aggregate::EventPublisher
+    unicore.rust-type: bc_event_publishing::publisher::Publisher
     unicore.aggregate-type: event_publisher

@@ -1,6 +1,8 @@
-//! The integration events of connections, with the types, payloads and IDs `docs/integration-events.md` documents,
-//! from the stored connection events of this crate. The application publishes them to its event bus with a projection
-//! of the connection events (`Identity::start_connection_projection`).
+//! The integration events of connections, with the types and payloads `docs/integration-events.md` documents, from
+//! the stored connection events of this crate. The integration event stream of the application turns each stored
+//! connection event into its integration event through [`INTEGRATION_EVENTS`], with the ID and time of the stored
+//! event. [`cloud_event`], which numbers them per connection as the event bus did, is no longer used by the
+//! application.
 
 use crate::connection::ConnectionEvent;
 use chrono::{DateTime, Utc};
@@ -71,6 +73,34 @@ pub fn cloud_event(
     Some(cloud_event)
 }
 
+/// The integration events of the identity context (its connections), for the integration event stream of the
+/// application.
+pub const INTEGRATION_EVENTS: shared_kernel::ContextIntegrationEvents = shared_kernel::ContextIntegrationEvents {
+    docs: <ConnectionIntegrationEvent as shared_kernel::IntegrationEvent>::DOCS,
+    stored_event_types: &[<ConnectionEvent as architecturekit::Events>::EVENT_TYPES],
+    integration_event: stored_integration_event,
+};
+
+/// The integration event of a stored connection event, by its type and data, with the payload, type and subject of
+/// [`integration_event`]; the stream sets its ID and time. `Ok(None)` for an event of another aggregate or context, or
+/// of a type without integration event.
+///
+/// # Errors
+///
+/// If the data of a connection event does not decode.
+pub fn stored_integration_event(
+    event_type: &str,
+    data: &serde_json::Value,
+) -> Result<Option<CloudEvent>, serde_json::Error> {
+    use architecturekit::Events as _;
+    let Some(event) = ConnectionEvent::from_data(event_type, data.clone()) else {
+        return Ok(None);
+    };
+    integration_event(&event?)
+        .map(|integration_event| integration_event.into_cloud_event(None, None))
+        .transpose()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,5 +167,36 @@ mod tests {
             connection_id: "conn-2".to_string(),
         });
         assert_eq!(integration_event(&removed), None);
+    }
+
+    /// The pure function of the stream gives the integration event of a stored connection event, and none for a removal
+    /// or an event of another aggregate.
+    #[test]
+    fn the_integration_event_of_a_stored_event_is_that_of_its_typed_event() {
+        use architecturekit::Events as _;
+        let projected = stored_integration_event(added().event_type(), &added().to_data().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            projected.event_type,
+            "com.impierce.unicore.connection.invitation.created"
+        );
+        assert_eq!(projected.subject.as_deref(), Some("conn-1"));
+        assert_eq!(
+            projected.data,
+            Some(json!({ "connection_id": "conn-1", "url": "https://example.com/invite" }))
+        );
+        let removed = ConnectionEvent::Removed(ConnectionRemoved {
+            connection_id: "conn-1".to_string(),
+        });
+        assert_eq!(
+            stored_integration_event(removed.event_type(), &removed.to_data().unwrap()).unwrap(),
+            None
+        );
+        assert_eq!(
+            stored_integration_event("com.impierce.unicore.identity.profile.created", &json!({})).unwrap(),
+            None
+        );
+        assert!(stored_integration_event(added().event_type(), &json!({ "connection_id": 1 })).is_err());
     }
 }

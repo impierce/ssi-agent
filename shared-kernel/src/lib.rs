@@ -38,8 +38,8 @@ pub use event_bus::{
 };
 pub use integration_event::{
     collect_projector_docs, render_integration_events_groups_markdown, render_integration_events_markdown,
-    render_integration_events_summary_table, EventProjector, IntegrationEvent, IntegrationEventFieldDoc,
-    IntegrationEventGroupDoc, IntegrationEventVariantDoc, ProjectIntegrationEvent,
+    render_integration_events_summary_table, ContextIntegrationEvents, EventProjector, IntegrationEvent,
+    IntegrationEventFieldDoc, IntegrationEventGroupDoc, IntegrationEventVariantDoc, ProjectIntegrationEvent,
 };
 pub use slug::slugify;
 pub use strum;

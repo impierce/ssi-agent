@@ -1,0 +1,294 @@
+{
+  "com.impierce.unicore.event-publishing.event-publisher.created": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string",
+        "description": "Equal to the aggregate ID."
+      },
+      "name": {
+        "type": "string"
+      },
+      "description": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "enabled": {
+        "type": "boolean"
+      },
+      "filter": {
+        "type": "object",
+        "properties": {
+          "types": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "types"
+        ],
+        "additionalProperties": false
+      },
+      "config": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "http"
+              },
+              "targetUrl": {
+                "type": "string"
+              },
+              "headers": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "type",
+              "targetUrl"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "nats"
+              },
+              "natsUrl": {
+                "type": "string"
+              },
+              "subject": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "natsUrl",
+              "subject"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "occurred_at": {
+        "type": "string",
+        "description": "RFC 3339; a placeholder in scenarios."
+      }
+    },
+    "required": [
+      "id",
+      "name",
+      "description",
+      "enabled",
+      "filter",
+      "config",
+      "occurred_at"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.event-publishing.event-publisher.updated": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string"
+      },
+      "description": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "enabled": {
+        "type": "boolean"
+      },
+      "filter": {
+        "type": "object",
+        "properties": {
+          "types": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "types"
+        ],
+        "additionalProperties": false
+      },
+      "config": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "http"
+              },
+              "targetUrl": {
+                "type": "string"
+              },
+              "headers": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "type",
+              "targetUrl"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "nats"
+              },
+              "natsUrl": {
+                "type": "string"
+              },
+              "subject": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "natsUrl",
+              "subject"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "occurred_at": {
+        "type": "string",
+        "description": "RFC 3339; a placeholder in scenarios."
+      }
+    },
+    "required": [
+      "name",
+      "description",
+      "enabled",
+      "filter",
+      "config",
+      "occurred_at"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.event-publishing.event-publisher.activated": {
+    "type": "object",
+    "properties": {
+      "filter": {
+        "type": "object",
+        "properties": {
+          "types": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "types"
+        ],
+        "additionalProperties": false
+      },
+      "config": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "http"
+              },
+              "targetUrl": {
+                "type": "string"
+              },
+              "headers": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "type",
+              "targetUrl"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "nats"
+              },
+              "natsUrl": {
+                "type": "string"
+              },
+              "subject": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "natsUrl",
+              "subject"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "occurred_at": {
+        "type": "string",
+        "description": "RFC 3339; a placeholder in scenarios."
+      }
+    },
+    "required": [
+      "filter",
+      "config",
+      "occurred_at"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.event-publishing.event-publisher.deactivated": {
+    "type": "object",
+    "properties": {
+      "occurred_at": {
+        "type": "string",
+        "description": "RFC 3339; a placeholder in scenarios."
+      }
+    },
+    "required": [
+      "occurred_at"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.event-publishing.event-publisher.deleted": {
+    "type": "object",
+    "properties": {
+      "occurred_at": {
+        "type": "string",
+        "description": "RFC 3339; a placeholder in scenarios."
+      }
+    },
+    "required": [
+      "occurred_at"
+    ],
+    "additionalProperties": false
+  }
+}

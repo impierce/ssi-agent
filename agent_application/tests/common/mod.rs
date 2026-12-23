@@ -178,7 +178,7 @@ pub async fn assert_state_survives_a_restart(type_: EventStoreType, connection_s
     let state = application_state().await;
     let report = state.event_verification.verify_events().await.unwrap();
     assert!(report.is_compatible(), "{:?}", report.incompatible);
-    assert!(report.checked > 0, "no persisted events were verified");
+    assert_eq!(report.checked, 0, "a context still writes to the previous event store");
 
     state.verify_persisted_events().await;
     let app = router(state);

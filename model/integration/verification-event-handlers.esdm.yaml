@@ -5,13 +5,12 @@ scope:
   domain: unicore
 description: >-
   Turns authorization request events into public integration events (`VerificationIntegrationEvent`, source
-  `/services/verification`) and publishes them on the in-process event bus, from which server-sent events and event
+  `/services/verification`) and publishes them on the integration event stream, from which server-sent events and event
   publishing read. `created` becomes `com.impierce.unicore.verification.presentation.requested`, with the request ID
   as subject and the request's client ID; each verified event becomes
   `com.impierce.unicore.verification.presentation.verified`, with the request ID, `validated`, the response's `state`,
   and for OpenID4VP the decoded VP token as `presentations`. The request by reference and the signed request object
-  have no integration events. The application runs it as a bridge, a projection of the request events in
-  EventSourcingDB.
+  have no integration events.
 deliveryGuarantee: at-most-once
 handles:
   - { boundedContext: verification, aggregate: authorization-request, event: created }
@@ -20,15 +19,17 @@ handles:
 sideEffects:
   - type: other
     rule: >-
-      Publishes an integration event whose ID is `authorization_request:<request ID>:<sequence>`, the sequence counted
-      over every event of the request from its first, with the time of the event and no caller. A verified event with `validated` `false` would become
+      Publishes an integration event whose ID is the ID of the stored event, with its time and no caller; the request
+      ID is the `state` of the request of `created`, and the `state` of a verified response. A verified event with `validated` `false` would become
       `com.impierce.unicore.verification.presentation.failed` with the reason "Verification failed"; no command
       publishes one. The ID token of a SIOPv2 response is not passed on.
 constraints:
-  - name: bridge-after-start
+  - name: after-start-of-the-instance
     rule: >-
-      Every instance reads every request event from the first and publishes those written after its start, to its own
-      event bus. An event written but not yet bridged when a process stops is published by no instance.
+      Every instance observes every event stored in EventSourcingDB from the last event stored when it started, and
+      publishes the integration events of those after it, whichever instance wrote them, to its own subscribers. Events
+      stored before the start, also those stored while no instance ran, are not published live; the catch-up of
+      server-sent events reads them from EventSourcingDB.
 metadata:
   annotations:
-    unicore.rust-fn: agent_application::verification::VerificationBridge, bc_verification::integration_events::IntegrationEvents
+    unicore.rust-fn: bc_verification::integration_events::stored_integration_event, bc_event_publishing::stream::IntegrationEventStream

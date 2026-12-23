@@ -4,27 +4,19 @@ UniCore's event streaming subsystem broadcasts domain events conforming to the C
 
 ## Event Bus Lagged
 
-This error occurs when an event consumer or subscriber falls behind the real-time event stream and intermediate messages were evicted from the buffer. The system returns a `503 Service Unavailable` error (or emits an SSE `lagged` event frame).
+This occurs when a subscriber of `GET /v0/events` falls behind the live stream and events were dropped from its buffer. The stream goes on and emits an SSE `lagged` event frame with the number of events dropped; a `Last-Event-ID` that is no position of the event store is reported by a `lagged` frame as well, followed by the latest events.
 
 ### Resolution
 
-For Server-Sent Events (SSE) connections, reconnecting with the latest acknowledged `Last-Event-ID` will replay historical events from persistent storage. If the gap cannot be filled (e.g., evicted from retention), clients maintaining cached projections should trigger a full state refresh against the primary REST API endpoints before resuming stream consumption.
+Reconnect with the latest acknowledged `Last-Event-ID` to replay the events after it from the event store. If that ID is reported as `lagged`, clients maintaining cached projections should trigger a full state refresh against the primary REST API endpoints before resuming stream consumption.
 
 ## Event Source Error
 
-This error occurs when the underlying event store or streaming adapter (such as MongoDB Change Streams) encounters a failure while querying history or reading live oplog records. The system returns a `500 Internal Server Error`.
+This error occurs when the event store (EventSourcingDB) cannot be read for the catch-up of `GET /v0/events`. The system returns a `500 Internal Server Error`, without the detail of the failure.
 
 ### Resolution
 
-Verify that the underlying database cluster is healthy, accessible, and properly configured for change streams (e.g. MongoDB replica set). Check application logs for detailed database driver diagnostics and retry the operation.
-
-## Unsupported Position
-
-This error is returned when an event subscription request provides a resume position or format that is not supported by the configured event store adapter — a resume token that does not decode, or one issued by a different adapter. The system returns a `400 Bad Request` error.
-
-### Resolution
-
-Ensure that the resume token or position identifier was obtained from a valid prior event stream response and has not been corrupted or tampered with.
+Verify that EventSourcingDB is healthy and reachable from UniCore. Check the application logs for the detail of the failure and retry the request.
 
 ## Event Bus Closed
 
@@ -38,7 +30,7 @@ Wait for the service to finish restarting and reconnect.
 
 This is not an error response but an SSE `truncated` event frame, emitted when historical catch-up stopped early because more events matched than could be sent. The connection continues into the live stream, so events between the last one replayed and the moment the subscription opened were not delivered.
 
-The frame carries a `resume_after` cursor, both in its payload and as the frame's own `id`.
+The frame carries a `resume_after` cursor, both in its payload and as the frame's own `id`. A catch-up without `Last-Event-ID` that stopped on the number of stored events it reads has no cursor: `resume_after` is `null` and the frame has no `id`.
 
 ### Resolution
 
@@ -50,9 +42,17 @@ Reconnect using `resume_after` as the `Last-Event-ID` to continue from that poin
 
 - Catch-up is bounded by the `limit` parameter, which defaults to 100 and is capped at 1000. A `truncated` frame tells you when more events matched than were sent, and carries a cursor to continue from.
 - A subscriber that reconnects can miss events. Where that is detectable the stream says so, with a `lagged` or `truncated` frame, but it is not detectable in every case.
-- These guarantees assume the default MongoDB event store. On other event stores the stream is best-effort and considerably more limited, and nothing in the response distinguishes them.
+- The catch-up reads at most 10,000 stored events per request, so a filter that matches few of them can stop it early. It then emits a `truncated` frame, with a cursor to continue from after a `Last-Event-ID`, and without one otherwise.
 
 Use it for an activity feed, a notification channel, or anything else that tolerates a missed event. Do not build a projection, a synchronisation process or an audit trail on it — those must reconcile against the REST API endpoints rather than treat this stream as complete.
+
+## Event Publisher Too Large
+
+This error occurs when a created or updated event publisher, with its name, description, filter and configuration, does not fit into a single event of the event store (64 KiB). The system returns a `413 Content Too Large` error.
+
+### Resolution
+
+Shorten the description, the list of `filter.types` or the custom HTTP headers, and retry.
 
 ## Event Publisher Not Found
 
