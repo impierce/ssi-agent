@@ -2,8 +2,9 @@
 //! as `agent_issuance` checks them (`AccessTokenValidationService`), ported unchanged.
 
 use agent_secret_manager::subject::Subject as Issuer;
-use agent_shared::config::config;
+use agent_shared::config::{config, get_preferred_did_method, get_preferred_signing_algorithm};
 use jsonwebtoken::{decode, Validation};
+use oid4vc_core::Sign;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -45,8 +46,19 @@ pub async fn validate(issuer: &Issuer, access_token: &str) -> Result<AccessToken
     let algorithm = jwt.alg;
     let kid = jwt.kid.as_ref().ok_or(AccessTokenValidationError::InvalidToken)?;
 
-    // In a real system, you would resolve the key based on the JWT's `kid` header.
-    // For now, we assume a default key known to the issuer.
+    // Bind the token to this instance's own issuer verification method: a token signed by any other
+    // resolvable key (a foreign `did:jwk`/`did:key`/`did:web`) is rejected before its key is resolved.
+    let expected_kid = issuer
+        .key_id(
+            &get_preferred_did_method().to_string(),
+            get_preferred_signing_algorithm(),
+        )
+        .await
+        .ok_or(AccessTokenValidationError::KidResolutionError)?;
+    if *kid != expected_kid {
+        return Err(AccessTokenValidationError::InvalidToken);
+    }
+
     let public_key_jwk = issuer
         .resolve_public_key(kid)
         .await

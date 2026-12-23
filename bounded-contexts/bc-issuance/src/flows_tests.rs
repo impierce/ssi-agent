@@ -173,6 +173,33 @@ async fn access_token(offer_id: &str) -> String {
     .unwrap()
 }
 
+/// An access token for `offer_id`, well formed and with a resolvable `kid`, but signed under `did:jwk` rather than the
+/// instance's preferred `did:key` method — a key foreign to the issuer.
+async fn foreign_access_token(offer_id: &str) -> String {
+    let issuer = Arc::new(Subject::test_subject().await);
+    let public_url = config().public_url.to_string();
+    let now = u64::try_from(chrono::Utc::now().timestamp()).unwrap();
+    let claims = AccessTokenClaims {
+        iss: public_url.clone(),
+        sub: "example-client".to_string(),
+        aud: public_url,
+        exp: now + 600,
+        iat: now,
+        jti: "example-token".to_string(),
+        scope: None,
+        client_id: "example-client".to_string(),
+        issuer_state: Some(offer_id.to_string()),
+    };
+    oid4vc_core::jwt::encode(
+        issuer,
+        jsonwebtoken::Header::new(get_preferred_signing_algorithm()),
+        claims,
+        "did:jwk",
+    )
+    .await
+    .unwrap()
+}
+
 /// A credential request for `configuration` with a key proof of the test holder's `did:key` with `nonce`.
 async fn credential_request(configuration: &str, nonce: &str) -> CredentialRequest {
     let holder = Arc::new(Subject::test_subject().await);
@@ -434,6 +461,29 @@ async fn the_credential_endpoint_refuses_an_unknown_nonce_and_a_foreign_token_be
             )
             .await,
         Err(CredentialEndpointError::AccessToken(_))
+    ));
+    assert_eq!(stored(&database).await.len(), before);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn the_credential_endpoint_refuses_a_token_signed_by_a_foreign_key() {
+    let database = Database::start().await;
+    let issuance = start(&database).await;
+    let (_, nonce) = offered(&issuance, TEMPLATE, "offer-1", json!({ "name": "Ferris" })).await;
+    let before = stored(&database).await.len();
+
+    assert!(matches!(
+        issuance
+            .issue_credentials(
+                &Access::internal(),
+                &foreign_access_token("offer-1").await,
+                credential_request(TEMPLATE, &nonce).await,
+            )
+            .await,
+        Err(CredentialEndpointError::AccessToken(
+            crate::access_token::AccessTokenValidationError::InvalidToken
+        ))
     ));
     assert_eq!(stored(&database).await.len(), before);
 }
