@@ -3,7 +3,8 @@
 //! resolves their keys and fetches the status lists of presented credentials.
 
 use crate::generic_oid4vc::{
-    GenericAuthorizationRequest, OID4VPAuthorizationRequest, OID4VPAuthorizationResponse, SIOPv2AuthorizationResponse,
+    GenericAuthorizationRequest, OID4VPAuthorizationRequest, OID4VPAuthorizationResponse, SIOPv2AuthorizationRequest,
+    SIOPv2AuthorizationResponse,
 };
 use async_trait::async_trait;
 use oid4vp::dcql::dcql_query::DcqlQuery;
@@ -35,8 +36,12 @@ pub trait RelyingParty: Send + Sync {
     /// The request object of `request`, a JWT signed by the instance.
     async fn sign_request_object(&self, request: &GenericAuthorizationRequest) -> Result<String, String>;
 
-    /// Whether the ID token of `response` verifies.
-    async fn verify_siopv2_response(&self, response: &SIOPv2AuthorizationResponse) -> Result<(), String>;
+    /// Whether the ID token of `response` verifies against `request`: signature, `nonce`, `aud` and `exp`.
+    async fn verify_siopv2_response(
+        &self,
+        request: &SIOPv2AuthorizationRequest,
+        response: &SIOPv2AuthorizationResponse,
+    ) -> Result<(), String>;
 
     /// The decoded VP token of `response`, if it answers `request`.
     async fn verify_oid4vp_response(

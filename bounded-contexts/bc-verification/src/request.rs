@@ -330,13 +330,13 @@ async fn decide_verification(
     }
     let event = match command.authorization_response {
         GenericAuthorizationResponse::SIOPv2(response) => {
-            if !matches!(authorization_request, GenericAuthorizationRequest::SIOPv2(_)) {
+            let GenericAuthorizationRequest::SIOPv2(siopv2_request) = &authorization_request else {
                 return Err(InvalidSIOPv2AuthorizationResponse(
                     "The authorization request is not a SIOPv2 authorization request.".to_string(),
                 ));
-            }
+            };
             relying_party
-                .verify_siopv2_response(&response)
+                .verify_siopv2_response(siopv2_request, &response)
                 .await
                 .map_err(InvalidSIOPv2AuthorizationResponse)?;
             AuthorizationRequestEvent::SIOPv2ResponseVerified(SIOPv2AuthorizationResponseVerified {

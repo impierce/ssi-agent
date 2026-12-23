@@ -117,14 +117,31 @@ impl RelyingParty for ServicesRelyingParty {
         signed.map_err(|error| error.to_string())
     }
 
-    async fn verify_siopv2_response(&self, response: &SIOPv2AuthorizationResponse) -> Result<(), String> {
-        #[allow(deprecated, reason = "the validation of `SIOPv2` responses, as before")]
-        self.0
+    async fn verify_siopv2_response(
+        &self,
+        request: &SIOPv2AuthorizationRequest,
+        response: &SIOPv2AuthorizationResponse,
+    ) -> Result<(), String> {
+        #[allow(deprecated, reason = "the signature check of `SIOPv2` responses, as before")]
+        let id_token = self
+            .0
             .relying_party
             .validate_response(response)
             .await
-            .map(drop)
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+
+        // Signature alone is not enough: bind the ID token to this request and this verifier, and refuse an expired
+        // one, so an old or foreign ID token cannot be replayed against a pending request whose `state` is known.
+        if id_token.nonce.as_deref() != Some(request.body.extension.nonce.as_str()) {
+            return Err("The ID token `nonce` does not match the authorization request.".to_string());
+        }
+        if id_token.rfc7519_claims.aud.as_deref() != Some(request.body.client_id.as_str()) {
+            return Err("The ID token `aud` does not match this verifier.".to_string());
+        }
+        match id_token.rfc7519_claims.exp {
+            Some(exp) if exp > chrono::Utc::now().timestamp() => Ok(()),
+            _ => Err("The ID token is expired or carries no `exp`.".to_string()),
+        }
     }
 
     async fn verify_oid4vp_response(
@@ -223,6 +240,10 @@ mod tests {
             let relying_party = relying_party(verifier_did_method).await;
             for did_method in ["did:key", "did:jwk"] {
                 let built = relying_party.build_request("state", "nonce", None, None).await.unwrap();
+                let siopv2_request = built
+                    .authorization_request
+                    .as_siopv2_authorization_request()
+                    .expect("built a SIOPv2 request");
                 let client_id = built.authorization_request.client_id();
                 let id_token = Wallet::with_did_method(did_method)
                     .await
@@ -234,7 +255,7 @@ mod tests {
                     panic!("no SIOPv2 response");
                 };
                 relying_party
-                    .verify_siopv2_response(&response)
+                    .verify_siopv2_response(siopv2_request, &response)
                     .await
                     .unwrap_or_else(|error| panic!("{verifier_did_method}, {did_method}: {error}"));
             }

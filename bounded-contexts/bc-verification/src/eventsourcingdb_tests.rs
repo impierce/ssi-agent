@@ -114,10 +114,27 @@ impl Context {
             .unwrap()
     }
 
-    /// The holder's `SIOPv2` response to the request `state`.
+    /// The holder's `SIOPv2` response to the request `state`: the request's own `nonce` and `client_id` when it exists
+    /// and is `SIOPv2`, so a conformant response verifies; otherwise placeholders, for the tests that refuse a response
+    /// to a missing or non-`SIOPv2` request.
     async fn siopv2_response(&self, wallet: &Wallet, state: &str) -> GenericAuthorizationResponse {
-        let did = crate::conformance::verifier_did(&self.services).await;
-        let id_token = wallet.id_token(&did, "example-nonce").await;
+        let stored = self
+            .verification
+            .authorization_request(&Access::internal(), state)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|view| view.authorization_request);
+        let (client_id, nonce) = match stored {
+            Some(GenericAuthorizationRequest::SIOPv2(request)) => {
+                (request.body.client_id.clone(), request.body.extension.nonce.clone())
+            }
+            _ => (
+                crate::conformance::verifier_did(&self.services).await,
+                "example-nonce".to_string(),
+            ),
+        };
+        let id_token = wallet.id_token(&client_id, &nonce).await;
         serde_json::from_value(json!({ "id_token": id_token, "state": state })).unwrap()
     }
 

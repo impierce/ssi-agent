@@ -176,6 +176,48 @@ pub mod tests {
         redirect(&mut app, &state, &nonce, &client_id).await;
     }
 
+    /// Posts an ID token to `/redirect` for the request `state` and returns the status.
+    async fn post_id_token(app: &mut Router, id_token: &str, state: &str) -> StatusCode {
+        app.call(
+            Request::builder()
+                .method(http::Method::POST)
+                .uri("/redirect")
+                .header(
+                    http::header::CONTENT_TYPE,
+                    mime::APPLICATION_WWW_FORM_URLENCODED.as_ref(),
+                )
+                .body(Body::from(
+                    serde_urlencoded::to_string([("id_token", id_token), ("state", state)]).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+        .status()
+    }
+
+    /// An ID token whose `nonce` or `aud` does not match the pending request is refused, so an old or foreign ID token
+    /// cannot be replayed against a request whose `state` is known.
+    #[tokio::test]
+    async fn redirect_refuses_a_siopv2_id_token_with_wrong_nonce_or_audience() {
+        let database = Database::start().await;
+        let mut app = verification_app(&database).await;
+        let (state, nonce, client_id) = siopv2_request(&mut app).await;
+        request(&mut app, state.clone()).await;
+
+        let wrong_nonce = Wallet::new().await.id_token(&client_id, "wrong-nonce").await;
+        assert_eq!(
+            post_id_token(&mut app, &wrong_nonce, &state).await,
+            StatusCode::BAD_REQUEST
+        );
+
+        let wrong_audience = Wallet::new().await.id_token("did:example:someone-else", &nonce).await;
+        assert_eq!(
+            post_id_token(&mut app, &wrong_audience, &state).await,
+            StatusCode::BAD_REQUEST
+        );
+    }
+
     #[rstest::rstest]
     #[case::unknown_state("id_token=&state=unknown", false, StatusCode::NOT_FOUND)]
     #[case::invalid_id_token("id_token=&state={state}", true, StatusCode::BAD_REQUEST)]

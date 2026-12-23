@@ -11,7 +11,8 @@
 )]
 
 use crate::generic_oid4vc::{
-    GenericAuthorizationRequest, OID4VPAuthorizationRequest, OID4VPAuthorizationResponse, SIOPv2AuthorizationResponse,
+    GenericAuthorizationRequest, OID4VPAuthorizationRequest, OID4VPAuthorizationResponse, SIOPv2AuthorizationRequest,
+    SIOPv2AuthorizationResponse,
 };
 use crate::ports::{BuiltRequest, RelyingParty};
 use async_trait::async_trait;
@@ -115,10 +116,14 @@ impl RelyingParty for RecordingRelyingParty {
         self.inner.sign_request_object(request).await
     }
 
-    async fn verify_siopv2_response(&self, response: &SIOPv2AuthorizationResponse) -> Result<(), String> {
+    async fn verify_siopv2_response(
+        &self,
+        request: &SIOPv2AuthorizationRequest,
+        response: &SIOPv2AuthorizationResponse,
+    ) -> Result<(), String> {
         self.record("verify siopv2");
         self.hold().await;
-        self.inner.verify_siopv2_response(response).await
+        self.inner.verify_siopv2_response(request, response).await
     }
 
     async fn verify_oid4vp_response(
