@@ -19,8 +19,7 @@
               "string",
               "null"
             ],
-            "description": "Stored as given; any string",
-            "a `data:` URI included.": null
+            "description": "Stored as given; any string, a `data:` URI included."
           }
         },
         "required": [

@@ -1,0 +1,139 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: client
+scope:
+  domain: unicore
+  boundedContext: authorization
+  aggregate: client
+description: Behaviour of a client. Registering checks nothing.
+scenarios:
+  - name: register-client
+    description: The registration `initialize` sends at start.
+    given: []
+    when:
+      command: register-client
+      actor: instance
+      data:
+        client_id: unime
+        client_secret: null
+        client_name: UniMe
+        logo_uri: null
+        policy_uri: null
+        tos_uri: null
+        redirect_uris: ["unime://callback"]
+        grant_types: [authorization_code, "urn:ietf:params:oauth:grant-type:pre-authorized_code"]
+        response_types: [code]
+        token_endpoint_auth_method: none
+        require_pkce: true
+        code_challenge_methods_supported: [S256]
+        require_pushed_authorization_request: true
+    then:
+      events:
+        - event: registered
+          data:
+            client_id: unime
+            client_secret: null
+            client_name: UniMe
+            logo_uri: null
+            policy_uri: null
+            tos_uri: null
+            redirect_uris: ["unime://callback"]
+            grant_types: [authorization_code, "urn:ietf:params:oauth:grant-type:pre-authorized_code"]
+            response_types: [code]
+            token_endpoint_auth_method: none
+            require_pkce: true
+            code_challenge_methods_supported: [S256]
+            require_pushed_authorization_request: true
+
+  - name: register-confidential-client
+    description: >-
+      A client with a secret, display URIs and the `plain` code challenge method. URIs are kept as given; a redirect
+      URI without path gets `/`.
+    given: []
+    when:
+      command: register-client
+      actor: instance
+      data:
+        client_id: example-client
+        client_secret: example-client-secret
+        client_name: Example Client
+        logo_uri: https://client.example/logo.png
+        policy_uri: https://client.example/policy
+        tos_uri: https://client.example/tos
+        redirect_uris: ["https://client.example"]
+        grant_types: [authorization_code]
+        response_types: [code]
+        token_endpoint_auth_method: client_secret_basic
+        require_pkce: false
+        code_challenge_methods_supported: [S256, plain]
+        require_pushed_authorization_request: false
+    then:
+      events:
+        - event: registered
+          data:
+            client_id: example-client
+            client_secret: example-client-secret
+            client_name: Example Client
+            logo_uri: https://client.example/logo.png
+            policy_uri: https://client.example/policy
+            tos_uri: https://client.example/tos
+            redirect_uris: ["https://client.example/"]
+            grant_types: [authorization_code]
+            response_types: [code]
+            token_endpoint_auth_method: client_secret_basic
+            require_pkce: false
+            code_challenge_methods_supported: [S256, plain]
+            require_pushed_authorization_request: false
+
+  - name: register-client-again
+    description: A registered client is registered again under its ID, with other data, and replaced.
+    given:
+      - event: registered
+        data:
+          client_id: unime
+          client_secret: null
+          client_name: UniMe
+          logo_uri: null
+          policy_uri: null
+          tos_uri: null
+          redirect_uris: ["unime://callback"]
+          grant_types: [authorization_code, "urn:ietf:params:oauth:grant-type:pre-authorized_code"]
+          response_types: [code]
+          token_endpoint_auth_method: none
+          require_pkce: true
+          code_challenge_methods_supported: [S256]
+          require_pushed_authorization_request: true
+    when:
+      command: register-client
+      actor: instance
+      data:
+        client_id: unime
+        client_secret: null
+        client_name: null
+        logo_uri: null
+        policy_uri: null
+        tos_uri: null
+        redirect_uris: []
+        grant_types: []
+        response_types: []
+        token_endpoint_auth_method: none
+        require_pkce: false
+        code_challenge_methods_supported: []
+        require_pushed_authorization_request: false
+    then:
+      events:
+        - event: registered
+          data:
+            client_id: unime
+            client_secret: null
+            client_name: null
+            logo_uri: null
+            policy_uri: null
+            tos_uri: null
+            redirect_uris: []
+            grant_types: []
+            response_types: []
+            token_endpoint_auth_method: none
+            require_pkce: false
+            code_challenge_methods_supported: []
+            require_pushed_authorization_request: false

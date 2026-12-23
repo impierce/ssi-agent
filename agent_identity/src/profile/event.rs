@@ -5,7 +5,7 @@ use strum::Display;
 
 use crate::profile::aggregate::Source;
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Display)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Display, strum::VariantNames)]
 pub enum ProfileEvent {
     ProfileCreated {
         profile_id: String,

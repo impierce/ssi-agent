@@ -7,7 +7,7 @@ use shared_kernel::authorization::CommandOperation;
 use std::collections::HashMap;
 use url::Url;
 
-#[derive(Debug)]
+#[derive(Debug, strum::VariantNames)]
 pub enum ServiceCommand {
     /// Links the given origins, in addition to any already linked. Adding an origin that is already
     /// linked is a no-op; there is no cap and no conflict.

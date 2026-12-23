@@ -1,0 +1,275 @@
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: server-metadata-initialized
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: server-config
+description: >-
+  The metadata were set, replacing earlier ones; the credential configurations were kept.
+data:
+  type: object
+  properties:
+    authorization_server_metadata:
+      type: object
+      description: RFC 8414 authorization server metadata; fields without value are left out.
+      properties:
+        issuer: { type: string }
+      required: [issuer]
+    credential_issuer_metadata:
+      type: object
+      description: >-
+        OpenID4VCI credential issuer metadata, with `credential_configurations_supported`; fields without value are left
+        out.
+      properties:
+        credential_issuer: { type: string }
+        credential_endpoint: { type: string }
+        credential_configurations_supported: { type: object }
+      required: [credential_issuer, credential_endpoint, credential_configurations_supported]
+    cryptographic_binding_methods_supported: { type: array, items: { type: string } }
+    signing_algorithms_supported: { type: array, items: { type: string } }
+  required: [authorization_server_metadata, credential_issuer_metadata, cryptographic_binding_methods_supported, signing_algorithms_supported]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::server_config::event::ServerConfigEvent::ServerMetadataInitialized
+    unicore.event-type: ServerMetadataInitialized
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: issuer-url-updated
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: server-config
+description: >-
+  The issuer and the endpoints of both metadata documents were moved to another URL.
+data:
+  type: object
+  properties:
+    authorization_server_metadata:
+      type: object
+      description: RFC 8414 authorization server metadata; fields without value are left out.
+      properties:
+        issuer: { type: string }
+      required: [issuer]
+    credential_issuer_metadata:
+      type: object
+      description: >-
+        OpenID4VCI credential issuer metadata, with `credential_configurations_supported`; fields without value are left
+        out.
+      properties:
+        credential_issuer: { type: string }
+        credential_endpoint: { type: string }
+        credential_configurations_supported: { type: object }
+      required: [credential_issuer, credential_endpoint, credential_configurations_supported]
+  required: [authorization_server_metadata, credential_issuer_metadata]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::server_config::event::ServerConfigEvent::IssuerUrlUpdated
+    unicore.event-type: IssuerUrlUpdated
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: issuer-display-updated
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: server-config
+description: >-
+  The display of the credential issuer metadata was replaced.
+data:
+  type: object
+  properties:
+    credential_issuer_metadata:
+      type: object
+      description: >-
+        OpenID4VCI credential issuer metadata, with `credential_configurations_supported`; fields without value are left
+        out.
+      properties:
+        credential_issuer: { type: string }
+        credential_endpoint: { type: string }
+        credential_configurations_supported: { type: object }
+      required: [credential_issuer, credential_endpoint, credential_configurations_supported]
+  required: [credential_issuer_metadata]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::server_config::event::ServerConfigEvent::IssuerDisplayUpdated
+    unicore.event-type: IssuerDisplayUpdated
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: cryptographic-binding-methods-updated
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: server-config
+description: >-
+  The cryptographic binding methods were replaced, in every credential configuration too.
+data:
+  type: object
+  properties:
+    cryptographic_binding_methods_supported: { type: array, items: { type: string } }
+    credential_issuer_metadata:
+      type: object
+      description: >-
+        OpenID4VCI credential issuer metadata, with `credential_configurations_supported`; fields without value are left
+        out.
+      properties:
+        credential_issuer: { type: string }
+        credential_endpoint: { type: string }
+        credential_configurations_supported: { type: object }
+      required: [credential_issuer, credential_endpoint, credential_configurations_supported]
+    credential_configurations:
+      type: object
+      description: >-
+        Every credential configuration by ID, as `[provisioned, configuration, holder authorization]`.
+      additionalProperties:
+        type: array
+        prefixItems:
+          - { type: boolean }
+          - { type: object }
+          - { type: object, properties: { pre_authorized: { type: boolean } }, required: [pre_authorized] }
+        minItems: 3
+        maxItems: 3
+  required: [cryptographic_binding_methods_supported, credential_issuer_metadata, credential_configurations]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::server_config::event::ServerConfigEvent::CryptographicBindingMethodsUpdated
+    unicore.event-type: CryptographicBindingMethodsUpdated
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: signing-algorithms-updated
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: server-config
+description: >-
+  The signing algorithms were replaced; every credential configuration got the proof signing algorithms of them and the preferred signing algorithm as its only credential signing algorithm.
+data:
+  type: object
+  properties:
+    signing_algorithms_supported: { type: array, items: { type: string } }
+    credential_issuer_metadata:
+      type: object
+      description: >-
+        OpenID4VCI credential issuer metadata, with `credential_configurations_supported`; fields without value are left
+        out.
+      properties:
+        credential_issuer: { type: string }
+        credential_endpoint: { type: string }
+        credential_configurations_supported: { type: object }
+      required: [credential_issuer, credential_endpoint, credential_configurations_supported]
+    credential_configurations:
+      type: object
+      description: >-
+        Every credential configuration by ID, as `[provisioned, configuration, holder authorization]`.
+      additionalProperties:
+        type: array
+        prefixItems:
+          - { type: boolean }
+          - { type: object }
+          - { type: object, properties: { pre_authorized: { type: boolean } }, required: [pre_authorized] }
+        minItems: 3
+        maxItems: 3
+  required: [signing_algorithms_supported, credential_issuer_metadata, credential_configurations]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::server_config::event::ServerConfigEvent::SigningAlgorithmsUpdated
+    unicore.event-type: SigningAlgorithmsUpdated
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: credential-configuration-updated
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: server-config
+description: >-
+  A credential configuration was added or replaced.
+data:
+  type: object
+  properties:
+    credential_configuration_id: { type: string }
+    credential_issuer_metadata:
+      type: object
+      description: >-
+        OpenID4VCI credential issuer metadata, with `credential_configurations_supported`; fields without value are left
+        out.
+      properties:
+        credential_issuer: { type: string }
+        credential_endpoint: { type: string }
+        credential_configurations_supported: { type: object }
+      required: [credential_issuer, credential_endpoint, credential_configurations_supported]
+    credential_configurations:
+      type: object
+      description: >-
+        Every credential configuration by ID, as `[provisioned, configuration, holder authorization]`.
+      additionalProperties:
+        type: array
+        prefixItems:
+          - { type: boolean }
+          - { type: object }
+          - { type: object, properties: { pre_authorized: { type: boolean } }, required: [pre_authorized] }
+        minItems: 3
+        maxItems: 3
+  required: [credential_configuration_id, credential_issuer_metadata, credential_configurations]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::server_config::event::ServerConfigEvent::CredentialConfigurationUpdated
+    unicore.event-type: CredentialConfigurationUpdated
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: credential-configuration-removed
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: server-config
+description: >-
+  A credential configuration was removed, or none of that ID was there.
+data:
+  type: object
+  properties:
+    credential_configuration_id: { type: string }
+    credential_issuer_metadata:
+      type: object
+      description: >-
+        OpenID4VCI credential issuer metadata, with `credential_configurations_supported`; fields without value are left
+        out.
+      properties:
+        credential_issuer: { type: string }
+        credential_endpoint: { type: string }
+        credential_configurations_supported: { type: object }
+      required: [credential_issuer, credential_endpoint, credential_configurations_supported]
+    credential_configurations:
+      type: object
+      description: >-
+        Every credential configuration by ID, as `[provisioned, configuration, holder authorization]`.
+      additionalProperties:
+        type: array
+        prefixItems:
+          - { type: boolean }
+          - { type: object }
+          - { type: object, properties: { pre_authorized: { type: boolean } }, required: [pre_authorized] }
+        minItems: 3
+        maxItems: 3
+  required: [credential_configuration_id, credential_issuer_metadata, credential_configurations]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::server_config::event::ServerConfigEvent::CredentialConfigurationRemoved
+    unicore.event-type: CredentialConfigurationRemoved
+    unicore.event-version: "1"

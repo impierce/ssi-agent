@@ -1,0 +1,44 @@
+apiVersion: schema.esdm.io/core/v1
+kind: policy
+name: synchronize-document-services
+scope:
+  domain: unicore
+description: >-
+  As is: not a subscriber to the events. After every command of an identity service, within the same call of
+  `lifecycle::execute`, and at start and every hour after maintenance, `synchronize_services` reads every service and
+  every document from the read models and, for each pair of a service and a document whose DID method supports
+  updates, sends `add-service` with the entry the document should have, or `remove-service` if it should have none,
+  wherever the document has another.
+deliveryGuarantee: at-most-once
+handles:
+  - { boundedContext: identity, aggregate: service, event: linked-domains-added }
+  - { boundedContext: identity, aggregate: service, event: linked-domains-credentials-renewed }
+  - { boundedContext: identity, aggregate: service, event: linked-domains-removed }
+  - { boundedContext: identity, aggregate: service, event: linked-verifiable-presentations-added }
+  - { boundedContext: identity, aggregate: service, event: linked-verifiable-presentations-removed }
+emits:
+  - boundedContext: identity
+    aggregate: document
+    command: add-service
+  - boundedContext: identity
+    aggregate: document
+    command: remove-service
+constraints:
+  - name: desired-entry
+    rule: >-
+      Linked domains: the entry of the service, under the document's DID, while the service is active and the document
+      can publish services; none while the service is inactive; left as it is in a document that cannot publish
+      services while the service is active. Linked presentations: an entry listing the URLs of the presentations whose
+      holder is the document's DID, while the service is active, the document can publish services and there is one;
+      else none.
+  - name: from-the-read-models
+    rule: >-
+      The services and documents are read from the read models, which follow the events of the same process at once;
+      the commands are sent without authorization, as the operation was authorized before.
+  - name: no-retry
+    rule: >-
+      A failed command fails the request after the service's event was written; the documents catch up at the next
+      service command, at start or at the hourly maintenance.
+metadata:
+  annotations:
+    unicore.rust-fn: agent_identity::service::lifecycle::synchronize_services

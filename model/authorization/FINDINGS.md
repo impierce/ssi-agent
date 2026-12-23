@@ -1,0 +1,211 @@
+# Findings from modelling the authorization context
+
+What came up while the `authorization` bounded context (`agent_authorization`) was written down as an ESDM model:
+where the model deliberately differs from the code, where the first draft of the model was wrong, and what the as-is
+behaviour turned out to be. The layout follows `model/identity/FINDINGS.md`.
+
+- **Covered:** the aggregates `client`, `oauth2-authorization-request`, `authorization-code` and `access-token`, the
+  read models `clients`, `oauth2-authorization-requests`, `authorization-codes` and `access-tokens`, their five
+  queries, and the three flows of the routes that send a command after another (policies in
+  `model/integration/authorization-policies.esdm.yaml`).
+- **How the model is checked:** `agent_authorization/src/conformance.rs` compares names with the code, checks that
+  each error variant is named by exactly one invariant, runs every scenario of the four aggregates with the `cqrs-es`
+  test framework against a fake OpenID4VP presentation service, answers every read-model scenario as the services of
+  the routes read the views (the consent page through `GET /auth/consent` of `agent_api_http`), validates the
+  scenario data against the model's schemas, and fails on an aggregate, read model, invariant, command, event or query
+  that no test runs.
+- **Rule:** the model describes `agent_authorization` as it is. There is no second implementation yet, so there are no
+  known differences. A finding listed here is not fixed by changing the model.
+- **Size:** 4 aggregates, 8 commands, 8 events, 9 invariants, 51 aggregate scenarios, 4 read models, 5 queries, 20
+  read-model scenarios, no event handler, 3 policies.
+
+## 1. Where the model differs from the code
+
+These differences are deliberate. The model is at the logical level; the annotations (`unicore.*`) link back to the
+code, as in the other models.
+
+| Topic | Code | Model |
+| --- | --- | --- |
+| Names | `PascalCase` enum variants | kebab-case. An event drops its aggregate's name where it would repeat it: `ClientRegistered` is `registered` on `client`, `OAuth2AuthorizationRequestCreated` is `created` and `OAuth2AuthorizationRequestExpired` is `expired` on `oauth2-authorization-request`, `AuthorizationCodeCreated` is `created` on `authorization-code`, `AccessTokenIssued` is `issued` on `access-token`. Commands keep the name of their variant. |
+| Aggregate names | structs `Client`, `OAuth2AuthorizationRequest`, `AuthorizationCode`, `AccessToken` | their persisted aggregate types, in kebab-case |
+| Aggregate identity | the client ID; `urn:uuid:` and a UUID; a UUID; a UUID | `state, client_id`; `generated, uuid-urn`; `generated, uuid`; `generated, uuid` |
+| Time inside `handle` | the clock of the machine; under `cfg(test)` of this crate, a clock fixed at 0 for the authorization code and the access token | literal Unix times in the `given` events (one far in the future, one past); `<N seconds after the time of the command>` and `<time of the command>` for the values the code computes, checked to lie between the time before and after the command |
+| The OpenID4VP presentation service | `VerificationAuthorizationAdapter`, which creates and verifies authorization requests of the verification context | a fake in the tests (section 6); the model's constraints describe the adapter |
+| Work of the services around a command | `PushedAuthorizationService`, `InteractiveAuthorizationService`, `OAuth2AuthorizationService`, `ConsentService`, `TokenIssuanceService` read the read models, check and generate IDs and expiries | constraints on the command; the scenarios show the aggregate alone |
+| Commands sent after another in one request | `GET /auth/authorize` after consent, the follow-up at `POST /auth/par` after an OpenID4VP response, `POST /auth/token` after redemption | three policies, "as is, not a subscriber", at most once |
+| Read models | a view by ID and a view of all per aggregate; the views of all are written and read by nothing | one read model per aggregate, with a query by ID; the views of all are not fed by the tests |
+| Queries | no route reads a view directly; the services read them with `public_query_handler` | internal queries by ID, answered as `public_query_handler` reads them, and `get-consent-page`, answered with what `ConsentQueryService` gives the template when the route answers `200` and the error body when it answers `400` |
+| Event types of EventSourcingDB | none yet | no `cloudevents.type` annotation; it is decided with the new implementation |
+
+| Annotation | On | Names | Checked by |
+| --- | --- | --- | --- |
+| `unicore.rust-type` | aggregates, commands, events | the types and enum variants of `agent_authorization` | the name inventory |
+| `unicore.event-type`, `unicore.aggregate-type` | events, aggregates | the names `agent_authorization` stores its events under | the name inventory |
+| `unicore.event-version` | events | the version `"1"` of each event | none |
+| `unicore.rust-views`, `unicore.crate`, `unicore.rust-fn` | read models, the bounded context, policies, queries | views, crate and functions of the code | none |
+| `unicore.operation`, `unicore.openapi-operation-id` | commands, queries | the operation name of authorization and the `operation_id` of the route | none |
+
+Not in the model:
+
+- the requests and responses of the routes beyond their `operation_id` and what the constraints say;
+- the authorization server metadata, which the issuance context records and serves (query `get-authorization-server-metadata` of issuance);
+- result shapes of the internal queries, which are outlined; the read-model features state them by example.
+
+## 2. Where the first draft of the model was wrong
+
+No scenario of the first draft failed against the code. The scenarios were written after reading `handle`, `apply`,
+the views, the services and the handlers; the tests confirmed them. Two things changed before the first run, from
+reading:
+
+| Draft planned | Reading showed |
+| --- | --- |
+| Run the scenarios against the crate under test, as the other contexts do. | `handle` of `AuthorizationCode` and `AccessToken` reads a clock fixed at 0 under `cfg(test)`. The scenarios run against `::agent_authorization`, the build without `cfg(test)`, which the dev-dependency on the crate itself provides. |
+| Expiries as placeholders in the `given` events. | A fixed past time and a time in 2100 hold for both builds and need no fixture; only the values the code computes are placeholders. |
+
+The guard was proved by three changes, each reverted: renaming the event `consent-rejected` failed the scenarios that
+name it ("the model has no event `consent-rejected`"), the scenario data check and the coverage check; changing the
+expected `client_id` of `create-code-without-pkce` failed it ("the model expects \"unime\", the code has
+\"example-client\""); removing the command `reject-consent` failed the name inventory ("command variant
+`...::RejectConsent` is in the code but not in the model") and every scenario that sends it.
+
+## 3. Findings in the as-is behaviour
+
+### OAuth2 authorization requests
+
+| Finding | Where | Verified |
+| --- | --- | --- |
+| `Expired` is no decision: granting or rejecting consent on an expired request publishes `expired` again, each time. | `OAuth2AuthorizationRequest::consent_decided` | test: `grant-consent-of-expired-request`, `reject-consent-of-expired-request` |
+| A decision on a request never created publishes `expired` with an empty request ID; the services read the request first and send no command for an unknown one. | `OAuth2AuthorizationRequest::handle` | test: `grant-consent-of-unknown-request` |
+| `create-oauth2-authorization-request` is not checked to be new; created again, the fields are replaced and the consent status is kept. | `apply`, the view | test: `create-request-again`, `grant-consent-of-request-created-again`, `read-request-created-again-after-rejection` |
+| The OpenID4VP response is verified before the expiry is looked at, so the verification context records a verification for a request that then only expires. | `SubmitOpenId4VpResponse` | test: `submit-unverified-response-after-expiry`, `submit-verified-response-after-expiry` |
+| The aggregate takes an OpenID4VP response for a pushed request that has no OpenID4VP request. The follow-up route reads only that the request exists. | `SubmitOpenId4VpResponse`, `handle_interactive_authorization_request_follow_up` | test: `submit-verified-response-to-pushed-request`; the route by reading |
+| The OpenID4VP request is created with the issuer state as its `state`, the empty string without one; the verification context keeps its authorization request under that state as ID. Two interactive requests for the same offer, or two without issuer state, address the same request of the verification context. | `CreateOAuth2AuthorizationRequest`, `VerificationAuthorizationAdapter` | test: `create-interactive-request`, `create-interactive-request-without-issuer-state`; the adapter by reading |
+| A request without `state` records the empty string, and the redirect then leaves `state` out. | `CreateOAuth2AuthorizationRequest`, `redirect_to_client` | test: `create-pushed-request-with-required-parameters-only`; the redirect by reading |
+| `interaction_types_supported` must equal `urn:openid:dcp:iae:openid4vp_presentation`; OpenID4VCI 1.1 defines it as a comma-separated list, so a wallet that supports two types is refused. | `handle_interactive_authorization_request` | reading |
+| The interactive flow at `/auth/par` is served whatever `enable_interactive_authorization_flow` says; the flag only changes the authorization server metadata. | `v0::authorization::router`, `agent_issuance::state` | reading |
+| The consent page is shown for any request, expired or decided; the error text "Request not found or expired" of an unknown request mentions an expiry no one checks. `ConsentService` does not check the expiry either; the aggregate answers an expired request with `expired` and the user agent is sent to `/auth/authorize`, which refuses it. | `ConsentQueryService`, `ConsentService` | test: `show-consent-page-of-decided-expired-request`; the rest by reading |
+| Only requests of `unime` are checked against a registration (TODO in the code). Pushed requests of any other client ID are recorded; such a request cannot be completed by consent, which requires a registered client. | `PushedAuthorizationService`, `ConsentService` | reading; `show-consent-page-of-unregistered-client` |
+| Every consent event repeats the consent status its type implies, and every event repeats the aggregate ID. | `event.rs` | test (the event data of every scenario) |
+| `InteractiveAuthorizationError::MissingRedirectUriError` is never returned. | `interactive_authorization_service.rs` | reading |
+
+### Authorization codes
+
+| Finding | Where | Verified |
+| --- | --- | --- |
+| The code verifier is always compared by its `S256` challenge; a code whose challenge method is `plain` cannot be redeemed with its verifier. Only `unime`'s requests are refused a method other than `S256`. | `RedeemAuthorizationCode` | test: `redeem-code-of-plain-code-challenge` |
+| A code without challenge is redeemed with any code verifier or none. | `RedeemAuthorizationCode` | test: `redeem-code-without-pkce`, `redeem-code-without-pkce-or-code-verifier` |
+| `create-authorization-code` is not checked to be new; created again, its fields are replaced and it stays redeemed. | `apply`, the view | test: `create-code-again`, `redeem-code-created-again`, `read-code-created-again-after-redemption` |
+| A code never created is refused for its empty client ID; redeemed with the empty client ID and without redirect URI it publishes `redeemed` with an empty code. The token endpoint refuses an unregistered client ID first. | `RedeemAuthorizationCode` | test: `redeem-unknown-code`, `redeem-unknown-code-for-empty-client` |
+| Each call of `GET /auth/authorize` for a granted request creates a new code. | `OAuth2AuthorizationService` | reading |
+| `handle` reads a clock fixed at 0 under `cfg(test)`, so the tests inside the crate never run the code path of production. | `AuthorizationCode::handle`, `AccessToken::handle` | reading; the conformance tests run the other build |
+
+### Clients and access tokens
+
+| Finding | Where | Verified |
+| --- | --- | --- |
+| Registering checks nothing (TODO in the code); a client registered again is replaced. Only `unime` is ever registered, at start. | `Client::handle`, `initialize_clients` | test: `register-client-again`; the start by reading |
+| Of a registration, the secret, the grant types, the token endpoint authentication method and `require_pushed_authorization_request` are read by nothing. | services of the routes | reading |
+| Access tokens are issued with the fixed user ID `user_id`, no scopes and no refresh token; for a pre-authorized code with the client ID `client_id` (a documented workaround). | `TokenIssuanceService` | test: `issue-token-for-pre-authorized-code`; the service by reading |
+| The token response passes on the `authorization_details` of the token request, not those of the authorization request, and without `credential_identifiers`, which OpenID4VCI 1.0 (section 6.2) requires in it. A TODO in the code names this. | `TokenIssuanceService` | reading |
+| The access token is signed after its event is written; a failure of signing answers `500` with the event written. | `TokenIssuanceService` | reading |
+| `MissingAccessTokenError`, an inconsistency of the read model, is answered as a client error, `400` `invalid_request`. | `IntoPublicError for TokenIssuanceError` | reading |
+
+### Across the context
+
+| Finding | Where | Verified |
+| --- | --- | --- |
+| `CONTEXT.md` describes the context as "OAuth2, SIOP v2" with the aggregate `OAuth2AuthorizationRequest`; the crate has no SIOPv2 and four aggregates. | `CONTEXT.md` | reading |
+| `docs/configuration/CONFIGURATION.md` says `token_endpoint` overrides the token endpoint; the authorization server metadata is built from the public URL and `/auth/token`, and nothing reads `token_endpoint` for it. | `agent_issuance::state`, `ServerConfig` | reading |
+| The views of all four aggregates are written and read by nothing; `authorization_state` discards them. | `state.rs` | reading |
+| The context publishes no integration events and handles none; the event bus passed to `authorization_state` is unused. | `state.rs` | reading |
+| The claims type of the access token, `AccessTokenClaims`, is defined in the issuance context, on which this crate depends. | `agent_issuance::application::access_token_validation_service` | reading |
+| The command enums deserialize untagged; `GrantConsent` and `RejectConsent` cannot be told apart that way. Nothing in production deserializes them. | `command.rs` | reading |
+
+## 4. Findings about the tooling
+
+- **Lint:** `esdm lint -d model` prints nothing for this model.
+- **Services without `Clone`:** `CqrsAdapter` of `agent_shared::conformance` required `Clone` services; the domain
+  services of the authorization request hold a boxed trait object. `CqrsAdapter::with_services` takes a function that
+  makes the services per scenario; `new` keeps its signature, so the other contexts are unchanged.
+- **Error variants:** the name inventory does not look at error enums. A test of this crate checks that each error
+  variant is named by exactly one invariant and each invariant names one; the error enums derive
+  `strum::VariantNames` for it. `ClientError` and `AccessTokenError` have no variants, and their aggregates no
+  invariant.
+- **Scenario data:** values that are placeholders are strings in the schema (`expires_at`, `issued_at` and the
+  expiries of the access token allow a string for it).
+- **Shared state of the tests:** the read-model tests build the services with the test subject of the secret manager;
+  no configuration is changed. `git status` stays clean after the tests.
+- **Query parameters and results** are not checked against schemas, as for the other contexts.
+
+## 5. Event sizes and subjects
+
+Events that could exceed 64 KiB, the size limit of an event in EventSourcingDB. The routes take request bodies of up
+to 2 MiB (`max_request_body_bytes`), and nothing in the context limits a parameter's length.
+
+| Event | Field | Realistic cause |
+| --- | --- | --- |
+| `oauth2-authorization-request` `created` | `authorization_details`, `scope`, `state`, `issuer_state`, `redirect_uri`, `code_challenge` | the wallet chooses them; a request of a client other than `unime` is not checked at all, and `authorization_details` is a list of any length with claims |
+| `oauth2-authorization-request` `created` | `openid4vp_request` | the OpenID4VP request of the verification context, with its fixed DCQL query of two credentials and fourteen claims: a few KiB, not near the limit alone |
+| `authorization-code` `created` | `redirect_uri`, `code_challenge`, `issuer_state` | copied from the request, so as large as the wallet sent them |
+| `access-token` `issued` | `issuer_state` | copied from the code (authorization code grant), so as large as the wallet sent it; for a pre-authorized code it is the offer ID |
+| `client` `registered` | all | fixed values at start; small |
+
+How each aggregate ID is formed (EventSourcingDB allows only `A-Za-z0-9_-` in the segments of a subject):
+
+| Aggregate | ID | Chosen by | Other characters |
+| --- | --- | --- | --- |
+| `client` | the client ID, `unime` | the code, `UNIME_CLIENT_ID` | none for `unime` |
+| `oauth2-authorization-request` | `urn:uuid:` and a UUID v4; it is the `request_uri` of a pushed request and the `auth_session` of an interactive one | generated by the services; later requests name it, and the services read the view under the caller's string before they send a command | `:` |
+| `authorization-code` | a UUID v4; the ID is the code value | generated by the services; the token endpoint sends `redeem-authorization-code` to the aggregate named by the request's `code`, any string, and the aggregate refuses one never created | none when generated; the caller's string at redemption may have any |
+| `access-token` | a UUID v4; the ID is the `jti` of the token | generated by the token endpoint | none |
+
+Values in the events that would not fit a subject, should a new implementation use them as one: request IDs (`:`),
+redirect URIs, issuer states and client IDs (any string the wallet sends).
+
+Events that nothing depends on later, as candidates to leave out of the history (nothing is removed):
+
+- `oauth2-authorization-request` `expired`: every reader decides on `expires_at` by the clock; the `Expired` status
+  changes no decision of the aggregate (it is no decision) and the authorize route refuses an expired request before it
+  looks at the status.
+- `access-token` `issued`: the token endpoint reads it back once, within the request that wrote it, to build the
+  claims; the issuance context checks tokens by their signature and never reads it.
+- The `consent_status` field of the consent events, implied by the event type.
+
+## 6. Decisions
+
+| Question | Decision | Alternative not taken | Why |
+| --- | --- | --- | --- |
+| Which build do the scenarios run against? | `::agent_authorization`, without `cfg(test)`, for all four aggregates. | The crate under test, with expiries the fixed clock of 0 yields | The model describes the production path. |
+| How is time expressed? | Literal times in `given` that hold for any run before 2100; matchers that check a computed time lies between the time before and after the command. | Injecting a clock | The code has no clock to inject; no production change is allowed. |
+| How is the OpenID4VP presentation service faked? | `FakeVerifier`: it creates `{"response_mode": "iae_post", "state": <state>}` for any state but `offer-without-verifier`, and verifies a response only if its `vp_token` is `example-verified-presentation`. It checks no signature, nonce or tie of the response to the request; it shows what the aggregate does with the service's answers, not what the verification context checks. | `VerificationAuthorizationAdapter` on a verification state | The adapter's verification needs a signed presentation and a stored request; the context's own tests cover it. |
+| What are the read-model results? | The view as `public_query_handler` returns it to the services, and the data of the consent page. | Routes only | No route returns a view; the services shape what they read. |
+| How is the consent page answered? | Through `GET /auth/consent`: on `200` the data `ConsentQueryService` gives the template, on `400` the error body. | The rendered HTML | The HTML is presentation; the status and the data are the behaviour. |
+| Which actors? | `wallet` (public routes), `end-user` (consent page) and `instance` (start and the services' reads). | Roles | The routes are not authorized. |
+| How are the flows of the routes modelled? | Three policies, as is, not subscribers, at most once. | Process managers | They keep no state of their own. |
+| Placeholders for codes, tokens and secrets? | Obvious example values (`example-authorization-code`, `example-client-secret`, `example-access-token-id`); the code verifier and challenge are fixtures of the test. | Values that look real | Scenario data are documentation. |
+| What is the state of `client` and `access-token`? | The client ID; nothing. | The whole struct | No decision reads it. |
+
+## 7. Relations to other contexts
+
+No context mapping: `esdm lint` warns about a mapping that no policy, event handler or read model crosses
+(`orphan-context-mapping`), and these relations are calls, ports and reads of views. The model names them in constraints
+and actors, as below. The one context mapping is `issuance-conforms-to-library-templates`.
+
+What other contexts use of authorization:
+
+| Context | Use of authorization | Where | Kind |
+| --- | --- | --- | --- |
+| issuance | Checks the access tokens this context signs, by signature, `iss`, `aud` and `exp`, at the credential and notification endpoints, and takes the issuer state from them; it does not read this context's read models. | `AccessTokenValidationService` | token format, shared signer |
+| issuance | Advertises `/auth/authorize`, `/auth/token` and `/auth/par` in its authorization server metadata, and whether interactive authorization is required. | `agent_issuance::state` | configuration of the routes |
+| application | Wires the context with `VerificationAuthorizationAdapter`, registers `unime` at start, and checks that the stored events of the four aggregates deserialize. | `agent_application::lib`, `event_verification` | wiring, start-up check |
+| API | Serves the routes under `/auth`. | `agent_api_http::v0::authorization` | routes |
+| holder (tests) | Until the cut-over of the holder, its tests ran this context as the authorization server of a fake issuer; `bc-holder` tests against a fake credential issuer of its own. | `agent_holder::offer::aggregate` tests (removed) | tests |
+
+What authorization uses of other contexts:
+
+| Context | Use by authorization | Where | Kind |
+| --- | --- | --- | --- |
+| issuance | The offer of a pre-authorized code and its transaction code, from the view `all_offers`; whether a public offer is active, from the view of public offers; the type `AccessTokenClaims`. The issuance model names the first two as its queries `list-offers` and `get-public-offer`, with the actor `authorization-server`. | `TokenIssuanceService` | direct reads of another context's views, shared type |
+| verification | Creates the OpenID4VP request of an interactive authorization and verifies the response, as commands on the verification context's authorization request: `create-authorization-request` and `verify-authorization-response`, whose actor is `authorization-server`. | `VerificationAuthorizationAdapter` (`infrastructure/adapters/verification-authorization`) | port of this context, implemented by verification |
+| secret manager | Signs access tokens with the preferred algorithm and DID method. | `AuthorizationServices::signer` | shared code |
+| configuration | Public URL, preferred signing algorithm and DID method. | `agent_shared::config` | configuration |

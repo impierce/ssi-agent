@@ -1,6 +1,6 @@
 use thiserror::Error;
 
-#[derive(Error, Debug)]
+#[derive(Error, Debug, strum::VariantNames)]
 pub enum ServerConfigError {
     #[error("Cannot update provisioned credential configuration during runtime")]
     UpdateProvisionedCredentialConfigurationError,

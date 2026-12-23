@@ -2,7 +2,7 @@ use serde::Deserialize;
 use shared_kernel::authorization::CommandOperation;
 use url::Url;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, strum::VariantNames)]
 #[serde(untagged)]
 pub enum ConnectionCommand {
     AddConnection { connection_id: String, url: Url },

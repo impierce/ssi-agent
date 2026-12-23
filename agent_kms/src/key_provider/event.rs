@@ -1,9 +1,9 @@
 use crate::key_provider::{aggregate::KeyProviderType, settings::KeyProviderSettings};
 use cqrs_es::DomainEvent;
 use serde::{Deserialize, Serialize};
-use strum::Display;
+use strum::{Display, VariantNames};
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Display)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Display, VariantNames)]
 pub enum KeyProviderEvent {
     KeyProviderAdded {
         provider_type: KeyProviderType,

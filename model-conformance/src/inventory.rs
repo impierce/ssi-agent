@@ -26,9 +26,21 @@ pub struct Inventory<'a> {
     pub commands_not_in_code: &'a [&'a str],
 }
 
-/// Every way the model and `inventory` disagree, one line each; empty if they agree.
+/// Every way the model and `inventory` disagree, one line each; empty if they agree. Each event is expected to be
+/// persisted under the name of its variant.
 #[must_use]
 pub fn check_inventory(model: &Model, inventory: &Inventory<'_>) -> Vec<String> {
+    check_inventory_with_event_types(model, inventory, str::to_string)
+}
+
+/// [`check_inventory`] for an aggregate whose events are persisted under another name than their variant's, which
+/// `event_type` gives for a variant, as `DomainEvent::event_type` does.
+#[must_use]
+pub fn check_inventory_with_event_types(
+    model: &Model,
+    inventory: &Inventory<'_>,
+    event_type: fn(&str) -> String,
+) -> Vec<String> {
     let Inventory {
         bounded_context,
         aggregate,
@@ -91,13 +103,14 @@ pub fn check_inventory(model: &Model, inventory: &Inventory<'_>) -> Vec<String> 
         inventory.event_variants,
         events,
         |problems, name, metadata, variant| {
+            let persisted = event_type(variant);
             match metadata.annotations.get(EVENT_TYPE) {
-            Some(event_type) if event_type == variant => {}
-            Some(event_type) => problems.push(format!(
-                "event `{name}`: `{EVENT_TYPE}` is `{event_type}`, but its variant `{variant}` is persisted as `{variant}`"
-            )),
-            None => problems.push(format!("event `{name}` has no `{EVENT_TYPE}` annotation")),
-        }
+                Some(annotated) if *annotated == persisted => {}
+                Some(annotated) => problems.push(format!(
+                    "event `{name}`: `{EVENT_TYPE}` is `{annotated}`, but its variant `{variant}` is persisted as `{persisted}`"
+                )),
+                None => problems.push(format!("event `{name}` has no `{EVENT_TYPE}` annotation")),
+            }
         },
     );
 
@@ -111,6 +124,69 @@ pub fn check_inventory(model: &Model, inventory: &Inventory<'_>) -> Vec<String> 
 /// If they disagree.
 pub fn assert_inventory(model: &Model, inventory: &Inventory<'_>) {
     let problems = check_inventory(model, inventory);
+    assert!(
+        problems.is_empty(),
+        "model and code disagree on aggregate `{}` of `{}`:\n  - {}",
+        inventory.aggregate,
+        inventory.bounded_context,
+        problems.join("\n  - ")
+    );
+}
+
+/// Panics with every way the model and `inventory` disagree, for events persisted under the name `event_type` gives
+/// (see [`check_inventory_with_event_types`]).
+///
+/// # Panics
+///
+/// If they disagree.
+pub fn assert_inventory_with_event_types(model: &Model, inventory: &Inventory<'_>, event_type: fn(&str) -> String) {
+    let problems = check_inventory_with_event_types(model, inventory, event_type);
+    assert!(
+        problems.is_empty(),
+        "model and code disagree on aggregate `{}` of `{}`:\n  - {}",
+        inventory.aggregate,
+        inventory.bounded_context,
+        problems.join("\n  - ")
+    );
+}
+
+/// [`check_inventory`] for an aggregate whose event enum has variants the model deliberately leaves out, such as one
+/// no command publishes, which `esdm lint` warns about. Each of `unmodelled_events` must be a variant of the event enum
+/// and must not be in the model; the other variants are compared as [`check_inventory`] compares them.
+#[must_use]
+pub fn check_inventory_except(model: &Model, inventory: &Inventory<'_>, unmodelled_events: &[&str]) -> Vec<String> {
+    let event_variants: Vec<&str> = inventory
+        .event_variants
+        .iter()
+        .copied()
+        .filter(|variant| !unmodelled_events.contains(variant))
+        .collect();
+    let mut problems = check_inventory(
+        model,
+        &Inventory {
+            event_variants: &event_variants,
+            ..*inventory
+        },
+    );
+    for variant in unmodelled_events {
+        if !inventory.event_variants.contains(variant) {
+            problems.push(format!(
+                "event variant `{}::{variant}` is listed as left out of the model, but the code has no such variant",
+                inventory.event_enum
+            ));
+        }
+    }
+    problems
+}
+
+/// Panics with every way the model and `inventory` disagree, apart from `unmodelled_events` (see
+/// [`check_inventory_except`]).
+///
+/// # Panics
+///
+/// If they disagree.
+pub fn assert_inventory_except(model: &Model, inventory: &Inventory<'_>, unmodelled_events: &[&str]) {
+    let problems = check_inventory_except(model, inventory, unmodelled_events);
     assert!(
         problems.is_empty(),
         "model and code disagree on aggregate `{}` of `{}`:\n  - {}",
@@ -302,6 +378,42 @@ metadata:
                 "command `dim`: `unicore.rust-type` `lighting::OtherCommand::Dim` is not a variant of `lighting::LampCommand`",
                 "event `switched-on` (lamp.esdm.yaml, document 4) has no `unicore.rust-type` annotation",
                 "event variant `lighting::LampEvent::SwitchedOn` is in the code but not in the model",
+            ]
+        );
+    }
+
+    #[test]
+    fn leaves_out_the_listed_events_only() {
+        let text = MODEL.to_string()
+            + r"
+---
+kind: event
+name: switched-off
+scope: { domain: home, boundedContext: lighting, aggregate: lamp }
+metadata:
+  annotations:
+    unicore.rust-type: lighting::LampEvent::SwitchedOff
+    unicore.event-type: SwitchedOff
+";
+        let commands = ["Dim", "SwitchOn"];
+
+        assert_eq!(
+            check_inventory_except(
+                &model(MODEL),
+                &inventory(&commands, &["SwitchedOn", "Broken"]),
+                &["Broken"]
+            ),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            check_inventory_except(
+                &model(&text),
+                &inventory(&commands, &["SwitchedOn", "SwitchedOff"]),
+                &["SwitchedOff", "Unplugged"]
+            ),
+            [
+                "event `switched-off` is in the model as `SwitchedOff`, but `lighting::LampEvent` has no such variant",
+                "event variant `lighting::LampEvent::Unplugged` is listed as left out of the model, but the code has no such variant",
             ]
         );
     }

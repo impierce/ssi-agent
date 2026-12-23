@@ -1,0 +1,57 @@
+apiVersion: schema.esdm.io/core/v1
+kind: bounded-context
+name: issuance
+scope:
+  domain: unicore
+description: >-
+  The OpenID4VCI credential issuer of the instance: it derives credential configurations from published templates of
+  the library context, creates credentials and credential offers, delivers offers by URL or by an email request,
+  serves nonces, verifies credential requests and signs credentials for the holder, keeps status lists and serves them
+  as status list tokens, records reissuances, and keeps the issuer's metadata.
+language: en
+ubiquitousLanguage:
+  - term: Credential Offer
+    definition: >-
+      The unit a wallet redeems: one holder, one pre-authorized code, one issued credential response. It belongs to
+      the holder of its first verified credential request, unless it is a public offer. Its ID is chosen by the API
+      client or generated.
+    avoid:
+      - term: Invitation
+        reason: Names a connection of the identity context.
+  - term: Public Offer
+    definition: >-
+      A record that marks a credential offer as redeemable by any number of wallets, for one template whose schema
+      fixes every claim, and whether it is online.
+  - term: Credential
+    definition: >-
+      A credential the issuer creates from a template's credential configuration and the claims of the API client,
+      unsigned until a wallet redeems its offer, or signed by the API client and kept as it is.
+  - term: Nonce
+    definition: >-
+      A `c_nonce` served at the nonce endpoint, which a key proof of a credential request carries; redeemed once by
+      the credential endpoint.
+  - term: Status List
+    definition: >-
+      A Token Status List of 8192 two-bit entries; every credential the instance signs gets an entry. Entries not in
+      use hold random values.
+  - term: Server Config
+    definition: >-
+      The credential issuer metadata, the authorization server metadata and the credential configurations, one
+      record for the instance.
+  - term: Credential Configuration
+    definition: >-
+      What the credential issuer metadata advertises of a published template, under the template's ID, with the
+      template's holder authorization.
+  - term: Reissuance
+    definition: >-
+      The record that a new credential and offer replace an issued credential.
+  - term: Credential Offer String
+    definition: >-
+      The `openid-credential-offer://` value a wallet consumes, by value or with a `credential_offer_uri`; the code
+      calls it the form-URL-encoded credential offer.
+    avoid:
+      - term: Offer Link
+        reason: Names the landing page URL of an email request.
+metadata:
+  annotations:
+    unicore.crate: agent_issuance

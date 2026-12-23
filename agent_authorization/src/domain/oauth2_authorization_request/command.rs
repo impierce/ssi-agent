@@ -4,7 +4,7 @@ use shared_kernel::authorization::CommandOperation;
 
 // TODO: remove this clippy allow
 #[allow(clippy::large_enum_variant)]
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, strum::VariantNames)]
 #[serde(untagged)]
 pub enum OAuth2AuthorizationRequestCommand {
     CreateOAuth2AuthorizationRequest {

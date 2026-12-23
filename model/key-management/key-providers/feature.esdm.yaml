@@ -1,0 +1,330 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: key-providers
+scope:
+  domain: unicore
+  boundedContext: key-management
+  aggregate: key-providers
+description: >-
+  Behaviour of the key providers under a profile other than `development`, as in production: the in-memory provider
+  may not be used, and one added under the `development` profile on the same event store is hidden.
+scenarios:
+  - name: add-aws-provider
+    description: The name is kept trimmed.
+    given: []
+    when:
+      command: add-key-provider
+      actor: api-client
+      data: { provider_type: aws_kms_ambient, name: "  Production keys ", settings: null }
+    then:
+      events:
+        - event: added
+          data: { provider_type: aws_kms_ambient, name: Production keys }
+
+  - name: add-aws-provider-without-settings-member
+    description: The settings may be left out of the command.
+    given: []
+    when:
+      command: add-key-provider
+      actor: api-client
+      data: { provider_type: aws_kms_ambient, name: Production keys }
+    then:
+      events:
+        - event: added
+          data: { provider_type: aws_kms_ambient, name: Production keys }
+
+  - name: add-stackit-provider
+    given: []
+    when:
+      command: add-key-provider
+      actor: api-client
+      data:
+        provider_type: stackit_kms
+        name: Customer keys
+        settings: &stackit
+          projectId: 4a1d2f6e-0f33-4c55-9b56-6f8e8a2b1c3d
+          region: eu01
+          keyRingId: 9c0e7b52-5d2a-4f0e-8a51-3b6d1e2f4a7c
+          serviceAccountEmail: unicore-kms@sa.stackit.cloud
+    then:
+      events:
+        - event: added
+          data: { provider_type: stackit_kms, name: Customer keys, settings: *stackit }
+
+  - name: add-in-memory-provider-outside-development
+    given: []
+    when:
+      command: add-key-provider
+      actor: api-client
+      data: { provider_type: in_memory, name: Local keys, settings: null }
+    then:
+      rejection:
+        invariant: development-provider-in-development-only
+
+  - name: add-hidden-in-memory-provider-again
+    description: >-
+      An in-memory provider added under the `development` profile is hidden; adding it again is refused as a
+      development provider, not as one added already.
+    given:
+      - event: added
+        data: { provider_type: in_memory, name: Local keys }
+    when:
+      command: add-key-provider
+      actor: api-client
+      data: { provider_type: in_memory, name: Other keys, settings: null }
+    then:
+      rejection:
+        invariant: development-provider-in-development-only
+
+  - name: add-second-provider-of-a-type
+    given:
+      - event: added
+        data: { provider_type: aws_kms_ambient, name: Production keys }
+    when:
+      command: add-key-provider
+      actor: api-client
+      data: { provider_type: aws_kms_ambient, name: Other keys, settings: null }
+    then:
+      rejection:
+        invariant: one-provider-per-type
+
+  - name: add-second-provider-of-a-type-with-blank-name
+    description: A second provider of a type is refused before its name is checked.
+    given:
+      - event: added
+        data: { provider_type: aws_kms_ambient, name: Production keys }
+    when:
+      command: add-key-provider
+      actor: api-client
+      data: { provider_type: aws_kms_ambient, name: "   ", settings: null }
+    then:
+      rejection:
+        invariant: one-provider-per-type
+
+  - name: add-provider-with-blank-name
+    given: []
+    when:
+      command: add-key-provider
+      actor: api-client
+      data: { provider_type: aws_kms_ambient, name: "   ", settings: null }
+    then:
+      rejection:
+        invariant: provider-name-present
+
+  - name: add-stackit-provider-with-blank-name-and-without-settings
+    description: The name is checked before the settings.
+    given: []
+    when:
+      command: add-key-provider
+      actor: api-client
+      data: { provider_type: stackit_kms, name: "", settings: null }
+    then:
+      rejection:
+        invariant: provider-name-present
+
+  - name: add-provider-with-name-of-another
+    given:
+      - event: added
+        data: { provider_type: aws_kms_ambient, name: Keys }
+    when:
+      command: add-key-provider
+      actor: api-client
+      data: { provider_type: stackit_kms, name: " Keys ", settings: *stackit }
+    then:
+      rejection:
+        invariant: provider-name-unique
+
+  - name: add-provider-with-name-of-another-in-other-case
+    description: Names are compared exactly; one that differs only in case is taken.
+    given:
+      - event: added
+        data: { provider_type: aws_kms_ambient, name: Keys }
+    when:
+      command: add-key-provider
+      actor: api-client
+      data: { provider_type: stackit_kms, name: keys, settings: *stackit }
+    then:
+      events:
+        - event: added
+          data: { provider_type: stackit_kms, name: keys, settings: *stackit }
+
+  - name: add-provider-with-name-of-hidden-in-memory-provider
+    description: The name of a hidden development provider is free.
+    given:
+      - event: added
+        data: { provider_type: in_memory, name: Keys }
+    when:
+      command: add-key-provider
+      actor: api-client
+      data: { provider_type: aws_kms_ambient, name: Keys, settings: null }
+    then:
+      events:
+        - event: added
+          data: { provider_type: aws_kms_ambient, name: Keys }
+
+  - name: add-stackit-provider-without-settings
+    given: []
+    when:
+      command: add-key-provider
+      actor: api-client
+      data: { provider_type: stackit_kms, name: Customer keys, settings: null }
+    then:
+      rejection:
+        invariant: settings-for-types-that-need-them
+
+  - name: add-aws-provider-with-settings
+    given: []
+    when:
+      command: add-key-provider
+      actor: api-client
+      data: { provider_type: aws_kms_ambient, name: Production keys, settings: *stackit }
+    then:
+      rejection:
+        invariant: settings-of-the-provider-type
+
+  - name: add-provider-again-after-removal
+    given:
+      - event: added
+        data: { provider_type: stackit_kms, name: Customer keys, settings: *stackit }
+      - event: removed
+        data: { provider_type: stackit_kms }
+    when:
+      command: add-key-provider
+      actor: api-client
+      data:
+        provider_type: stackit_kms
+        name: Customer keys
+        settings: &other-key-ring
+          projectId: 4a1d2f6e-0f33-4c55-9b56-6f8e8a2b1c3d
+          region: eu01
+          keyRingId: 0b6f3c1e-7d1a-4c2e-9f3b-5a8d2e6c4b1f
+          serviceAccountEmail: unicore-kms@sa.stackit.cloud
+    then:
+      events:
+        - event: added
+          data: { provider_type: stackit_kms, name: Customer keys, settings: *other-key-ring }
+
+  - name: remove-provider
+    given:
+      - event: added
+        data: { provider_type: stackit_kms, name: Customer keys, settings: *stackit }
+    when:
+      command: remove-key-provider
+      actor: api-client
+      data: { provider_type: stackit_kms }
+    then:
+      events:
+        - event: removed
+          data: { provider_type: stackit_kms }
+
+  - name: remove-provider-never-added
+    given:
+      - event: added
+        data: { provider_type: stackit_kms, name: Customer keys, settings: *stackit }
+    when:
+      command: remove-key-provider
+      actor: api-client
+      data: { provider_type: aws_kms_ambient }
+    then:
+      rejection:
+        invariant: removed-only-if-added
+
+  - name: remove-removed-provider
+    given:
+      - event: added
+        data: { provider_type: aws_kms_ambient, name: Production keys }
+      - event: removed
+        data: { provider_type: aws_kms_ambient }
+    when:
+      command: remove-key-provider
+      actor: api-client
+      data: { provider_type: aws_kms_ambient }
+    then:
+      rejection:
+        invariant: removed-only-if-added
+
+  - name: remove-hidden-in-memory-provider
+    given:
+      - event: added
+        data: { provider_type: in_memory, name: Local keys }
+    when:
+      command: remove-key-provider
+      actor: api-client
+      data: { provider_type: in_memory }
+    then:
+      rejection:
+        invariant: removed-only-if-added
+---
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: key-providers-in-development
+scope:
+  domain: unicore
+  boundedContext: key-management
+  aggregate: key-providers
+description: Behaviour of the key providers under the `development` profile, where the in-memory provider may be used.
+scenarios:
+  - name: add-in-memory-provider-in-development
+    given: []
+    when:
+      command: add-key-provider
+      actor: api-client
+      data: { provider_type: in_memory, name: Local keys, settings: null }
+    then:
+      events:
+        - event: added
+          data: { provider_type: in_memory, name: Local keys }
+
+  - name: add-in-memory-provider-again-in-development
+    given:
+      - event: added
+        data: { provider_type: in_memory, name: Local keys }
+    when:
+      command: add-key-provider
+      actor: api-client
+      data: { provider_type: in_memory, name: Other keys, settings: null }
+    then:
+      rejection:
+        invariant: one-provider-per-type
+
+  - name: add-provider-with-name-of-in-memory-provider-in-development
+    given:
+      - event: added
+        data: { provider_type: in_memory, name: Keys }
+    when:
+      command: add-key-provider
+      actor: api-client
+      data: { provider_type: aws_kms_ambient, name: Keys, settings: null }
+    then:
+      rejection:
+        invariant: provider-name-unique
+
+  - name: add-in-memory-provider-with-settings-in-development
+    given: []
+    when:
+      command: add-key-provider
+      actor: api-client
+      data:
+        provider_type: in_memory
+        name: Local keys
+        settings:
+          projectId: 4a1d2f6e-0f33-4c55-9b56-6f8e8a2b1c3d
+          region: eu01
+          keyRingId: 9c0e7b52-5d2a-4f0e-8a51-3b6d1e2f4a7c
+          serviceAccountEmail: unicore-kms@sa.stackit.cloud
+    then:
+      rejection:
+        invariant: settings-of-the-provider-type
+
+  - name: remove-in-memory-provider-in-development
+    given:
+      - event: added
+        data: { provider_type: in_memory, name: Local keys }
+    when:
+      command: remove-key-provider
+      actor: api-client
+      data: { provider_type: in_memory }
+    then:
+      events:
+        - event: removed
+          data: { provider_type: in_memory }

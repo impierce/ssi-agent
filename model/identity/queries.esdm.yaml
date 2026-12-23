@@ -1,0 +1,306 @@
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-profile
+scope:
+  domain: unicore
+  boundedContext: identity
+description: Reads the profile of the organisation, as the management API shows it.
+readModel: profiles
+result:
+  type: [object, "null"]
+  description: >-
+    The profile in camelCase, without its ID; fields without a value are left out, `source` is always there. `null`
+    if there is no profile (`404` in the HTTP API).
+  properties:
+    displayName: { type: string }
+    description: { type: string }
+    logo: { type: object }
+    country: { type: string }
+    source: { enum: [Provisioned, Default, Runtime, None] }
+actors:
+  - api-client
+metadata:
+  annotations:
+    unicore.operation: identity.profile.get
+    unicore.openapi-operation-id: get_profile
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-all-documents
+scope:
+  domain: unicore
+  boundedContext: identity
+description: Lists the DID documents of the organisation, as the management API shows them.
+readModel: documents
+parameters:
+  type: object
+  properties:
+    did_method: { enum: ["did:jwk", "did:key", "did:web"], description: Only documents of this DID method. }
+result:
+  type: array
+  description: The documents as the read model holds them, with every field.
+  items: { type: object }
+constraints:
+  - name: newest-first
+    rule: Documents are listed in the reverse order of their first event.
+actors:
+  - api-client
+metadata:
+  annotations:
+    unicore.operation: identity.documents.list
+    unicore.openapi-operation-id: get_all_documents
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-document-by-id
+scope:
+  domain: unicore
+  boundedContext: identity
+description: Reads one DID document of the organisation, as the management API shows it.
+readModel: documents
+parameters:
+  type: object
+  properties:
+    document_id: { type: string }
+  required: [document_id]
+result:
+  type: [object, "null"]
+  description: The document with every field; `null` if there is none (`404` in the HTTP API).
+actors:
+  - api-client
+metadata:
+  annotations:
+    unicore.operation: identity.documents.get
+    unicore.openapi-operation-id: get_document_by_id
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-did-web-document
+scope:
+  domain: unicore
+  boundedContext: identity
+description: >-
+  Serves the `did:web` DID document of the instance at `/.well-known/did.json`, without authentication, to whoever
+  resolves its `did:web`.
+readModel: documents
+result:
+  type: [object, "null"]
+  description: >-
+    The DID document of the first document, in the order of their first event, that is `did:web`, not `Disabled` and
+    has one; `null` if there is none (`404` in the HTTP API).
+actors:
+  - public-resolver
+metadata:
+  annotations:
+    unicore.openapi-operation-id: well_known_did_json
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-signing-keys
+scope:
+  domain: unicore
+  boundedContext: identity
+description: >-
+  Lists, per algorithm of the `did:web` document, the verification method that signs now, the one selected, and why
+  the selected one cannot sign. Mounted only with the Key Management System.
+readModel: documents
+result:
+  type: array
+  items:
+    type: object
+    properties:
+      algorithm: { enum: [ES256, EdDSA] }
+      verificationMethodId: { type: string }
+      selectedVerificationMethodId: { type: [string, "null"] }
+      problem: { type: [string, "null"] }
+    required: [algorithm, verificationMethodId, selectedVerificationMethodId, problem]
+constraints:
+  - name: from-the-signing-cache
+    rule: >-
+      The algorithms are those of the keys of the first enabled `did:web` document, in the order of its verification
+      methods. The method that signs now is read from the signing cache of the secret manager, which follows the
+      documents and the state of the keys the Key Management System gave (`synchronize_subject`); an algorithm without
+      an entry there is left out. Without an enabled `did:web` document the list is empty.
+  - name: problem-of-the-selected-key
+    rule: >-
+      `problem` says why the selected method cannot sign while another signs; else why the signing method's key is
+      unavailable or gone; `null` says only that no signature with it has failed yet.
+actors:
+  - api-client
+metadata:
+  annotations:
+    unicore.operation: identity.documents.list
+    unicore.openapi-operation-id: get_signing_keys
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-verification-method-of-key
+scope:
+  domain: unicore
+  boundedContext: identity
+description: >-
+  The verification method a key of the Key Management System was added as, in any document, selected or not.
+  Internal: it has no route and is not authorized. The key-management context asks it before it deletes a key.
+readModel: documents
+parameters:
+  type: object
+  properties:
+    key_id: { type: string }
+  required: [key_id]
+result:
+  type: [string, "null"]
+  description: The verification method; `null` if no document has the key.
+actors:
+  - key-management
+metadata:
+  annotations:
+    unicore.rust-fn: agent_identity::document::keys::verification_method_of_key
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-identity-services
+scope:
+  domain: unicore
+  boundedContext: identity
+description: Lists the identity services that are not deleted, as the management API shows them.
+readModel: services
+result:
+  type: array
+  description: The services in the reverse order of their first event.
+  items:
+    type: object
+    description: The service without `is_deleted`.
+    properties:
+      id: { type: string }
+      service: { type: [object, "null"] }
+      presentations: { type: array, items: { type: object } }
+      resource: { type: [object, "null"] }
+      origins: { type: array, items: { type: string } }
+    required: [id, service, presentations, resource, origins]
+actors:
+  - api-client
+metadata:
+  annotations:
+    unicore.operation: identity.services.list
+    unicore.openapi-operation-id: list_identity_services
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-identity-service
+scope:
+  domain: unicore
+  boundedContext: identity
+description: Reads one identity service, as the management API shows it.
+readModel: services
+parameters:
+  type: object
+  properties:
+    service_id: { type: string }
+  required: [service_id]
+result:
+  type: [object, "null"]
+  description: The service as `list-identity-services` shows it; `null` if there is none or it is deleted (`404`).
+actors:
+  - api-client
+metadata:
+  annotations:
+    unicore.operation: identity.services.get
+    unicore.openapi-operation-id: get_identity_service
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-did-configuration
+scope:
+  domain: unicore
+  boundedContext: identity
+description: >-
+  Serves the DID configuration resource of the linked domains at `/.well-known/did-configuration.json`, without
+  authentication.
+readModel: services
+result:
+  type: [object, "null"]
+  description: >-
+    The resource of `linked-domains-service`, its `@context` and Domain Linkage Credentials; `null` if no domain is
+    linked (`404`).
+actors:
+  - public-resolver
+metadata:
+  annotations:
+    unicore.openapi-operation-id: well_known_did_configuration_json
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-linked-verifiable-presentation
+scope:
+  domain: unicore
+  boundedContext: identity
+description: >-
+  Serves a published presentation at `/linked-verifiable-presentations/<ID>`, without authentication, as
+  `application/jwt`.
+readModel: services
+parameters:
+  type: object
+  properties:
+    presentation_id: { type: string }
+  required: [presentation_id]
+result:
+  type: [string, "null"]
+  description: The signed presentation; `null` if it is not published or the holder no longer has it (`404`).
+constraints:
+  - name: from-the-holder
+    rule: >-
+      Whether the presentation is published is read from `linked-verifiable-presentation-service`; the presentation
+      itself is asked from the holder context each time (`LinkedVerifiablePresentationSource`, the holder's query
+      `get-signed-holder-presentation`).
+actors:
+  - public-resolver
+metadata:
+  annotations:
+    unicore.openapi-operation-id: get_linked_verifiable_presentation_by_id
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-all-connections
+scope:
+  domain: unicore
+  boundedContext: identity
+description: Lists the connections that are not removed, as the management API shows them.
+readModel: connections
+parameters:
+  type: object
+  properties:
+    url: { type: string, description: "Only connections whose URL is this one, once parsed as a URL." }
+    did: { type: string, description: Only connections that have this DID. }
+result:
+  type: array
+  description: The connections in the reverse order of their first event, with every field but `deleted`.
+  items: { type: object }
+actors:
+  - api-client
+metadata:
+  annotations:
+    unicore.operation: identity.connections.list
+    unicore.openapi-operation-id: get_all_connections
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-connection-by-id
+scope:
+  domain: unicore
+  boundedContext: identity
+description: Reads one connection, as the management API shows it.
+readModel: connections
+parameters:
+  type: object
+  properties:
+    connection_id: { type: string }
+  required: [connection_id]
+result:
+  type: [object, "null"]
+  description: The connection with every field but `deleted`; `null` if there is none or it is removed (`404`).
+actors:
+  - api-client
+metadata:
+  annotations:
+    unicore.operation: identity.connections.get
+    unicore.openapi-operation-id: get_connection_by_id

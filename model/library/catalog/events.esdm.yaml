@@ -15,7 +15,7 @@ data:
       properties:
         name: { type: string }
         description: { type: string }
-        icon: { type: [string, "null"], description: Stored as given; any string, a `data:` URI included. }
+        icon: { type: [string, "null"], description: "Stored as given; any string, a `data:` URI included." }
       required: [name, description, icon]
     visibility: { enum: [Public, Private] }
   required: [id, display, visibility]

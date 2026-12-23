@@ -1,0 +1,48 @@
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-event-publisher-by-id
+scope:
+  domain: unicore
+  boundedContext: event-publishing
+description: >-
+  Reads one event publisher: `GET /v0/get-event-publisher-by-id/<id>`. The routes that create and update a publisher
+  answer with the same, read right after the command.
+readModel: event-publishers
+parameters:
+  type: object
+  properties:
+    id: { type: string }
+  required: [id]
+result:
+  type: [object, "null"]
+  description: >-
+    The publisher in camelCase, with `publisherType` repeated outside `config`, header values as `****`, and no
+    `description` without one; `null` for a publisher never created or deleted, which the route answers with `404`.
+actors:
+  - api-client
+metadata:
+  annotations:
+    unicore.operation: event_publishing.publishers.read
+    unicore.openapi-operation-id: get_event_publisher_by_id
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-event-publisher-list
+scope:
+  domain: unicore
+  boundedContext: event-publishing
+description: "Reads every event publisher that is not deleted: `GET /v0/get-event-publisher-list`."
+readModel: event-publishers
+parameters:
+  type: object
+  additionalProperties: false
+result:
+  type: array
+  description: The publishers as `get-event-publisher-by-id` answers them, by creation time and then ID.
+  items: { type: object }
+actors:
+  - api-client
+metadata:
+  annotations:
+    unicore.operation: event_publishing.publishers.read
+    unicore.openapi-operation-id: get_event_publisher_list

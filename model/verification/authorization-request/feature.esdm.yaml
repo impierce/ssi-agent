@@ -1,0 +1,471 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: authorization-request
+scope:
+  domain: unicore
+  boundedContext: verification
+  aggregate: authorization-request
+description: >-
+  Behaviour of an authorization request, with the test configuration: the public URL
+  `https://my-domain.example.org`, the display name `UniCore`, `did:jwk` and `did:key` enabled, `ES256` and `EdDSA`
+  enabled with `EdDSA` preferred.
+scenarios:
+  - name: create-siopv2-request
+    description: Without a DCQL query, the request is a SIOPv2 request for an ID token.
+    given: []
+    when:
+      command: create-authorization-request
+      actor: api-client
+      data:
+        state: state-1
+        nonce: example-nonce
+        dcql_query: null
+        alternative_response_mode: null
+    then:
+      events:
+        - event: created
+          data:
+            authorization_request: &siopv2-request
+              client_id: <DID of the verifier>
+              redirect_uri: https://my-domain.example.org/redirect
+              state: state-1
+              response_type: id_token
+              scope: openid
+              response_mode: direct_post
+              nonce: example-nonce
+              client_metadata: &siopv2-client-metadata
+                client_name: UniCore
+                logo_uri: https://www.impierce.com/external/impierce-icon.png
+                subject_syntax_types_supported: [did:jwk, did:key]
+                id_token_signed_response_alg: ES256
+                id_token_signing_alg_values_supported: [ES256, EdDSA]
+        - event: form-url-encoded-created
+          data:
+            form_url_encoded_authorization_request: <SIOPv2 request of state-1 by reference>
+
+  - name: create-oid4vp-request
+    description: With a DCQL query, the request is an OpenID4VP request for a VP token, answered by `direct_post`.
+    given: []
+    when:
+      command: create-authorization-request
+      actor: api-client
+      data:
+        state: state-1
+        nonce: example-nonce
+        dcql_query: &dcql-query
+          credentials:
+            - id: example-credential
+              format: jwt_vc_json
+              meta: { type_values: [[VerifiableCredential, ExampleCredential]] }
+              claims:
+                - path: [credentialSubject, example_claim]
+        alternative_response_mode: null
+    then:
+      events:
+        - event: created
+          data:
+            authorization_request: &oid4vp-request
+              client_id: <OpenID4VP client ID of the verifier>
+              response_uri: https://my-domain.example.org/redirect
+              state: state-1
+              response_type: vp_token
+              dcql_query: &stored-dcql-query
+                credentials:
+                  - id: example-credential
+                    format: jwt_vc_json
+                    meta: { type_values: [[VerifiableCredential, ExampleCredential]] }
+                    require_cryptographic_holder_binding: true
+                    claims:
+                      - path: [credentialSubject, example_claim]
+              response_mode: direct_post
+              scope: openid
+              nonce: example-nonce
+              client_metadata: &oid4vp-client-metadata
+                client_name: UniCore
+                logo_uri: https://www.impierce.com/external/impierce-icon.png
+                vp_formats_supported:
+                  jwt_vc_json: { alg_values: [ES256, EdDSA] }
+                  dc+sd-jwt: { sd-jwt_alg_values: [ES256], kb-jwt_alg_values: [ES256] }
+                  vc+sd-jwt: { sd-jwt_alg_values: [ES256], kb-jwt_alg_values: [ES256] }
+                subject_syntax_types_supported: [did:jwk, did:key]
+        - event: form-url-encoded-created
+          data:
+            form_url_encoded_authorization_request: <OpenID4VP request of state-1 by reference>
+
+  - name: create-oid4vp-request-with-alternative-response-mode
+    description: >-
+      An alternative response mode replaces `direct_post` in an OpenID4VP request. No route sends one; the
+      authorization context changes the response mode in its copy of the request instead.
+    given: []
+    when:
+      command: create-authorization-request
+      actor: authorization-server
+      data:
+        state: state-1
+        nonce: example-nonce
+        dcql_query: *dcql-query
+        alternative_response_mode: iae_post
+    then:
+      events:
+        - event: created
+          data:
+            authorization_request:
+              client_id: <OpenID4VP client ID of the verifier>
+              response_uri: https://my-domain.example.org/redirect
+              state: state-1
+              response_type: vp_token
+              dcql_query: *stored-dcql-query
+              response_mode: iae_post
+              scope: openid
+              nonce: example-nonce
+              client_metadata: *oid4vp-client-metadata
+        - event: form-url-encoded-created
+          data:
+            form_url_encoded_authorization_request: <OpenID4VP request of state-1 by reference>
+
+  - name: create-siopv2-request-with-alternative-response-mode
+    description: A SIOPv2 request is answered by `direct_post` whatever the command says.
+    given: []
+    when:
+      command: create-authorization-request
+      actor: api-client
+      data:
+        state: state-1
+        nonce: example-nonce
+        dcql_query: null
+        alternative_response_mode: iae_post
+    then:
+      events:
+        - event: created
+          data:
+            authorization_request: *siopv2-request
+        - event: form-url-encoded-created
+          data:
+            form_url_encoded_authorization_request: <SIOPv2 request of state-1 by reference>
+
+  - name: create-request-with-empty-state
+    description: >-
+      The authorization context sends the empty string as `state` for an interactive authorization without issuer
+      state; the request URI then ends in `/request/`.
+    given: []
+    when:
+      command: create-authorization-request
+      actor: authorization-server
+      data:
+        state: ""
+        nonce: example-nonce
+        dcql_query: null
+        alternative_response_mode: null
+    then:
+      events:
+        - event: created
+          data:
+            authorization_request:
+              client_id: <DID of the verifier>
+              redirect_uri: https://my-domain.example.org/redirect
+              state: ""
+              response_type: id_token
+              scope: openid
+              response_mode: direct_post
+              nonce: example-nonce
+              client_metadata: *siopv2-client-metadata
+        - event: form-url-encoded-created
+          data:
+            form_url_encoded_authorization_request: <SIOPv2 request of the empty state by reference>
+
+  - name: create-request-again
+    description: >-
+      A request created, signed and verified is created again under its ID: the request and the request by reference
+      are replaced.
+    given:
+      - event: created
+        data:
+          authorization_request: *siopv2-request
+      - event: form-url-encoded-created
+        data:
+          form_url_encoded_authorization_request: <SIOPv2 request of state-1 by reference>
+      - event: object-signed
+        data:
+          signed_authorization_request_object: example-signed-request-object
+      - event: siopv2-authorization-response-verified
+        data:
+          id_token: example-id-token
+          state: state-1
+          validated: true
+    when:
+      command: create-authorization-request
+      actor: api-client
+      data:
+        state: state-1
+        nonce: example-nonce
+        dcql_query: *dcql-query
+        alternative_response_mode: null
+    then:
+      events:
+        - event: created
+          data:
+            authorization_request: *oid4vp-request
+        - event: form-url-encoded-created
+          data:
+            form_url_encoded_authorization_request: <OpenID4VP request of state-1 by reference>
+
+  - name: sign-siopv2-request
+    given:
+      - event: created
+        data:
+          authorization_request: *siopv2-request
+      - event: form-url-encoded-created
+        data:
+          form_url_encoded_authorization_request: <SIOPv2 request of state-1 by reference>
+    when:
+      command: sign-authorization-request-object
+      actor: instance
+      data: {}
+    then:
+      events:
+        - event: object-signed
+          data:
+            signed_authorization_request_object: <SIOPv2 request object of state-1 signed by the verifier>
+
+  - name: sign-oid4vp-request
+    given:
+      - event: created
+        data:
+          authorization_request: *oid4vp-request
+      - event: form-url-encoded-created
+        data:
+          form_url_encoded_authorization_request: <OpenID4VP request of state-1 by reference>
+    when:
+      command: sign-authorization-request-object
+      actor: instance
+      data: {}
+    then:
+      events:
+        - event: object-signed
+          data:
+            signed_authorization_request_object: <OpenID4VP request object of state-1 signed by the verifier>
+
+  - name: sign-request-again
+    description: A signed request object is signed again.
+    given:
+      - event: created
+        data:
+          authorization_request: *siopv2-request
+      - event: form-url-encoded-created
+        data:
+          form_url_encoded_authorization_request: <SIOPv2 request of state-1 by reference>
+      - event: object-signed
+        data:
+          signed_authorization_request_object: example-signed-request-object
+    when:
+      command: sign-authorization-request-object
+      actor: instance
+      data: {}
+    then:
+      events:
+        - event: object-signed
+          data:
+            signed_authorization_request_object: <SIOPv2 request object of state-1 signed by the verifier>
+
+  - name: sign-unknown-request
+    given: []
+    when:
+      command: sign-authorization-request-object
+      actor: instance
+      data: {}
+    then:
+      rejection:
+        invariant: request-created
+
+  - name: verify-siopv2-response
+    given:
+      - event: created
+        data:
+          authorization_request: *siopv2-request
+      - event: form-url-encoded-created
+        data:
+          form_url_encoded_authorization_request: <SIOPv2 request of state-1 by reference>
+      - event: object-signed
+        data:
+          signed_authorization_request_object: example-signed-request-object
+    when:
+      command: verify-authorization-response
+      actor: wallet
+      data:
+        authorization_response:
+          id_token: <ID token of the holder for state-1>
+          state: state-1
+    then:
+      events:
+        - event: siopv2-authorization-response-verified
+          data:
+            id_token: <ID token of the holder for state-1>
+            state: state-1
+            validated: true
+
+  - name: verify-siopv2-response-with-invalid-signature
+    given:
+      - event: created
+        data:
+          authorization_request: *siopv2-request
+    when:
+      command: verify-authorization-response
+      actor: wallet
+      data:
+        authorization_response:
+          id_token: <ID token of the holder with an invalid signature>
+          state: state-1
+    then:
+      rejection:
+        invariant: id-token-signature-valid
+
+  - name: verify-siopv2-response-again
+    description: A second response is refused, with the error of an invalid OpenID4VP response also for SIOPv2.
+    given:
+      - event: created
+        data:
+          authorization_request: *siopv2-request
+      - event: siopv2-authorization-response-verified
+        data:
+          id_token: example-id-token
+          state: state-1
+          validated: true
+    when:
+      command: verify-authorization-response
+      actor: wallet
+      data:
+        authorization_response:
+          id_token: <ID token of the holder for state-1>
+          state: state-1
+    then:
+      rejection:
+        invariant: verified-once-and-vp-token-valid
+
+  - name: verify-response-of-request-created-again-after-verification
+    description: Creating a verified request again keeps it verified, so no response to the new request is taken.
+    given:
+      - event: created
+        data:
+          authorization_request: *siopv2-request
+      - event: siopv2-authorization-response-verified
+        data:
+          id_token: example-id-token
+          state: state-1
+          validated: true
+      - event: created
+        data:
+          authorization_request: *siopv2-request
+    when:
+      command: verify-authorization-response
+      actor: wallet
+      data:
+        authorization_response:
+          id_token: <ID token of the holder for state-1>
+          state: state-1
+    then:
+      rejection:
+        invariant: verified-once-and-vp-token-valid
+
+  - name: verify-oid4vp-response
+    description: The event carries the decoded credentials of the presentation, with all their claims.
+    given:
+      - event: created
+        data:
+          authorization_request: *oid4vp-request
+      - event: form-url-encoded-created
+        data:
+          form_url_encoded_authorization_request: <OpenID4VP request of state-1 by reference>
+      - event: object-signed
+        data:
+          signed_authorization_request_object: example-signed-request-object
+    when:
+      command: verify-authorization-response
+      actor: wallet
+      data:
+        authorization_response:
+          vp_token: <VP token of the holder for state-1>
+          state: state-1
+    then:
+      events:
+        - event: oid4vp-authorization-response-verified
+          data:
+            vp_token:
+              example-credential:
+                - "@context": [https://www.w3.org/2018/credentials/v1]
+                  type: [VerifiableCredential, ExampleCredential]
+                  issuer: <DID of the credential issuer>
+                  issuanceDate: "2026-01-01T00:00:00Z"
+                  expirationDate: "2100-01-01T00:00:00Z"
+                  credentialSubject:
+                    id: <DID of the holder>
+                    example_claim: example-value
+            state: state-1
+            validated: true
+
+  - name: verify-oid4vp-response-for-another-nonce
+    given:
+      - event: created
+        data:
+          authorization_request: *oid4vp-request
+    when:
+      command: verify-authorization-response
+      actor: wallet
+      data:
+        authorization_response:
+          vp_token: <VP token of the holder for another nonce>
+          state: state-1
+    then:
+      rejection:
+        invariant: verified-once-and-vp-token-valid
+
+  - name: verify-oid4vp-response-to-siopv2-request
+    given:
+      - event: created
+        data:
+          authorization_request: *siopv2-request
+    when:
+      command: verify-authorization-response
+      actor: wallet
+      data:
+        authorization_response:
+          vp_token: <VP token of the holder for state-1>
+          state: state-1
+    then:
+      rejection:
+        invariant: verified-once-and-vp-token-valid
+
+  - name: verify-oid4vp-response-again
+    given:
+      - event: created
+        data:
+          authorization_request: *oid4vp-request
+      - event: oid4vp-authorization-response-verified
+        data:
+          vp_token:
+            example-credential:
+              - credentialSubject: { example_claim: example-value }
+          state: state-1
+          validated: true
+    when:
+      command: verify-authorization-response
+      actor: authorization-server
+      data:
+        authorization_response:
+          vp_token: <VP token of the holder for state-1>
+          state: state-1
+    then:
+      rejection:
+        invariant: verified-once-and-vp-token-valid
+
+  - name: verify-oid4vp-response-of-unknown-request
+    given: []
+    when:
+      command: verify-authorization-response
+      actor: authorization-server
+      data:
+        authorization_response:
+          vp_token: <VP token of the holder for state-1>
+          state: state-1
+    then:
+      rejection:
+        invariant: request-created

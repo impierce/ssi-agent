@@ -10,7 +10,7 @@ use oid4vci::{
 use serde::Deserialize;
 use shared_kernel::authorization::CommandOperation;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, strum::VariantNames)]
 pub enum OfferCommand {
     CreateCredentialOffer {
         offer_id: String,

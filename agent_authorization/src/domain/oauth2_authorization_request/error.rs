@@ -1,6 +1,6 @@
 use thiserror::Error;
 
-#[derive(Error, Debug)]
+#[derive(Error, Debug, strum::VariantNames)]
 pub enum OAuth2AuthorizationRequestError {
     #[error("Failed to create OpenID4VP presentation request: {0}")]
     OpenID4VpCreationError(anyhow::Error),

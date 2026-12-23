@@ -1,0 +1,184 @@
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: linked-domains-added
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: service
+description: >-
+  Origins were linked, and the credentials of every linked origin issued.
+data:
+  type: object
+  properties:
+    service_id: { type: string }
+    service:
+      type: object
+      description: >-
+        The `LinkedDomains` entry for the documents, under the ID `did:place:holder#<service ID>`; its endpoint is the
+        one origin as a string, or `{ origins: [...] }` for several.
+      properties:
+        id: { type: string }
+        type: { type: string }
+        serviceEndpoint: { type: [string, object] }
+      required: [id, type, serviceEndpoint]
+    resource:
+      type: object
+      description: The DID configuration resource with every Domain Linkage Credential, a JWT each.
+      properties:
+        LinkedDomains:
+          type: object
+          properties:
+            "@context": { type: string }
+            linked_dids: { type: array, items: { type: string } }
+          required: ["@context", linked_dids]
+      required: [LinkedDomains]
+    is_deleted: { const: false }
+    origins: { type: array, items: { type: string } }
+  required: [service_id, service, resource, is_deleted, origins]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::service::event::ServiceEvent::LinkedDomainsAdded
+    unicore.event-type: LinkedDomainsAdded
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: linked-domains-credentials-renewed
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: service
+description: >-
+  The credentials of the linked origins were issued again.
+data:
+  type: object
+  properties:
+    service_id: { type: string }
+    service:
+      type: object
+      description: >-
+        The `LinkedDomains` entry for the documents, under the ID `did:place:holder#<service ID>`; its endpoint is the
+        one origin as a string, or `{ origins: [...] }` for several.
+      properties:
+        id: { type: string }
+        type: { type: string }
+        serviceEndpoint: { type: [string, object] }
+      required: [id, type, serviceEndpoint]
+    resource:
+      type: object
+      description: The DID configuration resource with every Domain Linkage Credential, a JWT each.
+      properties:
+        LinkedDomains:
+          type: object
+          properties:
+            "@context": { type: string }
+            linked_dids: { type: array, items: { type: string } }
+          required: ["@context", linked_dids]
+      required: [LinkedDomains]
+    is_deleted: { const: false }
+    origins: { type: array, items: { type: string } }
+  required: [service_id, service, resource, is_deleted, origins]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::service::event::ServiceEvent::LinkedDomainsCredentialsRenewed
+    unicore.event-type: LinkedDomainsCredentialsRenewed
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: linked-domains-removed
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: service
+description: >-
+  Origins were unlinked; with the last one, the service was deleted and its entry and resource are `null`.
+data:
+  type: object
+  properties:
+    service_id: { type: string }
+    service:
+      type: [object, "null"]
+      description: >-
+        The `LinkedDomains` entry for the documents, under the ID `did:place:holder#<service ID>`; its endpoint is the
+        one origin as a string, or `{ origins: [...] }` for several.
+      properties:
+        id: { type: string }
+        type: { type: string }
+        serviceEndpoint: { type: [string, object] }
+      required: [id, type, serviceEndpoint]
+    resource:
+      type: [object, "null"]
+      description: The DID configuration resource with every Domain Linkage Credential, a JWT each.
+      properties:
+        LinkedDomains:
+          type: object
+          properties:
+            "@context": { type: string }
+            linked_dids: { type: array, items: { type: string } }
+          required: ["@context", linked_dids]
+      required: [LinkedDomains]
+    is_deleted: { type: boolean }
+    origins: { type: array, items: { type: string } }
+  required: [service_id, service, resource, is_deleted, origins]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::service::event::ServiceEvent::LinkedDomainsRemoved
+    unicore.event-type: LinkedDomainsRemoved
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: linked-verifiable-presentations-added
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: service
+description: >-
+  Presentations were published.
+data:
+  type: object
+  properties:
+    service_id: { const: linked-verifiable-presentation-service }
+    presentations:
+      type: array
+      items:
+        type: object
+        properties:
+          presentation_id: { type: string }
+          holder: { type: string, description: The DID that signed the presentation. }
+          url: { type: string, description: Where the presentation is published. }
+        required: [presentation_id, holder, url]
+        additionalProperties: false
+  required: [service_id, presentations]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::service::event::ServiceEvent::LinkedVerifiablePresentationsAdded
+    unicore.event-type: LinkedVerifiablePresentationsAdded
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: linked-verifiable-presentations-removed
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: service
+description: >-
+  Presentations were withdrawn.
+data:
+  type: object
+  properties:
+    service_id: { const: linked-verifiable-presentation-service }
+    presentation_ids: { type: array, items: { type: string } }
+  required: [service_id, presentation_ids]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::service::event::ServiceEvent::LinkedVerifiablePresentationsRemoved
+    unicore.event-type: LinkedVerifiablePresentationsRemoved
+    unicore.event-version: "1"

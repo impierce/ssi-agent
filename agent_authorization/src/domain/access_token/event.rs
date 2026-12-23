@@ -2,7 +2,7 @@ use cqrs_es::DomainEvent;
 use serde::{Deserialize, Serialize};
 use strum::Display;
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Display)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Display, strum::VariantNames)]
 pub enum AccessTokenEvent {
     AccessTokenIssued {
         access_token_id: String,

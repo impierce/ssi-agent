@@ -70,13 +70,16 @@ over: the handlers and the issuance context use it, and `agent_library` is remov
 | --- | --- | --- | --- | --- | --- |
 | 1 | holder | `bc-holder` (was `agent_holder`) | 3 | 6 | cut over: `bc-holder` only, `agent_holder` removed; step 4: review of the cut-over worked off |
 | 2 | library | `bc-library` (was `agent_library`) | 2 | 23 | cut over: `bc-library` only, `agent_library` removed; step 4: review of the cut-over worked off |
-| 3 | key management | `agent_kms` | 2 | 5 | not started |
-| 4 | identity | `agent_identity` | 4 | 25 | not started |
-| 5 | authorization | `agent_authorization` | 4 | 8 | not started |
-| 6 | verification | `agent_verification` | 1 | 3 | not started |
-| 7 | issuance | `agent_issuance` | 7 | 27 | not started |
-| 8 | event publishing | `bc-event-publishing` | 1 | 2 | not started |
+| 3 | key management | `agent_kms` | 2 | 5 | step 1 done |
+| 4 | identity | `agent_identity` | 4 | 25 | step 1 done |
+| 5 | authorization | `agent_authorization` | 4 | 8 | step 1 done |
+| 6 | verification | `agent_verification` | 1 | 3 | step 1 done |
+| 7 | issuance | `agent_issuance` | 7 | 27 | step 1 done |
+| 8 | event publishing | `bc-event-publishing` | 1 | 2 | step 1 done |
 | 9 | removal of what is left: `agent_store`, the `cqrs-es` parts of `shared-kernel`, the event bus, the `event_store` configuration, the dependencies | | | | not started |
+
+The as-is models of all eight contexts exist and are checked by the conformance tests of their crates; the entry
+point is [`README.md`](README.md).
 
 Why this order: `library` has no external calls, so it shows the new stack with decisions that depend on state
 alone. Key management and identity follow because the later contexts sign through them. Issuance is last among the

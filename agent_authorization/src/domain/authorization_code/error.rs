@@ -1,6 +1,6 @@
 use thiserror::Error;
 
-#[derive(Error, Debug)]
+#[derive(Error, Debug, strum::VariantNames)]
 pub enum AuthorizationCodeError {
     #[error("Authorization code has already been redeemed")]
     RedeemedAuthorizationCodeError,

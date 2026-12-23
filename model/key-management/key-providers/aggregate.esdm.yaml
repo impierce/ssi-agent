@@ -1,0 +1,56 @@
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: key-providers
+scope:
+  domain: unicore
+  boundedContext: key-management
+description: >-
+  The key providers the instance is connected to, all in one aggregate, so that "one provider per type" and "unique
+  names" are decided against every provider in the same write. Whether development providers may be used is the
+  instance's profile, given to the aggregate as a service, not state.
+identifiedBy:
+  source: static
+  value: key_providers
+state:
+  type: object
+  description: >-
+    The name of every added provider, by type, in the order they were added. Settings are not kept: no decision reads
+    them. A development provider added under the `development` profile stays in the state under any other profile,
+    where the decisions treat it as hidden.
+  properties:
+    providers:
+      type: object
+      propertyNames: { enum: [in_memory, aws_kms_ambient, stackit_kms] }
+      additionalProperties: { type: string }
+      default: {}
+  required: [providers]
+invariants:
+  - name: development-provider-in-development-only
+    rule: >-
+      A development provider (`in_memory`) is added only under the `development` profile
+      (`KeyProviderError::DevelopmentOnly`). Checked first, so also when one is added already and hidden.
+  - name: one-provider-per-type
+    rule: >-
+      A provider is added only if no provider of its type is, hidden ones included (`KeyProviderError::AlreadyAdded`).
+  - name: provider-name-present
+    rule: >-
+      A provider is added only with a name that holds more than white space (`KeyProviderError::MissingName`). The name
+      is kept trimmed.
+  - name: provider-name-unique
+    rule: >-
+      A provider is added only with a name, trimmed, that no visible provider has (`KeyProviderError::NameTaken`).
+      Names are compared exactly, so case counts; the name of a hidden development provider is free.
+  - name: settings-for-types-that-need-them
+    rule: >-
+      A `stackit_kms` provider is added only with settings (`KeyProviderError::MissingSettings`).
+  - name: settings-of-the-provider-type
+    rule: >-
+      Settings are given only for the provider type they are for; `in_memory` and `aws_kms_ambient` take none
+      (`KeyProviderError::WrongSettings`).
+  - name: removed-only-if-added
+    rule: >-
+      A provider is removed only if one of its type is added and visible (`KeyProviderError::NotFound`).
+metadata:
+  annotations:
+    unicore.rust-type: agent_kms::key_provider::aggregate::KeyProviders
+    unicore.aggregate-type: key_providers

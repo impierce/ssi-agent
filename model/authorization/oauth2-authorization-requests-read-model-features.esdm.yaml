@@ -1,0 +1,327 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: oauth2-authorization-requests
+scope:
+  domain: unicore
+  boundedContext: authorization
+  readModel: oauth2-authorization-requests
+description: >-
+  What the services of the routes read of an OAuth2 authorization request, and what the consent page shows. The
+  consent page is answered with the data `ConsentQueryService` gives the template when `GET /auth/consent` answers
+  `200`, and with the error body when it answers `400`.
+scenarios:
+  - name: read-pushed-request
+    given:
+      - boundedContext: authorization
+        aggregate: oauth2-authorization-request
+        event: created
+        data:
+          oauth2_authorization_request_id: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
+          response_type: code
+          state: example-client-state
+          client_id: unime
+          redirect_uri: unime://callback
+          scope: openid
+          issuer_state: offer-1
+          authorization_details:
+            - type: openid_credential
+              credential_configuration_id: badge
+          code_challenge: example-code-challenge
+          code_challenge_method: S256
+          expires_at: 4102444800
+          openid4vp_request: null
+    when:
+      query: get-oauth2-authorization-request-by-id
+      parameters: { oauth2_authorization_request_id: "urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f" }
+    then:
+      result:
+        id: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
+        response_type: code
+        state: example-client-state
+        client_id: unime
+        redirect_uri: unime://callback
+        scope: openid
+        issuer_state: offer-1
+        authorization_details:
+          - type: openid_credential
+            credential_configuration_id: badge
+        code_challenge: example-code-challenge
+        code_challenge_method: S256
+        expires_at: 4102444800
+        consent_status: Pending
+        openid4vp_request: null
+
+  - name: read-granted-interactive-request
+    given:
+      - boundedContext: authorization
+        aggregate: oauth2-authorization-request
+        event: created
+        data:
+          oauth2_authorization_request_id: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
+          response_type: code
+          state: ""
+          client_id: unime
+          redirect_uri: null
+          scope: null
+          issuer_state: null
+          authorization_details: null
+          code_challenge: null
+          code_challenge_method: null
+          expires_at: 4102444800
+          openid4vp_request: { response_mode: iae_post, state: "" }
+      - boundedContext: authorization
+        aggregate: oauth2-authorization-request
+        event: consent-granted
+        data:
+          oauth2_authorization_request_id: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
+          consent_status: Granted
+    when:
+      query: get-oauth2-authorization-request-by-id
+      parameters: { oauth2_authorization_request_id: "urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f" }
+    then:
+      result:
+        id: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
+        response_type: code
+        state: ""
+        client_id: unime
+        redirect_uri: null
+        scope: null
+        issuer_state: null
+        authorization_details: null
+        code_challenge: null
+        code_challenge_method: null
+        expires_at: 4102444800
+        consent_status: Granted
+        openid4vp_request: { response_mode: iae_post, state: "" }
+
+  - name: read-request-created-again-after-rejection
+    description: A request created again keeps the consent status of the earlier one.
+    given:
+      - boundedContext: authorization
+        aggregate: oauth2-authorization-request
+        event: created
+        data: &request
+          oauth2_authorization_request_id: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
+          response_type: code
+          state: ""
+          client_id: example-client
+          redirect_uri: null
+          scope: null
+          issuer_state: null
+          authorization_details: null
+          code_challenge: null
+          code_challenge_method: null
+          expires_at: 1767225600
+          openid4vp_request: null
+      - boundedContext: authorization
+        aggregate: oauth2-authorization-request
+        event: consent-rejected
+        data:
+          oauth2_authorization_request_id: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
+          consent_status: Rejected
+      - boundedContext: authorization
+        aggregate: oauth2-authorization-request
+        event: created
+        data: *request
+    when:
+      query: get-oauth2-authorization-request-by-id
+      parameters: { oauth2_authorization_request_id: "urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f" }
+    then:
+      result:
+        id: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
+        response_type: code
+        state: ""
+        client_id: example-client
+        redirect_uri: null
+        scope: null
+        issuer_state: null
+        authorization_details: null
+        code_challenge: null
+        code_challenge_method: null
+        expires_at: 1767225600
+        consent_status: Rejected
+        openid4vp_request: null
+
+  - name: read-expired-request
+    given:
+      - boundedContext: authorization
+        aggregate: oauth2-authorization-request
+        event: created
+        data: *request
+      - boundedContext: authorization
+        aggregate: oauth2-authorization-request
+        event: expired
+        data:
+          oauth2_authorization_request_id: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
+          consent_status: Expired
+    when:
+      query: get-oauth2-authorization-request-by-id
+      parameters: { oauth2_authorization_request_id: "urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f" }
+    then:
+      result:
+        id: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
+        response_type: code
+        state: ""
+        client_id: example-client
+        redirect_uri: null
+        scope: null
+        issuer_state: null
+        authorization_details: null
+        code_challenge: null
+        code_challenge_method: null
+        expires_at: 1767225600
+        consent_status: Expired
+        openid4vp_request: null
+
+  - name: read-unknown-request
+    given: []
+    when:
+      query: get-oauth2-authorization-request-by-id
+      parameters: { oauth2_authorization_request_id: "urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f" }
+    then:
+      result: null
+
+  - name: show-consent-page
+    given:
+      - boundedContext: authorization
+        aggregate: client
+        event: registered
+        data: &unime
+          client_id: unime
+          client_secret: null
+          client_name: UniMe
+          logo_uri: null
+          policy_uri: null
+          tos_uri: null
+          redirect_uris: ["unime://callback"]
+          grant_types: [authorization_code, "urn:ietf:params:oauth:grant-type:pre-authorized_code"]
+          response_types: [code]
+          token_endpoint_auth_method: none
+          require_pkce: true
+          code_challenge_methods_supported: [S256]
+          require_pushed_authorization_request: true
+      - boundedContext: authorization
+        aggregate: oauth2-authorization-request
+        event: created
+        data: &unime-request
+          oauth2_authorization_request_id: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
+          response_type: code
+          state: example-client-state
+          client_id: unime
+          redirect_uri: unime://callback
+          scope: null
+          issuer_state: offer-1
+          authorization_details:
+            - type: openid_credential
+              credential_configuration_id: badge
+          code_challenge: example-code-challenge
+          code_challenge_method: S256
+          expires_at: 4102444800
+          openid4vp_request: null
+    when:
+      query: get-consent-page
+      parameters: { request_uri: "urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f" }
+    then:
+      result:
+        client_id: unime
+        client_name: UniMe
+        authorization_details:
+          - type: openid_credential
+            credential_configuration_id: badge
+        request_uri: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
+
+  - name: show-consent-page-of-client-without-name
+    given:
+      - boundedContext: authorization
+        aggregate: client
+        event: registered
+        data:
+          client_id: example-client
+          client_secret: null
+          client_name: null
+          logo_uri: null
+          policy_uri: null
+          tos_uri: null
+          redirect_uris: []
+          grant_types: []
+          response_types: []
+          token_endpoint_auth_method: none
+          require_pkce: false
+          code_challenge_methods_supported: []
+          require_pushed_authorization_request: false
+      - boundedContext: authorization
+        aggregate: oauth2-authorization-request
+        event: created
+        data: *request
+    when:
+      query: get-consent-page
+      parameters: { request_uri: "urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f" }
+    then:
+      result:
+        client_id: example-client
+        client_name: example-client
+        authorization_details: null
+        request_uri: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
+
+  - name: show-consent-page-of-decided-expired-request
+    description: The page is shown for a request whose consent was granted and whose expiry has passed.
+    given:
+      - boundedContext: authorization
+        aggregate: client
+        event: registered
+        data: *unime
+      - boundedContext: authorization
+        aggregate: oauth2-authorization-request
+        event: created
+        data:
+          oauth2_authorization_request_id: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
+          response_type: code
+          state: ""
+          client_id: unime
+          redirect_uri: unime://callback
+          scope: null
+          issuer_state: null
+          authorization_details: null
+          code_challenge: null
+          code_challenge_method: null
+          expires_at: 1767225600
+          openid4vp_request: null
+      - boundedContext: authorization
+        aggregate: oauth2-authorization-request
+        event: consent-granted
+        data:
+          oauth2_authorization_request_id: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
+          consent_status: Granted
+    when:
+      query: get-consent-page
+      parameters: { request_uri: "urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f" }
+    then:
+      result:
+        client_id: unime
+        client_name: UniMe
+        authorization_details: null
+        request_uri: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
+
+  - name: show-consent-page-of-unregistered-client
+    given:
+      - boundedContext: authorization
+        aggregate: oauth2-authorization-request
+        event: created
+        data: *request
+    when:
+      query: get-consent-page
+      parameters: { request_uri: "urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f" }
+    then:
+      result: { error: unauthorized_client }
+
+  - name: show-consent-page-of-unknown-request
+    given:
+      - boundedContext: authorization
+        aggregate: client
+        event: registered
+        data: *unime
+    when:
+      query: get-consent-page
+      parameters: { request_uri: "urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f" }
+    then:
+      result: { error: invalid_request }

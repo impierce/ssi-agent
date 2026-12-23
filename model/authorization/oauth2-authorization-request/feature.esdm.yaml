@@ -1,0 +1,547 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: oauth2-authorization-request
+scope:
+  domain: unicore
+  boundedContext: authorization
+  aggregate: oauth2-authorization-request
+description: >-
+  Behaviour of an OAuth2 authorization request. Expiries are Unix times: 4102444800 (2100-01-01) has not passed,
+  1767225600 (2026-01-01) has. The OpenID4VP presentation service is a fake: it creates the OpenID4VP request
+  `{"response_mode": "iae_post", "state": <state>}`, unless the state is `offer-without-verifier`, and verifies a
+  response only if its `vp_token` is `example-verified-presentation`.
+scenarios:
+  - name: create-pushed-request
+    given: []
+    when:
+      command: create-oauth2-authorization-request
+      actor: wallet
+      data:
+        oauth2_authorization_request_id: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
+        pushed_authorization_request:
+          response_type: code
+          client_id: unime
+          redirect_uri: unime://callback
+          scope: openid
+          state: example-client-state
+          authorization_details:
+            - type: openid_credential
+              credential_configuration_id: badge
+          issuer_state: offer-1
+          code_challenge: <code challenge of the code verifier>
+          code_challenge_method: S256
+        expires_at: 4102444800
+        interaction_type: null
+    then:
+      events:
+        - event: created
+          data:
+            oauth2_authorization_request_id: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
+            response_type: code
+            state: example-client-state
+            client_id: unime
+            redirect_uri: unime://callback
+            scope: openid
+            issuer_state: offer-1
+            authorization_details:
+              - type: openid_credential
+                credential_configuration_id: badge
+            code_challenge: <code challenge of the code verifier>
+            code_challenge_method: S256
+            expires_at: 4102444800
+            openid4vp_request: null
+
+  - name: create-pushed-request-with-required-parameters-only
+    description: Without `state`, the request records the empty string; the other parameters are `null`.
+    given: []
+    when:
+      command: create-oauth2-authorization-request
+      actor: wallet
+      data:
+        oauth2_authorization_request_id: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
+        pushed_authorization_request:
+          response_type: code
+          client_id: example-client
+        expires_at: 4102444800
+    then:
+      events:
+        - event: created
+          data:
+            oauth2_authorization_request_id: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
+            response_type: code
+            state: ""
+            client_id: example-client
+            redirect_uri: null
+            scope: null
+            issuer_state: null
+            authorization_details: null
+            code_challenge: null
+            code_challenge_method: null
+            expires_at: 4102444800
+            openid4vp_request: null
+
+  - name: create-interactive-request
+    description: The OpenID4VP request is created with the issuer state as its `state`.
+    given: []
+    when:
+      command: create-oauth2-authorization-request
+      actor: wallet
+      data:
+        oauth2_authorization_request_id: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
+        pushed_authorization_request:
+          response_type: code
+          client_id: unime
+          redirect_uri: unime://callback
+          state: example-client-state
+          issuer_state: offer-1
+          code_challenge: <code challenge of the code verifier>
+          code_challenge_method: S256
+        expires_at: 4102444800
+        interaction_type: urn:openid:dcp:iae:openid4vp_presentation
+    then:
+      events:
+        - event: created
+          data:
+            oauth2_authorization_request_id: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
+            response_type: code
+            state: example-client-state
+            client_id: unime
+            redirect_uri: unime://callback
+            scope: null
+            issuer_state: offer-1
+            authorization_details: null
+            code_challenge: <code challenge of the code verifier>
+            code_challenge_method: S256
+            expires_at: 4102444800
+            openid4vp_request: { response_mode: iae_post, state: offer-1 }
+
+  - name: create-interactive-request-without-issuer-state
+    description: Without issuer state, the OpenID4VP request is created with the empty string as its `state`.
+    given: []
+    when:
+      command: create-oauth2-authorization-request
+      actor: wallet
+      data:
+        oauth2_authorization_request_id: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
+        pushed_authorization_request:
+          response_type: code
+          client_id: unime
+          redirect_uri: unime://callback
+          state: example-client-state
+        expires_at: 4102444800
+        interaction_type: urn:openid:dcp:iae:openid4vp_presentation
+    then:
+      events:
+        - event: created
+          data:
+            oauth2_authorization_request_id: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
+            response_type: code
+            state: example-client-state
+            client_id: unime
+            redirect_uri: unime://callback
+            scope: null
+            issuer_state: null
+            authorization_details: null
+            code_challenge: null
+            code_challenge_method: null
+            expires_at: 4102444800
+            openid4vp_request: { response_mode: iae_post, state: "" }
+
+  - name: create-interactive-request-without-verifier
+    description: The OpenID4VP presentation service fails to create the OpenID4VP request.
+    given: []
+    when:
+      command: create-oauth2-authorization-request
+      actor: wallet
+      data:
+        oauth2_authorization_request_id: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
+        pushed_authorization_request:
+          response_type: code
+          client_id: unime
+          issuer_state: offer-without-verifier
+        expires_at: 4102444800
+        interaction_type: urn:openid:dcp:iae:openid4vp_presentation
+    then:
+      rejection:
+        invariant: openid4vp-request-created
+
+  - name: create-request-of-redirect-interaction
+    description: An interaction type other than OpenID4VP creates no OpenID4VP request. No service sends one.
+    given: []
+    when:
+      command: create-oauth2-authorization-request
+      actor: wallet
+      data:
+        oauth2_authorization_request_id: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
+        pushed_authorization_request:
+          response_type: code
+          client_id: unime
+          issuer_state: offer-1
+        expires_at: 4102444800
+        interaction_type: urn:openid:dcp:iae:redirect_to_web
+    then:
+      events:
+        - event: created
+          data:
+            oauth2_authorization_request_id: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
+            response_type: code
+            state: ""
+            client_id: unime
+            redirect_uri: null
+            scope: null
+            issuer_state: offer-1
+            authorization_details: null
+            code_challenge: null
+            code_challenge_method: null
+            expires_at: 4102444800
+            openid4vp_request: null
+
+  - name: create-request-again
+    description: >-
+      A request whose consent was granted is created again under its ID: the fields are replaced, the consent status
+      is kept, so consent cannot be decided again (`grant-consent-of-request-created-again`).
+    given:
+      - event: created
+        data: &unime-request
+          oauth2_authorization_request_id: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
+          response_type: code
+          state: example-client-state
+          client_id: unime
+          redirect_uri: unime://callback
+          scope: null
+          issuer_state: offer-1
+          authorization_details: null
+          code_challenge: <code challenge of the code verifier>
+          code_challenge_method: S256
+          expires_at: 4102444800
+          openid4vp_request: null
+      - event: consent-granted
+        data: &granted
+          oauth2_authorization_request_id: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
+          consent_status: Granted
+    when:
+      command: create-oauth2-authorization-request
+      actor: wallet
+      data:
+        oauth2_authorization_request_id: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
+        pushed_authorization_request:
+          response_type: code
+          client_id: example-client
+        expires_at: 4102444800
+    then:
+      events:
+        - event: created
+          data:
+            oauth2_authorization_request_id: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
+            response_type: code
+            state: ""
+            client_id: example-client
+            redirect_uri: null
+            scope: null
+            issuer_state: null
+            authorization_details: null
+            code_challenge: null
+            code_challenge_method: null
+            expires_at: 4102444800
+            openid4vp_request: null
+
+  - name: grant-consent-of-request-created-again
+    given:
+      - event: created
+        data: *unime-request
+      - event: consent-granted
+        data: *granted
+      - event: created
+        data: *unime-request
+    when:
+      command: grant-consent
+      actor: end-user
+      data: {}
+    then:
+      rejection:
+        invariant: consent-decided-once
+
+  - name: grant-consent
+    given:
+      - event: created
+        data: *unime-request
+    when:
+      command: grant-consent
+      actor: end-user
+      data: {}
+    then:
+      events:
+        - event: consent-granted
+          data: *granted
+
+  - name: reject-consent
+    given:
+      - event: created
+        data: *unime-request
+    when:
+      command: reject-consent
+      actor: end-user
+      data: {}
+    then:
+      events:
+        - event: consent-rejected
+          data: &rejected
+            oauth2_authorization_request_id: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
+            consent_status: Rejected
+
+  - name: grant-consent-after-expiry
+    given:
+      - event: created
+        data: &expired-request
+          oauth2_authorization_request_id: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
+          response_type: code
+          state: example-client-state
+          client_id: unime
+          redirect_uri: unime://callback
+          scope: null
+          issuer_state: offer-1
+          authorization_details: null
+          code_challenge: <code challenge of the code verifier>
+          code_challenge_method: S256
+          expires_at: 1767225600
+          openid4vp_request: null
+    when:
+      command: grant-consent
+      actor: end-user
+      data: {}
+    then:
+      events:
+        - event: expired
+          data: &expired
+            oauth2_authorization_request_id: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
+            consent_status: Expired
+
+  - name: reject-consent-after-expiry
+    given:
+      - event: created
+        data: *expired-request
+    when:
+      command: reject-consent
+      actor: end-user
+      data: {}
+    then:
+      events:
+        - event: expired
+          data: *expired
+
+  - name: grant-consent-of-expired-request
+    description: An expired request is not decided; each further decision publishes `expired` again.
+    given:
+      - event: created
+        data: *expired-request
+      - event: expired
+        data: *expired
+    when:
+      command: grant-consent
+      actor: end-user
+      data: {}
+    then:
+      events:
+        - event: expired
+          data: *expired
+
+  - name: reject-consent-of-expired-request
+    given:
+      - event: created
+        data: *expired-request
+      - event: expired
+        data: *expired
+    when:
+      command: reject-consent
+      actor: end-user
+      data: {}
+    then:
+      events:
+        - event: expired
+          data: *expired
+
+  - name: grant-consent-of-unknown-request
+    description: >-
+      A request never created expires at 0 and has no ID: granting consent publishes `expired` with an empty ID. The
+      consent service reads the request first and sends no command for an unknown one.
+    given: []
+    when:
+      command: grant-consent
+      actor: end-user
+      data: {}
+    then:
+      events:
+        - event: expired
+          data:
+            oauth2_authorization_request_id: ""
+            consent_status: Expired
+
+  - name: grant-consent-twice
+    given:
+      - event: created
+        data: *unime-request
+      - event: consent-granted
+        data: *granted
+    when:
+      command: grant-consent
+      actor: end-user
+      data: {}
+    then:
+      rejection:
+        invariant: consent-decided-once
+
+  - name: grant-consent-after-rejection
+    given:
+      - event: created
+        data: *unime-request
+      - event: consent-rejected
+        data: *rejected
+    when:
+      command: grant-consent
+      actor: end-user
+      data: {}
+    then:
+      rejection:
+        invariant: consent-decided-once
+
+  - name: reject-consent-after-grant
+    given:
+      - event: created
+        data: *unime-request
+      - event: consent-granted
+        data: *granted
+    when:
+      command: reject-consent
+      actor: end-user
+      data: {}
+    then:
+      rejection:
+        invariant: consent-decided-once
+
+  - name: reject-consent-twice
+    description: A decision is refused also after an expired request was decided before it expired.
+    given:
+      - event: created
+        data: *expired-request
+      - event: consent-rejected
+        data: *rejected
+    when:
+      command: reject-consent
+      actor: end-user
+      data: {}
+    then:
+      rejection:
+        invariant: consent-decided-once
+
+  - name: submit-verified-response
+    given:
+      - event: created
+        data: &interactive-request
+          oauth2_authorization_request_id: urn:uuid:3f2c1d6e-8a4b-4c3d-9e2f-1a2b3c4d5e6f
+          response_type: code
+          state: example-client-state
+          client_id: unime
+          redirect_uri: unime://callback
+          scope: null
+          issuer_state: offer-1
+          authorization_details: null
+          code_challenge: <code challenge of the code verifier>
+          code_challenge_method: S256
+          expires_at: 4102444800
+          openid4vp_request: { response_mode: iae_post, state: offer-1 }
+    when:
+      command: submit-openid4vp-response
+      actor: wallet
+      data:
+        openid4vp_response: { vp_token: example-verified-presentation, state: offer-1 }
+    then:
+      events:
+        - event: consent-granted
+          data: *granted
+
+  - name: submit-verified-response-to-pushed-request
+    description: The aggregate does not check that the request is interactive.
+    given:
+      - event: created
+        data: *unime-request
+    when:
+      command: submit-openid4vp-response
+      actor: wallet
+      data:
+        openid4vp_response: { vp_token: example-verified-presentation, state: offer-1 }
+    then:
+      events:
+        - event: consent-granted
+          data: *granted
+
+  - name: submit-verified-response-after-expiry
+    given:
+      - event: created
+        data: *expired-request
+    when:
+      command: submit-openid4vp-response
+      actor: wallet
+      data:
+        openid4vp_response: { vp_token: example-verified-presentation, state: offer-1 }
+    then:
+      events:
+        - event: expired
+          data: *expired
+
+  - name: submit-unverified-response
+    given:
+      - event: created
+        data: *interactive-request
+    when:
+      command: submit-openid4vp-response
+      actor: wallet
+      data:
+        openid4vp_response: { vp_token: example-unverified-presentation, state: offer-1 }
+    then:
+      rejection:
+        invariant: openid4vp-response-verified
+
+  - name: submit-unverified-response-after-expiry
+    description: The response is verified before the expiry is looked at.
+    given:
+      - event: created
+        data: *expired-request
+    when:
+      command: submit-openid4vp-response
+      actor: wallet
+      data:
+        openid4vp_response: { vp_token: example-unverified-presentation, state: offer-1 }
+    then:
+      rejection:
+        invariant: openid4vp-response-verified
+
+  - name: submit-response-after-consent
+    description: A decided request is refused before the response is verified.
+    given:
+      - event: created
+        data: *interactive-request
+      - event: consent-granted
+        data: *granted
+    when:
+      command: submit-openid4vp-response
+      actor: wallet
+      data:
+        openid4vp_response: { vp_token: example-unverified-presentation, state: offer-1 }
+    then:
+      rejection:
+        invariant: consent-decided-once
+
+  - name: submit-response-after-rejection
+    given:
+      - event: created
+        data: *interactive-request
+      - event: consent-rejected
+        data: *rejected
+    when:
+      command: submit-openid4vp-response
+      actor: wallet
+      data:
+        openid4vp_response: { vp_token: example-verified-presentation, state: offer-1 }
+    then:
+      rejection:
+        invariant: consent-decided-once

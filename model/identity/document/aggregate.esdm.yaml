@@ -1,0 +1,96 @@
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: document
+scope:
+  domain: unicore
+  boundedContext: identity
+description: >-
+  A DID document of the organisation, of one DID method, from its creation at start through its keys, services,
+  status, a changed `did:web` and the keys of the Key Management System added to it and selected to sign.
+identifiedBy:
+  source: generated
+  generator: uuid
+state:
+  type: object
+  description: >-
+    What the decisions on a document need. Before its first event a document has no DID document and no DID method.
+    `document` is the whole DID document as its last event carries it; `added_keys` maps the verification method of
+    each added key to the key's ID in the Key Management System, in the order added; `signing_methods` names the
+    selected verification method per algorithm. The status is kept but decides nothing.
+  properties:
+    document_id: { type: string, default: "" }
+    document: { type: [object, "null"], default: null }
+    did_method: { enum: ["did:jwk", "did:key", "did:web", null], default: null }
+    with_fixed_algorithm: { enum: [ES256, EdDSA, null], default: null }
+    status: { enum: [SignAndValidate, Disabled], default: Disabled }
+    added_keys: { type: object, additionalProperties: { type: string }, default: {} }
+    signing_methods: { type: object, additionalProperties: { type: string }, default: {} }
+  required: [document_id, document, did_method, with_fixed_algorithm, status, added_keys, signing_methods]
+invariants:
+  - name: did-web-of-a-domain
+    rule: >-
+      A `did:web` is derived only from a URL whose host is a domain name, not an IP address
+      (`DocumentError::HostError`): the public URL of the instance when the document is created, the public URL of the
+      command when it is overwritten.
+  - name: did-web-of-an-origin
+    rule: >-
+      A `did:web` is derived only from a URL with a host, not an opaque one such as a `data:` URI
+      (`DocumentError::OpaqueOriginError`).
+  - name: fixed-algorithm-for-did-key-and-did-jwk
+    rule: >-
+      A `did:key` or `did:jwk` document is created only with a fixed algorithm, the one of the issuer key it is derived
+      from (`DocumentError::MissingFixedAlgorithmError`).
+  - name: issuer-key-of-a-supported-algorithm
+    rule: >-
+      A document is derived only from the configured issuer key of `ES256` or `EdDSA`; a fixed algorithm, or an
+      enabled signing algorithm of the configuration, of any other kind is refused
+      (`DocumentError::UnsupportedSigningAlgorithmError`).
+  - name: issuer-key-in-the-secret-manager
+    rule: >-
+      The configured issuer key of each algorithm a document needs must be in the secret manager under its configured
+      key ID (`DocumentError::MissingKeyError`).
+  - name: document-exists
+    rule: >-
+      The keys and services of a document are changed, and a signing key selected, only once the document has a DID
+      document (`DocumentError::MissingDocumentError`).
+  - name: document-has-did-method
+    rule: >-
+      The keys of a document are updated only if it has a DID method (`DocumentError::MissingDidMethodError`). Only a
+      history without `created`, which no command writes, lacks one.
+  - name: did-web-overwritten-only-as-authorized
+    rule: >-
+      Only a `did:web` document is overwritten, and only if the previous DID of the command is its DID; a service is
+      added or removed only under an ID that makes a DID URL with the document's DID
+      (`DocumentError::InvalidDidError`).
+  - name: verification-methods-unique
+    rule: >-
+      A verification method is inserted only under an ID the document does not have yet
+      (`DocumentError::VerificationMethodInsertionError`): an added key whose thumbprint is the `kid` of a configured
+      issuer key is refused, since that is the ID of the issuer key's verification method.
+  - name: added-key-complete
+    rule: >-
+      A key is added only if its thumbprint can be taken, so with every member its key type requires
+      (`DocumentError::VerificationMethodBuilderError`).
+  - name: keys-added-to-did-web-only
+    rule: >-
+      Keys are added only to a `did:web` document, the only one that changes (`DocumentError::DidWebOnlyError`). A
+      document without DID method, one never created, counts as not `did:web`.
+  - name: signing-keys-name-their-algorithm
+    rule: >-
+      A key is added, and a verification method selected to sign, only if its key names `ES256` or `EdDSA` in `alg`
+      (`DocumentError::NoKeyAlgorithmError`).
+  - name: signing-key-in-the-document
+    rule: >-
+      Only a verification method of the document is selected to sign (`DocumentError::UnknownVerificationMethodError`).
+  - name: only-added-keys-removed
+    rule: >-
+      Only the verification method of an added key is removed; one of a configured issuer key, or one the document
+      does not have, is not (`DocumentError::NotAnAddedKeyError`).
+  - name: selected-signing-key-kept
+    rule: >-
+      The verification method selected to sign for an algorithm is not removed
+      (`DocumentError::SelectedSigningKeyError`).
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::document::aggregate::Document
+    unicore.aggregate-type: document

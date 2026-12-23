@@ -1,0 +1,57 @@
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: api-client
+scope:
+  domain: unicore
+  boundedContext: verification
+type: system
+description: >-
+  A caller of the management API under `/v0`. The context allows every caller (`AllowAllAuthorizationChecker`); the
+  application may replace the checker.
+responsibilities:
+  - creates authorization requests
+  - reads authorization requests, one or all
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: wallet
+scope:
+  domain: unicore
+  boundedContext: verification
+type: system
+description: >-
+  A wallet answering an authorization request through the public routes `GET /request/<request_id>` and
+  `POST /redirect`. The routes are not authorized; commands are sent as `Caller::Anonymous`.
+responsibilities:
+  - fetches the signed request object
+  - posts the authorization response
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: instance
+scope:
+  domain: unicore
+  boundedContext: verification
+type: system
+description: >-
+  The instance itself, as `Caller::Internal`: the route that creates an authorization request signs its request
+  object and reads it back; the redirect route reads the request before it sends the response to it.
+responsibilities:
+  - signs the request object of a request just created
+  - reads authorization requests for the routes
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: authorization-server
+scope:
+  domain: unicore
+  boundedContext: verification
+type: system
+description: >-
+  The authorization context, through `VerificationAuthorizationAdapter` of the crate `verification-authorization`, as
+  `Caller::Internal`: it creates the OpenID4VP request of an interactive authorization and verifies the wallet's
+  response to it.
+responsibilities:
+  - creates OpenID4VP requests with a fixed DCQL query
+  - reads the request it created
+  - verifies OpenID4VP responses it received at `/auth/par`

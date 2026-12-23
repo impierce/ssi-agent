@@ -1,0 +1,78 @@
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: add-key-provider
+scope:
+  domain: unicore
+  boundedContext: key-management
+  aggregate: key-providers
+description: Connects the instance to a key provider of a type, under a name.
+data:
+  type: object
+  properties:
+    provider_type: { enum: [in_memory, aws_kms_ambient, stackit_kms] }
+    name: { type: string }
+    settings:
+      type: [object, "null"]
+      description: The settings of a `stackit_kms` provider; no other provider type takes any.
+      properties:
+        projectId: { type: string }
+        region: { enum: [eu01] }
+        keyRingId: { type: string }
+        serviceAccountEmail: { type: string }
+      required: [projectId, region, keyRingId, serviceAccountEmail]
+      additionalProperties: false
+  required: [provider_type, name]
+publishes:
+  - added
+actors:
+  - api-client
+constraints:
+  - name: name-trimmed-by-handler
+    rule: >-
+      The API handler trims the name before it sends the command, and answers `201` with the trimmed name and the
+      settings from the command, not from the read model.
+  - name: settings-checked-for-shape-only
+    rule: >-
+      The API refuses settings with a member missing or unknown, or a region other than `eu01`, with `422`. The values
+      are not checked otherwise, and the provider is not asked whether it can be reached with them.
+  - name: no-call-to-the-provider
+    rule: Adding a provider does not contact it; `test-key-provider-connection` of `key-provider-access` does.
+metadata:
+  annotations:
+    unicore.rust-type: agent_kms::key_provider::command::KeyProviderCommand::AddKeyProvider
+    unicore.operation: kms.key_providers.add
+    unicore.openapi-operation-id: add_key_provider
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: remove-key-provider
+scope:
+  domain: unicore
+  boundedContext: key-management
+  aggregate: key-providers
+description: Disconnects the instance from the key provider of a type.
+data:
+  type: object
+  properties:
+    provider_type: { enum: [in_memory, aws_kms_ambient, stackit_kms] }
+  required: [provider_type]
+publishes:
+  - removed
+actors:
+  - api-client
+constraints:
+  - name: provider-without-keys
+    rule: >-
+      Before the command, `remove_key_provider` reads the `keys` read model and refuses with
+      `RemoveKeyProviderError::HasKeys` (`409`) while a recorded, not deleted key has the provider type, whatever the
+      settings it was recorded with. This check comes first, so a hidden development provider with keys is refused for
+      its keys, not as missing. The read model may lag behind the key's events.
+  - name: keys-keep-signing
+    rule: >-
+      Keys of a removed provider are not touched; they keep signing with the settings they were recorded with, but
+      none can be left, by the check above.
+metadata:
+  annotations:
+    unicore.rust-type: agent_kms::key_provider::command::KeyProviderCommand::RemoveKeyProvider
+    unicore.operation: kms.key_providers.remove
+    unicore.openapi-operation-id: remove_key_provider

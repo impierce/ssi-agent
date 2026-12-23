@@ -1,0 +1,100 @@
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: create-status-list
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: status-list
+description: Creates a status list with every entry `VALID`.
+data:
+  type: object
+  properties:
+    id: { type: string, description: The ID of the status list. }
+  required: [id]
+  additionalProperties: false
+publishes:
+  - created
+actors:
+  - instance
+constraints:
+  - name: when-no-list-has-room
+    rule: >-
+      `status_list_with_room` reads the view of all status lists and takes the first one in which the indices in use
+      and those wanted fit in 70% of the entries (5734); without one it sends the command with a new UUID as
+      `Caller::Internal`. The credential endpoint asks for room for every credential of the offer it signs on a new
+      entry, signing at creation for one.
+  - name: not-checked-to-be-new
+    rule: >-
+      The command is not checked to be new; for an existing ID, the list is replaced by an empty one and no index is
+      in use any more.
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::status_list::command::StatusListCommand::CreateStatusList
+    unicore.operation: issuance.status_lists.create
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: add-index
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: status-list
+description: Takes an index of the list into use with a status.
+data:
+  type: object
+  properties:
+    index: { type: integer, minimum: 0 }
+    status: { type: [string, integer] }
+  required: [index, status]
+  additionalProperties: false
+publishes:
+  - index-added
+actors:
+  - instance
+constraints:
+  - name: chosen-from-the-read-model
+    rule: >-
+      `add_index` reads the list from the `status-lists` read model and chooses an unused index at random (from 123 on,
+      the first unused, under the feature `test_utils`), then sends the command with `VALID` as `Caller::Internal`. A
+      list not in the read model or without unused index fails the caller. On a conflict of versions or
+      `index-unused` it reads and chooses again, five times at most.
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::status_list::command::StatusListCommand::AddIndex
+    unicore.operation: issuance.status_lists.indices.add
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: update-index
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: status-list
+description: Sets the status of an index.
+data:
+  type: object
+  properties:
+    index: { type: integer, minimum: 0 }
+    status: { type: [string, integer] }
+  required: [index, status]
+  additionalProperties: false
+publishes:
+  - index-updated
+actors:
+  - instance
+constraints:
+  - name: after-the-credential
+    rule: >-
+      `PATCH /v0/credentials/<credential_id>` sends it as `Caller::Internal` after `update-credential-status`
+      succeeded, to the list named by the last path segment of the credential's status list URL, with the
+      credential's index. A failure answers with the error of the status list, after the credential's status was
+      changed.
+  - name: index-not-checked-to-be-used
+    rule: >-
+      The index is not checked to be in use; the status of an index not in use is overwritten by a random value in
+      the same event.
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::status_list::command::StatusListCommand::UpdateIndex
+    unicore.operation: issuance.status_lists.indices.update
+    unicore.openapi-operation-id: update_credential_status

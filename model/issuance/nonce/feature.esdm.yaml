@@ -1,0 +1,120 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: nonce
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: nonce
+description: Behaviour of a nonce. Nothing refuses a command.
+scenarios:
+  - name: generate-nonce
+    given: []
+    when:
+      command: generate-nonce
+      actor: wallet
+      data:
+        c_nonce: example-nonce
+    then:
+      events:
+        - event: generated
+          data:
+            c_nonce: example-nonce
+            is_redeemed: false
+
+  - name: generate-redeemed-nonce-again
+    description: A redeemed nonce generated again is recorded as not redeemed.
+    given:
+      - event: generated
+        data:
+          c_nonce: example-nonce
+          is_redeemed: false
+      - event: redeemed
+        data:
+          c_nonce: example-nonce
+          is_redeemed: true
+    when:
+      command: generate-nonce
+      actor: wallet
+      data:
+        c_nonce: example-nonce
+    then:
+      events:
+        - event: generated
+          data:
+            c_nonce: example-nonce
+            is_redeemed: false
+
+  - name: redeem-nonce
+    given:
+      - event: generated
+        data:
+          c_nonce: example-nonce
+          is_redeemed: false
+    when:
+      command: redeem-nonce
+      actor: instance
+      data:
+        c_nonce: example-nonce
+    then:
+      events:
+        - event: redeemed
+          data:
+            c_nonce: example-nonce
+            is_redeemed: true
+
+  - name: redeem-nonce-again
+    description: The aggregate redeems a redeemed nonce again; the credential endpoint reads the read model first.
+    given:
+      - event: generated
+        data:
+          c_nonce: example-nonce
+          is_redeemed: false
+      - event: redeemed
+        data:
+          c_nonce: example-nonce
+          is_redeemed: true
+    when:
+      command: redeem-nonce
+      actor: instance
+      data:
+        c_nonce: example-nonce
+    then:
+      events:
+        - event: redeemed
+          data:
+            c_nonce: example-nonce
+            is_redeemed: true
+
+  - name: redeem-unknown-nonce
+    description: The aggregate redeems a nonce never generated; the credential endpoint refuses it first.
+    given: []
+    when:
+      command: redeem-nonce
+      actor: instance
+      data:
+        c_nonce: example-nonce
+    then:
+      events:
+        - event: redeemed
+          data:
+            c_nonce: example-nonce
+            is_redeemed: true
+
+  - name: redeem-other-nonce
+    description: The event records the nonce of the command, which is not checked against the aggregate's.
+    given:
+      - event: generated
+        data:
+          c_nonce: example-nonce
+          is_redeemed: false
+    when:
+      command: redeem-nonce
+      actor: instance
+      data:
+        c_nonce: example-other-nonce
+    then:
+      events:
+        - event: redeemed
+          data:
+            c_nonce: example-other-nonce
+            is_redeemed: true

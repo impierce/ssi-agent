@@ -1,0 +1,55 @@
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: authorization-code
+scope:
+  domain: unicore
+  boundedContext: authorization
+description: >-
+  An authorization code, from its creation after consent or a verified OpenID4VP presentation to its redemption at
+  the token endpoint.
+identifiedBy:
+  source: generated
+  generator: uuid
+state:
+  type: object
+  description: >-
+    What the redemption compares: the client, the redirect URI and the code challenge the code was created for, its
+    expiry and whether it is redeemed. A code never created has no expiry, the empty client ID and no redirect URI or
+    code challenge. `created` sets the fields and keeps `is_redeemed`.
+  properties:
+    authorization_code_id: { type: string, default: "" }
+    client_id: { type: string, default: "" }
+    redirect_uri: { type: [string, "null"], default: null }
+    code_challenge: { type: [string, "null"], default: null }
+    expires_at: { type: [integer, "null"], default: null, description: Unix time in seconds. }
+    is_redeemed: { type: boolean, default: false }
+  required: [authorization_code_id, client_id, redirect_uri, code_challenge, expires_at, is_redeemed]
+invariants:
+  - name: redeemed-once
+    rule: >-
+      A code is redeemed only if it is not redeemed yet
+      (`AuthorizationCodeError::RedeemedAuthorizationCodeError`).
+  - name: redeemed-before-expiry
+    rule: >-
+      A code with an expiry is redeemed only until the expiry, by the time now
+      (`AuthorizationCodeError::ExpiredAuthorizationCodeError`).
+  - name: redeemed-by-its-client
+    rule: >-
+      A code is redeemed only for the client ID it was created for; a code never created has the empty client ID
+      (`AuthorizationCodeError::InvalidClientIdError`).
+  - name: redeemed-with-its-redirect-uri
+    rule: >-
+      A code is redeemed only with the redirect URI it was created with, or without one if it was created without one
+      (`AuthorizationCodeError::InvalidRedirectUriError`).
+  - name: code-verifier-given
+    rule: >-
+      A code with a code challenge is redeemed only with a code verifier
+      (`AuthorizationCodeError::MissingCodeVerifierError`).
+  - name: code-verifier-matches
+    rule: >-
+      A code with a code challenge is redeemed only with a code verifier whose `S256` challenge is the code challenge,
+      whatever the code challenge method (`AuthorizationCodeError::InvalidCodeVerifierError`).
+metadata:
+  annotations:
+    unicore.rust-type: agent_authorization::domain::authorization_code::aggregate::AuthorizationCode
+    unicore.aggregate-type: authorization_code

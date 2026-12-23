@@ -1,0 +1,61 @@
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: create-reissuance
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: reissuance
+description: Records that a new credential and offer replace an issued credential.
+data:
+  type: object
+  properties:
+    reissuance_id: { type: string }
+    original_credential_id: { type: string }
+    new_credential_id: { type: string }
+    offer_id: { type: string }
+    credential_configuration_id: { type: string }
+    reason: { type: [string, "null"] }
+    trigger_type: { type: [string, "null"] }
+    triggered_by: { type: [string, "null"] }
+  required:
+    - reissuance_id
+    - original_credential_id
+    - new_credential_id
+    - offer_id
+    - credential_configuration_id
+    - reason
+    - trigger_type
+    - triggered_by
+  additionalProperties: false
+publishes:
+  - created
+actors:
+  - api-client
+constraints:
+  - name: checked-by-the-service
+    rule: >-
+      `POST /v0/reissue-credential` generates the IDs of the reissuance, the new credential and the offer and calls
+      `ReissuanceService::create`, which checks, in this order: the original credential is in the `credentials` read
+      model (`404`); the server config has a credential configuration of `credentialConfigurationId` (`404`); its
+      format is `dc+sd-jwt` or `vc+sd-jwt` (`400`); `credential` is a JSON object (`400`); the original credential is
+      `Issued` (`400`); its format is the format of the configuration (`400`); the template is published (`404`,
+      `422`); the claims satisfy the template schema (`422`); the expiry is within the template's (`400`); the
+      reissuance policy allows it (`403`; the default allows everything). Then it sends this command.
+  - name: not-transactional
+    rule: >-
+      After the command the service creates the new credential, signs it at creation if its template asks for it,
+      creates the offer and adds the credential to it (policy `create-credential-and-offer-after-reissuance`), and
+      answers `201` with the IDs and the credential offer string. A failure after the command leaves the reissuance
+      recorded without its credential or offer.
+  - name: any-number-per-credential
+    rule: >-
+      The route generates a new reissuance ID on every call, so an original credential is reissued any number of times
+      and `created-once` is never reached from it; its documented `409` does not occur.
+  - name: original-template-not-compared
+    rule: >-
+      The template of the new credential is not compared with the original's; only the format of the configurations is.
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::reissuance::command::ReissuanceCommand::CreateReissuance
+    unicore.operation: issuance.credential_reissuances.create
+    unicore.openapi-operation-id: reissue_credential

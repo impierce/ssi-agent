@@ -1,0 +1,93 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: reissuance
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: reissuance
+description: Behaviour of a reissuance.
+scenarios:
+  - name: create-reissuance
+    given: []
+    when:
+      command: create-reissuance
+      actor: api-client
+      data:
+        reissuance_id: reissuance-1
+        original_credential_id: credential-1
+        new_credential_id: credential-2
+        offer_id: offer-2
+        credential_configuration_id: template-1
+        reason: Name changed
+        trigger_type: manual
+        triggered_by: example-operator
+    then:
+      events:
+        - event: created
+          data:
+            reissuance_id: reissuance-1
+            original_credential_id: credential-1
+            new_credential_id: credential-2
+            offer_id: offer-2
+            credential_configuration_id: template-1
+            reason: Name changed
+            trigger_type: manual
+            triggered_by: example-operator
+            created_at: <time of the command>
+
+  - name: create-reissuance-without-reason
+    given: []
+    when:
+      command: create-reissuance
+      actor: api-client
+      data:
+        reissuance_id: reissuance-1
+        original_credential_id: credential-1
+        new_credential_id: credential-2
+        offer_id: offer-2
+        credential_configuration_id: template-1
+        reason: null
+        trigger_type: null
+        triggered_by: null
+    then:
+      events:
+        - event: created
+          data:
+            reissuance_id: reissuance-1
+            original_credential_id: credential-1
+            new_credential_id: credential-2
+            offer_id: offer-2
+            credential_configuration_id: template-1
+            reason: null
+            trigger_type: null
+            triggered_by: null
+            created_at: <time of the command>
+
+  - name: create-reissuance-again
+    given:
+      - event: created
+        data:
+          reissuance_id: reissuance-1
+          original_credential_id: credential-1
+          new_credential_id: credential-2
+          offer_id: offer-2
+          credential_configuration_id: template-1
+          reason: null
+          trigger_type: null
+          triggered_by: null
+          created_at: "2026-01-01T00:00:00Z"
+    when:
+      command: create-reissuance
+      actor: api-client
+      data:
+        reissuance_id: reissuance-1
+        original_credential_id: credential-1
+        new_credential_id: credential-3
+        offer_id: offer-3
+        credential_configuration_id: template-1
+        reason: null
+        trigger_type: null
+        triggered_by: null
+    then:
+      rejection:
+        invariant: created-once

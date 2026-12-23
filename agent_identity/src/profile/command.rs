@@ -4,7 +4,7 @@ use shared_kernel::authorization::CommandOperation;
 
 use crate::profile::aggregate::Source;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, strum::VariantNames)]
 #[serde(untagged)]
 pub enum ProfileCommand {
     CreateProfile {

@@ -1,7 +1,7 @@
 use bc_library::json_schema_validation::JsonSchemaError;
 use thiserror::Error;
 
-#[derive(Error, Debug)]
+#[derive(Error, Debug, strum::VariantNames)]
 pub enum CredentialError {
     // TODO: Remove this error when fixing: https://github.com/impierce/ssi-agent/issues/136
     #[error("Credential format not supported: `{0}`")]

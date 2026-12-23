@@ -1,6 +1,6 @@
 use thiserror::Error;
 
-#[derive(Error, Debug, PartialEq)]
+#[derive(Error, Debug, PartialEq, strum::VariantNames)]
 pub enum ReissuanceError {
     #[error("Reissuance relation already exists")]
     AlreadyExists,

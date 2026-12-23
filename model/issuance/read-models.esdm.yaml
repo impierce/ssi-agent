@@ -1,0 +1,318 @@
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: nonces
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  Every nonce, by its ID, with whether it was redeemed. Nonces are never taken out. The code registers a second view
+  of the same type that nothing reads.
+paradigm: document
+schema:
+  type: object
+  additionalProperties:
+    type: object
+    properties:
+      c_nonce: { type: string }
+      is_redeemed: { type: boolean }
+projections:
+  - boundedContext: issuance
+    aggregate: nonce
+    event: generated
+    rule: Set the nonce and `is_redeemed` `false`.
+  - boundedContext: issuance
+    aggregate: nonce
+    event: redeemed
+    rule: Set `is_redeemed` `true`; the nonce stays that of `generated`.
+metadata:
+  annotations:
+    unicore.rust-views: agent_issuance::nonce::views::NonceView
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: status-lists
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  Every status list, by its ID, with its entries and the indices in use. The view of all status lists holds the same
+  per ID, in the order of their first event.
+paradigm: document
+schema:
+  type: object
+  additionalProperties:
+    type: object
+    properties:
+      id: { type: string }
+      list: { type: object }
+      used_indices: { type: array, items: { type: integer } }
+projections:
+  - boundedContext: issuance
+    aggregate: status-list
+    event: created
+    rule: Set the ID, the list and the indices in use, replacing earlier ones.
+  - boundedContext: issuance
+    aggregate: status-list
+    event: index-added
+    rule: Set the ID, the list and the indices in use.
+  - boundedContext: issuance
+    aggregate: status-list
+    event: index-updated
+    rule: Set the ID and the list.
+metadata:
+  annotations:
+    unicore.rust-views: >-
+      agent_issuance::status_list::views::StatusListView,
+      agent_issuance::status_list::views::all_status_lists::AllStatusListsView
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: public-offers
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  Every public offer, by the ID of its aggregate, with its template and whether it is online and deleted. The view of
+  all public offers holds the same per ID, in the order of their first event, without deleted ones: `deleted` takes a
+  public offer out of it, and a later event puts an entry back that has only what that event sets.
+paradigm: document
+schema:
+  type: object
+  additionalProperties:
+    type: object
+    properties:
+      id: { type: string }
+      template_id: { type: string }
+      active: { type: boolean }
+      deleted: { type: boolean }
+      created_at: { type: [string, "null"] }
+projections:
+  - boundedContext: issuance
+    aggregate: public-offer
+    event: created
+    rule: Set the offer's ID, the template, online and not deleted, and the time.
+  - boundedContext: issuance
+    aggregate: public-offer
+    event: taken-offline
+    rule: Set offline.
+  - boundedContext: issuance
+    aggregate: public-offer
+    event: taken-online
+    rule: Set online.
+  - boundedContext: issuance
+    aggregate: public-offer
+    event: deleted
+    rule: Set deleted; take it out of the view of all.
+metadata:
+  annotations:
+    unicore.rust-views: >-
+      agent_issuance::public_offer::views::PublicOfferView, agent_issuance::public_offer::views::AllPublicOffersView
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: reissuances
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  Every reissuance, by its ID, with the fields of its event. The view of all reissuances holds the same per ID in a map
+  without order.
+paradigm: document
+schema:
+  type: object
+  additionalProperties:
+    type: object
+    properties:
+      id: { type: string }
+      original_credential_id: { type: string }
+      new_credential_id: { type: string }
+      offer_id: { type: string }
+      credential_configuration_id: { type: string }
+      reason: { type: [string, "null"] }
+      trigger_type: { type: [string, "null"] }
+      triggered_by: { type: [string, "null"] }
+      created_at: { type: [string, "null"] }
+projections:
+  - boundedContext: issuance
+    aggregate: reissuance
+    event: created
+    rule: Set every field of the event; the reissuance ID as `id`.
+metadata:
+  annotations:
+    unicore.rust-views: >-
+      agent_issuance::reissuance::views::ReissuanceView,
+      agent_issuance::reissuance::views::all_reissuances::AllReissuancesView
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: server-configs
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  The server config under `SERVER-CONFIG-001`, with the fields of the aggregate. The code discards the view of all.
+paradigm: document
+schema:
+  type: object
+  additionalProperties:
+    type: object
+    properties:
+      authorization_server_metadata: { type: object }
+      credential_issuer_metadata: { type: object }
+      credential_configurations: { type: object }
+      cryptographic_binding_methods_supported: { type: array }
+      signing_algorithms_supported: { type: array }
+projections:
+  - boundedContext: issuance
+    aggregate: server-config
+    event: server-metadata-initialized
+    rule: Set both metadata documents, the binding methods and the signing algorithms.
+  - boundedContext: issuance
+    aggregate: server-config
+    event: issuer-url-updated
+    rule: Set both metadata documents.
+  - boundedContext: issuance
+    aggregate: server-config
+    event: issuer-display-updated
+    rule: Set the credential issuer metadata.
+  - boundedContext: issuance
+    aggregate: server-config
+    event: cryptographic-binding-methods-updated
+    rule: Set the binding methods, the credential issuer metadata and the configurations.
+  - boundedContext: issuance
+    aggregate: server-config
+    event: signing-algorithms-updated
+    rule: Set the signing algorithms, the credential issuer metadata and the configurations.
+  - boundedContext: issuance
+    aggregate: server-config
+    event: credential-configuration-updated
+    rule: Set the credential issuer metadata and the configurations.
+  - boundedContext: issuance
+    aggregate: server-config
+    event: credential-configuration-removed
+    rule: Set the credential issuer metadata and the configurations.
+metadata:
+  annotations:
+    unicore.rust-views: agent_issuance::server_config::views::ServerConfigView
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: credentials
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  Every credential, by its ID, with the fields of the aggregate: template, notification ID, data, credential
+  configuration, signed credential, status (`Pending` or `Issued`), the holder's notifications, the status list entry
+  and the times. The view of all credentials holds the same per ID, in the order of their first event.
+paradigm: document
+schema:
+  type: object
+  additionalProperties:
+    type: object
+    properties:
+      id: { type: string }
+      template_id: { type: [string, "null"] }
+      notification_id: { type: [string, "null"] }
+      data: { type: [object, "null"] }
+      credential_configuration: { type: object }
+      signed: {}
+      status: { enum: [Pending, Issued] }
+      holder_notifications: { type: array }
+      credential_status: { type: object }
+      created_at: { type: [string, "null"] }
+      expires_at: { type: [string, "null"] }
+projections:
+  - boundedContext: issuance
+    aggregate: credential
+    event: unsigned-credential-created
+    rule: Set the ID, template, data, configuration, notification ID and times; keep a signed credential.
+  - boundedContext: issuance
+    aggregate: credential
+    event: signed-credential-created
+    rule: Set the ID, template, signed credential and notification ID; the status stays `Pending`.
+  - boundedContext: issuance
+    aggregate: credential
+    event: signed
+    rule: Set the signed credential, the entry and `Issued`.
+  - boundedContext: issuance
+    aggregate: credential
+    event: notification-received
+    rule: Append the notification.
+  - boundedContext: issuance
+    aggregate: credential
+    event: status-updated
+    rule: Set the entry.
+metadata:
+  annotations:
+    unicore.rust-views: >-
+      agent_issuance::credential::views::CredentialView,
+      agent_issuance::credential::views::all_credentials::AllCredentialsView
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: offers
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  Every credential offer, by its ID, with its grant types, the offer by value and its `credential_offer_uri`, the
+  holder, the credentials, the credential offer string, the pre-authorized and transaction codes, the delivery
+  options, the last credential response, the status (`Created`, `Pending`, `Issued`) and the number of credential
+  responses. The view of all offers holds the same per ID, in the order of their first event.
+paradigm: document
+schema:
+  type: object
+  additionalProperties:
+    type: object
+    properties:
+      id: { type: string }
+      grant_types: { type: array }
+      credential_offer_uri: { type: [object, "null"] }
+      credential_offer: { type: [object, "null"] }
+      subject_id: { type: [string, "null"] }
+      credential_ids: { type: array, items: { type: string } }
+      form_url_encoded_credential_offer: { type: [string, "null"] }
+      pre_authorized_code: { type: string }
+      credential_response: { type: [object, "null"] }
+      status: { enum: [Created, Pending, Issued] }
+      tx_code: { type: [string, "null"] }
+      delivery_options: { type: [object, "null"] }
+      offer_link: { type: "null", description: Never set. }
+      successful_issuances: { type: integer }
+projections:
+  - boundedContext: issuance
+    aggregate: offer
+    event: credential-offer-created
+    rule: Set the grant types, both offers, the codes, the delivery options and `Created`; keep the credentials and the holder.
+  - boundedContext: issuance
+    aggregate: offer
+    event: credentials-added
+    rule: Append the credentials not listed yet; set the offer.
+  - boundedContext: issuance
+    aggregate: offer
+    event: form-url-encoded-credential-offer-created
+    rule: Set the credential offer string and `Pending`.
+  - boundedContext: issuance
+    aggregate: offer
+    event: credential-offer-sent
+    rule: Set the status.
+  - boundedContext: issuance
+    aggregate: offer
+    event: credential-offer-email-sent
+    rule: Set the status.
+  - boundedContext: issuance
+    aggregate: offer
+    event: credential-request-verified
+    rule: Set the holder.
+  - boundedContext: issuance
+    aggregate: offer
+    event: credential-response-created
+    rule: Set the response and `Issued`; count it.
+  - boundedContext: issuance
+    aggregate: offer
+    event: tx-code-generated
+    rule: Set the transaction code and the delivery options.
+metadata:
+  annotations:
+    unicore.rust-views: agent_issuance::offer::views::OfferView, agent_issuance::offer::views::all_offers::AllOffersView

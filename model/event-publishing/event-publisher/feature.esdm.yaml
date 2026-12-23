@@ -1,0 +1,835 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: event-publisher
+scope:
+  domain: unicore
+  boundedContext: event-publishing
+  aggregate: event-publisher
+description: >-
+  Behaviour of an event publisher, with the integration event types
+  `com.impierce.unicore.issuance.credential.offered`, `com.impierce.unicore.issuance.credential.issued` and
+  `com.impierce.unicore.verification.presentation.verified` registered, and local network targets not allowed.
+scenarios:
+  - name: create-http-publisher
+    description: >-
+      Name, description, filter patterns and target URL are trimmed, a repeated pattern is dropped, header names are
+      lowercased; a short pattern is kept as given.
+    given: []
+    when:
+      command: create-event-publisher
+      actor: api-client
+      data:
+        id: example-publisher-1
+        name: " Example Webhook "
+        description: " Forwards issuance events "
+        enabled: true
+        filter:
+          types:
+            - " com.impierce.unicore.issuance.credential.issued "
+            - com.impierce.unicore.issuance.credential.issued
+            - issuance.credential.offered
+        config:
+          type: http
+          targetUrl: " https://webhook.example.org/unicore "
+          headers: { Authorization: Bearer example-webhook-token }
+    then:
+      events:
+        - event: created
+          data:
+            id: example-publisher-1
+            name: Example Webhook
+            description: Forwards issuance events
+            enabled: true
+            filter:
+              types: [com.impierce.unicore.issuance.credential.issued, issuance.credential.offered]
+            config:
+              type: http
+              targetUrl: https://webhook.example.org/unicore
+              headers: { authorization: Bearer example-webhook-token }
+            occurred_at: <time of the command>
+
+  - name: create-nats-publisher
+    description: A NATS URL without scheme gets `nats://`; a description of whitespace is none; empty headers are none.
+    given: []
+    when:
+      command: create-event-publisher
+      actor: api-client
+      data:
+        id: example-publisher-2
+        name: Example NATS
+        description: "  "
+        enabled: false
+        filter:
+          types: ["*"]
+        config:
+          type: nats
+          natsUrl: " nats.example.org:4222 "
+          subject: " unicore.events "
+    then:
+      events:
+        - event: created
+          data:
+            id: example-publisher-2
+            name: Example NATS
+            description: null
+            enabled: false
+            filter:
+              types: ["*"]
+            config:
+              type: nats
+              natsUrl: nats://nats.example.org:4222
+              subject: unicore.events
+            occurred_at: <time of the command>
+
+  - name: create-http-publisher-with-prefix-pattern-and-empty-headers
+    given: []
+    when:
+      command: create-event-publisher
+      actor: api-client
+      data:
+        id: example-publisher-1
+        name: Example Webhook
+        description: null
+        enabled: true
+        filter:
+          types: [com.impierce.unicore.verification.*]
+        config:
+          type: http
+          targetUrl: https://webhook.example.org/unicore
+          headers: {}
+    then:
+      events:
+        - event: created
+          data:
+            id: example-publisher-1
+            name: Example Webhook
+            description: null
+            enabled: true
+            filter:
+              types: [com.impierce.unicore.verification.*]
+            config:
+              type: http
+              targetUrl: https://webhook.example.org/unicore
+            occurred_at: <time of the command>
+
+  - name: create-publisher-again
+    given:
+      - event: created
+        data: &http-created
+          id: example-publisher-1
+          name: Example Webhook
+          description: Forwards issuance events
+          enabled: true
+          filter:
+            types: [com.impierce.unicore.issuance.credential.issued]
+          config: &http-config
+            type: http
+            targetUrl: https://webhook.example.org/unicore
+            headers: { authorization: Bearer example-webhook-token }
+          occurred_at: "2026-01-01T00:00:00Z"
+    when:
+      command: create-event-publisher
+      actor: api-client
+      data: &create-other
+        id: example-publisher-1
+        name: Other Webhook
+        description: null
+        enabled: true
+        filter:
+          types: [com.impierce.unicore.issuance.credential.offered]
+        config:
+          type: http
+          targetUrl: https://other.example.org/unicore
+    then:
+      rejection:
+        invariant: created-once
+
+  - name: create-publisher-after-deletion
+    description: A deleted publisher is created again under its ID.
+    given:
+      - event: created
+        data: *http-created
+      - event: deleted
+        data:
+          occurred_at: "2026-01-02T00:00:00Z"
+    when:
+      command: create-event-publisher
+      actor: api-client
+      data: *create-other
+    then:
+      events:
+        - event: created
+          data:
+            id: example-publisher-1
+            name: Other Webhook
+            description: null
+            enabled: true
+            filter:
+              types: [com.impierce.unicore.issuance.credential.offered]
+            config:
+              type: http
+              targetUrl: https://other.example.org/unicore
+            occurred_at: <time of the command>
+
+  - name: create-publisher-with-empty-name
+    given: []
+    when:
+      command: create-event-publisher
+      actor: api-client
+      data:
+        id: example-publisher-1
+        name: "   "
+        description: null
+        enabled: true
+        filter:
+          types: [com.impierce.unicore.issuance.credential.issued]
+        config: *http-config
+    then:
+      rejection:
+        invariant: name-not-empty
+
+  - name: create-publisher-without-event-types
+    given: []
+    when:
+      command: create-event-publisher
+      actor: api-client
+      data:
+        id: example-publisher-1
+        name: Example Webhook
+        description: null
+        enabled: true
+        filter:
+          types: []
+        config: *http-config
+    then:
+      rejection:
+        invariant: filter-not-empty
+
+  - name: create-publisher-with-blank-event-type
+    given: []
+    when:
+      command: create-event-publisher
+      actor: api-client
+      data:
+        id: example-publisher-1
+        name: Example Webhook
+        description: null
+        enabled: true
+        filter:
+          types: [com.impierce.unicore.issuance.credential.issued, " "]
+        config: *http-config
+    then:
+      rejection:
+        invariant: filter-patterns-not-blank
+
+  - name: create-publisher-with-unknown-event-type
+    description: A pattern must match a registered type; a prefix of a context without registered types does not.
+    given: []
+    when:
+      command: create-event-publisher
+      actor: api-client
+      data:
+        id: example-publisher-1
+        name: Example Webhook
+        description: null
+        enabled: true
+        filter:
+          types: [com.impierce.unicore.connection.*]
+        config: *http-config
+    then:
+      rejection:
+        invariant: filter-patterns-known
+
+  - name: create-http-publisher-with-other-scheme
+    given: []
+    when:
+      command: create-event-publisher
+      actor: api-client
+      data:
+        id: example-publisher-1
+        name: Example Webhook
+        description: null
+        enabled: true
+        filter:
+          types: [com.impierce.unicore.issuance.credential.issued]
+        config:
+          type: http
+          targetUrl: ftp://webhook.example.org/unicore
+    then:
+      rejection:
+        invariant: http-target-url-permitted
+
+  - name: create-http-publisher-for-local-network
+    given: []
+    when:
+      command: create-event-publisher
+      actor: api-client
+      data:
+        id: example-publisher-1
+        name: Example Webhook
+        description: null
+        enabled: true
+        filter:
+          types: [com.impierce.unicore.issuance.credential.issued]
+        config:
+          type: http
+          targetUrl: http://localhost:8080/unicore
+    then:
+      rejection:
+        invariant: http-target-url-permitted
+
+  - name: create-http-publisher-with-reserved-header
+    given: []
+    when:
+      command: create-event-publisher
+      actor: api-client
+      data:
+        id: example-publisher-1
+        name: Example Webhook
+        description: null
+        enabled: true
+        filter:
+          types: [com.impierce.unicore.issuance.credential.issued]
+        config:
+          type: http
+          targetUrl: https://webhook.example.org/unicore
+          headers: { Content-Type: application/json }
+    then:
+      rejection:
+        invariant: http-header-names-valid
+
+  - name: create-http-publisher-with-redaction-placeholder
+    given: []
+    when:
+      command: create-event-publisher
+      actor: api-client
+      data:
+        id: example-publisher-1
+        name: Example Webhook
+        description: null
+        enabled: true
+        filter:
+          types: [com.impierce.unicore.issuance.credential.issued]
+        config:
+          type: http
+          targetUrl: https://webhook.example.org/unicore
+          headers: { authorization: "****" }
+    then:
+      rejection:
+        invariant: http-header-values-valid
+
+  - name: create-http-publisher-with-65-headers
+    given: []
+    when:
+      command: create-event-publisher
+      actor: api-client
+      data:
+        id: example-publisher-1
+        name: Example Webhook
+        description: null
+        enabled: true
+        filter:
+          types: [com.impierce.unicore.issuance.credential.issued]
+        config:
+          type: http
+          targetUrl: https://webhook.example.org/unicore
+          headers: { x-example-1: example-value, x-example-2: example-value, x-example-3: example-value,
+            x-example-4: example-value, x-example-5: example-value, x-example-6: example-value,
+            x-example-7: example-value, x-example-8: example-value, x-example-9: example-value,
+            x-example-10: example-value, x-example-11: example-value, x-example-12: example-value,
+            x-example-13: example-value, x-example-14: example-value, x-example-15: example-value,
+            x-example-16: example-value, x-example-17: example-value, x-example-18: example-value,
+            x-example-19: example-value, x-example-20: example-value, x-example-21: example-value,
+            x-example-22: example-value, x-example-23: example-value, x-example-24: example-value,
+            x-example-25: example-value, x-example-26: example-value, x-example-27: example-value,
+            x-example-28: example-value, x-example-29: example-value, x-example-30: example-value,
+            x-example-31: example-value, x-example-32: example-value, x-example-33: example-value,
+            x-example-34: example-value, x-example-35: example-value, x-example-36: example-value,
+            x-example-37: example-value, x-example-38: example-value, x-example-39: example-value,
+            x-example-40: example-value, x-example-41: example-value, x-example-42: example-value,
+            x-example-43: example-value, x-example-44: example-value, x-example-45: example-value,
+            x-example-46: example-value, x-example-47: example-value, x-example-48: example-value,
+            x-example-49: example-value, x-example-50: example-value, x-example-51: example-value,
+            x-example-52: example-value, x-example-53: example-value, x-example-54: example-value,
+            x-example-55: example-value, x-example-56: example-value, x-example-57: example-value,
+            x-example-58: example-value, x-example-59: example-value, x-example-60: example-value,
+            x-example-61: example-value, x-example-62: example-value, x-example-63: example-value,
+            x-example-64: example-value, x-example-65: example-value }
+    then:
+      rejection:
+        invariant: http-headers-at-most-64
+
+  - name: create-nats-publisher-with-http-url
+    given: []
+    when:
+      command: create-event-publisher
+      actor: api-client
+      data:
+        id: example-publisher-2
+        name: Example NATS
+        description: null
+        enabled: true
+        filter:
+          types: [com.impierce.unicore.issuance.credential.issued]
+        config:
+          type: nats
+          natsUrl: http://nats.example.org:4222
+          subject: unicore.events
+    then:
+      rejection:
+        invariant: nats-url-valid
+
+  - name: create-nats-publisher-with-empty-subject
+    given: []
+    when:
+      command: create-event-publisher
+      actor: api-client
+      data:
+        id: example-publisher-2
+        name: Example NATS
+        description: null
+        enabled: true
+        filter:
+          types: [com.impierce.unicore.issuance.credential.issued]
+        config:
+          type: nats
+          natsUrl: nats://nats.example.org:4222
+          subject: "  "
+    then:
+      rejection:
+        invariant: nats-subject-not-empty
+
+  - name: create-nats-publisher-with-wildcard-subject
+    given: []
+    when:
+      command: create-event-publisher
+      actor: api-client
+      data:
+        id: example-publisher-2
+        name: Example NATS
+        description: null
+        enabled: true
+        filter:
+          types: [com.impierce.unicore.issuance.credential.issued]
+        config:
+          type: nats
+          natsUrl: nats://nats.example.org:4222
+          subject: unicore.*
+    then:
+      rejection:
+        invariant: nats-subject-valid
+
+  - name: update-name-and-filter
+    description: The event carries every value; `enabled` is kept.
+    given:
+      - event: created
+        data: *http-created
+    when:
+      command: update-event-publisher
+      actor: api-client
+      data:
+        name: " Renamed Webhook "
+        filter:
+          types: [com.impierce.unicore.issuance.*]
+    then:
+      events:
+        - event: updated
+          data:
+            name: Renamed Webhook
+            description: Forwards issuance events
+            enabled: true
+            filter:
+              types: [com.impierce.unicore.issuance.*]
+            config: *http-config
+            occurred_at: <time of the command>
+
+  - name: update-without-change
+    description: Values equal to the kept ones after normalizing publish nothing.
+    given:
+      - event: created
+        data: *http-created
+    when:
+      command: update-event-publisher
+      actor: api-client
+      data:
+        name: " Example Webhook "
+        filter:
+          types: [com.impierce.unicore.issuance.credential.issued]
+        config:
+          type: http
+          targetUrl: https://webhook.example.org/unicore
+    then:
+      events: []
+
+  - name: update-description-removed
+    given:
+      - event: created
+        data: *http-created
+    when:
+      command: update-event-publisher
+      actor: api-client
+      data:
+        description: null
+    then:
+      events:
+        - event: updated
+          data:
+            name: Example Webhook
+            description: null
+            enabled: true
+            filter:
+              types: [com.impierce.unicore.issuance.credential.issued]
+            config: *http-config
+            occurred_at: <time of the command>
+
+  - name: update-target-of-same-origin-keeping-headers
+    description: Left out, the headers are kept when the target keeps its origin.
+    given:
+      - event: created
+        data: *http-created
+    when:
+      command: update-event-publisher
+      actor: api-client
+      data:
+        config:
+          type: http
+          targetUrl: https://webhook.example.org/unicore/v2
+    then:
+      events:
+        - event: updated
+          data:
+            name: Example Webhook
+            description: Forwards issuance events
+            enabled: true
+            filter:
+              types: [com.impierce.unicore.issuance.credential.issued]
+            config:
+              type: http
+              targetUrl: https://webhook.example.org/unicore/v2
+              headers: { authorization: Bearer example-webhook-token }
+            occurred_at: <time of the command>
+
+  - name: update-headers-keeping-redacted-value
+    description: The placeholder `****` keeps the existing value of a header, matched ignoring case.
+    given:
+      - event: created
+        data: *http-created
+    when:
+      command: update-event-publisher
+      actor: api-client
+      data:
+        config:
+          type: http
+          targetUrl: https://webhook.example.org/unicore
+          headers: { Authorization: "****", x-example: example-value }
+    then:
+      events:
+        - event: updated
+          data:
+            name: Example Webhook
+            description: Forwards issuance events
+            enabled: true
+            filter:
+              types: [com.impierce.unicore.issuance.credential.issued]
+            config:
+              type: http
+              targetUrl: https://webhook.example.org/unicore
+              headers: { authorization: Bearer example-webhook-token, x-example: example-value }
+            occurred_at: <time of the command>
+
+  - name: update-headers-removed
+    description: "`{}` removes the headers."
+    given:
+      - event: created
+        data: *http-created
+    when:
+      command: update-event-publisher
+      actor: api-client
+      data:
+        config:
+          type: http
+          targetUrl: https://webhook.example.org/unicore
+          headers: {}
+    then:
+      events:
+        - event: updated
+          data:
+            name: Example Webhook
+            description: Forwards issuance events
+            enabled: true
+            filter:
+              types: [com.impierce.unicore.issuance.credential.issued]
+            config:
+              type: http
+              targetUrl: https://webhook.example.org/unicore
+            occurred_at: <time of the command>
+
+  - name: update-target-of-other-origin-with-new-headers
+    given:
+      - event: created
+        data: *http-created
+    when:
+      command: update-event-publisher
+      actor: api-client
+      data:
+        config:
+          type: http
+          targetUrl: https://other.example.org/unicore
+          headers: { authorization: Bearer other-example-token }
+    then:
+      events:
+        - event: updated
+          data:
+            name: Example Webhook
+            description: Forwards issuance events
+            enabled: true
+            filter:
+              types: [com.impierce.unicore.issuance.credential.issued]
+            config:
+              type: http
+              targetUrl: https://other.example.org/unicore
+              headers: { authorization: Bearer other-example-token }
+            occurred_at: <time of the command>
+
+  - name: update-target-of-other-origin-keeping-headers
+    given:
+      - event: created
+        data: *http-created
+    when:
+      command: update-event-publisher
+      actor: api-client
+      data:
+        config:
+          type: http
+          targetUrl: https://other.example.org/unicore
+    then:
+      rejection:
+        invariant: headers-kept-for-same-origin-only
+
+  - name: update-to-nats-of-disabled-publisher
+    description: A disabled publisher stays disabled.
+    given:
+      - event: created
+        data: *http-created
+      - event: deactivated
+        data:
+          occurred_at: "2026-01-02T00:00:00Z"
+    when:
+      command: update-event-publisher
+      actor: api-client
+      data:
+        config:
+          type: nats
+          natsUrl: nats://nats.example.org:4222/
+          subject: unicore.events
+    then:
+      events:
+        - event: updated
+          data:
+            name: Example Webhook
+            description: Forwards issuance events
+            enabled: false
+            filter:
+              types: [com.impierce.unicore.issuance.credential.issued]
+            config:
+              type: nats
+              natsUrl: nats://nats.example.org:4222
+              subject: unicore.events
+            occurred_at: <time of the command>
+
+  - name: update-with-redaction-placeholder-for-new-header
+    description: The placeholder for a header the publisher does not have stays and is refused.
+    given:
+      - event: created
+        data: *http-created
+    when:
+      command: update-event-publisher
+      actor: api-client
+      data:
+        config:
+          type: http
+          targetUrl: https://webhook.example.org/unicore
+          headers: { x-example: "****" }
+    then:
+      rejection:
+        invariant: http-header-values-valid
+
+  - name: update-with-empty-name
+    given:
+      - event: created
+        data: *http-created
+    when:
+      command: update-event-publisher
+      actor: api-client
+      data:
+        name: ""
+    then:
+      rejection:
+        invariant: name-not-empty
+
+  - name: update-with-unknown-event-type
+    given:
+      - event: created
+        data: *http-created
+    when:
+      command: update-event-publisher
+      actor: api-client
+      data:
+        filter:
+          types: [com.example.unknown]
+    then:
+      rejection:
+        invariant: filter-patterns-known
+
+  - name: update-unknown-publisher
+    given: []
+    when:
+      command: update-event-publisher
+      actor: api-client
+      data:
+        name: Renamed Webhook
+    then:
+      rejection:
+        invariant: publisher-exists
+
+  - name: update-deleted-publisher
+    given:
+      - event: created
+        data: *http-created
+      - event: deleted
+        data:
+          occurred_at: "2026-01-02T00:00:00Z"
+    when:
+      command: update-event-publisher
+      actor: api-client
+      data:
+        name: Renamed Webhook
+    then:
+      rejection:
+        invariant: publisher-exists
+
+  - name: activate-disabled-publisher
+    description: The event repeats the filter and configuration.
+    given:
+      - event: created
+        data: *http-created
+      - event: deactivated
+        data:
+          occurred_at: "2026-01-02T00:00:00Z"
+    when:
+      command: activate-event-publisher
+      actor: api-client
+      data: {}
+    then:
+      events:
+        - event: activated
+          data:
+            filter:
+              types: [com.impierce.unicore.issuance.credential.issued]
+            config: *http-config
+            occurred_at: <time of the command>
+
+  - name: activate-enabled-publisher
+    given:
+      - event: created
+        data: *http-created
+    when:
+      command: activate-event-publisher
+      actor: api-client
+      data: {}
+    then:
+      events: []
+
+  - name: activate-unknown-publisher
+    given: []
+    when:
+      command: activate-event-publisher
+      actor: api-client
+      data: {}
+    then:
+      rejection:
+        invariant: publisher-exists
+
+  - name: deactivate-enabled-publisher
+    given:
+      - event: created
+        data: *http-created
+    when:
+      command: deactivate-event-publisher
+      actor: api-client
+      data: {}
+    then:
+      events:
+        - event: deactivated
+          data:
+            occurred_at: <time of the command>
+
+  - name: deactivate-disabled-publisher
+    given:
+      - event: created
+        data: *http-created
+      - event: deactivated
+        data:
+          occurred_at: "2026-01-02T00:00:00Z"
+    when:
+      command: deactivate-event-publisher
+      actor: api-client
+      data: {}
+    then:
+      events: []
+
+  - name: deactivate-deleted-publisher
+    given:
+      - event: created
+        data: *http-created
+      - event: deleted
+        data:
+          occurred_at: "2026-01-02T00:00:00Z"
+    when:
+      command: deactivate-event-publisher
+      actor: api-client
+      data: {}
+    then:
+      rejection:
+        invariant: publisher-exists
+
+  - name: delete-publisher
+    given:
+      - event: created
+        data: *http-created
+    when:
+      command: delete-event-publisher
+      actor: api-client
+      data: {}
+    then:
+      events:
+        - event: deleted
+          data:
+            occurred_at: <time of the command>
+
+  - name: delete-disabled-publisher
+    given:
+      - event: created
+        data: *http-created
+      - event: deactivated
+        data:
+          occurred_at: "2026-01-02T00:00:00Z"
+    when:
+      command: delete-event-publisher
+      actor: api-client
+      data: {}
+    then:
+      events:
+        - event: deleted
+          data:
+            occurred_at: <time of the command>
+
+  - name: delete-unknown-publisher
+    given: []
+    when:
+      command: delete-event-publisher
+      actor: api-client
+      data: {}
+    then:
+      rejection:
+        invariant: publisher-exists

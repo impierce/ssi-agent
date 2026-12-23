@@ -1,0 +1,1440 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: server-configs
+scope:
+  domain: unicore
+  boundedContext: issuance
+  readModel: server-configs
+description: 'What the routes and services read of the server config, with the test configuration: the public URL `https://my-domain.example.org/`,
+  the preferred signing algorithm `EdDSA`. Every event belongs to `SERVER-CONFIG-001`.'
+scenarios:
+- name: read-server-config
+  given:
+  - boundedContext: issuance
+    aggregate: server-config
+    event: server-metadata-initialized
+    data:
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+        authorization_endpoint: https://my-domain.example.org/auth/authorize
+        token_endpoint: https://my-domain.example.org/auth/token
+        pushed_authorization_request_endpoint: https://my-domain.example.org/auth/par
+        require_pushed_authorization_requests: true
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported: {}
+      cryptographic_binding_methods_supported:
+      - did:jwk
+      - did:key
+      signing_algorithms_supported:
+      - EdDSA
+      - ES256
+  - boundedContext: issuance
+    aggregate: server-config
+    event: credential-configuration-updated
+    data:
+      credential_configuration_id: template-2
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported:
+          template-1:
+            format: vc+sd-jwt
+            credential_definition:
+              type:
+              - VerifiableCredential
+              - ExampleCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+            credential_metadata:
+              display:
+              - name: Example
+              claims:
+              - path:
+                - credentialSubject
+                - name
+                mandatory: true
+                display:
+                - name: Name
+              - path:
+                - credentialSubject
+                - address
+                mandatory: false
+              - path:
+                - credentialSubject
+                - address
+                - city
+                mandatory: false
+                display:
+                - name: City
+                  format: uri
+          template-2:
+            format: dc+sd-jwt
+            vct: https://my-domain.example.org/vct/dGVtcGxhdGUtMg/0
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+            credential_metadata:
+              display:
+              - name: Example
+              claims:
+              - path:
+                - name
+                mandatory: true
+                display:
+                - name: Name
+      credential_configurations:
+        template-1:
+        - false
+        - format: vc+sd-jwt
+          credential_definition:
+            type:
+            - VerifiableCredential
+            - ExampleCredential
+          cryptographic_binding_methods_supported:
+          - did:jwk
+          - did:key
+          credential_signing_alg_values_supported:
+          - EdDSA
+          proof_types_supported:
+            jwt:
+              proof_signing_alg_values_supported:
+              - EdDSA
+              - ES256
+          credential_metadata:
+            display:
+            - name: Example
+            claims:
+            - path:
+              - credentialSubject
+              - name
+              mandatory: true
+              display:
+              - name: Name
+            - path:
+              - credentialSubject
+              - address
+              mandatory: false
+            - path:
+              - credentialSubject
+              - address
+              - city
+              mandatory: false
+              display:
+              - name: City
+                format: uri
+        - pre_authorized: true
+        template-2:
+        - false
+        - format: dc+sd-jwt
+          vct: https://my-domain.example.org/vct/dGVtcGxhdGUtMg/0
+          cryptographic_binding_methods_supported:
+          - did:jwk
+          - did:key
+          credential_signing_alg_values_supported:
+          - EdDSA
+          proof_types_supported:
+            jwt:
+              proof_signing_alg_values_supported:
+              - EdDSA
+              - ES256
+          credential_metadata:
+            display:
+            - name: Example
+            claims:
+            - path:
+              - name
+              mandatory: true
+              display:
+              - name: Name
+        - pre_authorized: false
+  when:
+    query: get-server-config
+    parameters: {}
+  then:
+    result:
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+        authorization_endpoint: https://my-domain.example.org/auth/authorize
+        token_endpoint: https://my-domain.example.org/auth/token
+        pushed_authorization_request_endpoint: https://my-domain.example.org/auth/par
+        require_pushed_authorization_requests: true
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported:
+          template-1:
+            format: vc+sd-jwt
+            credential_definition:
+              type:
+              - VerifiableCredential
+              - ExampleCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+            credential_metadata:
+              display:
+              - name: Example
+              claims:
+              - path:
+                - credentialSubject
+                - name
+                mandatory: true
+                display:
+                - name: Name
+              - path:
+                - credentialSubject
+                - address
+                mandatory: false
+              - path:
+                - credentialSubject
+                - address
+                - city
+                mandatory: false
+                display:
+                - name: City
+                  format: uri
+          template-2:
+            format: dc+sd-jwt
+            vct: https://my-domain.example.org/vct/dGVtcGxhdGUtMg/0
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+            credential_metadata:
+              display:
+              - name: Example
+              claims:
+              - path:
+                - name
+                mandatory: true
+                display:
+                - name: Name
+      credential_configurations:
+        template-1:
+        - false
+        - format: vc+sd-jwt
+          credential_definition:
+            type:
+            - VerifiableCredential
+            - ExampleCredential
+          cryptographic_binding_methods_supported:
+          - did:jwk
+          - did:key
+          credential_signing_alg_values_supported:
+          - EdDSA
+          proof_types_supported:
+            jwt:
+              proof_signing_alg_values_supported:
+              - EdDSA
+              - ES256
+          credential_metadata:
+            display:
+            - name: Example
+            claims:
+            - path:
+              - credentialSubject
+              - name
+              mandatory: true
+              display:
+              - name: Name
+            - path:
+              - credentialSubject
+              - address
+              mandatory: false
+            - path:
+              - credentialSubject
+              - address
+              - city
+              mandatory: false
+              display:
+              - name: City
+                format: uri
+        - pre_authorized: true
+        template-2:
+        - false
+        - format: dc+sd-jwt
+          vct: https://my-domain.example.org/vct/dGVtcGxhdGUtMg/0
+          cryptographic_binding_methods_supported:
+          - did:jwk
+          - did:key
+          credential_signing_alg_values_supported:
+          - EdDSA
+          proof_types_supported:
+            jwt:
+              proof_signing_alg_values_supported:
+              - EdDSA
+              - ES256
+          credential_metadata:
+            display:
+            - name: Example
+            claims:
+            - path:
+              - name
+              mandatory: true
+              display:
+              - name: Name
+        - pre_authorized: false
+      cryptographic_binding_methods_supported:
+      - did:jwk
+      - did:key
+      signing_algorithms_supported:
+      - EdDSA
+      - ES256
+- name: read-missing-server-config
+  given: []
+  when:
+    query: get-server-config
+    parameters: {}
+  then:
+    result: null
+- name: read-credential-issuer-metadata
+  description: The display is that of the configuration, whatever the server config holds.
+  given:
+  - boundedContext: issuance
+    aggregate: server-config
+    event: server-metadata-initialized
+    data:
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+        authorization_endpoint: https://my-domain.example.org/auth/authorize
+        token_endpoint: https://my-domain.example.org/auth/token
+        pushed_authorization_request_endpoint: https://my-domain.example.org/auth/par
+        require_pushed_authorization_requests: true
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported: {}
+      cryptographic_binding_methods_supported:
+      - did:jwk
+      - did:key
+      signing_algorithms_supported:
+      - EdDSA
+      - ES256
+  - boundedContext: issuance
+    aggregate: server-config
+    event: credential-configuration-updated
+    data:
+      credential_configuration_id: template-2
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported:
+          template-1:
+            format: vc+sd-jwt
+            credential_definition:
+              type:
+              - VerifiableCredential
+              - ExampleCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+            credential_metadata:
+              display:
+              - name: Example
+              claims:
+              - path:
+                - credentialSubject
+                - name
+                mandatory: true
+                display:
+                - name: Name
+              - path:
+                - credentialSubject
+                - address
+                mandatory: false
+              - path:
+                - credentialSubject
+                - address
+                - city
+                mandatory: false
+                display:
+                - name: City
+                  format: uri
+          template-2:
+            format: dc+sd-jwt
+            vct: https://my-domain.example.org/vct/dGVtcGxhdGUtMg/0
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+            credential_metadata:
+              display:
+              - name: Example
+              claims:
+              - path:
+                - name
+                mandatory: true
+                display:
+                - name: Name
+      credential_configurations:
+        template-1:
+        - false
+        - format: vc+sd-jwt
+          credential_definition:
+            type:
+            - VerifiableCredential
+            - ExampleCredential
+          cryptographic_binding_methods_supported:
+          - did:jwk
+          - did:key
+          credential_signing_alg_values_supported:
+          - EdDSA
+          proof_types_supported:
+            jwt:
+              proof_signing_alg_values_supported:
+              - EdDSA
+              - ES256
+          credential_metadata:
+            display:
+            - name: Example
+            claims:
+            - path:
+              - credentialSubject
+              - name
+              mandatory: true
+              display:
+              - name: Name
+            - path:
+              - credentialSubject
+              - address
+              mandatory: false
+            - path:
+              - credentialSubject
+              - address
+              - city
+              mandatory: false
+              display:
+              - name: City
+                format: uri
+        - pre_authorized: true
+        template-2:
+        - false
+        - format: dc+sd-jwt
+          vct: https://my-domain.example.org/vct/dGVtcGxhdGUtMg/0
+          cryptographic_binding_methods_supported:
+          - did:jwk
+          - did:key
+          credential_signing_alg_values_supported:
+          - EdDSA
+          proof_types_supported:
+            jwt:
+              proof_signing_alg_values_supported:
+              - EdDSA
+              - ES256
+          credential_metadata:
+            display:
+            - name: Example
+            claims:
+            - path:
+              - name
+              mandatory: true
+              display:
+              - name: Name
+        - pre_authorized: false
+  when:
+    query: get-credential-issuer-metadata
+    parameters: {}
+  then:
+    result:
+      credential_issuer: https://my-domain.example.org/
+      credential_endpoint: https://my-domain.example.org/openid4vci/credential
+      nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+      credential_configurations_supported:
+        template-1:
+          format: vc+sd-jwt
+          credential_definition:
+            type:
+            - VerifiableCredential
+            - ExampleCredential
+          cryptographic_binding_methods_supported:
+          - did:jwk
+          - did:key
+          credential_signing_alg_values_supported:
+          - EdDSA
+          proof_types_supported:
+            jwt:
+              proof_signing_alg_values_supported:
+              - EdDSA
+              - ES256
+          credential_metadata:
+            display:
+            - name: Example
+            claims:
+            - path:
+              - credentialSubject
+              - name
+              mandatory: true
+              display:
+              - name: Name
+            - path:
+              - credentialSubject
+              - address
+              mandatory: false
+            - path:
+              - credentialSubject
+              - address
+              - city
+              mandatory: false
+              display:
+              - name: City
+                format: uri
+        template-2:
+          format: dc+sd-jwt
+          vct: https://my-domain.example.org/vct/dGVtcGxhdGUtMg/0
+          cryptographic_binding_methods_supported:
+          - did:jwk
+          - did:key
+          credential_signing_alg_values_supported:
+          - EdDSA
+          proof_types_supported:
+            jwt:
+              proof_signing_alg_values_supported:
+              - EdDSA
+              - ES256
+          credential_metadata:
+            display:
+            - name: Example
+            claims:
+            - path:
+              - name
+              mandatory: true
+              display:
+              - name: Name
+      display:
+      - name: UniCore
+        locale: en
+        logo:
+          uri: https://www.impierce.com/external/impierce-icon.png
+          alt_text: Impierce Icon
+- name: read-credential-issuer-metadata-without-server-config
+  given: []
+  when:
+    query: get-credential-issuer-metadata
+    parameters: {}
+  then:
+    result: null
+- name: read-authorization-server-metadata
+  given:
+  - boundedContext: issuance
+    aggregate: server-config
+    event: server-metadata-initialized
+    data:
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+        authorization_endpoint: https://my-domain.example.org/auth/authorize
+        token_endpoint: https://my-domain.example.org/auth/token
+        pushed_authorization_request_endpoint: https://my-domain.example.org/auth/par
+        require_pushed_authorization_requests: true
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported: {}
+      cryptographic_binding_methods_supported:
+      - did:jwk
+      - did:key
+      signing_algorithms_supported:
+      - EdDSA
+      - ES256
+  - boundedContext: issuance
+    aggregate: server-config
+    event: credential-configuration-updated
+    data:
+      credential_configuration_id: template-2
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported:
+          template-1:
+            format: vc+sd-jwt
+            credential_definition:
+              type:
+              - VerifiableCredential
+              - ExampleCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+            credential_metadata:
+              display:
+              - name: Example
+              claims:
+              - path:
+                - credentialSubject
+                - name
+                mandatory: true
+                display:
+                - name: Name
+              - path:
+                - credentialSubject
+                - address
+                mandatory: false
+              - path:
+                - credentialSubject
+                - address
+                - city
+                mandatory: false
+                display:
+                - name: City
+                  format: uri
+          template-2:
+            format: dc+sd-jwt
+            vct: https://my-domain.example.org/vct/dGVtcGxhdGUtMg/0
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+            credential_metadata:
+              display:
+              - name: Example
+              claims:
+              - path:
+                - name
+                mandatory: true
+                display:
+                - name: Name
+      credential_configurations:
+        template-1:
+        - false
+        - format: vc+sd-jwt
+          credential_definition:
+            type:
+            - VerifiableCredential
+            - ExampleCredential
+          cryptographic_binding_methods_supported:
+          - did:jwk
+          - did:key
+          credential_signing_alg_values_supported:
+          - EdDSA
+          proof_types_supported:
+            jwt:
+              proof_signing_alg_values_supported:
+              - EdDSA
+              - ES256
+          credential_metadata:
+            display:
+            - name: Example
+            claims:
+            - path:
+              - credentialSubject
+              - name
+              mandatory: true
+              display:
+              - name: Name
+            - path:
+              - credentialSubject
+              - address
+              mandatory: false
+            - path:
+              - credentialSubject
+              - address
+              - city
+              mandatory: false
+              display:
+              - name: City
+                format: uri
+        - pre_authorized: true
+        template-2:
+        - false
+        - format: dc+sd-jwt
+          vct: https://my-domain.example.org/vct/dGVtcGxhdGUtMg/0
+          cryptographic_binding_methods_supported:
+          - did:jwk
+          - did:key
+          credential_signing_alg_values_supported:
+          - EdDSA
+          proof_types_supported:
+            jwt:
+              proof_signing_alg_values_supported:
+              - EdDSA
+              - ES256
+          credential_metadata:
+            display:
+            - name: Example
+            claims:
+            - path:
+              - name
+              mandatory: true
+              display:
+              - name: Name
+        - pre_authorized: false
+  when:
+    query: get-authorization-server-metadata
+    parameters: {}
+  then:
+    result:
+      issuer: https://my-domain.example.org/
+      authorization_endpoint: https://my-domain.example.org/auth/authorize
+      token_endpoint: https://my-domain.example.org/auth/token
+      pushed_authorization_request_endpoint: https://my-domain.example.org/auth/par
+      require_pushed_authorization_requests: true
+- name: read-authorization-server-metadata-without-server-config
+  given: []
+  when:
+    query: get-authorization-server-metadata
+    parameters: {}
+  then:
+    result: null
+- name: read-type-metadata-of-vc-sd-jwt-configuration
+  description: A claim at the top of the credential subject is always selectively disclosable, one inside it never; the `format`
+    of a display is left out.
+  given:
+  - boundedContext: issuance
+    aggregate: server-config
+    event: server-metadata-initialized
+    data:
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+        authorization_endpoint: https://my-domain.example.org/auth/authorize
+        token_endpoint: https://my-domain.example.org/auth/token
+        pushed_authorization_request_endpoint: https://my-domain.example.org/auth/par
+        require_pushed_authorization_requests: true
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported: {}
+      cryptographic_binding_methods_supported:
+      - did:jwk
+      - did:key
+      signing_algorithms_supported:
+      - EdDSA
+      - ES256
+  - boundedContext: issuance
+    aggregate: server-config
+    event: credential-configuration-updated
+    data:
+      credential_configuration_id: template-2
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported:
+          template-1:
+            format: vc+sd-jwt
+            credential_definition:
+              type:
+              - VerifiableCredential
+              - ExampleCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+            credential_metadata:
+              display:
+              - name: Example
+              claims:
+              - path:
+                - credentialSubject
+                - name
+                mandatory: true
+                display:
+                - name: Name
+              - path:
+                - credentialSubject
+                - address
+                mandatory: false
+              - path:
+                - credentialSubject
+                - address
+                - city
+                mandatory: false
+                display:
+                - name: City
+                  format: uri
+          template-2:
+            format: dc+sd-jwt
+            vct: https://my-domain.example.org/vct/dGVtcGxhdGUtMg/0
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+            credential_metadata:
+              display:
+              - name: Example
+              claims:
+              - path:
+                - name
+                mandatory: true
+                display:
+                - name: Name
+      credential_configurations:
+        template-1:
+        - false
+        - format: vc+sd-jwt
+          credential_definition:
+            type:
+            - VerifiableCredential
+            - ExampleCredential
+          cryptographic_binding_methods_supported:
+          - did:jwk
+          - did:key
+          credential_signing_alg_values_supported:
+          - EdDSA
+          proof_types_supported:
+            jwt:
+              proof_signing_alg_values_supported:
+              - EdDSA
+              - ES256
+          credential_metadata:
+            display:
+            - name: Example
+            claims:
+            - path:
+              - credentialSubject
+              - name
+              mandatory: true
+              display:
+              - name: Name
+            - path:
+              - credentialSubject
+              - address
+              mandatory: false
+            - path:
+              - credentialSubject
+              - address
+              - city
+              mandatory: false
+              display:
+              - name: City
+                format: uri
+        - pre_authorized: true
+        template-2:
+        - false
+        - format: dc+sd-jwt
+          vct: https://my-domain.example.org/vct/dGVtcGxhdGUtMg/0
+          cryptographic_binding_methods_supported:
+          - did:jwk
+          - did:key
+          credential_signing_alg_values_supported:
+          - EdDSA
+          proof_types_supported:
+            jwt:
+              proof_signing_alg_values_supported:
+              - EdDSA
+              - ES256
+          credential_metadata:
+            display:
+            - name: Example
+            claims:
+            - path:
+              - name
+              mandatory: true
+              display:
+              - name: Name
+        - pre_authorized: false
+  when:
+    query: get-sd-jwt-vc-type-metadata
+    parameters:
+      credential_configuration_id: dGVtcGxhdGUtMQ
+      version: '0'
+  then:
+    result:
+      vct: https://my-domain.example.org/vct/dGVtcGxhdGUtMQ/0
+      name: template-1
+      display:
+      - locale: ''
+        name: Example
+      claims:
+      - path:
+        - credentialSubject
+        - name
+        display:
+        - locale: ''
+          label: Name
+        mandatory: true
+        sd: always
+      - path:
+        - credentialSubject
+        - address
+        sd: always
+      - path:
+        - credentialSubject
+        - address
+        - city
+        display:
+        - locale: ''
+          label: City
+        sd: never
+- name: read-type-metadata-of-dc-sd-jwt-configuration
+  description: The version of the path is echoed in `vct` and otherwise ignored.
+  given:
+  - boundedContext: issuance
+    aggregate: server-config
+    event: server-metadata-initialized
+    data:
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+        authorization_endpoint: https://my-domain.example.org/auth/authorize
+        token_endpoint: https://my-domain.example.org/auth/token
+        pushed_authorization_request_endpoint: https://my-domain.example.org/auth/par
+        require_pushed_authorization_requests: true
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported: {}
+      cryptographic_binding_methods_supported:
+      - did:jwk
+      - did:key
+      signing_algorithms_supported:
+      - EdDSA
+      - ES256
+  - boundedContext: issuance
+    aggregate: server-config
+    event: credential-configuration-updated
+    data:
+      credential_configuration_id: template-2
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported:
+          template-1:
+            format: vc+sd-jwt
+            credential_definition:
+              type:
+              - VerifiableCredential
+              - ExampleCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+            credential_metadata:
+              display:
+              - name: Example
+              claims:
+              - path:
+                - credentialSubject
+                - name
+                mandatory: true
+                display:
+                - name: Name
+              - path:
+                - credentialSubject
+                - address
+                mandatory: false
+              - path:
+                - credentialSubject
+                - address
+                - city
+                mandatory: false
+                display:
+                - name: City
+                  format: uri
+          template-2:
+            format: dc+sd-jwt
+            vct: https://my-domain.example.org/vct/dGVtcGxhdGUtMg/0
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+            credential_metadata:
+              display:
+              - name: Example
+              claims:
+              - path:
+                - name
+                mandatory: true
+                display:
+                - name: Name
+      credential_configurations:
+        template-1:
+        - false
+        - format: vc+sd-jwt
+          credential_definition:
+            type:
+            - VerifiableCredential
+            - ExampleCredential
+          cryptographic_binding_methods_supported:
+          - did:jwk
+          - did:key
+          credential_signing_alg_values_supported:
+          - EdDSA
+          proof_types_supported:
+            jwt:
+              proof_signing_alg_values_supported:
+              - EdDSA
+              - ES256
+          credential_metadata:
+            display:
+            - name: Example
+            claims:
+            - path:
+              - credentialSubject
+              - name
+              mandatory: true
+              display:
+              - name: Name
+            - path:
+              - credentialSubject
+              - address
+              mandatory: false
+            - path:
+              - credentialSubject
+              - address
+              - city
+              mandatory: false
+              display:
+              - name: City
+                format: uri
+        - pre_authorized: true
+        template-2:
+        - false
+        - format: dc+sd-jwt
+          vct: https://my-domain.example.org/vct/dGVtcGxhdGUtMg/0
+          cryptographic_binding_methods_supported:
+          - did:jwk
+          - did:key
+          credential_signing_alg_values_supported:
+          - EdDSA
+          proof_types_supported:
+            jwt:
+              proof_signing_alg_values_supported:
+              - EdDSA
+              - ES256
+          credential_metadata:
+            display:
+            - name: Example
+            claims:
+            - path:
+              - name
+              mandatory: true
+              display:
+              - name: Name
+        - pre_authorized: false
+  when:
+    query: get-sd-jwt-vc-type-metadata
+    parameters:
+      credential_configuration_id: dGVtcGxhdGUtMg
+      version: '7'
+  then:
+    result:
+      vct: https://my-domain.example.org/vct/dGVtcGxhdGUtMg/7
+      name: template-2
+      display:
+      - locale: ''
+        name: Example
+      claims:
+      - path:
+        - name
+        display:
+        - locale: ''
+          label: Name
+        mandatory: true
+        sd: always
+- name: read-type-metadata-of-unknown-configuration
+  given:
+  - boundedContext: issuance
+    aggregate: server-config
+    event: server-metadata-initialized
+    data:
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+        authorization_endpoint: https://my-domain.example.org/auth/authorize
+        token_endpoint: https://my-domain.example.org/auth/token
+        pushed_authorization_request_endpoint: https://my-domain.example.org/auth/par
+        require_pushed_authorization_requests: true
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported: {}
+      cryptographic_binding_methods_supported:
+      - did:jwk
+      - did:key
+      signing_algorithms_supported:
+      - EdDSA
+      - ES256
+  - boundedContext: issuance
+    aggregate: server-config
+    event: credential-configuration-updated
+    data:
+      credential_configuration_id: template-2
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported:
+          template-1:
+            format: vc+sd-jwt
+            credential_definition:
+              type:
+              - VerifiableCredential
+              - ExampleCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+            credential_metadata:
+              display:
+              - name: Example
+              claims:
+              - path:
+                - credentialSubject
+                - name
+                mandatory: true
+                display:
+                - name: Name
+              - path:
+                - credentialSubject
+                - address
+                mandatory: false
+              - path:
+                - credentialSubject
+                - address
+                - city
+                mandatory: false
+                display:
+                - name: City
+                  format: uri
+          template-2:
+            format: dc+sd-jwt
+            vct: https://my-domain.example.org/vct/dGVtcGxhdGUtMg/0
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+            credential_metadata:
+              display:
+              - name: Example
+              claims:
+              - path:
+                - name
+                mandatory: true
+                display:
+                - name: Name
+      credential_configurations:
+        template-1:
+        - false
+        - format: vc+sd-jwt
+          credential_definition:
+            type:
+            - VerifiableCredential
+            - ExampleCredential
+          cryptographic_binding_methods_supported:
+          - did:jwk
+          - did:key
+          credential_signing_alg_values_supported:
+          - EdDSA
+          proof_types_supported:
+            jwt:
+              proof_signing_alg_values_supported:
+              - EdDSA
+              - ES256
+          credential_metadata:
+            display:
+            - name: Example
+            claims:
+            - path:
+              - credentialSubject
+              - name
+              mandatory: true
+              display:
+              - name: Name
+            - path:
+              - credentialSubject
+              - address
+              mandatory: false
+            - path:
+              - credentialSubject
+              - address
+              - city
+              mandatory: false
+              display:
+              - name: City
+                format: uri
+        - pre_authorized: true
+        template-2:
+        - false
+        - format: dc+sd-jwt
+          vct: https://my-domain.example.org/vct/dGVtcGxhdGUtMg/0
+          cryptographic_binding_methods_supported:
+          - did:jwk
+          - did:key
+          credential_signing_alg_values_supported:
+          - EdDSA
+          proof_types_supported:
+            jwt:
+              proof_signing_alg_values_supported:
+              - EdDSA
+              - ES256
+          credential_metadata:
+            display:
+            - name: Example
+            claims:
+            - path:
+              - name
+              mandatory: true
+              display:
+              - name: Name
+        - pre_authorized: false
+  when:
+    query: get-sd-jwt-vc-type-metadata
+    parameters:
+      credential_configuration_id: dGVtcGxhdGUtMw
+      version: '0'
+  then:
+    result: null
+- name: read-type-metadata-of-undecodable-id
+  given:
+  - boundedContext: issuance
+    aggregate: server-config
+    event: server-metadata-initialized
+    data:
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+        authorization_endpoint: https://my-domain.example.org/auth/authorize
+        token_endpoint: https://my-domain.example.org/auth/token
+        pushed_authorization_request_endpoint: https://my-domain.example.org/auth/par
+        require_pushed_authorization_requests: true
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported: {}
+      cryptographic_binding_methods_supported:
+      - did:jwk
+      - did:key
+      signing_algorithms_supported:
+      - EdDSA
+      - ES256
+  - boundedContext: issuance
+    aggregate: server-config
+    event: credential-configuration-updated
+    data:
+      credential_configuration_id: template-2
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported:
+          template-1:
+            format: vc+sd-jwt
+            credential_definition:
+              type:
+              - VerifiableCredential
+              - ExampleCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+            credential_metadata:
+              display:
+              - name: Example
+              claims:
+              - path:
+                - credentialSubject
+                - name
+                mandatory: true
+                display:
+                - name: Name
+              - path:
+                - credentialSubject
+                - address
+                mandatory: false
+              - path:
+                - credentialSubject
+                - address
+                - city
+                mandatory: false
+                display:
+                - name: City
+                  format: uri
+          template-2:
+            format: dc+sd-jwt
+            vct: https://my-domain.example.org/vct/dGVtcGxhdGUtMg/0
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+            credential_metadata:
+              display:
+              - name: Example
+              claims:
+              - path:
+                - name
+                mandatory: true
+                display:
+                - name: Name
+      credential_configurations:
+        template-1:
+        - false
+        - format: vc+sd-jwt
+          credential_definition:
+            type:
+            - VerifiableCredential
+            - ExampleCredential
+          cryptographic_binding_methods_supported:
+          - did:jwk
+          - did:key
+          credential_signing_alg_values_supported:
+          - EdDSA
+          proof_types_supported:
+            jwt:
+              proof_signing_alg_values_supported:
+              - EdDSA
+              - ES256
+          credential_metadata:
+            display:
+            - name: Example
+            claims:
+            - path:
+              - credentialSubject
+              - name
+              mandatory: true
+              display:
+              - name: Name
+            - path:
+              - credentialSubject
+              - address
+              mandatory: false
+            - path:
+              - credentialSubject
+              - address
+              - city
+              mandatory: false
+              display:
+              - name: City
+                format: uri
+        - pre_authorized: true
+        template-2:
+        - false
+        - format: dc+sd-jwt
+          vct: https://my-domain.example.org/vct/dGVtcGxhdGUtMg/0
+          cryptographic_binding_methods_supported:
+          - did:jwk
+          - did:key
+          credential_signing_alg_values_supported:
+          - EdDSA
+          proof_types_supported:
+            jwt:
+              proof_signing_alg_values_supported:
+              - EdDSA
+              - ES256
+          credential_metadata:
+            display:
+            - name: Example
+            claims:
+            - path:
+              - name
+              mandatory: true
+              display:
+              - name: Name
+        - pre_authorized: false
+  when:
+    query: get-sd-jwt-vc-type-metadata
+    parameters:
+      credential_configuration_id: template-1!
+      version: '0'
+  then:
+    result: null

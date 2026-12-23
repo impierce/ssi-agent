@@ -9,8 +9,9 @@ use shared_kernel::{
     strum,
 };
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, strum::Display)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, strum::Display, strum::VariantNames)]
 #[serde(tag = "type", rename_all = "kebab-case")]
+#[strum(crate = "shared_kernel::strum")]
 pub enum EventPublisherEvent {
     EventPublisherCreated {
         /// Equal to the aggregate id.

@@ -1,6 +1,6 @@
 use thiserror::Error;
 
-#[derive(Error, Debug, PartialEq)]
+#[derive(Error, Debug, PartialEq, strum::VariantNames)]
 pub enum PublicOfferError {
     #[error("Public offer already exists")]
     AlreadyExists,

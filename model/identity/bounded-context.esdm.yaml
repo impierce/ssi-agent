@@ -1,0 +1,68 @@
+apiVersion: schema.esdm.io/core/v1
+kind: bounded-context
+name: identity
+scope:
+  domain: unicore
+description: >-
+  Who the organisation running the instance is and whom it deals with: its profile, its DID documents and the keys in
+  them, the services it publishes in those documents (linked domains and linked verifiable presentations), and the
+  connections to other organisations, whose credential issuer metadata, DID configuration and linked presentations it
+  fetches and validates.
+language: en
+ubiquitousLanguage:
+  - term: Profile
+    definition: >-
+      The display of the organisation: name, description, logo and country, with the source that last set them. One
+      per instance, under the ID `PROFILE-001`.
+  - term: Profile Source
+    definition: >-
+      Who set the profile last: `Provisioned` (the configuration, which then owns it), `Default` (the configuration
+      without provisioning), `Runtime` (a caller of the API) or `None`.
+  - term: DID Document
+    definition: >-
+      A document of one DID of the organisation, of method `did:web`, `did:key` or `did:jwk`. `did:key` and `did:jwk`
+      documents exist once per enabled signing algorithm and are derived from the configured issuer key of it; the
+      `did:web` document is derived from the instance's public URL and is the only one that changes.
+    avoid:
+      - term: Identity
+        reason: Too wide; names the whole context.
+  - term: Document Status
+    definition: "`SignAndValidate` while the DID method is enabled, `Disabled` once it is not."
+  - term: Configured Issuer Key
+    definition: >-
+      The key of an algorithm the secret manager holds under the configured key ID (`issuer_es256_key_id`,
+      `issuer_eddsa_key_id`). Each document has a verification method for it.
+  - term: Added Key
+    definition: >-
+      A key of the Key Management System added to the `did:web` document as a verification method named by the
+      thumbprint of its public key. It signs only once it is selected.
+  - term: Signing Key
+    definition: >-
+      The verification method that signs for an algorithm of a document: the selected one while its key can sign, else
+      the one of the configured issuer key.
+  - term: Linked Domains
+    definition: >-
+      The origins the organisation's DIDs are linked to by Domain Linkage Credentials, one per origin and verification
+      method, published in the DID configuration resource and as a `LinkedDomains` service of every document that can
+      publish services.
+  - term: Linked Verifiable Presentation
+    definition: >-
+      A presentation the organisation holds and publishes at `/linked-verifiable-presentations/<id>`, advertised as a
+      `LinkedVerifiablePresentation` service of its holder's document.
+  - term: Identity Service
+    definition: >-
+      One of the two services the context publishes, under the fixed IDs `linked-domains-service` and
+      `linked-verifiable-presentation-service`.
+  - term: Connection
+    definition: >-
+      Another organisation, known by the URL of its credential issuer: its display, the DIDs its domain links, and the
+      outcome of validating that linkage and the presentations those DIDs link.
+    avoid:
+      - term: Invitation
+        reason: The integration event of a new connection is called `invitation.created`, but nothing is invited.
+  - term: Pending Changes
+    definition: >-
+      The display and DIDs a sync found that differ from those of the connection, kept until they are accepted.
+metadata:
+  annotations:
+    unicore.crate: agent_identity

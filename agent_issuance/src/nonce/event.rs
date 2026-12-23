@@ -2,7 +2,7 @@ use cqrs_es::DomainEvent;
 use serde::{Deserialize, Serialize};
 use strum::Display;
 
-#[derive(Clone, Debug, Deserialize, Display, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Display, PartialEq, Serialize, strum::VariantNames)]
 pub enum NonceEvent {
     NonceGenerated { c_nonce: String, is_redeemed: bool },
     NonceRedeemed { c_nonce: String, is_redeemed: bool },

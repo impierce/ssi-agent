@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use shared_kernel::authorization::CommandOperation;
 
 /// Commands that represent user intentions for public offers
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, strum::VariantNames)]
 #[serde(untagged)]
 pub enum PublicOfferCommand {
     Create { offer_id: String, template_id: String },

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use strum::Display;
 
 /// Domain events representing public offer lifecycle changes
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Display)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Display, strum::VariantNames)]
 pub enum PublicOfferEvent {
     Created {
         offer_id: String,

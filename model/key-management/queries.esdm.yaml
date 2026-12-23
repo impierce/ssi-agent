@@ -1,0 +1,85 @@
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-all-key-providers
+scope:
+  domain: unicore
+  boundedContext: key-management
+description: Lists the key providers the instance is connected to, as the management API shows them.
+readModel: key-providers
+result:
+  type: array
+  items:
+    type: object
+    properties:
+      providerType: { enum: [in_memory, aws_kms_ambient, stackit_kms] }
+      name: { type: string }
+      settings: { type: object, description: Left out for a provider without settings. }
+    required: [providerType, name]
+constraints:
+  - name: in-the-order-added
+    rule: Providers are listed in the order they were added; one added again after its removal comes last.
+  - name: development-providers-in-development-only
+    rule: Under a profile other than `development`, development providers are left out.
+actors:
+  - api-client
+metadata:
+  annotations:
+    unicore.operation: kms.key_providers.list
+    unicore.openapi-operation-id: get_all_key_providers
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-all-keys
+scope:
+  domain: unicore
+  boundedContext: key-management
+description: Lists the keys the instance recorded and did not delete, as the management API shows them.
+readModel: keys
+result:
+  type: array
+  items:
+    type: object
+    description: >-
+      The key in camelCase: its `id`, `providerType`, `providerKeyId`, `label` (`null` without one), `algorithm`,
+      `publicKey`, and `settings`, left out for a provider without settings.
+    properties:
+      id: { type: string }
+      providerType: { enum: [in_memory, aws_kms_ambient, stackit_kms] }
+      providerKeyId: { type: string }
+      label: { type: [string, "null"] }
+      algorithm: { enum: [ES256, EdDSA] }
+      publicKey: { type: object }
+      settings: { type: object }
+    required: [id, providerType, providerKeyId, label, algorithm, publicKey]
+constraints:
+  - name: in-the-order-recorded
+    rule: Keys are listed in the order they were recorded.
+  - name: every-profile-alike
+    rule: >-
+      Keys are not filtered by the profile: keys of a development provider are listed also where the provider is
+      hidden.
+actors:
+  - api-client
+metadata:
+  annotations:
+    unicore.operation: kms.keys.list
+    unicore.openapi-operation-id: get_all_keys
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-key-by-id
+scope:
+  domain: unicore
+  boundedContext: key-management
+description: >-
+  Reads the reference of one key. Internal: it has no route and is not authorized. `delete_key` reads the key with it,
+  and `signing_key`, through which the identity context signs, too.
+readModel: keys
+parameters:
+  type: object
+  properties:
+    id: { type: string }
+  required: [id]
+result:
+  type: object
+  description: The reference of the key, in snake_case as its event carries it; `null` if there is none or it is deleted.

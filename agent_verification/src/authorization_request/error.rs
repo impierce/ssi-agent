@@ -1,6 +1,6 @@
 use thiserror::Error;
 
-#[derive(Error, Debug)]
+#[derive(Error, Debug, strum::VariantNames)]
 pub enum AuthorizationRequestError {
     #[error("Failed to create Authorization Request: {0}")]
     AuthorizationRequestBuilderError(#[source] anyhow::Error),

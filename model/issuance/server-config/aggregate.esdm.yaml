@@ -1,0 +1,49 @@
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: server-config
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  The credential issuer metadata, the authorization server metadata and the credential configurations of the
+  instance, in one record. Its ID is the constant `SERVER-CONFIG-001`.
+identifiedBy:
+  source: static
+  value: SERVER-CONFIG-001
+state:
+  type: object
+  description: >-
+    The two metadata documents, the credential configurations by ID, each with whether it was provisioned, its
+    `credential_configurations_supported` object and its holder authorization, the cryptographic binding methods and
+    the signing algorithms. Every event but the initialization carries the whole credential issuer metadata, and those
+    that change configurations all configurations. The initialization replaces the metadata and keeps the
+    configurations.
+  properties:
+    authorization_server_metadata: { type: object }
+    credential_issuer_metadata: { type: object }
+    credential_configurations: { type: object, default: {} }
+    cryptographic_binding_methods_supported: { type: array, items: { type: string }, default: [] }
+    signing_algorithms_supported: { type: array, items: { type: string }, default: [] }
+  required:
+    - authorization_server_metadata
+    - credential_issuer_metadata
+    - credential_configurations
+    - cryptographic_binding_methods_supported
+    - signing_algorithms_supported
+invariants:
+  - name: known-credential-format
+    rule: >-
+      A credential configuration is added or replaced only with the format `jwt_vc_json`, `dc+sd-jwt` or `vc+sd-jwt`
+      (`ServerConfigError::UnsupportedCredentialFormatIdentifierError`).
+  - name: provisioned-not-replaced-at-runtime
+    rule: >-
+      A provisioned credential configuration is replaced only by a provisioned one
+      (`ServerConfigError::UpdateProvisionedCredentialConfigurationError`).
+  - name: provisioned-not-removed-at-runtime
+    rule: >-
+      A provisioned credential configuration is removed only by a command for a provisioned one
+      (`ServerConfigError::RemoveProvisionedCredentialConfigurationError`).
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::server_config::aggregate::ServerConfig
+    unicore.aggregate-type: server_config

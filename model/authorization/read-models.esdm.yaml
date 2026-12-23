@@ -1,0 +1,161 @@
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: clients
+scope:
+  domain: unicore
+  boundedContext: authorization
+description: >-
+  Every registered client, by its client ID, with every field of its registration and `id` for the client ID. The
+  view of all clients is written as well; nothing reads it.
+paradigm: document
+schema:
+  type: object
+  additionalProperties:
+    type: object
+    properties:
+      id: { type: string }
+      client_secret: { type: [string, "null"] }
+      client_name: { type: [string, "null"] }
+      logo_uri: { type: [string, "null"] }
+      policy_uri: { type: [string, "null"] }
+      tos_uri: { type: [string, "null"] }
+      redirect_uris: { type: array, items: { type: string } }
+      grant_types: { type: array, items: { type: string } }
+      response_types: { type: array, items: { type: string } }
+      token_endpoint_auth_method: { type: string }
+      require_pkce: { type: boolean }
+      code_challenge_methods_supported: { type: array, items: { enum: [S256, plain] } }
+      require_pushed_authorization_request: { type: boolean }
+projections:
+  - boundedContext: authorization
+    aggregate: client
+    event: registered
+    rule: Set every field from the event, replacing an earlier registration.
+metadata:
+  annotations:
+    unicore.rust-views: >-
+      agent_authorization::domain::client::views::ClientView,
+      agent_authorization::domain::client::views::all_clients::AllClientsView
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: oauth2-authorization-requests
+scope:
+  domain: unicore
+  boundedContext: authorization
+description: >-
+  Every OAuth2 authorization request, by its ID, with every field of the request, `id` for its ID and its consent
+  status. Requests are never taken out. The view of all requests is written as well; nothing reads it.
+paradigm: document
+schema:
+  type: object
+  additionalProperties:
+    type: object
+    properties:
+      id: { type: string }
+      response_type: { type: string }
+      state: { type: string }
+      client_id: { type: string }
+      redirect_uri: { type: [string, "null"] }
+      scope: { type: [string, "null"] }
+      issuer_state: { type: [string, "null"] }
+      authorization_details: { type: [array, "null"] }
+      code_challenge: { type: [string, "null"] }
+      code_challenge_method: { enum: [S256, plain, null] }
+      expires_at: { type: integer }
+      consent_status: { enum: [Pending, Granted, Rejected, Expired] }
+      openid4vp_request: { type: [object, "null"] }
+projections:
+  - boundedContext: authorization
+    aggregate: oauth2-authorization-request
+    event: created
+    rule: Set every field of the request from the event; keep the consent status, `Pending` for a new request.
+  - boundedContext: authorization
+    aggregate: oauth2-authorization-request
+    event: expired
+    rule: Set the consent status from the event.
+  - boundedContext: authorization
+    aggregate: oauth2-authorization-request
+    event: consent-granted
+    rule: Set the consent status from the event.
+  - boundedContext: authorization
+    aggregate: oauth2-authorization-request
+    event: consent-rejected
+    rule: Set the consent status from the event.
+metadata:
+  annotations:
+    unicore.rust-views: >-
+      agent_authorization::domain::oauth2_authorization_request::views::OAuth2AuthorizationRequestView,
+      agent_authorization::domain::oauth2_authorization_request::views::all_oauth2_authorization_requests::AllOAuth2AuthorizationRequestsView
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: authorization-codes
+scope:
+  domain: unicore
+  boundedContext: authorization
+description: >-
+  Every authorization code, by the code, with the fields of its creation, `id` for the code and whether it is
+  redeemed. Codes are never taken out. The view of all codes is written as well; nothing reads it.
+paradigm: document
+schema:
+  type: object
+  additionalProperties:
+    type: object
+    properties:
+      id: { type: string }
+      client_id: { type: string }
+      redirect_uri: { type: [string, "null"] }
+      code_challenge: { type: [string, "null"] }
+      code_challenge_method: { enum: [S256, plain, null] }
+      issuer_state: { type: [string, "null"] }
+      expires_at: { type: [integer, "null"] }
+      is_redeemed: { type: boolean }
+projections:
+  - boundedContext: authorization
+    aggregate: authorization-code
+    event: created
+    rule: Set the fields of the code from the event; keep `is_redeemed`, `false` for a new code.
+  - boundedContext: authorization
+    aggregate: authorization-code
+    event: redeemed
+    rule: Set `is_redeemed` from the event.
+metadata:
+  annotations:
+    unicore.rust-views: >-
+      agent_authorization::domain::authorization_code::views::AuthorizationCodeView,
+      agent_authorization::domain::authorization_code::views::all_authorization_codes::AllAuthorizationCodesView
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: access-tokens
+scope:
+  domain: unicore
+  boundedContext: authorization
+description: >-
+  Every issued access token, by its ID, with the fields of its event and `id` for the ID. Tokens are never taken out,
+  also after they expire. The view of all tokens is written as well; nothing reads it.
+paradigm: document
+schema:
+  type: object
+  additionalProperties:
+    type: object
+    properties:
+      id: { type: string }
+      user_id: { type: string }
+      client_id: { type: string }
+      scopes: { type: [string, "null"] }
+      issued_at: { type: integer }
+      access_token_expires_at: { type: integer }
+      refresh_token_expires_at: { type: [integer, "null"] }
+      issuer_state: { type: [string, "null"] }
+projections:
+  - boundedContext: authorization
+    aggregate: access-token
+    event: issued
+    rule: Set every field from the event, replacing an earlier one.
+metadata:
+  annotations:
+    unicore.rust-views: >-
+      agent_authorization::domain::access_token::views::AccessTokenView,
+      agent_authorization::domain::access_token::views::all_tokens::AllAccessTokensView

@@ -6,3 +6,6 @@ pub mod state;
 
 pub use integration_events::VerificationIntegrationEvent;
 pub use state::verification_state;
+
+#[cfg(test)]
+mod conformance;

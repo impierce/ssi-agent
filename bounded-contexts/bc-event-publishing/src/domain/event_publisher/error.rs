@@ -3,7 +3,8 @@ use crate::domain::event_publisher::command::handle::{
 };
 
 #[cfg_attr(test, derive(PartialEq, Eq))]
-#[derive(Debug, Clone, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error, shared_kernel::strum::VariantNames)]
+#[strum(crate = "shared_kernel::strum")]
 pub enum EventPublisherError {
     #[error("Event publisher does not exist")]
     EventPublisherNotFound,

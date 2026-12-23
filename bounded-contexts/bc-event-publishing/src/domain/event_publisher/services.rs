@@ -6,7 +6,8 @@ use std::{
 };
 
 /// Why a list of event type patterns was rejected.
-#[derive(Debug, thiserror::Error, PartialEq, Eq, Clone)]
+#[derive(Debug, thiserror::Error, PartialEq, Eq, Clone, shared_kernel::strum::VariantNames)]
+#[strum(crate = "shared_kernel::strum")]
 pub enum InvalidEventTypes {
     #[error("At least one event trigger must be specified in `filter.types`")]
     EmptyEvents,

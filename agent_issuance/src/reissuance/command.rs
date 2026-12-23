@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use shared_kernel::authorization::CommandOperation;
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, strum::VariantNames)]
 pub enum ReissuanceCommand {
     CreateReissuance {
         reissuance_id: String,

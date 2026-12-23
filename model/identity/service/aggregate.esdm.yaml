@@ -1,0 +1,79 @@
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: service
+scope:
+  domain: unicore
+  boundedContext: identity
+description: >-
+  One of the two services the organisation publishes in its DID documents: the linked domains, under the ID
+  `linked-domains-service`, with their Domain Linkage Credentials, and the linked verifiable presentations, under the
+  ID `linked-verifiable-presentation-service`. Each command names the service it is for.
+identifiedBy:
+  source: state
+  field: service_id
+state:
+  type: object
+  description: >-
+    What the decisions on a service need. A service is active while it is not deleted and has a service entry or
+    published presentations; one never linked or published is not. `origins` are the linked origins, canonical,
+    sorted and without duplicates; `resource` is the DID configuration resource with the Domain Linkage Credentials of
+    the linked domains, `service` its entry for the DID documents; `presentations` are the published presentations in
+    the order they were published.
+  properties:
+    service_id: { type: string, default: "" }
+    service: { type: [object, "null"], default: null }
+    presentations: { type: array, items: { type: object }, default: [] }
+    resource: { type: [object, "null"], default: null }
+    is_deleted: { type: boolean, default: false }
+    origins: { type: array, items: { type: string }, default: [] }
+  required: [service_id, service, presentations, resource, is_deleted, origins]
+invariants:
+  - name: origins-given
+    rule: >-
+      Domains are linked or unlinked only with at least one origin (`ServiceError::EmptyOriginsError`).
+  - name: origins-have-a-host
+    rule: >-
+      An origin is linked or unlinked only if it has a host, so it serializes as an origin; an opaque one such as a
+      `data:` URI is refused (`ServiceError::InvalidUrlError`).
+  - name: linked-domains-signed
+    rule: >-
+      Domains are linked, and their credentials renewed, only with at least one verification method to sign with, and
+      unlinked only if a Domain Linkage Credential remains for the origins that stay
+      (`ServiceError::EmptyLinkedDidsError`).
+  - name: signing-methods-name-their-algorithm
+    rule: >-
+      Every verification method a Domain Linkage Credential is signed with names its algorithm in `alg`
+      (`ServiceError::MissingVerificationMethodAlgorithm`).
+  - name: signing-methods-of-a-supported-algorithm
+    rule: >-
+      Every verification method a Domain Linkage Credential is signed with names `ES256` or `EdDSA`
+      (`ServiceError::UnsupportedVerificationMethodAlgorithm`).
+  - name: signing-keys-sign
+    rule: >-
+      The key of every verification method signs: a method with a key of its own, such as one of the Key Management
+      System, signs only while that key is available and signs; a method without signs with the configured issuer key
+      of its algorithm (`ServiceError::SigningError`).
+  - name: service-id-makes-a-did-url
+    rule: >-
+      The service ID of linked domains makes a DID URL as a fragment (`ServiceError::InvalidDidError`).
+  - name: renewed-only-while-linked
+    rule: >-
+      The credentials of linked domains are renewed only while the service is active
+      (`ServiceError::NotFound`).
+  - name: presentation-ids-given
+    rule: >-
+      Presentations are published or withdrawn only with at least one presentation ID
+      (`ServiceError::EmptyPresentationIds`).
+  - name: published-presentations-signed
+    rule: >-
+      A presentation is published only if the holder has a signed presentation of the ID
+      (`ServiceError::PresentationNotFound`).
+  - name: published-presentations-valid
+    rule: >-
+      A presentation is published only if its holder has a document that can publish services, the holder's key in
+      that document verifies its signature, it embeds at least one credential, and the holder is the subject of each
+      (`ServiceError::PresentationInvalid`).
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::service::aggregate::Service
+    unicore.aggregate-type: service

@@ -1,0 +1,241 @@
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: create-profile
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: profile
+description: Creates the profile, or replaces every field of an existing one.
+data:
+  type: object
+  properties:
+    profile_id: { type: string }
+    display_name: { type: [string, "null"] }
+    description: { type: [string, "null"] }
+    logo:
+      type: [object, "null"]
+      properties:
+        uri: { type: string, description: A URL; a `data:` URI is taken as well. }
+        alt_text: { type: string }
+      additionalProperties: false
+    country: { type: [string, "null"] }
+    source: { enum: [Provisioned, Default, Runtime, None] }
+  required: [profile_id, display_name, description, logo, country, source]
+  additionalProperties: false
+publishes:
+  - created
+actors:
+  - instance
+constraints:
+  - name: created-at-start
+    rule: >-
+      Sent only at start, by the instance, when the read model has no profile: with the first display of the
+      configuration, or with every field `null` without one. The profile is not checked to be new; created again, it
+      is replaced.
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::profile::command::ProfileCommand::CreateProfile
+    unicore.operation: identity.profile.create
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: update-display-name
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: profile
+description: Sets the display name.
+data:
+  type: object
+  properties:
+    display_name: { type: string }
+    source: { enum: [Provisioned, Default, Runtime, None] }
+  required: [display_name, source]
+  additionalProperties: false
+publishes:
+  - display-name-updated
+actors:
+  - api-client
+  - instance
+constraints:
+  - name: one-command-per-field
+    rule: >-
+      `PATCH /v0/profile` sends one update command per field the request names, with the source `Runtime`, in the
+      order display name, description, logo, country, and stops at the first refusal; the commands before it stay
+      written. A field given as `null` is cleared; the display name becomes the empty string.
+  - name: configuration-follows
+    rule: >-
+      After the commands, the handler reads the profile and copies display name, description and logo into the first
+      display of the global configuration, which issuance and verification read.
+  - name: from-configuration-at-start
+    rule: >-
+      At start, the instance compares the first display of the configuration with the profile and sends the command
+      for each field that differs, with the source `Provisioned` if the display is provisioned, else `Default`, but
+      only if one of the two is `Provisioned`; it then sends `update-source`. Without a configured display it clears
+      the fields of a provisioned profile with the source `Default`.
+  - name: published-unchanged-too
+    rule: The event is published even if the display name does not change; the API sends the command only if asked.
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::profile::command::ProfileCommand::UpdateDisplayName
+    unicore.operation: identity.profile.display_name.update
+    unicore.openapi-operation-id: update_profile
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: update-description
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: profile
+description: Sets or clears the description.
+data:
+  type: object
+  properties:
+    description: { type: [string, "null"] }
+    source: { enum: [Provisioned, Default, Runtime, None] }
+  required: [description, source]
+  additionalProperties: false
+publishes:
+  - description-updated
+actors:
+  - api-client
+  - instance
+constraints:
+  - name: one-command-per-field
+    rule: >-
+      `PATCH /v0/profile` sends one update command per field the request names, with the source `Runtime`, in the
+      order display name, description, logo, country, and stops at the first refusal; the commands before it stay
+      written. A field given as `null` is cleared; the display name becomes the empty string.
+  - name: configuration-follows
+    rule: >-
+      After the commands, the handler reads the profile and copies display name, description and logo into the first
+      display of the global configuration, which issuance and verification read.
+  - name: from-configuration-at-start
+    rule: >-
+      At start, the instance compares the first display of the configuration with the profile and sends the command
+      for each field that differs, with the source `Provisioned` if the display is provisioned, else `Default`, but
+      only if one of the two is `Provisioned`; it then sends `update-source`. Without a configured display it clears
+      the fields of a provisioned profile with the source `Default`.
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::profile::command::ProfileCommand::UpdateDescription
+    unicore.operation: identity.profile.description.update
+    unicore.openapi-operation-id: update_profile
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: update-logo
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: profile
+description: Sets or clears the logo.
+data:
+  type: object
+  properties:
+    logo:
+      type: [object, "null"]
+      properties:
+        uri: { type: string, description: A URL; a `data:` URI is taken as well. }
+        alt_text: { type: string }
+      additionalProperties: false
+    source: { enum: [Provisioned, Default, Runtime, None] }
+  required: [logo, source]
+  additionalProperties: false
+publishes:
+  - logo-updated
+actors:
+  - api-client
+  - instance
+constraints:
+  - name: one-command-per-field
+    rule: >-
+      `PATCH /v0/profile` sends one update command per field the request names, with the source `Runtime`, in the
+      order display name, description, logo, country, and stops at the first refusal; the commands before it stay
+      written. A field given as `null` is cleared; the display name becomes the empty string.
+  - name: configuration-follows
+    rule: >-
+      After the commands, the handler reads the profile and copies display name, description and logo into the first
+      display of the global configuration, which issuance and verification read.
+  - name: from-configuration-at-start
+    rule: >-
+      At start, the instance compares the first display of the configuration with the profile and sends the command
+      for each field that differs, with the source `Provisioned` if the display is provisioned, else `Default`, but
+      only if one of the two is `Provisioned`; it then sends `update-source`. Without a configured display it clears
+      the fields of a provisioned profile with the source `Default`.
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::profile::command::ProfileCommand::UpdateLogo
+    unicore.operation: identity.profile.logo.update
+    unicore.openapi-operation-id: update_profile
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: update-country
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: profile
+description: Sets or clears the country.
+data:
+  type: object
+  properties:
+    country: { type: [string, "null"] }
+    source: { enum: [Provisioned, Default, Runtime, None] }
+  required: [country, source]
+  additionalProperties: false
+publishes:
+  - country-updated
+actors:
+  - api-client
+  - instance
+constraints:
+  - name: one-command-per-field
+    rule: >-
+      `PATCH /v0/profile` sends one update command per field the request names, with the source `Runtime`, in the
+      order display name, description, logo, country, and stops at the first refusal; the commands before it stay
+      written. A field given as `null` is cleared; the display name becomes the empty string.
+  - name: configuration-follows
+    rule: >-
+      After the commands, the handler reads the profile and copies display name, description and logo into the first
+      display of the global configuration, which issuance and verification read.
+  - name: from-configuration-at-start
+    rule: >-
+      At start, the instance compares the first display of the configuration with the profile and sends the command
+      for each field that differs, with the source `Provisioned` if the display is provisioned, else `Default`, but
+      only if one of the two is `Provisioned`; it then sends `update-source`. Without a configured display it clears
+      the fields of a provisioned profile with the source `Default`.
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::profile::command::ProfileCommand::UpdateCountry
+    unicore.operation: identity.profile.country.update
+    unicore.openapi-operation-id: update_profile
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: update-source
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: profile
+description: Sets the source of the profile.
+data:
+  type: object
+  properties:
+    source: { enum: [Provisioned, Default, Runtime, None] }
+  required: [source]
+  additionalProperties: false
+publishes:
+  - source-updated
+actors:
+  - instance
+constraints:
+  - name: sent-at-start
+    rule: >-
+      Sent only at start, by the instance, after the fields of a profile were brought in line with a configuration
+      that is provisioned or that replaces a provisioned one.
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::profile::command::ProfileCommand::UpdateSource
+    unicore.operation: identity.profile.source.update

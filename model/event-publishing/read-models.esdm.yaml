@@ -1,0 +1,54 @@
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: event-publishers
+scope:
+  domain: unicore
+  boundedContext: event-publishing
+description: >-
+  Every event publisher, by its ID, with its configuration, header values included, its status (`CONFIGURED`, or
+  `NONE` once deleted), its creation and its last change. The view of all publishers holds the publishers that are not
+  deleted. The routes redact header values and answer a deleted publisher as unknown. At start, the enabled publishers
+  of the view of all are compared with their entries by ID, and the later one starts their worker.
+paradigm: document
+schema:
+  type: object
+  additionalProperties:
+    type: object
+    properties:
+      id: { type: string }
+      name: { type: string }
+      description: { type: [string, "null"] }
+      enabled: { type: boolean }
+      filter: { type: object }
+      config: { type: [object, "null"] }
+      view_status: { enum: [CONFIGURED, NONE] }
+      created_at: { type: string }
+      last_modified_at: { type: string }
+projections:
+  - boundedContext: event-publishing
+    aggregate: event-publisher
+    event: created
+    rule: Set every field from the event and the status `CONFIGURED`; creation and last change are the event's time.
+  - boundedContext: event-publishing
+    aggregate: event-publisher
+    event: updated
+    rule: Unless deleted, set name, description, enabled, filter, configuration and last change from the event.
+  - boundedContext: event-publishing
+    aggregate: event-publisher
+    event: activated
+    rule: Unless deleted, set enabled, filter, configuration and last change from the event.
+  - boundedContext: event-publishing
+    aggregate: event-publisher
+    event: deactivated
+    rule: Unless deleted, clear enabled and set the last change.
+  - boundedContext: event-publishing
+    aggregate: event-publisher
+    event: deleted
+    rule: >-
+      Clear enabled and the configuration, set the status `NONE` and the last change; keep the rest. The view of all
+      drops the publisher.
+metadata:
+  annotations:
+    unicore.rust-views: >-
+      bc_event_publishing::application::views::event_publisher::EventPublisherView,
+      bc_event_publishing::application::views::event_publisher_list::EventPublisherListView

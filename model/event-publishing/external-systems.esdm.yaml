@@ -1,0 +1,24 @@
+apiVersion: schema.esdm.io/core/v1
+kind: external-system
+name: webhook-receiver
+scope:
+  domain: unicore
+direction: outbound
+category: http
+description: >-
+  The HTTP endpoint an HTTP event publisher posts CloudEvents to, with the headers configured for it.
+capabilities:
+  - receive a CloudEvent as `application/cloudevents+json` by `POST`
+---
+apiVersion: schema.esdm.io/core/v1
+kind: external-system
+name: nats-server
+scope:
+  domain: unicore
+direction: outbound
+category: nats
+description: >-
+  The NATS server a NATS event publisher connects to and publishes CloudEvents on.
+capabilities:
+  - accept a connection, without credentials
+  - take a message on a subject

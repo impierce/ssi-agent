@@ -1,0 +1,272 @@
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: add-linked-domains
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: service
+description: >-
+  Links origins in addition to those linked, and issues the Domain Linkage Credentials of every linked origin again:
+  one per origin and verification method, valid for 365 days.
+data:
+  type: object
+  properties:
+    verification_methods:
+      type: array
+      description: >-
+        Filled in by the service lifecycle: every verification method of every document that can publish services.
+      items:
+        type: object
+        properties:
+          id: { type: string }
+          type: { type: string }
+          controller: { type: string }
+          publicKeyJwk: { type: object }
+        required: [id, type, controller]
+    service_id: { type: string }
+    origins: { type: array, items: { type: string, description: A URL; only its origin counts. } }
+  required: [service_id, verification_methods, origins]
+  additionalProperties: false
+publishes:
+  - linked-domains-added
+actors:
+  - api-client
+constraints:
+  - name: service-lifecycle
+    rule: >-
+      `lifecycle::execute` authorizes the caller on the service ID, holds the lock of the service lifecycle, fills in
+      what the command needs from the `documents` read model and the holder, sends the command and then brings the
+      services of every document in line (policy `synchronize-document-services`). A failure there fails the request
+      after the command was written.
+  - name: linkable-documents
+    rule: >-
+      A document can publish services while it has a DID document, is not `Disabled` and its DID method supports
+      updates, so only `did:web` documents.
+  - name: origins-normalized-by-the-api
+    rule: >-
+      The API normalizes each origin of the request first (`normalize_origin`): a bare host becomes `https://<host>`;
+      an origin that is not `http` or `https`, an IP host or an opaque origin fails the request with `400` before the
+      command.
+  - name: nothing-for-linked-origins
+    rule: >-
+      Nothing is published if the service is active and every origin is linked already, after canonicalization: the
+      origin of a URL, with its path dropped.
+  - name: signed-in-the-secret-manager
+    rule: >-
+      Each credential is signed by the secret manager for its verification method (`Subject::sign_for_method`): with
+      the key the method was given, such as a key of the Key Management System, or else the configured issuer key of
+      its algorithm. The time of issuance is the linkage clock of the services.
+  - name: defensive-state-checks
+    rule: >-
+      Failures that the canonical origins and the clock rule out have no scenario: a credential that cannot be built
+      for an origin (`ServiceError::DomainLinkageCredentialBuilderError`), a service entry that cannot be built
+      (`ServiceError::ServiceBuilderError`) and an expiry out of range (`ServiceError::InvalidTimestampError`).
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::service::command::ServiceCommand::AddLinkedDomains
+    unicore.operation: identity.services.linked_domains.add
+    unicore.openapi-operation-id: add_linked_domains
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: renew-linked-domains-credentials
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: service
+description: >-
+  Issues the Domain Linkage Credentials of the linked origins again, without changing which are linked.
+data:
+  type: object
+  properties:
+    verification_methods:
+      type: array
+      description: >-
+        Filled in by the service lifecycle: every verification method of every document that can publish services.
+      items:
+        type: object
+        properties:
+          id: { type: string }
+          type: { type: string }
+          controller: { type: string }
+          publicKeyJwk: { type: object }
+        required: [id, type, controller]
+    service_id: { type: string }
+    only_if_expiring: { type: boolean }
+  required: [service_id, verification_methods, only_if_expiring]
+  additionalProperties: false
+publishes:
+  - linked-domains-credentials-renewed
+actors:
+  - instance
+constraints:
+  - name: sent-by-maintenance
+    rule: >-
+      Sent only by the instance: hourly and at start with `only_if_expiring`, when a credential expires within 30 days
+      of the linkage clock, or none can be read, and a document can publish services; after a `did:web` was
+      overwritten without it. A failure is logged, and the published credentials stay.
+  - name: service-lifecycle
+    rule: >-
+      `lifecycle::execute` authorizes the caller on the service ID, holds the lock of the service lifecycle, fills in
+      what the command needs from the `documents` read model and the holder, sends the command and then brings the
+      services of every document in line (policy `synchronize-document-services`). A failure there fails the request
+      after the command was written.
+  - name: nothing-unless-expiring
+    rule: >-
+      With `only_if_expiring`, nothing is published unless a credential of the configuration expires within 30 days,
+      has no expiry or cannot be read, or the configuration has none.
+  - name: signed-in-the-secret-manager
+    rule: >-
+      Signed as for `add-linked-domains`.
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::service::command::ServiceCommand::RenewLinkedDomainsCredentials
+    unicore.operation: identity.services.linked_domains.renew
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: remove-linked-domains
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: service
+description: >-
+  Unlinks origins. The credentials of the origins that stay are kept as they were issued; unlinking the last one
+  deletes the service.
+data:
+  type: object
+  properties:
+    service_id: { type: string }
+    origins: { type: array, items: { type: string, description: A URL; only its origin counts. } }
+  required: [service_id, origins]
+  additionalProperties: false
+publishes:
+  - linked-domains-removed
+actors:
+  - api-client
+constraints:
+  - name: service-lifecycle
+    rule: >-
+      `lifecycle::execute` authorizes the caller on the service ID, holds the lock of the service lifecycle, fills in
+      what the command needs from the `documents` read model and the holder, sends the command and then brings the
+      services of every document in line (policy `synchronize-document-services`). A failure there fails the request
+      after the command was written.
+  - name: origins-normalized-by-the-api
+    rule: >-
+      The API normalizes each origin of the request first (`normalize_origin`): a bare host becomes `https://<host>`;
+      an origin that is not `http` or `https`, an IP host or an opaque origin fails the request with `400` before the
+      command.
+  - name: nothing-for-unlinked-origins
+    rule: >-
+      Nothing is published if the service is not active or none of the origins is linked; an inactive service does not
+      even check the origins.
+  - name: no-signing
+    rule: >-
+      No key signs: the remaining credentials are kept, so unlinking works when the signing keys are gone.
+  - name: defensive-state-checks
+    rule: >-
+      An active service without a DID configuration resource is refused (`ServiceError::NotFound`), and a credential
+      whose origin cannot be read when an origin is taken out of the resource fails (`ServiceError::InvalidUrlError`);
+      neither is produced by the commands, and neither has a scenario.
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::service::command::ServiceCommand::RemoveLinkedDomains
+    unicore.operation: identity.services.linked_domains.remove
+    unicore.openapi-operation-id: remove_linked_domains
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: add-linked-verifiable-presentations
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: service
+description: >-
+  Publishes presentations of the organisation in addition to those published.
+data:
+  type: object
+  properties:
+    presentation_ids: { type: array, items: { type: string } }
+    signed_presentations:
+      type: object
+      description: Filled in by the service lifecycle, from the holder context, by presentation ID.
+      additionalProperties: { type: string, description: "The signed presentation, a JWT." }
+    linkable_documents:
+      type: array
+      description: Filled in by the service lifecycle, the DID documents of the documents that can publish services.
+      items: { type: object }
+  required: [presentation_ids, signed_presentations, linkable_documents]
+  additionalProperties: false
+publishes:
+  - linked-verifiable-presentations-added
+actors:
+  - api-client
+constraints:
+  - name: service-lifecycle
+    rule: >-
+      `lifecycle::execute` authorizes the caller on the service ID, holds the lock of the service lifecycle, fills in
+      what the command needs from the `documents` read model and the holder, sends the command and then brings the
+      services of every document in line (policy `synchronize-document-services`). A failure there fails the request
+      after the command was written.
+  - name: linkable-documents
+    rule: >-
+      A document can publish services while it has a DID document, is not `Disabled` and its DID method supports
+      updates, so only `did:web` documents.
+  - name: presentations-from-the-holder
+    rule: >-
+      The lifecycle asks the holder context for the signed presentation of each ID
+      (`LinkedVerifiablePresentationSource::signed_presentation`, the holder's query `get-signed-holder-presentation`);
+      a failure of the holder fails the request with `500`.
+  - name: nothing-for-published-presentations
+    rule: >-
+      IDs published already and IDs given twice are skipped; nothing is published if none is left. The others keep the
+      order of the request.
+  - name: url-under-the-public-url
+    rule: >-
+      Each presentation is published at `<public URL>/linked-verifiable-presentations/<ID>`, the ID one encoded path
+      segment.
+  - name: first-invalid-presentation-refuses-all
+    rule: >-
+      The presentations are validated in order; the first that fails refuses the command, and none of the request is
+      published.
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::service::command::ServiceCommand::AddLinkedVerifiablePresentations
+    unicore.operation: identity.services.linked_verifiable_presentations.add
+    unicore.openapi-operation-id: add_linked_verifiable_presentations
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: remove-linked-verifiable-presentations
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: service
+description: >-
+  Withdraws published presentations; withdrawing the last one deletes the service.
+data:
+  type: object
+  properties:
+    presentation_ids: { type: array, items: { type: string } }
+  required: [presentation_ids]
+  additionalProperties: false
+publishes:
+  - linked-verifiable-presentations-removed
+actors:
+  - api-client
+constraints:
+  - name: service-lifecycle
+    rule: >-
+      `lifecycle::execute` authorizes the caller on the service ID, holds the lock of the service lifecycle, fills in
+      what the command needs from the `documents` read model and the holder, sends the command and then brings the
+      services of every document in line (policy `synchronize-document-services`). A failure there fails the request
+      after the command was written.
+  - name: nothing-for-unpublished-presentations
+    rule: >-
+      Nothing is published if none of the IDs is published; IDs given twice count once, in the order of the published
+      presentations.
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::service::command::ServiceCommand::RemoveLinkedVerifiablePresentations
+    unicore.operation: identity.services.linked_verifiable_presentations.remove
+    unicore.openapi-operation-id: remove_linked_verifiable_presentations

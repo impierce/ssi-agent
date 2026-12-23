@@ -1,0 +1,46 @@
+apiVersion: schema.esdm.io/core/v1
+kind: domain-service
+name: linked-domains-verification
+scope:
+  domain: unicore
+  boundedContext: identity
+description: >-
+  Checks the linked domains as an external verifier would, without recording anything. Prose only: no conformance
+  test reads it; the tests of `agent_api_http` check it. Operation `identity.services.linked_domains.verify`,
+  `operation_id` `verify_linked_domains`, authorized as a query on `linked-domains-service`.
+functions:
+  - name: verify-linked-domains
+    description: >-
+      For each linked origin, fetches `<origin>/.well-known/did-configuration.json` over the network and validates
+      the DIDs the published resource links to that origin, and resolves the `CNAME` chain of the origin without a
+      cache.
+    arguments:
+      type: object
+      properties: {}
+    returns:
+      type: object
+      properties:
+        valid: { type: boolean }
+        message: { type: string, description: Why nothing could be verified; left out otherwise. }
+        origins:
+          type: array
+          items:
+            type: object
+            properties:
+              origin: { type: string }
+              valid: { type: boolean }
+              linkage_valid: { type: boolean }
+              dns: { type: object, description: "`points_here`, `chain` and an `error` if the lookup failed." }
+              message: { type: string }
+      required: [valid, origins]
+    rules:
+      - name: linkage-decides
+        rule: >-
+          An origin is valid if every DID the stored resource links to it is in the published resource with a valid
+          linkage; the `CNAME` check only explains a failure, since an apex domain has none. Without linked domains,
+          or without a credential in the stored resource, the answer is invalid with a message, and nothing is
+          fetched.
+      - name: outbound-policy
+        rule: >-
+          The fetch follows the outbound policy of the context: `https` only to public addresses, `http` also to the
+          local network with `allow-localhost`, no redirects, at most 1 MiB, DNS results pinned to the request.

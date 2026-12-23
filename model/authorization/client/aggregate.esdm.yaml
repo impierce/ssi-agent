@@ -1,0 +1,25 @@
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: client
+scope:
+  domain: unicore
+  boundedContext: authorization
+description: >-
+  An OAuth 2.0 client registered with the authorization server: its redirect URIs, grant and response types, and
+  whether it must use PKCE and pushed authorization requests. The instance registers one, `unime`, at start; there is
+  no route to register others.
+identifiedBy:
+  source: state
+  field: client_id
+state:
+  type: object
+  description: >-
+    The client ID. The aggregate keeps every field of its registration, but no decision reads them: registering
+    checks nothing. The services of the routes read the registration from the `clients` read model.
+  properties:
+    client_id: { type: string, default: "" }
+  required: [client_id]
+metadata:
+  annotations:
+    unicore.rust-type: agent_authorization::domain::client::aggregate::Client
+    unicore.aggregate-type: client

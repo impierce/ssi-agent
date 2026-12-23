@@ -1,0 +1,94 @@
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: event-publisher
+scope:
+  domain: unicore
+  boundedContext: event-publishing
+description: >-
+  A configured forwarder of integration events, from its creation to its deletion; after deletion the same ID can be
+  created again. Its ID is a UUID the route generates.
+identifiedBy:
+  source: generated
+  generator: uuid
+state:
+  description: >-
+    `None` before creation and after deletion; else the publisher as configured, which updates and activations
+    compare with and keep: name, description, enabled, filter, configuration, creation and last change.
+  oneOf:
+    - const: None
+    - type: object
+      properties:
+        Configured:
+          type: object
+          properties:
+            id: { type: string }
+            name: { type: string }
+            description: { type: [string, "null"] }
+            enabled: { type: boolean }
+            filter: { type: object }
+            config: { type: object }
+            created_at: { type: string }
+            last_modified_at: { type: string }
+      required: [Configured]
+invariants:
+  - name: publisher-exists
+    rule: >-
+      A publisher is updated, activated, deactivated or deleted only while it exists: created and not deleted
+      since (`EventPublisherError::EventPublisherNotFound`).
+  - name: created-once
+    rule: >-
+      A publisher is created only while none exists under its ID; one deleted may be created again
+      (`CreateEventPublisherError::AlreadyExists`).
+  - name: name-not-empty
+    rule: >-
+      The name, without surrounding whitespace, is not empty when a publisher is created or its name is updated
+      (`CreateEventPublisherError::EmptyName`, `UpdateEventPublisherError::EmptyName`).
+  - name: filter-not-empty
+    rule: The filter has at least one type pattern (`InvalidEventTypes::EmptyEvents`).
+  - name: filter-patterns-not-blank
+    rule: >-
+      No type pattern of the filter is empty without surrounding whitespace (`InvalidEventTypes::EmptyEventPattern`).
+  - name: filter-patterns-known
+    rule: >-
+      Each type pattern matches at least one integration event type registered with the context: an exact type
+      (case-insensitive), the part after `com.impierce.unicore.`, a prefix ending in `.*`, or `*`
+      (`InvalidEventTypes::UnknownEventType`).
+  - name: http-target-url-permitted
+    rule: >-
+      The target URL of an HTTP publisher is an absolute `http` or `https` URL without control characters or user
+      information, whose host is a domain other than `metadata.google.internal`, `metadata.goog` and, unless local
+      network targets are allowed, `localhost` and names under `.localhost`, `.local` and `.internal`, or a globally
+      routable IP address, or, if local network targets are allowed, a loopback or private one
+      (`InvalidPublisherConfig::InvalidTargetUrl`).
+  - name: http-header-names-valid
+    rule: >-
+      Each header name of an HTTP publisher is a valid HTTP header name, other than `Content-Type`, `Content-Length`
+      and `Host`, and unique ignoring case (`InvalidPublisherConfig::InvalidHeaderName`).
+  - name: http-header-values-valid
+    rule: >-
+      Each header value of an HTTP publisher is a valid HTTP header value and not the redaction placeholder `****`
+      once the values of an update are merged (`InvalidPublisherConfig::InvalidHeaderValue`).
+  - name: http-headers-at-most-64
+    rule: An HTTP publisher has at most 64 headers (`InvalidPublisherConfig::TooManyHeaders`).
+  - name: headers-kept-for-same-origin-only
+    rule: >-
+      An update that changes the origin of an HTTP publisher's target URL does not keep its existing headers, by
+      leaving `headers` out or by the placeholder `****` for one of them
+      (`InvalidPublisherConfig::CrossOriginHeaderPreservationNotAllowed`).
+  - name: nats-url-valid
+    rule: >-
+      The URL of a NATS publisher, with `nats://` added when it has no scheme, is a `nats` or `tls` URL without control
+      characters or user information, with a host and without path, query or fragment
+      (`InvalidPublisherConfig::InvalidNatsUrl`).
+  - name: nats-subject-not-empty
+    rule: >-
+      The subject of a NATS publisher is not empty without surrounding whitespace
+      (`InvalidPublisherConfig::EmptyNatsSubject`).
+  - name: nats-subject-valid
+    rule: >-
+      The subject of a NATS publisher has no whitespace or control characters, no wildcard `*` or `>` and no empty
+      token between dots (`InvalidPublisherConfig::InvalidNatsSubject`).
+metadata:
+  annotations:
+    unicore.rust-type: bc_event_publishing::domain::event_publisher::aggregate::EventPublisher
+    unicore.aggregate-type: event_publisher

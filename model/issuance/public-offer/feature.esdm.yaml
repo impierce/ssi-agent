@@ -1,0 +1,205 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: public-offer
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: public-offer
+description: Behaviour of a public offer, under the ID `public_offer:offer-1`.
+scenarios:
+  - name: create-public-offer
+    given: []
+    when:
+      command: create-public-offer
+      actor: api-client
+      data: { offer_id: offer-1, template_id: template-1 }
+    then:
+      events:
+        - event: created
+          data: { offer_id: offer-1, template_id: template-1, created_at: <time of the command> }
+
+  - name: create-existing-public-offer
+    given:
+      - event: created
+        data: { offer_id: offer-1, template_id: template-1, created_at: "2026-01-01T00:00:00Z" }
+    when:
+      command: create-public-offer
+      actor: api-client
+      data: { offer_id: offer-1, template_id: template-2 }
+    then:
+      rejection:
+        invariant: created-once-unless-deleted
+
+  - name: create-offline-public-offer
+    description: A public offer taken offline exists and is not created again.
+    given:
+      - event: created
+        data: { offer_id: offer-1, template_id: template-1, created_at: "2026-01-01T00:00:00Z" }
+      - event: taken-offline
+        data: { offer_id: offer-1 }
+    when:
+      command: create-public-offer
+      actor: api-client
+      data: { offer_id: offer-1, template_id: template-1 }
+    then:
+      rejection:
+        invariant: created-once-unless-deleted
+
+  - name: create-deleted-public-offer-again
+    description: A deleted public offer is created again, online, with the template of the command.
+    given:
+      - event: created
+        data: { offer_id: offer-1, template_id: template-1, created_at: "2026-01-01T00:00:00Z" }
+      - event: deleted
+        data: { offer_id: offer-1 }
+    when:
+      command: create-public-offer
+      actor: api-client
+      data: { offer_id: offer-1, template_id: template-2 }
+    then:
+      events:
+        - event: created
+          data: { offer_id: offer-1, template_id: template-2, created_at: <time of the command> }
+
+  - name: take-public-offer-offline
+    given:
+      - event: created
+        data: { offer_id: offer-1, template_id: template-1, created_at: "2026-01-01T00:00:00Z" }
+    when:
+      command: take-public-offer-offline
+      actor: api-client
+      data: { offer_id: offer-1 }
+    then:
+      events:
+        - event: taken-offline
+          data: { offer_id: offer-1 }
+
+  - name: take-offline-public-offer-offline
+    given:
+      - event: created
+        data: { offer_id: offer-1, template_id: template-1, created_at: "2026-01-01T00:00:00Z" }
+      - event: taken-offline
+        data: { offer_id: offer-1 }
+    when:
+      command: take-public-offer-offline
+      actor: api-client
+      data: { offer_id: offer-1 }
+    then:
+      events: []
+
+  - name: take-deleted-public-offer-offline
+    description: A deleted public offer that is online is taken offline.
+    given:
+      - event: created
+        data: { offer_id: offer-1, template_id: template-1, created_at: "2026-01-01T00:00:00Z" }
+      - event: deleted
+        data: { offer_id: offer-1 }
+    when:
+      command: take-public-offer-offline
+      actor: api-client
+      data: { offer_id: offer-1 }
+    then:
+      events:
+        - event: taken-offline
+          data: { offer_id: offer-1 }
+
+  - name: take-unknown-public-offer-offline
+    given: []
+    when:
+      command: take-public-offer-offline
+      actor: api-client
+      data: { offer_id: offer-1 }
+    then:
+      rejection:
+        invariant: public-offer-created
+
+  - name: take-public-offer-online
+    given:
+      - event: created
+        data: { offer_id: offer-1, template_id: template-1, created_at: "2026-01-01T00:00:00Z" }
+      - event: taken-offline
+        data: { offer_id: offer-1 }
+    when:
+      command: take-public-offer-online
+      actor: api-client
+      data: { offer_id: offer-1 }
+    then:
+      events:
+        - event: taken-online
+          data: { offer_id: offer-1 }
+
+  - name: take-online-public-offer-online
+    given:
+      - event: created
+        data: { offer_id: offer-1, template_id: template-1, created_at: "2026-01-01T00:00:00Z" }
+    when:
+      command: take-public-offer-online
+      actor: api-client
+      data: { offer_id: offer-1 }
+    then:
+      events: []
+
+  - name: take-unknown-public-offer-online
+    given: []
+    when:
+      command: take-public-offer-online
+      actor: api-client
+      data: { offer_id: offer-1 }
+    then:
+      rejection:
+        invariant: public-offer-created
+
+  - name: delete-public-offer
+    given:
+      - event: created
+        data: { offer_id: offer-1, template_id: template-1, created_at: "2026-01-01T00:00:00Z" }
+    when:
+      command: delete-public-offer
+      actor: api-client
+      data: { offer_id: offer-1 }
+    then:
+      events:
+        - event: deleted
+          data: { offer_id: offer-1 }
+
+  - name: delete-deleted-public-offer
+    description: A deleted public offer is deleted again.
+    given:
+      - event: created
+        data: { offer_id: offer-1, template_id: template-1, created_at: "2026-01-01T00:00:00Z" }
+      - event: deleted
+        data: { offer_id: offer-1 }
+    when:
+      command: delete-public-offer
+      actor: api-client
+      data: { offer_id: offer-1 }
+    then:
+      events:
+        - event: deleted
+          data: { offer_id: offer-1 }
+
+  - name: delete-unknown-public-offer
+    given: []
+    when:
+      command: delete-public-offer
+      actor: api-client
+      data: { offer_id: offer-1 }
+    then:
+      rejection:
+        invariant: public-offer-created
+
+  - name: take-public-offer-offline-under-other-offer-id
+    description: >-
+      The `offer_id` of the command is recorded as given; the routes derive the aggregate's ID from it, so the two
+      agree.
+    given:
+      - event: created
+        data: { offer_id: offer-1, template_id: template-1, created_at: "2026-01-01T00:00:00Z" }
+    when:
+      command: take-public-offer-offline
+      actor: api-client
+      data: { offer_id: offer-2 }
+    then:
+      events:
+        - event: taken-offline
+          data: { offer_id: offer-2 }
