@@ -182,6 +182,14 @@ async fn the_protocol_routes_answer_their_errors_as_before() {
             invalid_request.clone(),
         ),
         (
+            "par: no code challenge",
+            Method::POST,
+            "/auth/par".into(),
+            form(&with(unime_request(), "code_challenge", Value::Null)),
+            StatusCode::BAD_REQUEST,
+            invalid_request.clone(),
+        ),
+        (
             "par: code challenge method not supported",
             Method::POST,
             "/auth/par".into(),

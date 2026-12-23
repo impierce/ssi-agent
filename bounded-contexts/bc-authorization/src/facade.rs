@@ -264,10 +264,12 @@ impl Inner {
                 if !client.code_challenge_methods_supported.contains(code_challenge_method) {
                     return Err(RegistrationCheck::InvalidCodeChallengeMethod);
                 }
+                if request.code_challenge.is_none() {
+                    return Err(RegistrationCheck::MissingCodeChallenge);
+                }
             } else {
                 return Err(RegistrationCheck::MissingCodeChallenge);
             }
-            // todo: add code_challenge validation
         }
         Ok(())
     }
