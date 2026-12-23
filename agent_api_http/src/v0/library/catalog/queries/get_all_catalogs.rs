@@ -1,7 +1,8 @@
+use crate::error::IntoApiErrorExt;
 use crate::extractors::RequestActor;
-use crate::handlers::query_handler;
+use crate::handlers::caller;
 use crate::v0::library::catalog::CatalogDto;
-use agent_library::state::LibraryState;
+use crate::v0::library::state::LibraryState;
 use axum::{
     extract::State,
     response::{IntoResponse, Response},
@@ -28,22 +29,14 @@ pub(crate) async fn get_all_catalogs(
     State(state): State<Arc<LibraryState>>,
     RequestActor(actor): RequestActor,
 ) -> Result<Response, ApiError> {
-    let filtered_catalogs = query_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        "all_catalogs",
-        None,
-        &state.query.all_catalogs,
-    )
-    .await?
-    .map(|all_catalogs_view| {
-        let filtered_catalogs: Vec<CatalogDto> = crate::utils::newest_first(all_catalogs_view.catalogs)
-            .map(CatalogDto::from)
-            .collect();
-
-        filtered_catalogs
-    })
-    .unwrap_or_default();
+    let filtered_catalogs: Vec<CatalogDto> = state
+        .library
+        .catalogs(&state.access(caller(actor)))
+        .await
+        .map_err(IntoApiErrorExt::into_api_error)?
+        .into_iter()
+        .map(CatalogDto::from)
+        .collect();
 
     Ok((StatusCode::OK, Json(filtered_catalogs)).into_response())
 }

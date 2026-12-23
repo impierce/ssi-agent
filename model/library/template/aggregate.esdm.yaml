@@ -129,5 +129,5 @@ invariants:
     rule: Replacing a template's content keeps its holder type (`TemplateError::HolderTypeImmutable`).
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::aggregate::Template
+    unicore.rust-type: bc_library::template::TemplateState
     unicore.aggregate-type: template

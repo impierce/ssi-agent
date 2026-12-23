@@ -8,13 +8,12 @@
 use crate::catalog::CatalogEvent;
 use crate::subjects::{CATALOGS, TEMPLATES};
 use crate::template::{apply, TemplateEvent};
-use agent_library::catalog::aggregate::{CatalogDisplay, CatalogVisibility};
-use agent_library::catalog::views::CatalogView;
-use agent_library::template::aggregate::{Status, Template};
+use crate::values::{CatalogDisplay, CatalogVisibility, Status};
+use crate::views::{CatalogView, Template};
 use architecturekit::{Envelope, InMemoryView, Projection, Revision, ViewError};
 use chrono::{DateTime, Utc};
 
-/// An item of `templates`: a template, as `agent_library` keeps it, with the time of its last change. A deleted
+/// An item of `templates`: a template, as the `cqrs-es` implementation before the cut-over keeps it, with the time of its last change. A deleted
 /// template is kept with the status `deleted`, which the queries treat as missing.
 #[derive(Clone, Debug, Default)]
 pub struct TemplateItem {
@@ -26,9 +25,9 @@ pub struct TemplateItem {
 impl TemplateItem {
     /// Takes the item one event further, at `time`. The ID is not taken from the event: the projection takes it from
     /// the subject, a caller that loads one template knows it.
-    pub(crate) fn apply(&mut self, event: &TemplateEvent, time: DateTime<Utc>) {
+    pub fn apply(&mut self, event: &TemplateEvent, time: DateTime<Utc>) {
         apply(&mut self.template, event);
-        // Deleting a template keeps the time of its last change, as `agent_library` does.
+        // Deleting a template keeps the time of its last change, as the `cqrs-es` implementation before the cut-over does.
         if !matches!(event, TemplateEvent::Deleted(_)) {
             self.changed_at = Some(time);
             self.template.modified_at = Some(time.to_rfc3339());
@@ -65,7 +64,7 @@ impl Projection for Templates {
             return Ok(());
         };
         match &event.data {
-            // A second creation, which `bc-library` refuses, would replace every field, as in `agent_library`.
+            // A second creation, which `bc-library` refuses, would replace every field, as in the `cqrs-es` implementation before the cut-over.
             TemplateEvent::Created(_) => self.view.upsert(id, &event, |item| {
                 item.apply(&event.data, event.time);
                 id.clone_into(&mut item.template.template_id);
@@ -80,7 +79,7 @@ impl Projection for Templates {
     }
 }
 
-/// An item of `catalogs`: a catalog, as `agent_library` shows it, with the event that created it.
+/// An item of `catalogs`: a catalog, as the `cqrs-es` implementation before the cut-over shows it, with the event that created it.
 #[derive(Clone, Debug)]
 pub struct CatalogItem {
     pub catalog: CatalogView,
@@ -104,7 +103,7 @@ impl Default for CatalogItem {
     }
 }
 
-/// The types of `agent_library` in the items do not implement `PartialEq`; items are equal if they serialize alike.
+/// The types in the items do not implement `PartialEq`; items are equal if they serialize alike.
 fn same(left: &impl serde::Serialize, right: &impl serde::Serialize) -> bool {
     serde_json::to_value(left).ok() == serde_json::to_value(right).ok()
 }

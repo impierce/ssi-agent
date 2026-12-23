@@ -1,84 +1,26 @@
 use crate::error::IntoApiErrorExt;
 use crate::extractors::{JsonBody, PathParams, RequestActor};
-use crate::handlers::{caller, command_handler, query_handler};
+use crate::handlers::caller;
+use crate::v0::library::state::LibraryState;
 use crate::API_VERSION;
-use agent_library::queries;
-use agent_library::state::LibraryState;
-use agent_library::template::aggregate::{
-    DataModel, Display, Expiration, HolderType, PropertyAttribute, Status, Template, Visibility,
-};
-use agent_library::template::command::TemplateCommand;
-use agent_library::template::error::TemplateError;
-use agent_library::template::origin::TemplateOrigin;
 use agent_shared::config::Authorization;
 use axum::{
     extract::State,
     response::{IntoResponse, Response},
     Json,
 };
+use bc_library::facade::NewTemplate;
+use bc_library::origin::TemplateOrigin;
+pub use bc_library::responses::TemplateDto;
+use bc_library::template::TemplateChanges;
+use bc_library::values::{DataModel, Display, Expiration, HolderType, PropertyAttribute, Status, Visibility};
+use bc_library::views::Template;
 use http_api_problem::ApiError;
 use hyper::{header, StatusCode};
 use serde::{Deserialize, Serialize};
-use shared_kernel::authorization::Caller;
 use std::{collections::HashMap, sync::Arc};
-use uuid::Uuid;
 
 pub mod openapi;
-
-/// Data transfer object for Templates.
-#[derive(Serialize, Deserialize, utoipa::ToSchema)]
-#[serde(rename_all = "camelCase")]
-#[schema(as = Template)]
-pub struct TemplateDto {
-    #[serde(rename = "id")]
-    pub template_id: String,
-    pub title: String,
-    pub display: Display,
-    pub data_model: DataModel,
-    pub holder_type: HolderType,
-    pub modified_at: Option<String>,
-    pub tags: Option<Vec<String>>,
-    #[schema(inline)]
-    pub status: Status,
-    pub visibility: Visibility,
-    pub credential_expiration: Expiration,
-    pub description: Option<String>,
-    pub r#type: Vec<String>,
-    pub schema: Option<serde_json::Value>,
-    pub schema_properties_attributes: Option<HashMap<String, PropertyAttribute>>,
-    pub holder_authorization: Authorization,
-    /// Where the template was imported from, if it was.
-    pub origin: Option<TemplateOrigin>,
-}
-
-impl From<Template> for TemplateDto {
-    fn from(value: Template) -> Self {
-        // An empty `display.name` — or no stored `display` at all — means no explicit display name
-        // has been set: fall back to the current title so the API always surfaces a usable name,
-        // without baking the title into the stored template (which would stop later title updates
-        // from being reflected here).
-        let display = Display::resolve(value.display, &value.title);
-
-        Self {
-            template_id: value.template_id,
-            title: value.title,
-            display,
-            data_model: value.data_model,
-            holder_type: value.holder_type,
-            modified_at: value.modified_at,
-            tags: value.tags,
-            status: value.status,
-            visibility: value.visibility,
-            credential_expiration: value.credential_expiration,
-            description: value.description,
-            r#type: value.r#type,
-            schema: *value.schema,
-            schema_properties_attributes: value.schema_properties_attributes,
-            holder_authorization: value.holder_authorization,
-            origin: value.origin,
-        }
-    }
-}
 
 #[derive(Debug, Deserialize, Serialize, Default, utoipa::ToSchema)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
@@ -141,6 +83,7 @@ fn status_schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
         (status = 201, description = "New template created successfully", headers(("Location", description = "The path of the newly created template")), body = TemplateDto),
         (status = 400, description = "Malformed JSON request body, an empty `title`, or an invalid template definition"),
         (status = 422, description = "Request body does not match the expected schema"),
+        (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the template is too large to be kept: an event of it would exceed 64 KiB"),
     )
 )]
 #[axum_macros::debug_handler]
@@ -164,54 +107,45 @@ pub(crate) async fn create_template(
         origin,
     }): JsonBody<CreateNewTemplateRequestBody>,
 ) -> Result<Response, ApiError> {
-    let template_id = Uuid::new_v4().to_string();
-
-    let command = TemplateCommand::CreateNewTemplate {
-        template_id: template_id.clone(),
-        source_template_id: None,
-        title,
-        display: Box::new(display),
-        data_model,
-        holder_type,
-        tags,
-        status,
-        visibility,
-        credential_expiration,
-        description,
-        r#type,
-        schema: Box::new(schema),
-        schema_properties_attributes: schema_properties_attributes
-            .map(|attrs| attrs.into_iter().map(|(k, v)| (k, v.strip_non_removable())).collect()),
-        holder_authorization,
-        origin: origin.map(Box::new),
-    };
-
-    command_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        &template_id,
-        &state.command.template,
-        command,
-    )
-    .await?;
-
-    // Return the template.
-    queries::get_template(&state, Caller::Internal, &template_id)
+    let template = state
+        .library
+        .create_template(
+            &state.access(caller(actor)),
+            NewTemplate {
+                title,
+                display,
+                data_model,
+                holder_type,
+                tags,
+                status,
+                visibility,
+                credential_expiration,
+                description,
+                r#type,
+                schema,
+                schema_properties_attributes,
+                holder_authorization,
+                origin,
+            },
+        )
         .await
-        .map_err(IntoApiErrorExt::into_api_error)?
-        .map(|template_view| {
-            (
-                StatusCode::CREATED,
-                [(
-                    header::LOCATION,
-                    &format!("{API_VERSION}/get-template-by-id/{template_id}"),
-                )],
-                Json(TemplateDto::from(template_view)),
-            )
-                .into_response()
-        })
-        // TODO: this *should* be an impossible error, what should we return here?
-        .ok_or_else(|| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR))
+        .map_err(IntoApiErrorExt::into_api_error)?;
+    state.wait_for_template_reactions(&template).await;
+
+    Ok(created(template.into_answer()))
+}
+
+/// `201 Created` with the template and its location.
+fn created(template: Template) -> Response {
+    (
+        StatusCode::CREATED,
+        [(
+            header::LOCATION,
+            format!("{API_VERSION}/get-template-by-id/{}", template.template_id),
+        )],
+        Json(TemplateDto::from(template)),
+    )
+        .into_response()
 }
 
 #[derive(Deserialize, Serialize, utoipa::ToSchema)]
@@ -236,6 +170,7 @@ pub struct DuplicateTemplateEndpointRequest {
         (status = 201, description = "Duplicate created successfully", headers(("Location", description = "The path of the newly created template")), body = TemplateDto),
         (status = 400, description = "Malformed JSON request body"),
         (status = 422, description = "Source template not found, or the request body does not match the expected schema"),
+        (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the template is too large to be kept: an event of it would exceed 64 KiB"),
     )
 )]
 #[axum_macros::debug_handler]
@@ -244,57 +179,14 @@ pub(crate) async fn duplicate_template(
     RequestActor(actor): RequestActor,
     JsonBody(DuplicateTemplateEndpointRequest { source_template_id }): JsonBody<DuplicateTemplateEndpointRequest>,
 ) -> Result<Response, ApiError> {
-    let new_template_id = Uuid::new_v4().to_string();
-
-    let original_template = queries::get_template(&state, caller(actor.clone()), &source_template_id)
+    let template = state
+        .library
+        .duplicate_template(&state.access(caller(actor)), &source_template_id)
         .await
-        .map_err(IntoApiErrorExt::into_api_error)?
-        .ok_or_else(|| TemplateError::SourceTemplateNotFound(source_template_id.clone()).into_api_error())?;
+        .map_err(IntoApiErrorExt::into_api_error)?;
+    state.wait_for_template_reactions(&template).await;
 
-    let command = TemplateCommand::CreateNewTemplate {
-        template_id: new_template_id.clone(),
-        source_template_id: Some(source_template_id),
-        title: format!("{} Copy", original_template.title),
-        display: Box::new(original_template.display),
-        data_model: original_template.data_model,
-        holder_type: original_template.holder_type,
-        tags: original_template.tags,
-        status: Status::Draft,
-        visibility: Visibility::Private,
-        credential_expiration: Some(original_template.credential_expiration),
-        description: original_template.description,
-        r#type: original_template.r#type,
-        schema: original_template.schema,
-        schema_properties_attributes: original_template.schema_properties_attributes,
-        holder_authorization: original_template.holder_authorization,
-        // A duplicate is a local copy, not an import.
-        origin: None,
-    };
-
-    command_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        &new_template_id,
-        &state.command.template,
-        command,
-    )
-    .await?;
-
-    // Return the duplicated template.
-    let new_template = queries::get_template(&state, Caller::Internal, &new_template_id)
-        .await
-        .map_err(IntoApiErrorExt::into_api_error)?
-        .ok_or_else(|| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR))?;
-
-    Ok((
-        StatusCode::CREATED,
-        [(
-            header::LOCATION,
-            &format!("{API_VERSION}/get-template-by-id/{new_template_id}"),
-        )],
-        Json(TemplateDto::from(new_template)),
-    )
-        .into_response())
+    Ok(created(template.into_answer()))
 }
 
 #[derive(Debug, Deserialize, Serialize, Default, utoipa::ToSchema)]
@@ -350,6 +242,7 @@ fn update_origin_schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Sch
         (status = 404, description = "Template not found"),
         (status = 409, description = "The template is deleted, or the requested status change is not allowed"),
         (status = 422, description = "Request body does not match the expected schema"),
+        (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the template is too large to be kept: an event of it would exceed 64 KiB"),
     )
 )]
 #[axum_macros::debug_handler]
@@ -372,203 +265,30 @@ pub(crate) async fn update_template(
         origin,
     }): JsonBody<UpdateTemplateEndpointRequest>,
 ) -> Result<Response, ApiError> {
-    if template_id.is_empty() {
-        return Err(TemplateError::TemplateIdMissing.into_api_error());
-    }
-
-    queries::get_template(&state, caller(actor.clone()), &template_id)
+    // One command: every given field is written, or none.
+    let written = state
+        .library
+        .update_template(
+            &state.access(caller(actor)),
+            &template_id,
+            TemplateChanges {
+                title,
+                display,
+                tags,
+                status,
+                visibility,
+                credential_expiration,
+                description,
+                r#type,
+                schema,
+                schema_properties_attributes,
+                holder_authorization,
+                origin,
+            },
+        )
         .await
-        .map_err(IntoApiErrorExt::into_api_error)?
-        .ok_or_else(|| TemplateError::TemplateNotFound(template_id.clone()).into_api_error())?;
-
-    // The origin is applied last, so a malformed one is refused before any other field is written.
-    if let Some(Some(origin)) = &origin {
-        origin.validate().map_err(IntoApiErrorExt::into_api_error)?;
-    }
-
-    if let Some(title) = title {
-        let command = TemplateCommand::UpdateTitle {
-            template_id: template_id.clone(),
-            title,
-        };
-        command_handler(
-            state.authorization_checker.clone(),
-            actor.clone(),
-            &template_id,
-            &state.command.template,
-            command,
-        )
-        .await?;
-    }
-
-    if let Some(display) = display {
-        let command = TemplateCommand::UpdateDisplay {
-            template_id: template_id.clone(),
-            display,
-        };
-        command_handler(
-            state.authorization_checker.clone(),
-            actor.clone(),
-            &template_id,
-            &state.command.template,
-            command,
-        )
-        .await?;
-    }
-
-    if let Some(tags) = tags {
-        let command = TemplateCommand::UpdateTags {
-            template_id: template_id.clone(),
-            tags,
-        };
-        command_handler(
-            state.authorization_checker.clone(),
-            actor.clone(),
-            &template_id,
-            &state.command.template,
-            command,
-        )
-        .await?;
-    }
-
-    if let Some(status) = status {
-        let command = TemplateCommand::UpdateStatus {
-            template_id: template_id.clone(),
-            status,
-        };
-        command_handler(
-            state.authorization_checker.clone(),
-            actor.clone(),
-            &template_id,
-            &state.command.template,
-            command,
-        )
-        .await?;
-    }
-
-    if let Some(visibility) = visibility {
-        let command = TemplateCommand::UpdateVisibility {
-            template_id: template_id.clone(),
-            visibility,
-        };
-        command_handler(
-            state.authorization_checker.clone(),
-            actor.clone(),
-            &template_id,
-            &state.command.template,
-            command,
-        )
-        .await?;
-    }
-
-    if let Some(credential_expiration) = credential_expiration {
-        let command = TemplateCommand::UpdateCredentialExpiration {
-            template_id: template_id.clone(),
-            credential_expiration,
-        };
-        command_handler(
-            state.authorization_checker.clone(),
-            actor.clone(),
-            &template_id,
-            &state.command.template,
-            command,
-        )
-        .await?;
-    }
-
-    if let Some(description) = description {
-        let command = TemplateCommand::UpdateDescription {
-            template_id: template_id.clone(),
-            description,
-        };
-        command_handler(
-            state.authorization_checker.clone(),
-            actor.clone(),
-            &template_id,
-            &state.command.template,
-            command,
-        )
-        .await?;
-    }
-
-    if let Some(r#type) = r#type {
-        let command = TemplateCommand::UpdateType {
-            template_id: template_id.clone(),
-            r#type,
-        };
-        command_handler(
-            state.authorization_checker.clone(),
-            actor.clone(),
-            &template_id,
-            &state.command.template,
-            command,
-        )
-        .await?;
-    }
-
-    if let Some(schema) = schema {
-        let command = TemplateCommand::UpdateSchema {
-            template_id: template_id.clone(),
-            schema,
-        };
-        command_handler(
-            state.authorization_checker.clone(),
-            actor.clone(),
-            &template_id,
-            &state.command.template,
-            command,
-        )
-        .await?;
-    }
-
-    if let Some(schema_properties_attributes) = schema_properties_attributes {
-        let command = TemplateCommand::UpdateSchemaPropertiesAttributes {
-            template_id: template_id.clone(),
-            schema_properties_attributes: schema_properties_attributes
-                .into_iter()
-                .map(|(k, v)| (k, v.strip_non_removable()))
-                .collect(),
-        };
-        command_handler(
-            state.authorization_checker.clone(),
-            actor.clone(),
-            &template_id,
-            &state.command.template,
-            command,
-        )
-        .await?;
-    }
-
-    if let Some(holder_authorization) = holder_authorization {
-        let command = TemplateCommand::UpdateHolderAuthorization {
-            template_id: template_id.clone(),
-            holder_authorization,
-        };
-        command_handler(
-            state.authorization_checker.clone(),
-            actor.clone(),
-            &template_id,
-            &state.command.template,
-            command,
-        )
-        .await?;
-    }
-
-    // Last: if an earlier update fails, the previous origin digest no longer matches the content.
-    if let Some(origin) = origin {
-        let command = TemplateCommand::UpdateOrigin {
-            template_id: template_id.clone(),
-            origin,
-        };
-        command_handler(
-            state.authorization_checker.clone(),
-            actor.clone(),
-            &template_id,
-            &state.command.template,
-            command,
-        )
-        .await?;
-    }
+        .map_err(IntoApiErrorExt::into_api_error)?;
+    state.wait_for_template_reactions(&written).await;
 
     Ok(StatusCode::NO_CONTENT.into_response())
 }
@@ -590,36 +310,17 @@ pub(crate) async fn get_templates(
     State(state): State<Arc<LibraryState>>,
     RequestActor(actor): RequestActor,
 ) -> Result<Response, ApiError> {
-    let filtered_templates = query_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        "all_templates",
-        None,
-        &state.query.all_templates,
-    )
-    .await?
-    .map(|all_templates_view| {
-        let mut filtered_templates: Vec<TemplateDto> = all_templates_view
-            .templates
-            .into_values()
-            // TODO: Apply filtering logic based on request parameters
-            .map(TemplateDto::from)
-            .collect();
+    let templates: Vec<TemplateDto> = state
+        .library
+        .templates(&state.access(caller(actor)))
+        .await
+        .map_err(IntoApiErrorExt::into_api_error)?
+        .into_iter()
+        // TODO: Apply filtering logic based on request parameters
+        .map(TemplateDto::from)
+        .collect();
 
-        filtered_templates.sort_by(|left, right| {
-            crate::utils::compare_rfc3339_newest_first(
-                left.modified_at.as_deref(),
-                &left.template_id,
-                right.modified_at.as_deref(),
-                &right.template_id,
-            )
-        });
-
-        filtered_templates
-    })
-    .unwrap_or_default();
-
-    Ok((StatusCode::OK, Json(filtered_templates)).into_response())
+    Ok((StatusCode::OK, Json(templates)).into_response())
 }
 
 /// Get template by ID
@@ -643,10 +344,12 @@ pub(crate) async fn get_template(
     RequestActor(actor): RequestActor,
     PathParams(template_id): PathParams<String>,
 ) -> Result<Response, ApiError> {
-    queries::get_template(&state, caller(actor), &template_id)
+    state
+        .library
+        .template(&state.access(caller(actor)), &template_id)
         .await
         .map_err(IntoApiErrorExt::into_api_error)?
-        .map(|template_view| (StatusCode::OK, Json(TemplateDto::from(template_view))).into_response())
+        .map(|template| (StatusCode::OK, Json(TemplateDto::from(template))).into_response())
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND))
 }
 
@@ -681,37 +384,21 @@ pub(crate) async fn delete_template(
     RequestActor(actor): RequestActor,
     JsonBody(DeleteTemplateEndpointRequest { template_id }): JsonBody<DeleteTemplateEndpointRequest>,
 ) -> Result<Response, ApiError> {
-    if template_id.is_empty() {
-        return Err(TemplateError::TemplateIdMissing.into_api_error());
-    }
-
-    queries::get_template(&state, caller(actor.clone()), &template_id)
+    let written = state
+        .library
+        .delete_template(&state.access(caller(actor)), &template_id)
         .await
-        .map_err(IntoApiErrorExt::into_api_error)?
-        .ok_or_else(|| TemplateError::TemplateNotFound(template_id.clone()).into_api_error())?;
+        .map_err(IntoApiErrorExt::into_api_error)?;
+    state.wait_for_template_reactions(&written).await;
 
-    let command = TemplateCommand::DeleteTemplate {
-        template_id: template_id.clone(),
-    };
-
-    command_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        &template_id,
-        &state.command.template,
-        command,
-    )
-    .await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::handlers::{public_command_handler as command_handler, public_query_handler as query_handler};
-    use agent_library::library_state;
-    use agent_store::in_memory::InMemory;
     use axum::{body::to_bytes, response::IntoResponse};
+    use bc_library::access::Access;
     use serde_json::json;
     use std::sync::Arc;
 
@@ -725,36 +412,37 @@ mod tests {
         title: &str,
         visibility: Visibility,
     ) {
-        command_handler(
-            template_id,
-            &state.command.template,
-            TemplateCommand::CreateNewTemplate {
-                template_id: template_id.to_string(),
-                source_template_id: None,
-                title: title.to_string(),
-                display: Box::new(None),
-                data_model: DataModel::W3CVcDataModelV1_1,
-                holder_type: HolderType::Individual,
-                tags: None,
-                status: Status::Draft,
-                visibility,
-                credential_expiration: Some(Expiration::Never),
-                description: Some("Template description".to_string()),
-                r#type: vec!["VerifiableCredential".to_string()],
-                schema: Box::new(Some(json!({
-                    "type": "object",
-                    "properties": {
-                        "first_name": { "type": "string" }
-                    },
-                    "required": ["first_name"]
-                }))),
-                schema_properties_attributes: None,
-                holder_authorization: Authorization::default(),
-                origin: None,
-            },
-        )
-        .await
-        .unwrap();
+        state
+            .library
+            .create_template_with_id(
+                &Access::public(),
+                template_id,
+                NewTemplate {
+                    title: title.to_string(),
+                    display: None,
+                    data_model: DataModel::W3CVcDataModelV1_1,
+                    holder_type: HolderType::Individual,
+                    tags: None,
+                    status: Status::Draft,
+                    visibility,
+                    credential_expiration: Some(Expiration::Never),
+                    description: Some("Template description".to_string()),
+                    r#type: vec!["VerifiableCredential".to_string()],
+                    schema: Some(json!({
+                        "type": "object",
+                        "properties": {
+                            "first_name": { "type": "string" }
+                        },
+                        "required": ["first_name"]
+                    })),
+                    schema_properties_attributes: None,
+                    holder_authorization: Authorization::default(),
+                    origin: None,
+                },
+            )
+            .await
+            .unwrap()
+            .into_answer();
     }
 
     #[test]
@@ -883,11 +571,11 @@ mod tests {
 
     #[tokio::test]
     async fn duplicate_template_resets_visibility_and_hides_lineage() {
-        let state = Arc::new(library_state(&InMemory, &Default::default(), vec![]).await);
+        let state = crate::tests::TestLibrary::start().await;
         create_source_template(&state, "source-template", Visibility::Public).await;
 
         let response = duplicate_template(
-            State(state),
+            State(state.state()),
             RequestActor(None),
             JsonBody(DuplicateTemplateEndpointRequest {
                 source_template_id: "source-template".to_string(),
@@ -909,21 +597,17 @@ mod tests {
 
     #[tokio::test]
     async fn duplicate_template_rejects_deleted_source_template() {
-        let state = Arc::new(library_state(&InMemory, &Default::default(), vec![]).await);
+        let state = crate::tests::TestLibrary::start().await;
         create_source_template(&state, "deleted-source", Visibility::Private).await;
 
-        command_handler(
-            "deleted-source",
-            &state.command.template,
-            TemplateCommand::DeleteTemplate {
-                template_id: "deleted-source".to_string(),
-            },
-        )
-        .await
-        .unwrap();
+        state
+            .library
+            .delete_template(&Access::public(), "deleted-source")
+            .await
+            .unwrap();
 
         let response = duplicate_template(
-            State(state),
+            State(state.state()),
             RequestActor(None),
             JsonBody(DuplicateTemplateEndpointRequest {
                 source_template_id: "deleted-source".to_string(),
@@ -958,10 +642,10 @@ mod tests {
 
     #[tokio::test]
     async fn create_template_returns_created_template() {
-        let state = Arc::new(library_state(&InMemory, &Default::default(), vec![]).await);
+        let state = crate::tests::TestLibrary::start().await;
 
         let response = create_template(
-            State(state),
+            State(state.state()),
             RequestActor(None),
             JsonBody(CreateNewTemplateRequestBody {
                 title: "Created Template".to_string(),
@@ -995,10 +679,10 @@ mod tests {
 
     #[tokio::test]
     async fn create_template_defaults_empty_display_name_to_title() {
-        let state = Arc::new(library_state(&InMemory, &Default::default(), vec![]).await);
+        let state = crate::tests::TestLibrary::start().await;
 
         let response = create_template(
-            State(state),
+            State(state.state()),
             RequestActor(None),
             JsonBody(CreateNewTemplateRequestBody {
                 title: "Created Template".to_string(),
@@ -1031,10 +715,10 @@ mod tests {
 
     #[tokio::test]
     async fn update_template_requires_id() {
-        let state = Arc::new(library_state(&InMemory, &Default::default(), vec![]).await);
+        let state = crate::tests::TestLibrary::start().await;
 
         let response = update_template(
-            State(state),
+            State(state.state()),
             RequestActor(None),
             JsonBody(UpdateTemplateEndpointRequest {
                 template_id: String::new(),
@@ -1066,21 +750,17 @@ mod tests {
 
     #[tokio::test]
     async fn update_template_rejects_deleted_template() {
-        let state = Arc::new(library_state(&InMemory, &Default::default(), vec![]).await);
+        let state = crate::tests::TestLibrary::start().await;
         create_source_template(&state, "deleted-template", Visibility::Private).await;
 
-        command_handler(
-            "deleted-template",
-            &state.command.template,
-            TemplateCommand::DeleteTemplate {
-                template_id: "deleted-template".to_string(),
-            },
-        )
-        .await
-        .unwrap();
+        state
+            .library
+            .delete_template(&Access::public(), "deleted-template")
+            .await
+            .unwrap();
 
         let response = update_template(
-            State(state),
+            State(state.state()),
             RequestActor(None),
             JsonBody(UpdateTemplateEndpointRequest {
                 template_id: "deleted-template".to_string(),
@@ -1110,13 +790,45 @@ mod tests {
         assert_eq!(body["title"], "Template Not Found");
     }
 
+    /// The wait for the read model and the wait for the reactions share one deadline: with the read model stopped and
+    /// a reaction that never gets anywhere, the route answers after `READ_YOUR_WRITES`, not twice that.
+    #[tokio::test]
+    async fn a_template_route_waits_at_most_read_your_writes_in_all() {
+        let test_library = crate::tests::TestLibrary::start().await;
+        create_source_template(&test_library, "template-to-delete", Visibility::Private).await;
+        let mut state = (**test_library).clone();
+        state.template_reactions.push(eventsourcingdb::Progress::default());
+        state.library.stop().await;
+
+        let started = std::time::Instant::now();
+        let response = delete_template(
+            State(Arc::new(state)),
+            RequestActor(None),
+            JsonBody(DeleteTemplateEndpointRequest {
+                template_id: "template-to-delete".to_string(),
+            }),
+        )
+        .await
+        .unwrap();
+        let waited = started.elapsed();
+
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        let bound = bc_library::facade::READ_YOUR_WRITES;
+        assert!(waited >= bound, "waited {waited:?}");
+        // Two waits of their own would take twice the bound; the headroom below that is for slow runners.
+        assert!(
+            waited < bound * 2 - std::time::Duration::from_millis(500),
+            "waited {waited:?}"
+        );
+    }
+
     #[tokio::test]
     async fn update_template_applies_type_and_credential_expiration_changes() {
-        let state = Arc::new(library_state(&InMemory, &Default::default(), vec![]).await);
+        let state = crate::tests::TestLibrary::start().await;
         create_source_template(&state, "template-to-update", Visibility::Private).await;
 
         let response = update_template(
-            State(state.clone()),
+            State((*state).clone()),
             RequestActor(None),
             JsonBody(UpdateTemplateEndpointRequest {
                 template_id: "template-to-update".to_string(),
@@ -1139,7 +851,9 @@ mod tests {
 
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
 
-        let template = query_handler("template-to-update", &state.query.template)
+        let template = state
+            .library
+            .template(&Access::public(), "template-to-update")
             .await
             .unwrap()
             .unwrap();
@@ -1154,11 +868,11 @@ mod tests {
 
     #[tokio::test]
     async fn update_template_keeps_empty_display_name_and_resolves_it_on_read() {
-        let state = Arc::new(library_state(&InMemory, &Default::default(), vec![]).await);
+        let state = crate::tests::TestLibrary::start().await;
         create_source_template(&state, "template-to-update", Visibility::Private).await;
 
         let response = update_template(
-            State(state.clone()),
+            State((*state).clone()),
             RequestActor(None),
             JsonBody(UpdateTemplateEndpointRequest {
                 template_id: "template-to-update".to_string(),
@@ -1184,7 +898,9 @@ mod tests {
 
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
 
-        let template = query_handler("template-to-update", &state.query.template)
+        let template = state
+            .library
+            .template(&Access::public(), "template-to-update")
             .await
             .unwrap()
             .unwrap();
@@ -1193,7 +909,7 @@ mod tests {
         assert_eq!(TemplateDto::from(template).display.name, "Updated title");
 
         update_template(
-            State(state.clone()),
+            State((*state).clone()),
             RequestActor(None),
             JsonBody(UpdateTemplateEndpointRequest {
                 template_id: "template-to-update".to_string(),
@@ -1214,7 +930,9 @@ mod tests {
         .await
         .unwrap();
 
-        let template = query_handler("template-to-update", &state.query.template)
+        let template = state
+            .library
+            .template(&Access::public(), "template-to-update")
             .await
             .unwrap()
             .unwrap();
@@ -1223,11 +941,11 @@ mod tests {
 
     #[tokio::test]
     async fn update_template_keeps_title_and_display_name_independent() {
-        let state = Arc::new(library_state(&InMemory, &Default::default(), vec![]).await);
+        let state = crate::tests::TestLibrary::start().await;
         create_source_template(&state, "template-to-update", Visibility::Private).await;
 
         update_template(
-            State(state.clone()),
+            State((*state).clone()),
             RequestActor(None),
             JsonBody(UpdateTemplateEndpointRequest {
                 template_id: "template-to-update".to_string(),
@@ -1251,7 +969,9 @@ mod tests {
         .await
         .unwrap();
 
-        let template = query_handler("template-to-update", &state.query.template)
+        let template = state
+            .library
+            .template(&Access::public(), "template-to-update")
             .await
             .unwrap()
             .unwrap();
@@ -1259,7 +979,7 @@ mod tests {
         assert_eq!(template.display.unwrap().name, "Custom display name");
 
         update_template(
-            State(state.clone()),
+            State((*state).clone()),
             RequestActor(None),
             JsonBody(UpdateTemplateEndpointRequest {
                 template_id: "template-to-update".to_string(),
@@ -1280,7 +1000,9 @@ mod tests {
         .await
         .unwrap();
 
-        let template = query_handler("template-to-update", &state.query.template)
+        let template = state
+            .library
+            .template(&Access::public(), "template-to-update")
             .await
             .unwrap()
             .unwrap();
@@ -1290,22 +1012,18 @@ mod tests {
 
     #[tokio::test]
     async fn get_templates_filters_deleted_and_sorts_latest_first() {
-        let state = Arc::new(library_state(&InMemory, &Default::default(), vec![]).await);
+        let state = crate::tests::TestLibrary::start().await;
         create_source_template_with_title(&state, "older-template", "Older Template", Visibility::Private).await;
         create_source_template_with_title(&state, "newer-template", "Newer Template", Visibility::Private).await;
         create_source_template_with_title(&state, "deleted-template", "Deleted Template", Visibility::Private).await;
 
-        command_handler(
-            "deleted-template",
-            &state.command.template,
-            TemplateCommand::DeleteTemplate {
-                template_id: "deleted-template".to_string(),
-            },
-        )
-        .await
-        .unwrap();
+        state
+            .library
+            .delete_template(&Access::public(), "deleted-template")
+            .await
+            .unwrap();
 
-        let response = get_templates(State(state), RequestActor(None)).await.unwrap();
+        let response = get_templates(State(state.state()), RequestActor(None)).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
 
         let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
@@ -1322,35 +1040,36 @@ mod tests {
 
     #[tokio::test]
     async fn update_template_applies_tags_visibility_schema_and_holder_authorization() {
-        let state = Arc::new(library_state(&InMemory, &Default::default(), vec![]).await);
+        let state = crate::tests::TestLibrary::start().await;
         // W3C VC 1.1 templates cannot have schema properties attributes.
-        command_handler(
-            "template-to-update",
-            &state.command.template,
-            TemplateCommand::CreateNewTemplate {
-                template_id: "template-to-update".to_string(),
-                source_template_id: None,
-                title: "Template".to_string(),
-                display: Box::new(None),
-                data_model: DataModel::W3CVcDataModelV2_0,
-                holder_type: HolderType::Individual,
-                tags: None,
-                status: Status::Draft,
-                visibility: Visibility::Private,
-                credential_expiration: Some(Expiration::Never),
-                description: None,
-                r#type: vec!["VerifiableCredential".to_string()],
-                schema: Box::new(None),
-                schema_properties_attributes: None,
-                holder_authorization: Authorization::default(),
-                origin: None,
-            },
-        )
-        .await
-        .unwrap();
+        state
+            .library
+            .create_template_with_id(
+                &Access::public(),
+                "template-to-update",
+                NewTemplate {
+                    title: "Template".to_string(),
+                    display: None,
+                    data_model: DataModel::W3CVcDataModelV2_0,
+                    holder_type: HolderType::Individual,
+                    tags: None,
+                    status: Status::Draft,
+                    visibility: Visibility::Private,
+                    credential_expiration: Some(Expiration::Never),
+                    description: None,
+                    r#type: vec!["VerifiableCredential".to_string()],
+                    schema: None,
+                    schema_properties_attributes: None,
+                    holder_authorization: Authorization::default(),
+                    origin: None,
+                },
+            )
+            .await
+            .unwrap()
+            .into_answer();
         let update = |request: UpdateTemplateEndpointRequest| {
             update_template(
-                State(state.clone()),
+                State((*state).clone()),
                 RequestActor(None),
                 JsonBody(UpdateTemplateEndpointRequest {
                     template_id: "template-to-update".to_string(),
@@ -1390,7 +1109,9 @@ mod tests {
         .unwrap();
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
 
-        let template = query_handler("template-to-update", &state.query.template)
+        let template = state
+            .library
+            .template(&Access::public(), "template-to-update")
             .await
             .unwrap()
             .unwrap();
@@ -1424,7 +1145,9 @@ mod tests {
         .unwrap();
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
 
-        let template = query_handler("template-to-update", &state.query.template)
+        let template = state
+            .library
+            .template(&Access::public(), "template-to-update")
             .await
             .unwrap()
             .unwrap();
@@ -1432,7 +1155,7 @@ mod tests {
         assert_eq!(template.visibility, Visibility::Public);
 
         let response = delete_template(
-            State(state.clone()),
+            State((*state).clone()),
             RequestActor(None),
             JsonBody(DeleteTemplateEndpointRequest {
                 template_id: String::new(),
@@ -1446,11 +1169,11 @@ mod tests {
 
     #[tokio::test]
     async fn delete_template_hides_template_from_get_endpoint() {
-        let state = Arc::new(library_state(&InMemory, &Default::default(), vec![]).await);
+        let state = crate::tests::TestLibrary::start().await;
         create_source_template(&state, "template-to-delete", Visibility::Private).await;
 
         let response = delete_template(
-            State(state.clone()),
+            State((*state).clone()),
             RequestActor(None),
             JsonBody(DeleteTemplateEndpointRequest {
                 template_id: "template-to-delete".to_string(),
@@ -1462,7 +1185,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
 
         let response = get_template(
-            State(state),
+            State(state.state()),
             RequestActor(None),
             PathParams("template-to-delete".to_string()),
         )
@@ -1477,12 +1200,12 @@ mod tests {
     async fn schema_properties_attributes_type_survives_api_round_trip() {
         // Verifies that `schemaPropertiesAttributes[*].type` (a caller-supplied rendering hint)
         // is preserved end-to-end: create template → retrieve via get endpoint → field still present.
-        use agent_library::template::aggregate::FormFieldType;
+        use bc_library::values::FormFieldType;
 
-        let state = Arc::new(library_state(&InMemory, &Default::default(), vec![]).await);
+        let state = crate::tests::TestLibrary::start().await;
 
         let response = create_template(
-            State(state.clone()),
+            State((*state).clone()),
             RequestActor(None),
             JsonBody(CreateNewTemplateRequestBody {
                 title: "Country Template".to_string(),
@@ -1522,7 +1245,7 @@ mod tests {
         let created: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let template_id = created["id"].as_str().unwrap().to_string();
 
-        let response = get_template(State(state), RequestActor(None), PathParams(template_id))
+        let response = get_template(State(state.state()), RequestActor(None), PathParams(template_id))
             .await
             .unwrap();
 
@@ -1549,7 +1272,7 @@ mod tests {
 
     async fn create_from_json(state: &Arc<LibraryState>, body: serde_json::Value) -> serde_json::Value {
         let response = create_template(
-            State(state.clone()),
+            State((*state).clone()),
             RequestActor(None),
             JsonBody(serde_json::from_value(body).unwrap()),
         )
@@ -1562,7 +1285,7 @@ mod tests {
 
     async fn update_from_json(state: &Arc<LibraryState>, body: serde_json::Value) -> Result<Response, ApiError> {
         update_template(
-            State(state.clone()),
+            State((*state).clone()),
             RequestActor(None),
             JsonBody(serde_json::from_value(body).unwrap()),
         )
@@ -1570,7 +1293,9 @@ mod tests {
     }
 
     async fn stored_template(state: &Arc<LibraryState>, template_id: &str) -> Template {
-        queries::get_template(state, Caller::Internal, template_id)
+        state
+            .library
+            .template(&Access::public(), template_id)
             .await
             .unwrap()
             .unwrap()
@@ -1594,7 +1319,7 @@ mod tests {
 
     #[tokio::test]
     async fn create_template_stores_and_returns_origin() {
-        let state = Arc::new(library_state(&InMemory, &Default::default(), vec![]).await);
+        let state = crate::tests::TestLibrary::start().await;
 
         let created = create_from_json(
             &state,
@@ -1612,7 +1337,7 @@ mod tests {
 
     #[tokio::test]
     async fn create_template_without_origin_returns_null_origin() {
-        let state = Arc::new(library_state(&InMemory, &Default::default(), vec![]).await);
+        let state = crate::tests::TestLibrary::start().await;
 
         let created = create_from_json(&state, json!({ "title": "Local" })).await;
 
@@ -1621,10 +1346,10 @@ mod tests {
 
     #[tokio::test]
     async fn create_template_rejects_invalid_origin() {
-        let state = Arc::new(library_state(&InMemory, &Default::default(), vec![]).await);
+        let state = crate::tests::TestLibrary::start().await;
 
         let response = create_template(
-            State(state),
+            State(state.state()),
             RequestActor(None),
             JsonBody(
                 serde_json::from_value(json!({ "title": "Imported", "origin": origin_json("sha256-not-hex") }))
@@ -1643,7 +1368,7 @@ mod tests {
 
     #[tokio::test]
     async fn update_template_replaces_keeps_and_removes_origin() {
-        let state = Arc::new(library_state(&InMemory, &Default::default(), vec![]).await);
+        let state = crate::tests::TestLibrary::start().await;
         let created = create_from_json(
             &state,
             json!({ "title": "Imported", "origin": origin_json(&digest_of('a')) }),
@@ -1677,7 +1402,7 @@ mod tests {
 
     #[tokio::test]
     async fn update_template_with_an_invalid_origin_changes_nothing() {
-        let state = Arc::new(library_state(&InMemory, &Default::default(), vec![]).await);
+        let state = crate::tests::TestLibrary::start().await;
         let created = create_from_json(
             &state,
             json!({ "title": "Imported", "origin": origin_json(&digest_of('a')) }),
@@ -1701,7 +1426,7 @@ mod tests {
 
     #[tokio::test]
     async fn update_template_applies_origin_after_other_fields() {
-        let state = Arc::new(library_state(&InMemory, &Default::default(), vec![]).await);
+        let state = crate::tests::TestLibrary::start().await;
         let created = create_from_json(
             &state,
             json!({ "title": "Imported", "origin": origin_json(&digest_of('a')) }),
@@ -1725,7 +1450,7 @@ mod tests {
 
     #[tokio::test]
     async fn duplicate_template_does_not_copy_origin() {
-        let state = Arc::new(library_state(&InMemory, &Default::default(), vec![]).await);
+        let state = crate::tests::TestLibrary::start().await;
         let created = create_from_json(
             &state,
             json!({ "title": "Imported", "origin": origin_json(&digest_of('a')) }),
@@ -1733,7 +1458,7 @@ mod tests {
         .await;
 
         let response = duplicate_template(
-            State(state),
+            State(state.state()),
             RequestActor(None),
             JsonBody(DuplicateTemplateEndpointRequest {
                 source_template_id: created["id"].as_str().unwrap().to_string(),
@@ -1749,7 +1474,7 @@ mod tests {
 
     #[tokio::test]
     async fn origin_digest_detects_local_edits_of_an_imported_template() {
-        use agent_library::template::public_content::PublicTemplateContent;
+        use bc_library::public_content::PublicTemplateContent;
 
         // Public projection entry of a template at the source.
         let source_entry = json!({
@@ -1768,7 +1493,7 @@ mod tests {
         let source_content: PublicTemplateContent = serde_json::from_value(source_entry.clone()).unwrap();
         let source_digest = source_content.digest();
 
-        let state = Arc::new(library_state(&InMemory, &Default::default(), vec![]).await);
+        let state = crate::tests::TestLibrary::start().await;
         let mut body = source_entry;
         let members = body.as_object_mut().unwrap();
         members.remove("modifiedAt");

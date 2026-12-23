@@ -1,11 +1,11 @@
 //! The queries of `model/library/queries.esdm.yaml`, each answered by a function that reads a view. They take any view
 //! of the items, the one in memory as well as one in a database, and return its error. They answer with the types of
-//! `agent_library` the callers use today: the template as `agent_library` keeps it, and its view of a catalog. A
+//! the HTTP API answered with before the cut-over: the template as callers see it, and its view of a catalog. A
 //! deleted template or catalog is missing.
 
 use crate::projections::{CatalogItem, TemplateItem};
-use agent_library::catalog::views::CatalogView;
-use agent_library::template::aggregate::{Status, Template, Visibility};
+use crate::values::{Status, Visibility};
+use crate::views::{CatalogView, Template};
 use architecturekit::query::QueryExt as _;
 use architecturekit::{KeyedView, View};
 use futures::{future, TryStreamExt as _};

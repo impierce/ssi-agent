@@ -4,11 +4,11 @@ use crate::credential::error::CredentialError::{self, *};
 use crate::credential::event::CredentialEvent;
 use crate::credential::openapi::{credential_configurations_supported, holder_notifications, status_type};
 use crate::services::IssuanceServices;
-use agent_library::json_schema_validation::{CredentialType, JsonSchemaError};
 use agent_secret_manager::signer::SubjectSigner;
 use agent_secret_manager::subject::Subject;
 use agent_shared::config::{config, get_preferred_did_method, get_preferred_signing_algorithm};
 use agent_shared::serde_json_value_ext::SerdeJsonValueExt;
+use bc_library::json_schema_validation::{CredentialType, JsonSchemaError};
 use chrono::{DateTime, Utc};
 use cqrs_es::{event_sink::EventSink, Aggregate};
 use identity_kit::jose::{JwsHeader, Signer as _};
@@ -1332,7 +1332,7 @@ pub mod credential_tests {
 
     /// `credential` with the claims of the structured template (nested objects, lists and tables) in place of its own.
     fn with_structured_claims(mut credential: serde_json::Value) -> serde_json::Value {
-        let claims = agent_library::template::aggregate::test_utils::structured_claims();
+        let claims = bc_library::test_utils::structured_claims();
         if credential.get("credentialSubject").is_some() {
             credential["credentialSubject"] = claims;
         } else {

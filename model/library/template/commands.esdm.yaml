@@ -102,7 +102,7 @@ constraints:
     its ID as `source_template_id`, and no origin.
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::command::TemplateCommand::CreateNewTemplate
+    unicore.rust-type: bc_library::template::CreateNewTemplate
     unicore.operation: library.templates.create
     unicore.openapi-operation-id: create_template, duplicate_template
 ---
@@ -130,7 +130,7 @@ constraints:
   rule: Nothing is published if the value does not change. The title is compared trimmed.
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::command::TemplateCommand::UpdateTitle
+    unicore.rust-type: bc_library::template::UpdateTitle
     unicore.operation: library.templates.title.update
     unicore.openapi-operation-id: update_template
 ---
@@ -170,7 +170,7 @@ constraints:
   rule: An empty display name is kept as given; readers show the title in its place.
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::command::TemplateCommand::UpdateDisplay
+    unicore.rust-type: bc_library::template::UpdateDisplay
     unicore.operation: library.templates.display.update
     unicore.openapi-operation-id: update_template
 ---
@@ -202,7 +202,7 @@ constraints:
   rule: Nothing is published if the value does not change. Tags are compared normalized.
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::command::TemplateCommand::UpdateTags
+    unicore.rust-type: bc_library::template::UpdateTags
     unicore.operation: library.templates.tags.update
     unicore.openapi-operation-id: update_template
 ---
@@ -232,7 +232,7 @@ constraints:
   rule: The status `deleted` publishes `status-updated`, not `deleted`; the template keeps its content.
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::command::TemplateCommand::UpdateStatus
+    unicore.rust-type: bc_library::template::UpdateStatus
     unicore.operation: library.templates.status.update
     unicore.openapi-operation-id: update_template
 ---
@@ -260,7 +260,7 @@ constraints:
   rule: Nothing is published if the value does not change.
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::command::TemplateCommand::UpdateVisibility
+    unicore.rust-type: bc_library::template::UpdateVisibility
     unicore.operation: library.templates.visibility.update
     unicore.openapi-operation-id: update_template
 ---
@@ -290,7 +290,7 @@ constraints:
   rule: Nothing is published if the value does not change. The description is compared trimmed.
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::command::TemplateCommand::UpdateDescription
+    unicore.rust-type: bc_library::template::UpdateDescription
     unicore.operation: library.templates.description.update
     unicore.openapi-operation-id: update_template
 ---
@@ -322,7 +322,7 @@ constraints:
   rule: Nothing is published if the value does not change. The types are compared normalized.
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::command::TemplateCommand::UpdateType
+    unicore.rust-type: bc_library::template::UpdateType
     unicore.operation: library.templates.types.update
     unicore.openapi-operation-id: update_template
 ---
@@ -357,7 +357,7 @@ constraints:
   rule: Nothing is published if the value does not change.
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::command::TemplateCommand::UpdateSchema
+    unicore.rust-type: bc_library::template::UpdateSchema
     unicore.operation: library.templates.schema.update
     unicore.openapi-operation-id: update_template
 ---
@@ -398,7 +398,7 @@ constraints:
   rule: Nothing is published if the value does not change. No attributes and an empty map are the same.
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::command::TemplateCommand::UpdateSchemaPropertiesAttributes
+    unicore.rust-type: bc_library::template::UpdateSchemaPropertiesAttributes
     unicore.operation: library.templates.schema_properties.update
     unicore.openapi-operation-id: update_template
 ---
@@ -441,7 +441,7 @@ constraints:
   rule: Nothing is published if the value does not change.
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::command::TemplateCommand::UpdateCredentialExpiration
+    unicore.rust-type: bc_library::template::UpdateCredentialExpiration
     unicore.operation: library.templates.credential_expiration.update
     unicore.openapi-operation-id: update_template
 ---
@@ -476,7 +476,7 @@ constraints:
   rule: The value is not checked.
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::command::TemplateCommand::UpdateHolderAuthorization
+    unicore.rust-type: bc_library::template::UpdateHolderAuthorization
     unicore.operation: library.templates.holder_authorization.update
     unicore.openapi-operation-id: update_template
 ---
@@ -574,7 +574,7 @@ constraints:
   rule: No route of the HTTP API of this repository sends it; it is part of the crate's API.
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::command::TemplateCommand::ReplaceContent
+    unicore.rust-type: bc_library::template::ReplaceContent
     unicore.operation: library.templates.content.replace
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -610,7 +610,7 @@ constraints:
   rule: Nothing is published if the value does not change.
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::command::TemplateCommand::UpdateOrigin
+    unicore.rust-type: bc_library::template::UpdateOrigin
     unicore.operation: library.templates.origin.update
     unicore.openapi-operation-id: update_template
 ---
@@ -638,7 +638,7 @@ constraints:
   rule: The template's state is reset; it keeps only its ID and the status `deleted`.
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::command::TemplateCommand::DeleteTemplate
+    unicore.rust-type: bc_library::template::DeleteTemplate
     unicore.operation: library.templates.delete
     unicore.openapi-operation-id: delete_template_by_id
 ---

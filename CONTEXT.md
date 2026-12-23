@@ -118,13 +118,13 @@ _Avoid_: offer link, offer URL, offer URI
 
 **Template Origin**:
 Where a template was imported from: `publisherUri` (who published it), `sourceTemplateId` there, and `digest` of the
-public content at import time (`agent_library/src/template/origin.rs`). Not the same as
+public content at import time (`bounded-contexts/bc-library/src/origin.rs`). Not the same as
 `source_template_id`, which names the local template a local copy was made from.
 _Avoid_: source template, parent template
 
 **Public Content**:
 The fields of the public template projection without `id` and `modifiedAt`; the input of the origin digest
-(`PublicTemplateContent::digest` in `agent_library/src/template/public_content.rs`). See ADR 0010.
+(`PublicTemplateContent::digest` in `bounded-contexts/bc-library/src/public_content.rs`). See ADR 0010.
 
 ## When to Update This Guide
 

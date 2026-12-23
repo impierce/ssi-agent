@@ -92,6 +92,14 @@ This error occurs when a template's content is replaced with content of another 
 
 This error occurs when a template's content is replaced with content of another holder type. A template's holder type can't be changed.
 
+## Template Already Created
+
+This error occurs when a template is created under an ID that a template was created under before, also if that template was deleted since. A template is created once. The HTTP API generates the ID of every template it creates, so a request to it does not cause this error.
+
+## Template Too Large
+
+This error occurs when a change would make a template too large to be kept: each change of a template is stored as an event, and an event takes at most 64 KiB. A logo embedded as a `data:` URI and a large schema are the usual causes. Nothing is changed. Refer to a logo by its URL instead of embedding it, or reduce the schema.
+
 # Catalogs
 
 ## Catalog Template Not Found
@@ -105,3 +113,11 @@ This error occurs when a catalog does not have a name. Name is a required field 
 ## Catalog Not Found
 
 This error occurs when a catalog could not be found.
+
+## Catalog Already Created
+
+This error occurs when a catalog is created under an ID that a catalog was created under before, also if that catalog was deleted since. A catalog is created once. The HTTP API generates the ID of every catalog it creates, so a request to it does not cause this error.
+
+## Catalog Too Large
+
+This error occurs when a change would make a catalog too large to be kept: each change of a catalog is stored as an event, and an event takes at most 64 KiB. An icon embedded as a `data:` URI, or very many template IDs in one request, are the usual causes. Nothing is changed. Refer to an icon by its URL instead of embedding it, or send fewer IDs per request.

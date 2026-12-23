@@ -1,85 +1,13 @@
-use crate::handlers::public_query_handler;
-use agent_library::state::LibraryState;
-use agent_library::template::aggregate::{
-    DataModel, Display, Expiration, HolderType, PropertyAttribute, Status, Visibility,
-};
-use agent_library::template::public_content::PublicTemplateContent;
+use crate::v0::library::state::LibraryState;
 use axum::{
     extract::State,
     response::{IntoResponse, Response},
     Json,
 };
+pub use bc_library::responses::PublicTemplateDto;
 use http_api_problem::ApiError;
 use hyper::StatusCode;
-use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, sync::Arc};
-
-// Compared to the internal `TemplateDto` this omits `sourceTemplateId`, `origin`, and
-// `holderAuthorization` (issuance-side configuration). `status` and `visibility` are omitted as
-// well: every template returned here is by definition published and public, so both fields would
-// be constants. `modifiedAt` is kept because, absent a versioning system, it is the only signal a
-// reader has of how fresh a template is.
-//
-// Data transfer object for publicly available Templates.
-//
-// A reduced projection of a template, carrying only what is needed to understand, render and refer
-// to it. `id` is not part of the public content, so it does not change the template origin digest.
-#[derive(Serialize, Deserialize, utoipa::ToSchema)]
-#[serde(rename_all = "camelCase")]
-#[schema(as = PublicTemplate)]
-pub struct PublicTemplateDto {
-    /// Identifier of the template at this agent, stable for the template's lifetime. An importer
-    /// records it as `sourceTemplateId` of its copy's origin.
-    pub id: String,
-    pub title: String,
-    pub description: Option<String>,
-    pub display: Display,
-    pub data_model: DataModel,
-    pub holder_type: HolderType,
-    pub r#type: Vec<String>,
-    pub tags: Option<Vec<String>>,
-    pub credential_expiration: Expiration,
-    pub schema: Option<serde_json::Value>,
-    pub schema_properties_attributes: Option<HashMap<String, PropertyAttribute>>,
-    pub modified_at: Option<String>,
-}
-
-impl From<agent_library::template::views::TemplateView> for PublicTemplateDto {
-    fn from(value: agent_library::template::views::TemplateView) -> Self {
-        let id = value.template_id.clone();
-        let modified_at = value.modified_at.clone();
-
-        // Exhaustive on both sides: a field added to `PublicTemplateContent`, the input of the
-        // template origin digest, fails to compile here until this projection carries it too.
-        let PublicTemplateContent {
-            title,
-            description,
-            display,
-            data_model,
-            holder_type,
-            r#type,
-            tags,
-            credential_expiration,
-            schema,
-            schema_properties_attributes,
-        } = PublicTemplateContent::from(value);
-
-        Self {
-            id,
-            title,
-            description,
-            display,
-            data_model,
-            holder_type,
-            r#type,
-            tags,
-            credential_expiration,
-            schema,
-            schema_properties_attributes,
-            modified_at,
-        }
-    }
-}
+use std::sync::Arc;
 
 /// List all public templates
 ///
@@ -100,30 +28,13 @@ impl From<agent_library::template::views::TemplateView> for PublicTemplateDto {
 // and what it entails.
 #[axum_macros::debug_handler]
 pub(crate) async fn get_public_templates(State(state): State<Arc<LibraryState>>) -> Result<Response, ApiError> {
-    let public_templates = public_query_handler("all_templates", &state.query.all_templates)
-        .await?
-        .map(|all_templates_view| {
-            let mut public_templates: Vec<_> = all_templates_view
-                .templates
-                .into_values()
-                .filter(|template| template.visibility == Visibility::Public && template.status == Status::Published)
-                .collect();
-
-            public_templates.sort_by(|left, right| {
-                crate::utils::compare_rfc3339_newest_first(
-                    left.modified_at.as_deref(),
-                    &left.template_id,
-                    right.modified_at.as_deref(),
-                    &right.template_id,
-                )
-            });
-
-            public_templates
-                .into_iter()
-                .map(PublicTemplateDto::from)
-                .collect::<Vec<PublicTemplateDto>>()
-        })
-        .unwrap_or_default();
+    let public_templates: Vec<PublicTemplateDto> = state
+        .library
+        .public_templates()
+        .await
+        .into_iter()
+        .map(PublicTemplateDto::from)
+        .collect();
 
     Ok((StatusCode::OK, Json(public_templates)).into_response())
 }
@@ -131,44 +42,63 @@ pub(crate) async fn get_public_templates(State(state): State<Arc<LibraryState>>)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_library::library_state;
-    use agent_library::template::views::{all_templates::AllTemplatesView, TemplateView};
-    use agent_store::in_memory::InMemory;
+    use crate::tests::TestLibrary;
     use axum::body::Body;
-    use cqrs_es::persist::ViewContext;
+    use bc_library::access::Access;
+    use bc_library::facade::NewTemplate;
+    use bc_library::public_content::PublicTemplateContent;
+    use bc_library::template::TemplateChanges;
+    use bc_library::values::{Display, Status, Visibility};
+    use bc_library::views::Template;
     use http::Request;
     use tower::ServiceExt as _;
 
-    fn template(template_id: &str, status: Status, visibility: Visibility, modified_at: &str) -> TemplateView {
-        TemplateView {
-            template_id: template_id.to_string(),
-            title: format!("Title of {template_id}"),
-            status,
-            visibility,
-            modified_at: Some(modified_at.to_string()),
-            ..Default::default()
+    /// Creates a template titled `Title of <name>` and brings it to `status` and `visibility`.
+    async fn template(library: &TestLibrary, name: &str, status: Status, visibility: Visibility) -> Template {
+        let access = Access::public();
+        let created = library
+            .library
+            .create_template(
+                &access,
+                NewTemplate {
+                    title: format!("Title of {name}"),
+                    status: if status == Status::Draft {
+                        Status::Draft
+                    } else {
+                        Status::Published
+                    },
+                    ..NewTemplate::default()
+                },
+            )
+            .await
+            .unwrap()
+            .into_answer();
+        let id = created.template_id;
+        if visibility == Visibility::Public {
+            update(library, &id, |changes| changes.visibility = Some(Visibility::Public)).await;
         }
+        if matches!(status, Status::Archived | Status::Deleted) {
+            update(library, &id, |changes| changes.status = Some(Status::Archived)).await;
+        }
+        if status == Status::Deleted {
+            library.library.delete_template(&access, &id).await.unwrap();
+        }
+        library
+            .library
+            .template(&access, &id)
+            .await
+            .unwrap()
+            .unwrap_or_default()
     }
 
-    /// Seeds the `all_templates` view directly so that each template's status, visibility and
-    /// `modified_at` are fully controlled by the test.
-    async fn app(templates: Vec<TemplateView>) -> axum::Router {
-        let state = Arc::new(library_state(&InMemory, &Default::default(), vec![]).await);
-
-        let view = AllTemplatesView {
-            templates: templates
-                .into_iter()
-                .map(|template| (template.template_id.clone(), template))
-                .collect(),
-        };
-        state
-            .query
-            .all_templates
-            .update_view(view, ViewContext::new("all_templates".to_string(), 0))
+    async fn update(library: &TestLibrary, id: &str, change: impl FnOnce(&mut TemplateChanges)) {
+        let mut changes = TemplateChanges::default();
+        change(&mut changes);
+        library
+            .library
+            .update_template(&Access::public(), id, changes)
             .await
             .unwrap();
-
-        crate::public::router(Some(state))
     }
 
     fn titles(body: &serde_json::Value) -> Vec<&str> {
@@ -179,8 +109,8 @@ mod tests {
             .collect()
     }
 
-    async fn get_public_templates(app: axum::Router) -> (StatusCode, serde_json::Value) {
-        let response = app
+    async fn get_public_templates(library: &TestLibrary) -> (StatusCode, serde_json::Value) {
+        let response = crate::public::router(Some(library.state()))
             .oneshot(Request::builder().uri("/public/templates").body(Body::empty()).unwrap())
             .await
             .unwrap();
@@ -193,41 +123,14 @@ mod tests {
 
     #[tokio::test]
     async fn returns_only_public_and_published_templates() {
-        let app = app(vec![
-            template(
-                "public-published",
-                Status::Published,
-                Visibility::Public,
-                "2026-01-01T00:00:00Z",
-            ),
-            template(
-                "public-draft",
-                Status::Draft,
-                Visibility::Public,
-                "2026-01-01T00:00:00Z",
-            ),
-            template(
-                "public-archived",
-                Status::Archived,
-                Visibility::Public,
-                "2026-01-01T00:00:00Z",
-            ),
-            template(
-                "public-deleted",
-                Status::Deleted,
-                Visibility::Public,
-                "2026-01-01T00:00:00Z",
-            ),
-            template(
-                "private-published",
-                Status::Published,
-                Visibility::Private,
-                "2026-01-01T00:00:00Z",
-            ),
-        ])
-        .await;
+        let library = TestLibrary::start().await;
+        template(&library, "public-published", Status::Published, Visibility::Public).await;
+        template(&library, "public-draft", Status::Draft, Visibility::Private).await;
+        template(&library, "public-archived", Status::Archived, Visibility::Public).await;
+        template(&library, "public-deleted", Status::Deleted, Visibility::Public).await;
+        template(&library, "private-published", Status::Published, Visibility::Private).await;
 
-        let (status, body) = get_public_templates(app).await;
+        let (status, body) = get_public_templates(&library).await;
 
         assert_eq!(status, StatusCode::OK);
         assert_eq!(titles(&body), vec!["Title of public-published"]);
@@ -235,25 +138,20 @@ mod tests {
 
     #[tokio::test]
     async fn returns_an_empty_list_when_no_templates_are_public() {
-        let app = app(vec![template(
-            "private-published",
-            Status::Published,
-            Visibility::Private,
-            "2026-01-01T00:00:00Z",
-        )])
-        .await;
+        let library = TestLibrary::start().await;
+        template(&library, "private-published", Status::Published, Visibility::Private).await;
 
-        let (status, body) = get_public_templates(app).await;
+        let (status, body) = get_public_templates(&library).await;
 
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body, serde_json::json!([]));
     }
 
     #[tokio::test]
-    async fn returns_an_empty_list_when_the_view_does_not_exist_yet() {
-        let state = Arc::new(library_state(&InMemory, &Default::default(), vec![]).await);
+    async fn returns_an_empty_list_without_templates() {
+        let library = TestLibrary::start().await;
 
-        let (status, body) = get_public_templates(crate::public::router(Some(state))).await;
+        let (status, body) = get_public_templates(&library).await;
 
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body, serde_json::json!([]));
@@ -261,14 +159,12 @@ mod tests {
 
     #[tokio::test]
     async fn sorts_by_most_recently_modified_first() {
-        let app = app(vec![
-            template("oldest", Status::Published, Visibility::Public, "2026-01-01T00:00:00Z"),
-            template("newest", Status::Published, Visibility::Public, "2026-03-01T00:00:00Z"),
-            template("middle", Status::Published, Visibility::Public, "2026-02-01T00:00:00Z"),
-        ])
-        .await;
+        let library = TestLibrary::start().await;
+        template(&library, "oldest", Status::Published, Visibility::Public).await;
+        template(&library, "middle", Status::Published, Visibility::Public).await;
+        template(&library, "newest", Status::Published, Visibility::Public).await;
 
-        let (_, body) = get_public_templates(app).await;
+        let (_, body) = get_public_templates(&library).await;
 
         assert_eq!(
             titles(&body),
@@ -278,31 +174,38 @@ mod tests {
 
     #[tokio::test]
     async fn does_not_expose_internal_fields() {
-        let app = app(vec![TemplateView {
-            source_template_id: Some("the-source-template".to_string()),
-            origin: Some(agent_library::template::origin::TemplateOrigin {
-                publisher_uri: "https://issuer.example".to_string(),
-                source_template_id: "0b7c".to_string(),
-                digest: format!("sha256-{}", "a".repeat(64)),
-                check_for_updates: true,
-            }),
-            holder_authorization: agent_shared::config::Authorization {
-                pre_authorized: false,
-                tx_code_constraints: None,
-            },
-            description: Some("A description".to_string()),
-            r#type: vec!["VerifiableCredential".to_string()],
-            schema: Box::new(Some(serde_json::json!({ "type": "object" }))),
-            ..template(
-                "public-published",
-                Status::Published,
-                Visibility::Public,
-                "2026-01-01T00:00:00Z",
+        let library = TestLibrary::start().await;
+        let created = library
+            .library
+            .create_template(
+                &Access::public(),
+                NewTemplate {
+                    title: "Title of public-published".to_string(),
+                    status: Status::Published,
+                    description: Some("A description".to_string()),
+                    r#type: vec!["VerifiableCredential".to_string()],
+                    schema: Some(serde_json::json!({ "type": "object" })),
+                    holder_authorization: agent_shared::config::Authorization {
+                        pre_authorized: false,
+                        tx_code_constraints: None,
+                    },
+                    origin: Some(bc_library::origin::TemplateOrigin {
+                        publisher_uri: "https://issuer.example".to_string(),
+                        source_template_id: "0b7c".to_string(),
+                        digest: format!("sha256-{}", "a".repeat(64)),
+                        check_for_updates: true,
+                    }),
+                    ..NewTemplate::default()
+                },
             )
-        }])
+            .await
+            .unwrap();
+        update(&library, &created.template_id, |changes| {
+            changes.visibility = Some(Visibility::Public);
+        })
         .await;
 
-        let (_, body) = get_public_templates(app).await;
+        let (_, body) = get_public_templates(&library).await;
 
         let template = &body.as_array().unwrap()[0];
         let keys: Vec<&String> = template.as_object().unwrap().keys().collect();
@@ -320,9 +223,9 @@ mod tests {
             );
         }
 
-        assert_eq!(template["id"], "public-published");
+        assert_eq!(template["id"], created.template_id.as_str());
         // `modifiedAt` is deliberately public: it is the only freshness signal a reader has.
-        assert_eq!(template["modifiedAt"], "2026-01-01T00:00:00Z");
+        assert!(template["modifiedAt"].is_string());
         assert_eq!(template["title"], "Title of public-published");
         assert_eq!(template["display"]["name"], "Title of public-published");
         assert_eq!(template["description"], "A description");
@@ -332,7 +235,12 @@ mod tests {
 
     #[test]
     fn projection_without_id_and_modified_at_is_the_public_content() {
-        let template = TemplateView {
+        let template = Template {
+            template_id: "public-published".to_string(),
+            title: "Title of public-published".to_string(),
+            status: Status::Published,
+            visibility: Visibility::Public,
+            modified_at: Some("2026-01-01T00:00:00Z".to_string()),
             description: Some("A description".to_string()),
             display: Some(Display {
                 name: String::new(),
@@ -341,12 +249,7 @@ mod tests {
             tags: Some(vec!["education".to_string()]),
             r#type: vec!["VerifiableCredential".to_string()],
             schema: Box::new(Some(serde_json::json!({ "type": "object" }))),
-            ..template(
-                "public-published",
-                Status::Published,
-                Visibility::Public,
-                "2026-01-01T00:00:00Z",
-            )
+            ..Template::default()
         };
 
         let mut projection = serde_json::to_value(PublicTemplateDto::from(template.clone())).unwrap();

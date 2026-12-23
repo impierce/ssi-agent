@@ -98,7 +98,7 @@ mod tests {
         let library_state = setup_library_state(&issuance_state).await;
         let template_id = create_test_template(&library_state).await;
 
-        let mut app = issuance::router((issuance_state.clone(), library_state));
+        let mut app = issuance::router((issuance_state.clone(), library_state.state()));
 
         let credential_issuer_metadata = openid_credential_issuer(&mut app).await;
 

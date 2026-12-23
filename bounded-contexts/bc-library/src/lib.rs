@@ -1,7 +1,7 @@
-//! The `library` bounded context on `ArchitectureKit` and `EventSourcingDB`, next to `agent_library`, which it is to
-//! replace. It owns its commands, events, state, decisions, errors and read models, and takes the value types of
-//! `agent_library` (displays, data models, expirations, origins, the template as callers see it) and its checks of
-//! Open Badges 3.0 schemas.
+//! The `library` bounded context on `ArchitectureKit` and `EventSourcingDB`, the only implementation of the context
+//! since the cut-over. It owns its commands, events, state, decisions, errors and read models, its values
+//! ([`values`]: displays, data models, expirations; [`origin`]), what callers see ([`views`]), its checks of JSON
+//! Schemas and of Open Badges 3.0 schemas, and its integration events ([`integration_events`]).
 //!
 //! # Decisions
 //!
@@ -24,13 +24,27 @@ pub mod access;
 pub mod catalog;
 pub mod error;
 pub mod facade;
+pub mod integration_events;
+pub mod json_schema_validation;
+pub mod open_badges;
+pub mod origin;
 pub mod projections;
+pub mod public_content;
 pub mod queries;
+pub mod responses;
 mod rules;
 mod schemas;
 pub mod template;
+#[cfg(feature = "test_utils")]
+pub mod test_utils;
+pub mod values;
+pub mod views;
 
+/// A real `EventSourcingDB` for tests, shared by every bounded context on it.
+#[cfg(feature = "test_utils")]
+pub use eventsourcingdb::test_database;
 pub use eventsourcingdb::IdError;
+pub use rules::is_array_schema;
 
 /// The ID of a catalog or template (see [`eventsourcingdb::SubjectId`]): at most as long as keeps every subject of
 /// the context within the 1,024 characters the database allows, less the longest prefix of a subject of the context,
@@ -71,6 +85,8 @@ pub mod subjects {
 #[cfg(test)]
 mod conformance;
 #[cfg(test)]
-mod differential;
-#[cfg(all(test, feature = "docker-tests"))]
 mod eventsourcingdb_tests;
+#[cfg(test)]
+mod structured_template;
+#[cfg(test)]
+mod template_tests;

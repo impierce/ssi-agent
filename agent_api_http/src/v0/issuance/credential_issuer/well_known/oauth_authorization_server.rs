@@ -102,7 +102,7 @@ mod tests {
         let library_state = setup_library_state(&issuance_state).await;
         create_test_template(&library_state).await;
 
-        let mut app = router((issuance_state.clone(), library_state));
+        let mut app = router((issuance_state.clone(), library_state.state()));
 
         let _authorization_server_metadata = oauth_authorization_server(&mut app).await;
     }

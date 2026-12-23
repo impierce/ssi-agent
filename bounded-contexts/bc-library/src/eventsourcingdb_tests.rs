@@ -1,6 +1,5 @@
-//! The facade against a real `EventSourcingDB` (feature `docker-tests`). Every test starts a database of its own, see
-//! `eventsourcingdb::test_database`. The comparisons with `agent_library` run its HTTP handlers on the in-memory event
-//! store.
+//! The facade against a real `EventSourcingDB`. Every test starts a database of its own, see
+//! [`crate::test_database`]: the binary that `EVENTSOURCINGDB_BINARY` names, or else a container.
 
 use crate::access::Access;
 use crate::catalog::{add_template_ids, AddTemplateIds};
@@ -9,24 +8,22 @@ use crate::error::{CatalogError, TemplateError};
 use crate::facade::{Library, LibraryError, NewTemplate};
 use crate::subjects::TEMPLATES;
 use crate::template::{CreateNewTemplate, TemplateChanges, TemplateCreated, TemplateEvent, TemplateState};
+use crate::test_database::Database;
+use crate::values::{
+    CatalogDisplay, CatalogVisibility, DataModel, Display, Expiration, HolderType, Logo, Status, Visibility,
+};
 use crate::Id;
-use agent_library::catalog::aggregate::{CatalogDisplay, CatalogVisibility};
-use agent_library::template::aggregate::{Display, Logo, Status, Visibility};
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use architecturekit::{Decider, EventOn, Precondition, Store};
-use axum::body::Body;
-use axum::http::{Request, StatusCode};
-use eventsourcingdb::test_database::Database;
 use eventsourcingdb::StoreFailure;
-use futures::{StreamExt as _, TryStreamExt as _};
-use serde_json::{json, Value};
+use futures::TryStreamExt as _;
+use serde_json::json;
 use shared_kernel::async_trait;
 use shared_kernel::authorization::{
     Actor, AuthorizationChecker, AuthorizationError, AuthorizationOperation, AuthorizationRequest, Caller,
 };
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tower::ServiceExt as _;
 
 const SOURCE: &str = "https://unicore.test";
 
@@ -78,7 +75,8 @@ async fn serves_the_use_cases_of_the_handlers() {
     let template = library
         .create_template(&access, new_template(" Diploma "))
         .await
-        .unwrap();
+        .unwrap()
+        .into_answer();
     assert_eq!(template.title, "Diploma");
     assert!(template.modified_at.is_some());
     let template_id = template.template_id.clone();
@@ -115,7 +113,11 @@ async fn serves_the_use_cases_of_the_handlers() {
     );
     assert_eq!(library.public_templates().await.len(), 1);
 
-    let copy = library.duplicate_template(&access, &template_id).await.unwrap();
+    let copy = library
+        .duplicate_template(&access, &template_id)
+        .await
+        .unwrap()
+        .into_answer();
     assert_eq!(copy.title, "Master diploma Copy");
     assert_eq!(copy.source_template_id.as_deref(), Some(template_id.as_str()));
     assert_eq!((copy.status, copy.visibility), (Status::Draft, Visibility::Private));
@@ -192,7 +194,11 @@ async fn update_template_writes_all_fields_or_none() {
     let database = Database::start().await;
     let library = start(&database).await;
     let access = public();
-    let template = library.create_template(&access, new_template("Diploma")).await.unwrap();
+    let template = library
+        .create_template(&access, new_template("Diploma"))
+        .await
+        .unwrap()
+        .into_answer();
     let template_id = template.template_id;
     let subject = format!("/library/template/{template_id}");
     library
@@ -244,28 +250,6 @@ async fn update_template_writes_all_fields_or_none() {
         .await
         .unwrap();
     assert_eq!(events_of(&database, &subject).await.len(), 5);
-
-    // The handler of `agent_library` writes the fields before the refusal.
-    let (app, _) = handlers().await;
-    let created = send(
-        &app,
-        "/v0/create-new-template",
-        json!({ "title": "Diploma", "status": "published" }),
-    )
-    .await;
-    let id = created.1["id"].as_str().unwrap().to_string();
-    let (status, _) = send(
-        &app,
-        "/v0/update-template",
-        json!({ "id": id, "title": "Master diploma", "status": "archived", "visibility": "public" }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    let (_, partly) = get(&app, &format!("/v0/get-template-by-id/{id}")).await;
-    assert_eq!(
-        (partly["title"].as_str(), partly["status"].as_str()),
-        (Some("Master diploma"), Some("archived"))
-    );
 }
 
 /// Two creations under one ID at the same time: the one that decided on a subject that has an event by the time it
@@ -281,12 +265,12 @@ async fn a_creation_racing_another_under_the_same_id_fails_with_a_conflict() {
         source_template_id: None,
         title: title.to_string(),
         display: Box::new(None),
-        data_model: agent_library::template::aggregate::DataModel::default(),
-        holder_type: agent_library::template::aggregate::HolderType::default(),
+        data_model: DataModel::default(),
+        holder_type: HolderType::default(),
         tags: None,
         status: Status::Draft,
         visibility: Visibility::Private,
-        credential_expiration: agent_library::template::aggregate::Expiration::Never,
+        credential_expiration: Expiration::Never,
         description: None,
         r#type: vec!["VerifiableCredential".to_string()],
         schema: Box::new(None),
@@ -318,8 +302,8 @@ async fn a_creation_racing_another_under_the_same_id_fails_with_a_conflict() {
         source_template_id: None,
         title: "Second".to_string(),
         display: None,
-        data_model: agent_library::template::aggregate::DataModel::default(),
-        holder_type: agent_library::template::aggregate::HolderType::default(),
+        data_model: DataModel::default(),
+        holder_type: HolderType::default(),
         tags: None,
         status: Status::Draft,
         visibility: Visibility::Private,
@@ -347,7 +331,11 @@ async fn adding_a_template_that_changed_since_it_was_read_fails_with_a_conflict(
     let database = Database::start().await;
     let library = start(&database).await;
     let access = public();
-    let template = library.create_template(&access, new_template("Diploma")).await.unwrap();
+    let template = library
+        .create_template(&access, new_template("Diploma"))
+        .await
+        .unwrap()
+        .into_answer();
     let catalog = library
         .create_catalog(&access, display("Diplomas"), CatalogVisibility::Private)
         .await
@@ -387,8 +375,16 @@ async fn rebuilds_the_read_models_on_a_new_start() {
     let access = public();
     let (templates, catalogs) = {
         let library = start(&database).await;
-        let template = library.create_template(&access, new_template("Diploma")).await.unwrap();
-        library.create_template(&access, new_template("Badge")).await.unwrap();
+        let template = library
+            .create_template(&access, new_template("Diploma"))
+            .await
+            .unwrap()
+            .into_answer();
+        library
+            .create_template(&access, new_template("Badge"))
+            .await
+            .unwrap()
+            .into_answer();
         let catalog = library
             .create_catalog(&access, display("Diplomas"), CatalogVisibility::Public)
             .await
@@ -469,18 +465,45 @@ async fn refuses_events_too_large_before_anything_is_written() {
             },
         )
         .await
-        .unwrap();
+        .unwrap()
+        .into_answer();
 }
 
+/// Records the template events it applies, as a consumer of another context would get them.
+#[derive(Default)]
+struct Recorded(std::sync::Mutex<Vec<architecturekit::Envelope<TemplateEvent>>>);
+
+impl architecturekit::Projection for Recorded {
+    type Event = TemplateEvent;
+    type Error = std::convert::Infallible;
+
+    async fn apply(&self, event: architecturekit::Envelope<TemplateEvent>) -> Result<(), std::convert::Infallible> {
+        self.0.lock().unwrap().push(event);
+        Ok(())
+    }
+}
+
+/// A projection started on the template events gets every one of them from the first on, with its envelope, also
+/// those written before it started, and stops with its token.
 #[tokio::test]
-async fn observes_the_template_events() {
+async fn starts_projections_on_the_template_events() {
     let database = Database::start().await;
     let library = start(&database).await;
     let access = public();
-    let first = library.create_template(&access, new_template("Diploma")).await.unwrap();
+    let first = library
+        .create_template(&access, new_template("Diploma"))
+        .await
+        .unwrap()
+        .into_answer();
 
-    let mut events = library.observe_template_events(None);
-    let second = library.create_template(&access, new_template("Badge")).await.unwrap();
+    let recorded = Arc::new(Recorded::default());
+    let token = library.child_token();
+    let run = library.start_template_projection(Arc::clone(&recorded), "test-recorded", token.clone());
+    let second = library
+        .create_template(&access, new_template("Badge"))
+        .await
+        .unwrap()
+        .into_answer();
     library
         .update_template(
             &access,
@@ -493,9 +516,14 @@ async fn observes_the_template_events() {
         .await
         .unwrap();
 
-    let observed: Vec<_> = tokio::time::timeout(Duration::from_secs(10), (&mut events).take(3).collect::<Vec<_>>())
-        .await
-        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while recorded.0.lock().unwrap().len() < 3 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let observed = recorded.0.lock().unwrap().clone();
     let seen: Vec<(String, &str)> = observed
         .iter()
         .map(|event| (event.subject.as_str().to_string(), event.event_type.as_str()))
@@ -518,15 +546,11 @@ async fn observes_the_template_events() {
         ]
     );
     assert!(matches!(&observed[2].data, TemplateEvent::TitleUpdated(updated) if updated.title == "Master diploma"));
+    assert_eq!(run.name(), Some("test-recorded"));
 
-    let mut later = library.observe_template_events(Some(observed[1].id));
-    let next = tokio::time::timeout(Duration::from_secs(10), later.next())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(next.id, observed[2].id);
-    drop(events);
-    drop(later);
+    library.stop().await;
+    tokio::time::timeout(Duration::from_secs(10), run.done()).await.unwrap();
+    assert!(run.error().is_none());
 }
 
 #[tokio::test]
@@ -535,7 +559,11 @@ async fn commands_answer_without_waiting_for_a_read_model_that_lags() {
     let library = start(&database).await;
     let access = public();
     library.stop().await;
-    let template = library.create_template(&access, new_template("Diploma")).await.unwrap();
+    let template = library
+        .create_template(&access, new_template("Diploma"))
+        .await
+        .unwrap()
+        .into_answer();
     assert_eq!(template.title, "Diploma");
     assert!(library
         .template(&access, &template.template_id)
@@ -609,48 +637,8 @@ async fn a_refused_read_of_the_answer_refuses_a_creation_before_it_is_written() 
     assert!(stored.is_empty(), "{stored:?}");
 }
 
-/// The HTTP API of `agent_library` on the in-memory event store, with a checker that records what it is asked.
-async fn handlers() -> (axum::Router, Arc<Mutex<Vec<AuthorizationRequest>>>) {
-    let requests = Arc::new(Mutex::new(Vec::new()));
-    let mut state = agent_library::library_state(
-        &agent_store::in_memory::InMemory,
-        &shared_kernel::event_bus::EventBusHandle::default(),
-        vec![],
-    )
-    .await;
-    state.authorization_checker = Arc::new(Capturing(Arc::clone(&requests)));
-    let state = Arc::new(state);
-    let app =
-        agent_api_http::v0::library::router(Arc::clone(&state)).merge(agent_api_http::public::router(Some(state)));
-    (app, requests)
-}
-
 fn actor() -> Actor {
     Actor::user("user@example.test")
-}
-
-async fn call(app: &axum::Router, request: Request<Body>) -> (StatusCode, Value) {
-    let mut request = request;
-    request.extensions_mut().insert(actor());
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
-}
-
-async fn send(app: &axum::Router, path: &str, body: Value) -> (StatusCode, Value) {
-    call(
-        app,
-        Request::post(path)
-            .header(axum::http::header::CONTENT_TYPE, "application/json")
-            .body(Body::from(body.to_string()))
-            .unwrap(),
-    )
-    .await
-}
-
-async fn get(app: &axum::Router, path: &str) -> (StatusCode, Value) {
-    call(app, Request::get(path).body(Body::empty()).unwrap()).await
 }
 
 /// A request, with the IDs of the template and catalog it concerns and every newly generated ID replaced, so that
@@ -686,30 +674,22 @@ fn normalized(request: &AuthorizationRequest, template_id: &str, catalog_id: &st
     }
 }
 
-/// Every use case asks the authorization checker the same questions, in the same order, as the HTTP handler of
-/// `agent_library` asks today.
+/// Every use case asks the authorization checker the questions, in the order, the HTTP handlers on `cqrs-es` asked
+/// before the cut-over, which a comparison with them showed until then (`L-B-17` moved the read of an answer before
+/// the write, keeping the order).
 #[tokio::test]
-#[allow(clippy::too_many_lines, reason = "one call per use case on both implementations")]
-async fn asks_the_authorization_checker_as_the_handlers_do() {
+#[allow(clippy::too_many_lines, reason = "one call per use case")]
+async fn asks_the_authorization_checker_as_the_handlers_did() {
     let database = Database::start().await;
     let library = start(&database).await;
-    let (app, theirs) = handlers().await;
     let ours = Arc::new(Mutex::new(Vec::new()));
     let access = Access::new(Arc::new(Capturing(Arc::clone(&ours))), Caller::Actor(actor()));
 
-    let (_, template) = send(&app, "/v0/create-new-template", json!({ "title": "Diploma" })).await;
-    let their_template = template["id"].as_str().unwrap().to_string();
-    let (_, catalog) = send(
-        &app,
-        "/v0/create-new-catalog",
-        json!({ "display": { "name": "Diplomas", "description": "" } }),
-    )
-    .await;
-    let their_catalog = catalog["id"].as_str().unwrap().to_string();
     let our_template = library
         .create_template(&public(), new_template("Diploma"))
         .await
         .unwrap()
+        .into_answer()
         .template_id;
     let our_catalog = library
         .create_catalog(&public(), display("Diplomas"), CatalogVisibility::Private)
@@ -718,53 +698,49 @@ async fn asks_the_authorization_checker_as_the_handlers_do() {
         .catalog_id;
 
     let mut use_cases = Vec::new();
-    macro_rules! compare {
-        ($name:literal, $theirs:expr, $ours:expr) => {{
-            theirs.lock().unwrap().clear();
+    macro_rules! asks {
+        ($name:literal, $ours:expr, [$($expected:literal),* $(,)?]) => {{
             ours.lock().unwrap().clear();
-            let _ = $theirs;
             let _ = $ours;
-            let their_requests: Vec<String> = theirs
-                .lock()
-                .unwrap()
-                .iter()
-                .map(|request| normalized(request, &their_template, &their_catalog))
-                .collect();
             let our_requests: Vec<String> = ours
                 .lock()
                 .unwrap()
                 .iter()
                 .map(|request| normalized(request, &our_template, &our_catalog))
                 .collect();
-            assert_eq!(our_requests, their_requests, "{}", $name);
-            assert!(!their_requests.is_empty() || $name == "public templates", "{}", $name);
+            let expected: Vec<&str> = vec![$($expected),*];
+            assert_eq!(our_requests, expected, "{}", $name);
             use_cases.push($name);
         }};
     }
 
-    compare!(
+    asks!(
         "create template",
-        send(&app, "/v0/create-new-template", json!({ "title": "Badge" })).await,
-        library.create_template(&access, new_template("Badge")).await.unwrap()
+        library
+            .create_template(&access, new_template("Badge"))
+            .await
+            .unwrap()
+            .into_answer(),
+        [
+            "actor command library.templates.create <new>",
+            "internal query library.templates.get <new>",
+        ]
     );
-    compare!(
+    asks!(
         "duplicate template",
-        send(
-            &app,
-            "/v0/duplicate-template",
-            json!({ "sourceTemplateId": their_template })
-        )
-        .await,
-        library.duplicate_template(&access, &our_template).await.unwrap()
+        library
+            .duplicate_template(&access, &our_template)
+            .await
+            .unwrap()
+            .into_answer(),
+        [
+            "actor query library.templates.get <template>",
+            "actor command library.templates.create <new>",
+            "internal query library.templates.get <new>",
+        ]
     );
-    compare!(
+    asks!(
         "update template",
-        send(
-            &app,
-            "/v0/update-template",
-            json!({ "id": their_template, "title": "Master diploma", "tags": ["degree"], "status": "published" })
-        )
-        .await,
         library
             .update_template(
                 &access,
@@ -777,103 +753,110 @@ async fn asks_the_authorization_checker_as_the_handlers_do() {
                 }
             )
             .await
-            .unwrap()
+            .unwrap(),
+        [
+            "actor query library.templates.get <template>",
+            "actor command library.templates.title.update <template>",
+            "actor command library.templates.tags.update <template>",
+            "actor command library.templates.status.update <template>",
+        ]
     );
-    compare!(
+    asks!(
         "get template",
-        get(&app, &format!("/v0/get-template-by-id/{their_template}")).await,
-        library.template(&access, &our_template).await.unwrap()
+        library.template(&access, &our_template).await.unwrap(),
+        ["actor query library.templates.get <template>",]
     );
-    compare!(
+    asks!(
         "list templates",
-        get(&app, "/v0/list-all-templates").await,
-        library.templates(&access).await.unwrap()
+        library.templates(&access).await.unwrap(),
+        ["actor query library.templates.list -",]
     );
-    compare!(
-        "public templates",
-        get(&app, "/public/templates").await,
-        library.public_templates().await
-    );
-    compare!(
+    asks!("public templates", library.public_templates().await, []);
+    asks!(
         "add templates to catalog",
-        send(
-            &app,
-            "/v0/add-templates-to-catalog",
-            json!({ "catalogId": their_catalog, "templateIds": [their_template] })
-        )
-        .await,
         library
             .add_templates_to_catalog(&access, &our_catalog, vec![our_template.clone()])
             .await
-            .unwrap()
+            .unwrap(),
+        [
+            "actor query library.catalogs.get <catalog>",
+            "actor command library.catalogs.templates.add <catalog>",
+            "internal query library.catalogs.get <catalog>",
+        ]
     );
-    compare!(
+    asks!(
         "remove templates from catalog",
-        send(
-            &app,
-            "/v0/remove-templates-from-catalog",
-            json!({ "catalogId": their_catalog, "templateIds": [their_template] })
-        )
-        .await,
         library
             .remove_templates_from_catalog(&access, &our_catalog, vec![our_template.clone()])
             .await
-            .unwrap()
+            .unwrap(),
+        [
+            "actor query library.catalogs.get <catalog>",
+            "actor command library.catalogs.templates.remove <catalog>",
+            "internal query library.catalogs.get <catalog>",
+        ]
     );
-    compare!(
+    asks!(
         "change catalog appearance",
-        send(
-            &app,
-            "/v0/change-catalog-appearance",
-            json!({ "catalogId": their_catalog, "display": { "name": "Degrees", "description": "" } })
-        )
-        .await,
         library
             .change_catalog_appearance(&access, &our_catalog, display("Degrees"))
             .await
-            .unwrap()
+            .unwrap(),
+        [
+            "actor query library.catalogs.get <catalog>",
+            "actor command library.catalogs.appearance.update <catalog>",
+            "actor query library.catalogs.get <catalog>",
+        ]
     );
-    compare!(
+    asks!(
         "make catalog public",
-        send(&app, "/v0/make-catalog-public", json!({ "catalogId": their_catalog })).await,
-        library.make_catalog_public(&access, &our_catalog).await.unwrap()
+        library.make_catalog_public(&access, &our_catalog).await.unwrap(),
+        [
+            "actor query library.catalogs.get <catalog>",
+            "actor command library.catalogs.visibility.make_public <catalog>",
+            "actor query library.catalogs.get <catalog>",
+        ]
     );
-    compare!(
+    asks!(
         "make catalog private",
-        send(&app, "/v0/make-catalog-private", json!({ "catalogId": their_catalog })).await,
-        library.make_catalog_private(&access, &our_catalog).await.unwrap()
+        library.make_catalog_private(&access, &our_catalog).await.unwrap(),
+        [
+            "actor query library.catalogs.get <catalog>",
+            "actor command library.catalogs.visibility.make_private <catalog>",
+            "actor query library.catalogs.get <catalog>",
+        ]
     );
-    compare!(
+    asks!(
         "get catalog",
-        get(&app, &format!("/v0/get-catalog-by-id/{their_catalog}")).await,
-        library.catalog(&access, &our_catalog).await.unwrap()
+        library.catalog(&access, &our_catalog).await.unwrap(),
+        ["actor query library.catalogs.get <catalog>",]
     );
-    compare!(
+    asks!(
         "list catalogs",
-        get(&app, "/v0/get-all-catalogs").await,
-        library.catalogs(&access).await.unwrap()
+        library.catalogs(&access).await.unwrap(),
+        ["actor query library.catalogs.list -",]
     );
-    compare!(
+    asks!(
         "create catalog",
-        send(
-            &app,
-            "/v0/create-new-catalog",
-            json!({ "display": { "name": "Badges", "description": "" } })
-        )
-        .await,
         library
             .create_catalog(&access, display("Badges"), CatalogVisibility::Private)
             .await
-            .unwrap()
+            .unwrap(),
+        [
+            "actor command library.catalogs.create <new>",
+            "internal query library.catalogs.get <new>",
+        ]
     );
-    compare!(
+    asks!(
         "delete catalog",
-        send(&app, "/v0/delete-catalog", json!({ "catalogId": their_catalog })).await,
-        library.delete_catalog(&access, &our_catalog).await.unwrap()
+        library.delete_catalog(&access, &our_catalog).await.unwrap(),
+        [
+            "actor query library.catalogs.get <catalog>",
+            "actor command library.catalogs.delete <catalog>",
+        ]
     );
-    compare!(
+    asks!(
         "delete template",
-        send(&app, "/v0/delete-template", json!({ "id": their_template })).await,
         {
             library
                 .update_template(
@@ -887,7 +870,50 @@ async fn asks_the_authorization_checker_as_the_handlers_do() {
                 .await
                 .unwrap();
             library.delete_template(&access, &our_template).await
-        }
+        },
+        [
+            "actor query library.templates.get <template>",
+            "actor command library.templates.delete <template>",
+        ]
     );
     assert_eq!(use_cases.len(), 16);
+}
+
+/// The container path of the test database (feature `docker-tests`): the library context starts on a database in a
+/// Docker container, whatever `EVENTSOURCINGDB_BINARY` names, and keeps a template it creates.
+#[cfg(feature = "docker-tests")]
+#[tokio::test]
+async fn runs_on_a_database_in_a_container() {
+    let database = Database::start_in_container().await;
+    let library = start(&database).await;
+    let template = library
+        .create_template(&public(), new_template("Diploma"))
+        .await
+        .unwrap()
+        .into_answer();
+    let read = library.template(&public(), &template.template_id).await.unwrap();
+    assert_eq!(read.map(|template| template.title), Some("Diploma".to_string()));
+}
+
+/// `add-templates-to-catalog` with more IDs than its event can hold is refused before a single template is read, so
+/// that a large request costs no read per ID. Every ID names no template: had the templates been read and the command
+/// decided, the refusal would be `TemplateNotFound`, which the decider checks before the size.
+#[tokio::test]
+async fn adding_more_template_ids_than_an_event_holds_is_refused_before_reading_them() {
+    let database = Database::start().await;
+    let library = start(&database).await;
+    let access = public();
+    let catalog = library
+        .create_catalog(&access, display("Diplomas"), CatalogVisibility::Public)
+        .await
+        .unwrap();
+    let template_ids: Vec<String> = (0..20_000).map(|index| format!("unknown-template-{index}")).collect();
+
+    let refused = library
+        .add_templates_to_catalog(&access, &catalog.catalog_id, template_ids)
+        .await;
+    assert!(
+        matches!(refused, Err(LibraryError::Catalog(CatalogError::CatalogTooLarge))),
+        "{refused:?}"
+    );
 }

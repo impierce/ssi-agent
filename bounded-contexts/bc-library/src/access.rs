@@ -1,6 +1,6 @@
 //! Who calls the library context, and the checker that decides what they may do. The facade asks the same questions
-//! as the HTTP handlers of `agent_library` ask today, at the same points and with the same operation names: those of
-//! the commands, and those `agent_library` gives its views for queries.
+//! as the HTTP handlers asked before the cut-over, at the same points and with the same operation names: those of
+//! the commands, and those of the views for queries.
 
 use crate::facade::LibraryError;
 use shared_kernel::authorization::{AllowAllAuthorizationChecker, AuthorizationChecker, Caller, QueryOperation};

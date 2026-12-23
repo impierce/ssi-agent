@@ -10,8 +10,8 @@ use crate::error::CatalogError::{
 };
 use crate::schemas::event;
 use crate::subjects::{CATALOGS, TEMPLATES};
+use crate::values::{CatalogDisplay, CatalogVisibility};
 use crate::Id;
-use agent_library::catalog::aggregate::{CatalogDisplay, CatalogVisibility};
 use architecturekit::{Command, Decider, Events, Precondition, Revision, State, Subject};
 use eventsourcingdb::EventSize;
 use serde::{Deserialize, Serialize};
@@ -149,11 +149,11 @@ fn fitting(size: &EventSize, catalog_id: &Id, events: Vec<CatalogEvent>) -> Resu
 }
 
 /// Implements the command traits of a command of a catalog, which holds its ID in `catalog_id` and declares "state as
-/// read", with the operation name `agent_library` gives it.
+/// read", with the operation name the `cqrs-es` implementation before the cut-over gives it.
 macro_rules! catalog_command {
     ($command:ident, $operation:literal) => {
         impl $command {
-            /// The operation name of the command, for authorization and the log, as `agent_library` names it.
+            /// The operation name of the command, for authorization and the log, as the `cqrs-es` implementation before the cut-over names it.
             pub const OPERATION: &'static str = $operation;
         }
 
@@ -287,7 +287,7 @@ pub struct AddTemplateIds {
 }
 
 impl AddTemplateIds {
-    /// The operation name of the command, for authorization and the log, as `agent_library` names it.
+    /// The operation name of the command, for authorization and the log, as the `cqrs-es` implementation before the cut-over names it.
     pub const OPERATION: &'static str = "library.catalogs.templates.add";
 }
 
@@ -352,6 +352,18 @@ pub fn add_template_ids(size: EventSize) -> CatalogDecider<AddTemplateIds> {
             fitting(&size, &command.catalog_id, vec![event])
         }
     })
+}
+
+/// Whether the event `add-template-ids` would write for `template_ids` fits into the database, for a catalog that lists
+/// `listed`: the IDs it does not list, in the given order, duplicates included, as [`add_template_ids`] decides. The
+/// facade asks it before it reads the templates, which bounds the reads a request can cause.
+#[must_use]
+pub fn template_ids_added_fit(size: &EventSize, catalog_id: &Id, listed: &[String], template_ids: &[String]) -> bool {
+    let event = CatalogEvent::TemplateIdsAdded(TemplateIdsAdded {
+        id: catalog_id.to_string(),
+        template_ids: template_ids.iter().filter(|id| !listed.contains(id)).cloned().collect(),
+    });
+    size.all_fit(&subject(catalog_id), &[event])
 }
 
 /// Removes templates from a catalog, by their IDs.

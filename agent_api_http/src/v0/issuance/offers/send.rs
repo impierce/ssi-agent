@@ -141,7 +141,7 @@ mod tests {
         let library_state = setup_library_state(&issuance_state).await;
         create_test_template(&library_state).await;
 
-        let mut app = router((issuance_state, library_state));
+        let mut app = router((issuance_state, library_state.state()));
         credentials(&mut app).await;
         offers(&mut app, TEMPLATE_ID).await;
 

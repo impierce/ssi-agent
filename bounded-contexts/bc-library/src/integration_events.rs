@@ -1,9 +1,17 @@
-use crate::template::aggregate::Template;
-use crate::template::event::{DataModel, Status, TemplateEvent, Visibility};
-use cqrs_es::EventEnvelope;
+//! The integration events of templates, `TemplateIntegrationEvent`, with the names and payloads the `cqrs-es` implementation before the cut-over
+//! published (`docs/integration-events.md`). The application publishes them to the event bus from the events it
+//! observes; this module turns a stored template event into one.
+
+use crate::template::TemplateEvent;
+use crate::values::{DataModel, Status, Visibility};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use shared_kernel::event_bus::CloudEvent;
-use shared_kernel::{IntegrationEvent, ProjectIntegrationEvent};
+use shared_kernel::IntegrationEvent;
+
+/// The aggregate type in the ID of a template's integration event, `template:<template ID>:<sequence>`, as
+/// the `cqrs-es` implementation before the cut-over named its events.
+pub const AGGREGATE_TYPE: &str = "template";
 
 /// Public integration events emitted by the credential template library bounded context.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, IntegrationEvent)]
@@ -120,129 +128,130 @@ pub enum TemplateIntegrationEvent {
     },
 }
 
-impl From<TemplateEvent> for TemplateIntegrationEvent {
-    fn from(event: TemplateEvent) -> Self {
+impl From<&TemplateEvent> for TemplateIntegrationEvent {
+    fn from(event: &TemplateEvent) -> Self {
         match event {
-            TemplateEvent::TemplateCreated {
-                template_id,
-                title,
-                data_model,
-                ..
-            } => {
-                let data_model_str = match data_model {
+            TemplateEvent::Created(created) => Self::TemplateCreated {
+                template_id: created.template_id.clone(),
+                title: created.title.clone(),
+                data_model: match created.data_model {
                     DataModel::W3CVcDataModelV1_1 => "w3c_vc_data_model_v1-1",
                     DataModel::W3CVcDataModelV2_0 => "w3c_vc_data_model_v2-0",
                     DataModel::OpenBadges3_0 => "open_badges_3-0",
                     DataModel::EuropeanLearningModelV3_3 => "european_learning_model_v3-3",
-                };
-                Self::TemplateCreated {
-                    template_id,
-                    title,
-                    data_model: data_model_str.to_string(),
                 }
-            }
-            TemplateEvent::TitleUpdated { template_id, title, .. } => Self::TitleUpdated { template_id, title },
-            TemplateEvent::StatusUpdated {
-                template_id, status, ..
-            } => {
-                let status_str = match status {
+                .to_string(),
+            },
+            TemplateEvent::TitleUpdated(updated) => Self::TitleUpdated {
+                template_id: updated.template_id.clone(),
+                title: updated.title.clone(),
+            },
+            TemplateEvent::StatusUpdated(updated) => Self::StatusUpdated {
+                template_id: updated.template_id.clone(),
+                status: match updated.status {
                     Status::Draft => "draft",
                     Status::Published => "published",
                     Status::Archived => "archived",
                     Status::Deleted => "deleted",
-                };
-                Self::StatusUpdated {
-                    template_id,
-                    status: status_str.to_string(),
                 }
-            }
-            TemplateEvent::VisibilityUpdated {
-                template_id,
-                visibility,
-                ..
-            } => {
-                let visibility_str = match visibility {
+                .to_string(),
+            },
+            TemplateEvent::VisibilityUpdated(updated) => Self::VisibilityUpdated {
+                template_id: updated.template_id.clone(),
+                visibility: match updated.visibility {
                     Visibility::Private => "private",
                     Visibility::Public => "public",
-                };
-                Self::VisibilityUpdated {
-                    template_id,
-                    visibility: visibility_str.to_string(),
                 }
-            }
-            TemplateEvent::DisplayUpdated { template_id, .. } => Self::DisplayUpdated { template_id },
-            TemplateEvent::TagsUpdated { template_id, .. } => Self::TagsUpdated { template_id },
-            TemplateEvent::DescriptionUpdated { template_id, .. } => Self::DescriptionUpdated { template_id },
-            TemplateEvent::TypeUpdated { template_id, .. } => Self::TypeUpdated { template_id },
-            TemplateEvent::SchemaUpdated { template_id, .. } => Self::SchemaUpdated { template_id },
-            TemplateEvent::SchemaPropertiesAttributesUpdated { template_id, .. } => {
-                Self::SchemaPropertiesAttributesUpdated { template_id }
-            }
-            TemplateEvent::CredentialExpirationUpdated { template_id, .. } => {
-                Self::CredentialExpirationUpdated { template_id }
-            }
-            TemplateEvent::HolderAuthorizationUpdated { template_id, .. } => {
-                Self::HolderAuthorizationUpdated { template_id }
-            }
-            TemplateEvent::OriginUpdated { template_id, .. } => Self::OriginUpdated { template_id },
-            TemplateEvent::TemplateDeleted { template_id } => Self::TemplateDeleted { template_id },
+                .to_string(),
+            },
+            TemplateEvent::DisplayUpdated(updated) => Self::DisplayUpdated {
+                template_id: updated.template_id.clone(),
+            },
+            TemplateEvent::TagsUpdated(updated) => Self::TagsUpdated {
+                template_id: updated.template_id.clone(),
+            },
+            TemplateEvent::DescriptionUpdated(updated) => Self::DescriptionUpdated {
+                template_id: updated.template_id.clone(),
+            },
+            TemplateEvent::TypeUpdated(updated) => Self::TypeUpdated {
+                template_id: updated.template_id.clone(),
+            },
+            TemplateEvent::SchemaUpdated(updated) => Self::SchemaUpdated {
+                template_id: updated.template_id.clone(),
+            },
+            TemplateEvent::SchemaPropertiesAttributesUpdated(updated) => Self::SchemaPropertiesAttributesUpdated {
+                template_id: updated.template_id.clone(),
+            },
+            TemplateEvent::CredentialExpirationUpdated(updated) => Self::CredentialExpirationUpdated {
+                template_id: updated.template_id.clone(),
+            },
+            TemplateEvent::HolderAuthorizationUpdated(updated) => Self::HolderAuthorizationUpdated {
+                template_id: updated.template_id.clone(),
+            },
+            TemplateEvent::OriginUpdated(updated) => Self::OriginUpdated {
+                template_id: updated.template_id.clone(),
+            },
+            TemplateEvent::Deleted(deleted) => Self::TemplateDeleted {
+                template_id: deleted.template_id.clone(),
+            },
         }
     }
 }
 
-impl ProjectIntegrationEvent for Template {
-    type IntegrationEvent = TemplateIntegrationEvent;
-
-    fn project_integration_event(envelope: &EventEnvelope<Self>) -> Option<CloudEvent> {
-        TemplateIntegrationEvent::from(envelope.payload.clone())
-            .into_projected_cloud_event(envelope)
-            .ok()
-    }
+/// The integration event of `event`, the `sequence`-th event of its template, counted from 1, stored at `time`, as a
+/// [`CloudEvent`] with the ID `template:<template ID>:<sequence>` that the `cqrs-es` implementation before the cut-over gave it. It carries no caller:
+/// the events of the library context record none.
+#[must_use]
+pub fn cloud_event(event: &TemplateEvent, sequence: usize, time: DateTime<Utc>) -> Option<CloudEvent> {
+    let integration_event = TemplateIntegrationEvent::from(event);
+    let template_id = integration_event.subject().unwrap_or_default();
+    let mut cloud_event = integration_event.into_cloud_event(None, None).ok()?;
+    cloud_event.id = format!("{AGGREGATE_TYPE}:{template_id}:{sequence}");
+    cloud_event.time = Some(time);
+    Some(cloud_event)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
+    use crate::template::{StatusUpdated, TitleUpdated};
 
     #[test]
-    fn from_title_updated() {
-        let event = TemplateEvent::TitleUpdated {
+    fn projects_a_title_update_as_before_the_cut_over() {
+        let event = TemplateEvent::TitleUpdated(TitleUpdated {
             template_id: "tmpl-1".to_string(),
             title: "New Title".to_string(),
-            modified_at: "2026-01-01T00:00:00Z".to_string(),
-        };
-        let integration = TemplateIntegrationEvent::from(event.clone());
+        });
         assert_eq!(
-            integration,
+            TemplateIntegrationEvent::from(&event),
             TemplateIntegrationEvent::TitleUpdated {
                 template_id: "tmpl-1".to_string(),
                 title: "New Title".to_string(),
             }
         );
 
-        let envelope = EventEnvelope {
-            aggregate_id: "tmpl-1".to_string(),
-            sequence: 2,
-            payload: event,
-            metadata: HashMap::default(),
-        };
-        let projected = Template::project_integration_event(&envelope).expect("should project");
+        let time = DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z").unwrap().to_utc();
+        let projected = cloud_event(&event, 2, time).expect("should project");
         assert_eq!(projected.id, "template:tmpl-1:2");
         assert_eq!(projected.event_type, "com.impierce.unicore.template.title_updated");
-        assert!(projected.time.is_none());
+        assert_eq!(projected.source, "/services/template");
+        assert_eq!(projected.subject.as_deref(), Some("tmpl-1"));
+        assert_eq!(projected.time, Some(time));
+        assert_eq!(
+            projected.data,
+            Some(serde_json::json!({ "template_id": "tmpl-1", "title": "New Title" }))
+        );
+        assert_eq!(projected.extension.callerid, None);
     }
 
     #[test]
-    fn from_status_updated() {
-        let event = TemplateEvent::StatusUpdated {
+    fn projects_a_status_update() {
+        let event = TemplateEvent::StatusUpdated(StatusUpdated {
             template_id: "tmpl-1".to_string(),
             status: Status::Published,
-            modified_at: "2026-01-01T00:00:00Z".to_string(),
-        };
-        let integration = TemplateIntegrationEvent::from(event);
+        });
         assert_eq!(
-            integration,
+            TemplateIntegrationEvent::from(&event),
             TemplateIntegrationEvent::StatusUpdated {
                 template_id: "tmpl-1".to_string(),
                 status: "published".to_string(),

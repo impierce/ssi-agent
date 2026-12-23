@@ -184,7 +184,7 @@ pub mod tests {
         let library_state = setup_library_state(&issuance_state).await;
         create_test_template_with_auth(&library_state, is_pre_authorized).await;
 
-        let mut app = router((issuance_state.clone(), library_state));
+        let mut app = router((issuance_state.clone(), library_state.state()));
 
         credentials(&mut app).await;
         let grants = offers(&mut app, TEMPLATE_ID).await.unwrap();
@@ -219,7 +219,7 @@ pub mod tests {
         let library_state = setup_library_state(&issuance_state).await;
         create_test_template_with_auth(&library_state, true).await;
 
-        let mut issuance_app = router((issuance_state.clone(), library_state));
+        let mut issuance_app = router((issuance_state.clone(), library_state.state()));
         credentials(&mut issuance_app).await;
         let (_authorization_code, pre_authorized_code) = offers(&mut issuance_app, TEMPLATE_ID).await.unwrap();
 

@@ -19,14 +19,14 @@ implementations and across versions of this code, and stored digests stay in eve
 
 - **Input**: the public content of a template, the fields of the public template projection
   (`GET /public/templates`) without `id` and `modifiedAt`. One type, `PublicTemplateContent` in
-  `agent_library`, defines it. The projection is built from it by exhaustive destructuring, so a
+  `bc-library` (`agent_library` until the library context moved to EventSourcingDB), defines it. The projection is built from it by exhaustive destructuring, so a
   field added to one but not the other fails to compile.
 - **Canonical form**: RFC 8785 (JCS) over the JSON of that content, with top-level `null` members
   left out. An absent optional field and a `null` one give the same digest, and adding an optional
   field later keeps the digests of content that does not set it. `null` inside the schema is kept.
 - **Encoding**: `sha256-` followed by the lowercase hexadecimal SHA-256 of the canonical bytes. The
   prefix names the algorithm.
-- **Pinning**: test vectors in `agent_library/src/template/public_content.rs`, computed with an
+- **Pinning**: test vectors in `bounded-contexts/bc-library/src/public_content.rs`, computed with an
   independent implementation, cover key order, whitespace, UTF-16 key sorting, Unicode, escaping and
   number formatting.
 - **Responsibility**: callers compute the digest of the source's content and pass it in the origin;

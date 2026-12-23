@@ -3,8 +3,8 @@ use agent_issuance::{
     credential::aggregate::Credential as IssuanceCredential, offer::aggregate::Offer as IssuanceOffer,
     reissuance::aggregate::Reissuance,
 };
-use agent_library::template::aggregate::Template;
 use agent_verification::authorization_request::aggregate::AuthorizationRequest;
+use bc_library::integration_events::{TemplateIntegrationEvent, AGGREGATE_TYPE as TEMPLATE};
 pub use shared_kernel::{EventProjector, IntegrationEventGroupDoc};
 use std::sync::LazyLock;
 
@@ -21,7 +21,9 @@ static CORE_EVENT_PROJECTORS: LazyLock<[EventProjector; 6]> = LazyLock::new(|| {
         EventProjector::for_aggregate::<Reissuance>(),
         EventProjector::for_aggregate::<AuthorizationRequest>(),
         EventProjector::for_aggregate::<Connection>(),
-        EventProjector::for_aggregate::<Template>(),
+        // The library context runs on EventSourcingDB: its integration events reach the bus through the bridge of
+        // `template_events`, not from an event store of `cqrs-es`.
+        EventProjector::documented::<TemplateIntegrationEvent>(TEMPLATE),
     ]
 });
 
@@ -43,10 +45,6 @@ mod tests {
     use super::*;
     use agent_identity::connection::event::ConnectionEvent;
     use agent_issuance::{credential::event::CredentialEvent, offer::event::OfferEvent};
-    use agent_library::template::event::{
-        DataModel, Expiration, HolderType, Status as TemplateStatus, TemplateEvent, Visibility,
-    };
-    use agent_shared::config::Authorization;
     use agent_verification::authorization_request::event::AuthorizationRequestEvent;
     use shared_kernel::{cqrs_es::EventEnvelope, ProjectIntegrationEvent};
     use std::collections::HashMap;
@@ -167,37 +165,30 @@ mod tests {
         assert_eq!(projected.subject.as_deref(), Some("conn-1"));
     }
 
+    /// The template integration events are documented and known, and none is projected from an event store of
+    /// `cqrs-es`, which holds no template events since the library context moved to EventSourcingDB.
     #[test]
-    fn projects_template_created() {
-        let event = TemplateEvent::TemplateCreated {
-            template_id: "tmpl-1".to_string(),
-            source_template_id: None,
-            title: "Diploma".to_string(),
-            display: Box::new(None),
-            data_model: DataModel::OpenBadges3_0,
-            holder_type: HolderType::Individual,
-            modified_at: "2026-01-01T00:00:00Z".to_string(),
-            tags: None,
-            status: TemplateStatus::Draft,
-            visibility: Visibility::Private,
-            credential_expiration: Expiration::default(),
-            description: None,
-            r#type: vec![],
-            schema: Box::new(None),
-            schema_properties_attributes: None,
-            holder_authorization: Authorization::default(),
-            origin: None,
-        };
-        let payload = serde_json::to_value(&event).unwrap();
-        let projected = core_event_projectors()
+    fn template_events_are_documented_and_not_projected_from_the_event_store() {
+        let projector = core_event_projectors()
             .iter()
-            .find(|p| p.aggregate_type() == "template")
-            .and_then(|p| p.project("tmpl-1", 1, payload, HashMap::default()))
-            .expect("expected projected event");
+            .find(|projector| projector.aggregate_type() == "template")
+            .expect("the template projector is registered");
 
-        assert_eq!(projected.event_type, "com.impierce.unicore.template.created");
-        assert_eq!(projected.source, "/services/template");
-        assert_eq!(projected.subject.as_deref(), Some("tmpl-1"));
+        assert_eq!(projector.source(), "/services/template");
+        assert!(projector
+            .docs()
+            .variants
+            .iter()
+            .any(|variant| variant.event_type == "com.impierce.unicore.template.created"));
+        assert_eq!(
+            projector.project(
+                "tmpl-1",
+                1,
+                serde_json::json!({ "TemplateCreated": { "template_id": "tmpl-1" } }),
+                HashMap::default()
+            ),
+            None
+        );
     }
 
     fn generated_core_integration_events_markdown() -> String {

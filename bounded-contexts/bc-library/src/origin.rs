@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::{error::TemplateError, public_content::DIGEST_PREFIX};
+use crate::{error::TemplateError, public_content::DIGEST_PREFIX};
 
 /// Where a template was imported from.
 ///
@@ -33,6 +33,10 @@ fn check_for_updates_by_default() -> bool {
 
 impl TemplateOrigin {
     /// Checks the format of each field; nothing is fetched.
+    ///
+    /// # Errors
+    ///
+    /// [`TemplateError::InvalidOrigin`] for the first field that is malformed.
     pub fn validate(&self) -> Result<(), TemplateError> {
         if !is_absolute_uri(&self.publisher_uri) {
             return Err(TemplateError::InvalidOrigin(

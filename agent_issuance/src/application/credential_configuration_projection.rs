@@ -1,82 +1,139 @@
+//! Keeps the credential configurations of the issuer in step with the templates of the library context: the
+//! configuration of a published template is advertised, that of any other template is not. The template ID is the
+//! credential configuration ID.
+//!
+//! [`CredentialConfigurationProjection`] says what an event of a template means for its configuration;
+//! [`TemplateReaction`](super::template_reaction::TemplateReaction) feeds it the events of the library context.
+
 use crate::server_config::command::ServerConfigCommand;
 use crate::server_config::views::ServerConfigView;
 use crate::state::{IssuanceState, SERVER_CONFIG_ID};
-use agent_library::state::LibraryState;
-use agent_library::template::aggregate::{
-    is_array_schema, is_open_badges_standard_property, DataModel, Display, FormFieldType, HolderType,
-    PropertyAttribute, Template,
-};
-use agent_library::template::views::TemplateView;
 use agent_shared::config::CredentialConfiguration;
 use agent_shared::handlers::{command_handler, public_query_handler};
-use async_trait::async_trait;
-use cqrs_es::{EventEnvelope, Query};
+use bc_library::is_array_schema;
+use bc_library::open_badges::is_open_badges_standard_property;
+use bc_library::template::TemplateEvent;
+use bc_library::values::{DataModel, Display, FormFieldType, HolderType, PropertyAttribute, Status};
+use bc_library::views::Template;
 use oid4vc_core::claim_path_pointer::{ClaimPathElement, ClaimPathPointer};
 use oid4vci::credential_issuer::credential_configurations_supported::{
     ClaimDescription, ClaimDescriptionDisplay, CredentialConfigurationsSupportedDisplay, CredentialMetadata,
     Logo as OidcLogo,
 };
 use shared_kernel::authorization::Caller;
-use shared_kernel::view_repository::DynViewRepository;
 use std::collections::HashMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use tracing::warn;
-
-type TemplateViewHandle = Arc<OnceLock<Arc<dyn DynViewRepository<TemplateView, Template>>>>;
 
 pub struct CredentialConfigurationProjection {
     issuance_state: Arc<IssuanceState>,
-    /// The template view repository used to re-query the current template state on partial updates.
-    ///
-    /// This is a `OnceLock` so that the real library state's view repository can be injected AFTER
-    /// the library state (and hence the CQRS framework) is constructed, avoiding the circular
-    /// dependency: projection → library state → projection. By the time any template events arrive the
-    /// application is already started and the lock is set.
-    template_view: TemplateViewHandle,
 }
 
 impl CredentialConfigurationProjection {
-    /// Creates a new projection.
-    ///
-    /// Returns both the projection and the `OnceLock` handle.  After building the library state that
-    /// owns this projection, call `handle.set(library_state.query.template.clone()).unwrap()` to wire
-    /// the real (shared) view repository into the projection.
-    pub fn new(issuance_state: Arc<IssuanceState>) -> (Self, TemplateViewHandle) {
-        let template_view = Arc::new(OnceLock::new());
-        let projection = Self {
-            issuance_state,
-            template_view: template_view.clone(),
-        };
-        (projection, template_view)
+    #[must_use]
+    pub fn new(issuance_state: Arc<IssuanceState>) -> Self {
+        Self { issuance_state }
     }
 
-    /// Re-queries the current template state from the view repository and keeps the corresponding
-    /// credential configuration synchronized for published templates only.
-    async fn sync_from_view(&self, template_id: &str) {
-        use agent_library::template::aggregate::Status;
-
-        let Some(view) = self.template_view.get() else {
-            warn!("Template view not yet initialized; skipping credential configuration sync for `{template_id}`");
-            return;
-        };
-        match public_query_handler(template_id, view).await {
-            Ok(Some(template)) => match template.status {
-                Status::Published => {
-                    self.update_credential_configuration(
-                        template_id,
-                        credential_configuration_from_template(&template),
-                    )
-                    .await;
+    /// Reacts to `event`, an event of the template `template`, which is the template as its events say after `event`.
+    pub async fn react(&self, event: &TemplateEvent, template: &Template) {
+        let template_id = template.template_id.as_str();
+        match event {
+            // On creation the event holds the full template; only published templates have a configuration.
+            TemplateEvent::Created(created) => {
+                if created.status == Status::Published {
+                    self.update_credential_configuration(template_id, credential_configuration_from_template(template))
+                        .await;
                 }
-                Status::Draft => self.remove_listed_credential_configuration(template_id).await,
-                Status::Archived | Status::Deleted => self.remove_credential_configuration(template_id).await,
-            },
-            Ok(None) => {
-                warn!("Template `{template_id}` not found when trying to sync credential configuration");
             }
-            Err(e) => {
-                warn!("Failed to query template `{template_id}` for credential configuration sync: {e}");
+
+            // When the status changes to Archived or Deleted, remove the credential configuration; for any other
+            // transition (e.g. Draft → Published) sync with the template.
+            TemplateEvent::StatusUpdated(updated) => {
+                if matches!(updated.status, Status::Archived | Status::Deleted) {
+                    self.remove_credential_configuration(template_id).await;
+                } else {
+                    self.sync(template).await;
+                }
             }
+
+            // For partial updates rebuild the full credential configuration from the template.
+            TemplateEvent::TitleUpdated(_)
+            | TemplateEvent::DisplayUpdated(_)
+            | TemplateEvent::TypeUpdated(_)
+            | TemplateEvent::SchemaUpdated(_)
+            | TemplateEvent::SchemaPropertiesAttributesUpdated(_)
+            | TemplateEvent::HolderAuthorizationUpdated(_) => self.sync(template).await,
+
+            // When a template is deleted, remove the corresponding credential configuration.
+            TemplateEvent::Deleted(_) => self.remove_credential_configuration(template_id).await,
+
+            TemplateEvent::TagsUpdated(_)
+            | TemplateEvent::VisibilityUpdated(_)
+            | TemplateEvent::DescriptionUpdated(_)
+            | TemplateEvent::CredentialExpirationUpdated(_)
+            | TemplateEvent::OriginUpdated(_) => {}
+        }
+    }
+
+    /// Converges the credential configurations of `templates`, every template of the library context as its events
+    /// say, deleted ones included: the configuration of every published template is derived again, and the
+    /// configuration of every other one is removed.
+    ///
+    /// A configuration is otherwise derived only when its template changes, so one that an earlier version derived
+    /// differently would be advertised as it was until then; a removal whose event was committed but not reacted to
+    /// before a stop, or whose command failed, is made up for here. A configuration that is already current is left
+    /// alone, and so is one the server config does not list.
+    ///
+    /// A configuration whose ID is no template of `templates` is left alone: it may be provisioned, derived from a
+    /// template of the event store before the update, or created through `POST /v0/credential-configurations`, which
+    /// releases up to `v1.0.0-beta.22` offered, and the server config cannot tell these apart.
+    pub async fn resync(&self, templates: &[Template]) {
+        for template in templates {
+            if template.status == Status::Published {
+                self.update_credential_configuration(
+                    &template.template_id,
+                    credential_configuration_from_template(template),
+                )
+                .await;
+            } else {
+                self.remove_derived_credential_configuration(&template.template_id)
+                    .await;
+            }
+        }
+    }
+
+    /// Removes the credential configuration of a template that is not published, if the server config view lists it
+    /// as derived, not provisioned. A view that does not advertise its configurations exactly is not trusted, and the
+    /// command is sent all the same.
+    async fn remove_derived_credential_configuration(&self, template_id: &str) {
+        if let Some(server_config) = self.server_config_view().await {
+            if server_config.advertises_credential_configurations() {
+                match server_config.credential_configurations.get(template_id) {
+                    None | Some((true, _, _)) => return,
+                    Some((false, _, _)) => {}
+                }
+            } else if server_config
+                .credential_configurations
+                .get(template_id)
+                .is_some_and(|(provisioned, _, _)| *provisioned)
+            {
+                return;
+            }
+        }
+        self.remove_credential_configuration(template_id).await;
+    }
+
+    /// Keeps the credential configuration of `template` synchronized for published templates only.
+    async fn sync(&self, template: &Template) {
+        let template_id = template.template_id.as_str();
+        match template.status {
+            Status::Published => {
+                self.update_credential_configuration(template_id, credential_configuration_from_template(template))
+                    .await;
+            }
+            Status::Draft => self.remove_listed_credential_configuration(template_id).await,
+            Status::Archived | Status::Deleted => self.remove_credential_configuration(template_id).await,
         }
     }
 
@@ -112,7 +169,7 @@ impl CredentialConfigurationProjection {
         )
         .await
         {
-            warn!("Failed to update credential configuration for template `{template_id}`: {e}");
+            warn!(template_id, error = %e, "Failed to update credential configuration of a template");
         }
     }
 
@@ -160,33 +217,7 @@ impl CredentialConfigurationProjection {
         )
         .await
         {
-            warn!("Failed to remove credential configuration for template `{template_id}`: {e}");
-        }
-    }
-}
-
-/// Derives the credential configuration of every published template again.
-///
-/// A configuration is otherwise derived only when its template changes, so one that an earlier version derived
-/// differently would be advertised as it was until then. A configuration that is already current is left alone.
-pub async fn resync_credential_configurations(issuance_state: Arc<IssuanceState>, library_state: &LibraryState) {
-    use agent_library::template::aggregate::Status;
-
-    let all_templates = match public_query_handler("all_templates", &library_state.query.all_templates).await {
-        Ok(Some(all_templates)) => all_templates,
-        Ok(None) => return,
-        Err(e) => {
-            warn!("Failed to query the templates to resync their credential configurations: {e}");
-            return;
-        }
-    };
-
-    let (projection, _) = CredentialConfigurationProjection::new(issuance_state);
-    for (template_id, template) in &all_templates.templates {
-        if template.status == Status::Published {
-            projection
-                .update_credential_configuration(template_id, credential_configuration_from_template(template))
-                .await;
+            warn!(template_id, error = %e, "Failed to remove credential configuration of a template");
         }
     }
 }
@@ -473,104 +504,10 @@ fn has_only_type(schema: &serde_json::Value, expected: &str) -> bool {
     }
 }
 
-#[async_trait]
-impl Query<Template> for CredentialConfigurationProjection {
-    async fn dispatch(&self, _aggregate_id: &str, events: &[EventEnvelope<Template>]) {
-        use agent_library::template::aggregate::Status;
-        use agent_library::template::event::TemplateEvent::*;
-
-        for event in events {
-            match &event.payload {
-                // On creation we have the full template state in the event itself.
-                TemplateCreated {
-                    template_id,
-                    source_template_id,
-                    title,
-                    display,
-                    data_model,
-                    holder_type,
-                    modified_at,
-                    tags,
-                    status,
-                    visibility,
-                    credential_expiration,
-                    description,
-                    r#type,
-                    schema,
-                    schema_properties_attributes,
-                    holder_authorization,
-                    origin: _,
-                } => {
-                    // Only published templates have a credential configuration.
-                    if *status != Status::Published {
-                        continue;
-                    }
-
-                    let template = Template {
-                        template_id: template_id.clone(),
-                        source_template_id: source_template_id.clone(),
-                        title: title.clone(),
-                        display: *display.clone(),
-                        data_model: data_model.clone(),
-                        holder_type: holder_type.clone(),
-                        modified_at: Some(modified_at.clone()),
-                        tags: tags.clone(),
-                        status: status.clone(),
-                        visibility: visibility.clone(),
-                        credential_expiration: credential_expiration.clone(),
-                        description: description.clone(),
-                        r#type: r#type.clone(),
-                        schema: schema.clone(),
-                        schema_properties_attributes: schema_properties_attributes.clone(),
-                        holder_authorization: holder_authorization.clone(),
-                        origin: None,
-                    };
-
-                    self.update_credential_configuration(
-                        template_id,
-                        credential_configuration_from_template(&template),
-                    )
-                    .await;
-                }
-
-                // When the status changes to Archived or Deleted, remove the credential configuration;
-                // for any other transition (e.g. Draft → Published) re-query and sync.
-                StatusUpdated {
-                    template_id, status, ..
-                } => {
-                    if matches!(status, Status::Archived | Status::Deleted) {
-                        self.remove_credential_configuration(template_id).await;
-                        continue;
-                    }
-                    self.sync_from_view(template_id).await;
-                }
-
-                // For partial updates re-query the current template state to rebuild the full
-                // credential configuration.
-                TitleUpdated { template_id, .. }
-                | DisplayUpdated { template_id, .. }
-                | TypeUpdated { template_id, .. }
-                | SchemaUpdated { template_id, .. }
-                | SchemaPropertiesAttributesUpdated { template_id, .. }
-                | HolderAuthorizationUpdated { template_id, .. } => {
-                    self.sync_from_view(template_id).await;
-                }
-
-                // When a template is deleted, remove the corresponding credential configuration.
-                TemplateDeleted { template_id } => {
-                    self.remove_credential_configuration(template_id).await;
-                }
-
-                _ => {}
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_library::template::aggregate::{DataModel, Display, Logo};
+    use bc_library::values::Logo;
 
     #[test]
     fn test_v1_data_model_produces_jwt_vc_json_format() {
@@ -670,7 +607,6 @@ mod tests {
 
     #[test]
     fn test_vc_sd_jwt_includes_claims_from_schema_properties() {
-        use agent_library::template::aggregate::PropertyAttribute;
         use std::collections::HashMap;
 
         let schema = serde_json::json!({
@@ -1252,9 +1188,7 @@ mod tests {
     /// The leaves of nested objects, the objects, the lists and tables and what their items hold, in schema order.
     #[test]
     fn test_structured_schema_claims() {
-        use agent_library::template::aggregate::test_utils::{
-            structured_schema, structured_schema_properties_attributes,
-        };
+        use bc_library::test_utils::{structured_schema, structured_schema_properties_attributes};
 
         let claims = claims_of(structured_schema(), Some(structured_schema_properties_attributes()));
 
@@ -1296,9 +1230,7 @@ mod tests {
         data_model: DataModel,
         #[values(HolderType::Individual, HolderType::Organization)] holder_type: HolderType,
     ) {
-        use agent_library::template::aggregate::test_utils::{
-            structured_schema, structured_schema_properties_attributes,
-        };
+        use bc_library::test_utils::{structured_schema, structured_schema_properties_attributes};
         use oid4vc_core::claim_path_pointer::{check_claims_description_paths, ClaimPathSemantics};
 
         let template = Template {

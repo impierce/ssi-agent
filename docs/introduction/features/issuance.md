@@ -5,7 +5,7 @@ Credentials can be issued in 4 different **Digital Credential Data Formats**:
 - [Verifiable Credential Data Model 2.0](https://www.w3.org/TR/vc-data-model/) (VC DM 2.0)
 - [Open Badges 3.0](https://www.imsglobal.org/spec/ob/v3p0) (OB 3.0)
 - [European Digital Credential 3.3](https://op.europa.eu/en/web/eu-vocabularies/dataset/-/resource?uri=http://publications.europa.eu/resource/dataset/snb-model) (ELM 3.3)
-> For more resources on these specifications please refer to the `README.md` file at https://github.com/impierce/ssi-agent/tree/beta/agent_library/src/json_schemas/README.md.
+> For more resources on these specifications please refer to the `README.md` file at https://github.com/impierce/ssi-agent/tree/beta/bounded-contexts/bc-library/src/json_schemas/README.md.
 
 Furthermore, there are 3 supported formats in which these credentials can be made verifiable, all of which are **envelopping methods**:
 - [W3C Verifiable Credentials 1.1](https://openid.net/specs/openid-4-verifiable-credential-issuance-1_0.html#name-w3c-verifiable-credentials) (`jwt_vc_json`)

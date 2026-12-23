@@ -262,6 +262,18 @@ impl EventProjector {
         }
     }
 
+    /// A projector of the integration events `E` of an aggregate that no event store of `cqrs-es` holds events of,
+    /// such as one of a bounded context on `EventSourcingDB`: it documents the events and makes their types known, and
+    /// projects no stored event. Its events reach the event bus another way.
+    #[must_use]
+    pub const fn documented<E: IntegrationEvent>(aggregate_type: &'static str) -> Self {
+        Self {
+            aggregate_type,
+            docs: &E::DOCS,
+            project: project_nothing,
+        }
+    }
+
     #[must_use]
     pub const fn aggregate_type(&self) -> &'static str {
         self.aggregate_type
@@ -287,6 +299,15 @@ impl EventProjector {
     ) -> Option<CloudEvent> {
         (self.project)(aggregate_id, sequence, payload, metadata)
     }
+}
+
+fn project_nothing(
+    _aggregate_id: &str,
+    _sequence: usize,
+    _payload: serde_json::Value,
+    _metadata: HashMap<String, String>,
+) -> Option<CloudEvent> {
+    None
 }
 
 /// Collects the deduplicated [`IntegrationEventGroupDoc`] metadata from a slice of [`EventProjector`]s,

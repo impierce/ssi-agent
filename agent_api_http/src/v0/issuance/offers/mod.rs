@@ -1,18 +1,15 @@
 pub mod send;
 
 use crate::extractors::{JsonBody, PathParams, RequestActor};
+use crate::v0::library::state::LibraryState;
 use crate::{
     error::{type_url, IntoApiErrorExt},
     handlers::{caller, command_handler, query_handler},
 };
+use agent_issuance::application::templates::Templates as _;
 use agent_issuance::{
     offer::{aggregate::DeliveryOptions, command::OfferCommand, views::OfferView},
     state::IssuanceState,
-};
-use agent_library::{
-    queries,
-    state::LibraryState,
-    template::aggregate::{Status as TemplateStatus, Template},
 };
 use axum::{
     extract::{Json, State},
@@ -20,6 +17,7 @@ use axum::{
     response::{IntoResponse, Response},
     Extension,
 };
+use bc_library::{values::Status as TemplateStatus, views::Template};
 use http_api_problem::ApiError;
 use hyper::header;
 use oid4vci::credential_offer::GrantType;
@@ -99,7 +97,8 @@ pub(crate) async fn offers(
     let mut templates = Vec::with_capacity(template_ids.len());
 
     for template_id in &template_ids {
-        let template: Template = queries::get_template(&library_state, caller(actor.clone()), template_id)
+        let template: Template = library_state
+            .template(caller(actor.clone()), template_id)
             .await
             .map_err(IntoApiErrorExt::into_api_error)?
             .ok_or_else(|| {
@@ -269,8 +268,6 @@ pub mod tests {
     use agent_issuance::issuance_state;
     use agent_issuance::services::IssuanceServices;
     use agent_issuance::state::initialize;
-    use agent_library::library_state;
-    use agent_library::template::aggregate::{Expiration, Status};
     use agent_secret_manager::service::Service;
     use agent_shared::config::set_config;
     use agent_store::in_memory::InMemory;
@@ -279,6 +276,7 @@ pub mod tests {
         http::{self, Request, StatusCode},
         Router,
     };
+    use bc_library::values::{Expiration, Status};
     use oid4vci::credential_offer::{
         AuthorizationCode, CredentialOffer, CredentialOfferParameters, Grants, PreAuthorizedCode,
     };
@@ -362,8 +360,8 @@ pub mod tests {
             Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
         initialize(&issuance_state).await.unwrap();
 
-        let library_state = Arc::new(library_state(&InMemory, &Default::default(), vec![]).await);
-        let mut app = router((issuance_state, library_state));
+        let library_state = crate::tests::TestLibrary::start().await;
+        let mut app = router((issuance_state, library_state.state()));
 
         let response = post_offer_request(&mut app, "missing-template").await;
 
@@ -380,8 +378,8 @@ pub mod tests {
             Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
         initialize(&issuance_state).await.unwrap();
 
-        let library_state = Arc::new(library_state(&InMemory, &Default::default(), vec![]).await);
-        let mut app = router((issuance_state, library_state));
+        let library_state = crate::tests::TestLibrary::start().await;
+        let mut app = router((issuance_state, library_state.state()));
 
         let response = post_offer_request(&mut app, "").await;
 
@@ -398,7 +396,7 @@ pub mod tests {
             Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
         initialize(&issuance_state).await.unwrap();
 
-        let library_state = Arc::new(library_state(&InMemory, &Default::default(), vec![]).await);
+        let library_state = crate::tests::TestLibrary::start().await;
         let template_id = create_test_template_with_status_and_format(
             &library_state,
             Status::Draft,
@@ -407,7 +405,7 @@ pub mod tests {
         )
         .await;
 
-        let mut app = router((issuance_state, library_state));
+        let mut app = router((issuance_state, library_state.state()));
         let response = post_offer_request(&mut app, &template_id).await;
 
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
@@ -423,17 +421,17 @@ pub mod tests {
             Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
         initialize(&issuance_state).await.unwrap();
 
-        let library_state = Arc::new(library_state(&InMemory, &Default::default(), vec![]).await);
+        let library_state = crate::tests::TestLibrary::start().await;
         let template_id = create_new_template(
             &library_state,
             Status::Published,
             Some(Expiration::Never),
             true,
-            agent_library::template::aggregate::DataModel::W3CVcDataModelV1_1,
+            bc_library::values::DataModel::W3CVcDataModelV1_1,
         )
         .await;
 
-        let mut app = router((issuance_state, library_state));
+        let mut app = router((issuance_state, library_state.state()));
         let response = post_offer_request(&mut app, &template_id).await;
 
         assert_eq!(response.status(), StatusCode::OK);
@@ -454,7 +452,7 @@ pub mod tests {
         let library_state = setup_library_state(&issuance_state).await;
         let template_id = create_test_template(&library_state).await;
 
-        let mut app = router((issuance_state, library_state));
+        let mut app = router((issuance_state, library_state.state()));
 
         credentials_with_template(&mut app, &template_id).await;
         let (_authorization_code, _pre_authorized_code) = offers(&mut app, &template_id).await.unwrap();
@@ -472,7 +470,7 @@ pub mod tests {
         let library_state = setup_library_state(&issuance_state).await;
         let template_id = create_test_template(&library_state).await;
 
-        let mut app = router((issuance_state, library_state));
+        let mut app = router((issuance_state, library_state.state()));
 
         credentials_with_template(&mut app, &template_id).await;
         let none = offers(&mut app, &template_id).await;

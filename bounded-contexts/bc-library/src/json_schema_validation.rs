@@ -1,43 +1,60 @@
 // This folder is contains the lazy static ref Validators compiled from the JSON Schemas as to ensure easy compilation into the executable binary without the hassle of carrying over the JSON Schema files.
 // Furthermore, it contains the items and functions needed for JSON Schema validation of credentials.
 use jsonschema::{Retrieve, Uri, Validator};
-use lazy_static::lazy_static;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::sync::LazyLock;
 use thiserror::Error;
-use tracing::{info, warn};
+use tracing::{debug, warn};
 
-lazy_static! {
-    static ref SCHEMA_REGISTRY: HashMap<&'static str, Value> = {
-        let mut json_schemas = HashMap::new();
-            json_schemas.insert("VerifiableCredentialV1_1.json",
-                serde_json::from_str(include_str!("json_schemas/VerifiableCredentialV1_1.json")).unwrap());
-            json_schemas.insert("VerifiableCredentialV2.json",
-                serde_json::from_str(include_str!("json_schemas/VerifiableCredentialV2.json")).unwrap());
-            json_schemas.insert("OpenBadgeCredentialV3.json",
-                serde_json::from_str(include_str!("json_schemas/OpenBadgeCredentialV3.json")).unwrap());
-            json_schemas.insert("EDC_VerifiableCredentialV1_1.json",
-                serde_json::from_str(include_str!("json_schemas/EDC_VerifiableCredentialV1_1.json")).unwrap());
-            json_schemas.insert("EuropeanDigitalCredentialV3_3.json",
-                serde_json::from_str(include_str!("json_schemas/EuropeanDigitalCredentialV3_3.json")).unwrap());
-            json_schemas
-        };
+static SCHEMA_REGISTRY: LazyLock<HashMap<&'static str, Value>> = LazyLock::new(|| {
+    let mut json_schemas = HashMap::new();
+    json_schemas.insert(
+        "VerifiableCredentialV1_1.json",
+        serde_json::from_str(include_str!("json_schemas/VerifiableCredentialV1_1.json")).unwrap(),
+    );
+    json_schemas.insert(
+        "VerifiableCredentialV2.json",
+        serde_json::from_str(include_str!("json_schemas/VerifiableCredentialV2.json")).unwrap(),
+    );
+    json_schemas.insert(
+        "OpenBadgeCredentialV3.json",
+        serde_json::from_str(include_str!("json_schemas/OpenBadgeCredentialV3.json")).unwrap(),
+    );
+    json_schemas.insert(
+        "EDC_VerifiableCredentialV1_1.json",
+        serde_json::from_str(include_str!("json_schemas/EDC_VerifiableCredentialV1_1.json")).unwrap(),
+    );
+    json_schemas.insert(
+        "EuropeanDigitalCredentialV3_3.json",
+        serde_json::from_str(include_str!("json_schemas/EuropeanDigitalCredentialV3_3.json")).unwrap(),
+    );
+    json_schemas
+});
 
-    // We can also compile the validators on the demand which would absolve the need for this static ref,
-    // but since it is static data anyway we can reduce process time everytime validation is needed by only compiling it once.
-    static ref VALIDATOR_REGISTRY: HashMap<&'static str, Validator> = {
-        let mut validators = HashMap::new();
-        validators.insert("VerifiableCredentialV1_1.json",
-            compile_validator("VerifiableCredentialV1_1.json").expect("Failed to compile VerifiableCredentialV1_1"));
-        validators.insert("VerifiableCredentialV2.json",
-            compile_validator("VerifiableCredentialV2.json").expect("Failed to compile VerifiableCredentialV2"));
-        validators.insert("EuropeanDigitalCredentialV3_3.json",
-            compile_validator("EuropeanDigitalCredentialV3_3.json").expect("Failed to compile EuropeanDigitalCredentialV3_3"));
-        validators.insert("OpenBadgeCredentialV3.json",
-            compile_validator("OpenBadgeCredentialV3.json").expect("Failed to compile OpenBadgeCredentialV3"));
-        validators
-    };
-}
+// We can also compile the validators on the demand which would absolve the need for this static ref,
+// but since it is static data anyway we can reduce process time everytime validation is needed by only compiling it once.
+static VALIDATOR_REGISTRY: LazyLock<HashMap<&'static str, Validator>> = LazyLock::new(|| {
+    let mut validators = HashMap::new();
+    validators.insert(
+        "VerifiableCredentialV1_1.json",
+        compile_validator("VerifiableCredentialV1_1.json").expect("Failed to compile VerifiableCredentialV1_1"),
+    );
+    validators.insert(
+        "VerifiableCredentialV2.json",
+        compile_validator("VerifiableCredentialV2.json").expect("Failed to compile VerifiableCredentialV2"),
+    );
+    validators.insert(
+        "EuropeanDigitalCredentialV3_3.json",
+        compile_validator("EuropeanDigitalCredentialV3_3.json")
+            .expect("Failed to compile EuropeanDigitalCredentialV3_3"),
+    );
+    validators.insert(
+        "OpenBadgeCredentialV3.json",
+        compile_validator("OpenBadgeCredentialV3.json").expect("Failed to compile OpenBadgeCredentialV3"),
+    );
+    validators
+});
 
 #[derive(serde::Deserialize, PartialEq, Debug, strum::Display)]
 pub enum CredentialType {
@@ -60,6 +77,9 @@ pub enum CredentialTypeVersion {
 }
 
 impl CredentialTypeVersion {
+    /// # Errors
+    ///
+    /// If no validator is compiled for the version.
     pub fn get_validator(&self) -> Result<&'static Validator, JsonSchemaError> {
         match self {
             CredentialTypeVersion::VerifiableCredentialV1_1 => VALIDATOR_REGISTRY
@@ -107,6 +127,10 @@ impl CredentialType {
                             "Invalid Credential Format: Second context element missing from OpenBadge Credential"
                                 .to_string(),
                         ))?;
+                #[allow(
+                    clippy::case_sensitive_file_extension_comparisons,
+                    reason = "the context is a URL the specification spells in lower case"
+                )]
                 match second_context {
                     context
                         if context.starts_with("https://purl.imsglobal.org/spec/ob/v3p0/context-")
@@ -151,33 +175,33 @@ impl CredentialType {
         }
     }
 
+    /// # Errors
+    ///
+    /// If the version of `data` cannot be told, or `data` does not match the JSON Schema of its version.
     pub fn validate(&self, data: &Value) -> Result<(), JsonSchemaError> {
         let version = self.get_version(data)?;
 
-        match version {
-            CredentialTypeVersion::Unknown => {
-                warn!("Credential Type unknown, skipping validation.");
+        if version == CredentialTypeVersion::Unknown {
+            warn!("Credential Type unknown, skipping validation.");
+            Ok(())
+        } else {
+            let errors: Vec<_> = version
+                .get_validator()?
+                .iter_errors(data)
+                .map(|e| {
+                    format!(
+                        "Error: {}\nField: {}\nSchema Path: {}\n",
+                        e, // The Display implementation of ValidationError provides a human-readable error message, however it drops a lot of valuable information. Hence, the addition of the subsequent 2 fields.
+                        e.instance_path(),
+                        e.schema_path()
+                    )
+                })
+                .collect();
+            if errors.is_empty() {
+                debug!(version = %version, "Credential validated against its JSON Schema");
                 Ok(())
-            }
-            _ => {
-                let errors: Vec<_> = version
-                    .get_validator()?
-                    .iter_errors(data)
-                    .map(|e| {
-                        format!(
-                            "Error: {}\nField: {}\nSchema Path: {}\n",
-                            e, // The Display implementation of ValidationError provides a human-readable error message, however it drops a lot of valuable information. Hence, the addition of the subsequent 2 fields.
-                            e.instance_path(),
-                            e.schema_path()
-                        )
-                    })
-                    .collect();
-                if !errors.is_empty() {
-                    Err(JsonSchemaError::CredentialValidationError(version.to_string(), errors))
-                } else {
-                    info!("Credential type: {self:?} successfully validated against corresponding JSON Schema");
-                    Ok(())
-                }
+            } else {
+                Err(JsonSchemaError::CredentialValidationError(version.to_string(), errors))
             }
         }
     }
@@ -214,7 +238,7 @@ impl Retrieve for MemoryRetriever {
         SCHEMA_REGISTRY
             .get(registry_key)
             .cloned()
-            .ok_or_else(|| format!("JSON Schema not found for key: {}", key).into())
+            .ok_or_else(|| format!("JSON Schema not found for key: {key}").into())
     }
 }
 
@@ -223,6 +247,10 @@ impl Retrieve for MemoryRetriever {
 /// A template's schema is written by a caller, so it has to stand on its own: a `$ref` to another document is
 /// refused, and nothing is fetched or read from disk for it. References within the schema (`#/$defs/...`) and the
 /// JSON Schema drafts themselves resolve as usual.
+///
+/// # Errors
+///
+/// If the schema is no valid JSON Schema, or refers to another document.
 pub fn template_schema_validator(schema: &Value) -> Result<Validator, String> {
     jsonschema::options()
         .with_retriever(NoExternalReferences)
@@ -261,7 +289,6 @@ fn format_errors(errors: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lazy_static::lazy_static;
     use serde_json::json;
 
     fn schema_referring_to(reference: &str) -> Value {
@@ -352,8 +379,8 @@ mod tests {
         }
     }
 
-    lazy_static! {
-        static ref EXAMPLE_BASIC_OB3: Value = json!({
+    static EXAMPLE_BASIC_OB3: LazyLock<Value> = LazyLock::new(|| {
+        json!({
             "@context": [
                 "https://www.w3.org/ns/credentials/v2",
                 "https://purl.imsglobal.org/spec/ob/v3p0/context-3.0.3.json"
@@ -384,8 +411,10 @@ mod tests {
                     "specialization": "Team Leadership"
                 }
             }
-        });
-        static ref EXAMPLE_BASIC_ELM_EDC: Value = json!({
+        })
+    });
+    static EXAMPLE_BASIC_ELM_EDC: LazyLock<Value> = LazyLock::new(|| {
+        json!({
             "@context": [
                 "https://www.w3.org/2018/credentials/v1",
                 "https://elm.edc.nl/credentials/v3.3/context.json"
@@ -451,8 +480,8 @@ mod tests {
                 "type": "Person",
                 "fullName": { "en": "John Doe" }
             }
-        });
-    }
+        })
+    });
 
     #[test]
     fn credential_schema_validation_elm_edc_ok() {

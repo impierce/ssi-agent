@@ -119,7 +119,7 @@ mod tests {
         let issuance_state =
             Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
         let library_state = setup_library_state(&issuance_state).await;
-        let app = router((issuance_state, library_state));
+        let app = router((issuance_state, library_state.state()));
 
         let mut request = Request::builder()
             .method(Method::POST)

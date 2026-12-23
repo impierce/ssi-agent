@@ -73,7 +73,7 @@ pub mod tests {
         let library_state = setup_library_state(&issuance_state).await;
         create_test_template(&library_state).await;
 
-        let issuance_app = router((issuance_state.clone(), library_state));
+        let issuance_app = router((issuance_state.clone(), library_state.state()));
 
         let request = Request::builder()
             .uri("/openid4vci/nonce")

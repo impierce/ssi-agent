@@ -84,9 +84,7 @@ data:
     credential_expiration, description, type, schema, schema_properties_attributes, holder_authorization]
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::event::TemplateEvent::TemplateCreated
-    unicore.event-type: TemplateCreated
-    unicore.event-version: '1'
+    unicore.rust-type: bc_library::template::TemplateCreated
     cloudevents.type: com.impierce.unicore.library.template.created
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -105,9 +103,7 @@ data:
   required: [template_id, title]
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::event::TemplateEvent::TitleUpdated
-    unicore.event-type: TitleUpdated
-    unicore.event-version: '1'
+    unicore.rust-type: bc_library::template::TitleUpdated
     cloudevents.type: com.impierce.unicore.library.template.title-updated
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -136,9 +132,7 @@ data:
   required: [template_id, display]
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::event::TemplateEvent::DisplayUpdated
-    unicore.event-type: DisplayUpdated
-    unicore.event-version: '1'
+    unicore.rust-type: bc_library::template::DisplayUpdated
     cloudevents.type: com.impierce.unicore.library.template.display-updated
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -159,9 +153,7 @@ data:
   required: [template_id, tags]
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::event::TemplateEvent::TagsUpdated
-    unicore.event-type: TagsUpdated
-    unicore.event-version: '1'
+    unicore.rust-type: bc_library::template::TagsUpdated
     cloudevents.type: com.impierce.unicore.library.template.tags-updated
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -180,9 +172,7 @@ data:
   required: [template_id, status]
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::event::TemplateEvent::StatusUpdated
-    unicore.event-type: StatusUpdated
-    unicore.event-version: '1'
+    unicore.rust-type: bc_library::template::StatusUpdated
     cloudevents.type: com.impierce.unicore.library.template.status-updated
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -201,9 +191,7 @@ data:
   required: [template_id, visibility]
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::event::TemplateEvent::VisibilityUpdated
-    unicore.event-type: VisibilityUpdated
-    unicore.event-version: '1'
+    unicore.rust-type: bc_library::template::VisibilityUpdated
     cloudevents.type: com.impierce.unicore.library.template.visibility-updated
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -222,9 +210,7 @@ data:
   required: [template_id, description]
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::event::TemplateEvent::DescriptionUpdated
-    unicore.event-type: DescriptionUpdated
-    unicore.event-version: '1'
+    unicore.rust-type: bc_library::template::DescriptionUpdated
     cloudevents.type: com.impierce.unicore.library.template.description-updated
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -245,9 +231,7 @@ data:
   required: [template_id, type]
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::event::TemplateEvent::TypeUpdated
-    unicore.event-type: TypeUpdated
-    unicore.event-version: '1'
+    unicore.rust-type: bc_library::template::TypeUpdated
     cloudevents.type: com.impierce.unicore.library.template.type-updated
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -266,9 +250,7 @@ data:
   required: [template_id, schema]
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::event::TemplateEvent::SchemaUpdated
-    unicore.event-type: SchemaUpdated
-    unicore.event-version: '1'
+    unicore.rust-type: bc_library::template::SchemaUpdated
     cloudevents.type: com.impierce.unicore.library.template.schema-updated
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -296,9 +278,7 @@ data:
   required: [template_id, schema_properties_attributes]
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::event::TemplateEvent::SchemaPropertiesAttributesUpdated
-    unicore.event-type: SchemaPropertiesAttributesUpdated
-    unicore.event-version: '1'
+    unicore.rust-type: bc_library::template::SchemaPropertiesAttributesUpdated
     cloudevents.type: com.impierce.unicore.library.template.schema-properties-attributes-updated
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -332,9 +312,7 @@ data:
   required: [template_id, credential_expiration]
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::event::TemplateEvent::CredentialExpirationUpdated
-    unicore.event-type: CredentialExpirationUpdated
-    unicore.event-version: '1'
+    unicore.rust-type: bc_library::template::CredentialExpirationUpdated
     cloudevents.type: com.impierce.unicore.library.template.credential-expiration-updated
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -358,9 +336,7 @@ data:
   required: [template_id, holder_authorization]
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::event::TemplateEvent::HolderAuthorizationUpdated
-    unicore.event-type: HolderAuthorizationUpdated
-    unicore.event-version: '1'
+    unicore.rust-type: bc_library::template::HolderAuthorizationUpdated
     cloudevents.type: com.impierce.unicore.library.template.holder-authorization-updated
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -388,9 +364,7 @@ data:
   required: [template_id, origin]
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::event::TemplateEvent::OriginUpdated
-    unicore.event-type: OriginUpdated
-    unicore.event-version: '1'
+    unicore.rust-type: bc_library::template::OriginUpdated
     cloudevents.type: com.impierce.unicore.library.template.origin-updated
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -408,7 +382,5 @@ data:
   required: [template_id]
 metadata:
   annotations:
-    unicore.rust-type: agent_library::template::event::TemplateEvent::TemplateDeleted
-    unicore.event-type: TemplateDeleted
-    unicore.event-version: '1'
+    unicore.rust-type: bc_library::template::TemplateDeleted
     cloudevents.type: com.impierce.unicore.library.template.deleted
