@@ -47,4 +47,6 @@ pub enum CredentialError {
         algorithm: JwsAlgorithm,
         format: &'static str,
     },
+    #[error("The `notification_id` does not belong to this credential")]
+    InvalidNotificationIdError,
 }
