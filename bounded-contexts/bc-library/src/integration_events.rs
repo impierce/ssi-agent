@@ -5,14 +5,9 @@
 
 use crate::template::TemplateEvent;
 use crate::values::{DataModel, Status, Visibility};
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use shared_kernel::event_bus::CloudEvent;
 use shared_kernel::IntegrationEvent;
-
-/// The aggregate type in the ID of a template's integration event, `template:<template ID>:<sequence>`, as
-/// the `cqrs-es` implementation before the cut-over named its events.
-pub const AGGREGATE_TYPE: &str = "template";
 
 /// Public integration events emitted by the credential template library bounded context.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, IntegrationEvent)]
@@ -199,19 +194,6 @@ impl From<&TemplateEvent> for TemplateIntegrationEvent {
     }
 }
 
-/// The integration event of `event`, the `sequence`-th event of its template, counted from 1, stored at `time`, as a
-/// [`CloudEvent`] with the ID `template:<template ID>:<sequence>` that the `cqrs-es` implementation before the cut-over gave it. It carries no caller:
-/// the events of the library context record none.
-#[must_use]
-pub fn cloud_event(event: &TemplateEvent, sequence: usize, time: DateTime<Utc>) -> Option<CloudEvent> {
-    let integration_event = TemplateIntegrationEvent::from(event);
-    let template_id = integration_event.subject().unwrap_or_default();
-    let mut cloud_event = integration_event.into_cloud_event(None, None).ok()?;
-    cloud_event.id = format!("{AGGREGATE_TYPE}:{template_id}:{sequence}");
-    cloud_event.time = Some(time);
-    Some(cloud_event)
-}
-
 /// The integration events of the library context (its templates), for the integration event stream of the
 /// application.
 pub const INTEGRATION_EVENTS: shared_kernel::ContextIntegrationEvents = shared_kernel::ContextIntegrationEvents {
@@ -255,19 +237,6 @@ mod tests {
                 title: "New Title".to_string(),
             }
         );
-
-        let time = DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z").unwrap().to_utc();
-        let projected = cloud_event(&event, 2, time).expect("should project");
-        assert_eq!(projected.id, "template:tmpl-1:2");
-        assert_eq!(projected.event_type, "com.impierce.unicore.template.title_updated");
-        assert_eq!(projected.source, "/services/template");
-        assert_eq!(projected.subject.as_deref(), Some("tmpl-1"));
-        assert_eq!(projected.time, Some(time));
-        assert_eq!(
-            projected.data,
-            Some(serde_json::json!({ "template_id": "tmpl-1", "title": "New Title" }))
-        );
-        assert_eq!(projected.extension.callerid, None);
     }
 
     #[test]
@@ -303,6 +272,7 @@ mod tests {
             projected.data,
             Some(serde_json::json!({ "template_id": "tmpl-1", "title": "New Title" }))
         );
+        assert_eq!(projected.extension.callerid, None);
         assert_eq!(
             integration_event("com.impierce.unicore.identity.connection.added", &serde_json::json!({})).unwrap(),
             None

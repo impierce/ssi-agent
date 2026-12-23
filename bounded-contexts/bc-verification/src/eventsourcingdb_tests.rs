@@ -8,8 +8,7 @@ use crate::access::Access;
 use crate::error::AuthorizationRequestError;
 use crate::facade::{CreatedRequest, Settings, Verification, VerificationError};
 use crate::generic_oid4vc::{GenericAuthorizationRequest, GenericAuthorizationResponse};
-use crate::integration_events::IntegrationEvents;
-use crate::request::{AuthorizationRequestEvent, OID4VPAuthorizationResponseVerified};
+use crate::request::OID4VPAuthorizationResponseVerified;
 use crate::services::VerificationServices;
 use crate::subjects;
 use crate::test_database::Database;
@@ -18,7 +17,6 @@ use agent_secret_manager::service::Service as _;
 use architecturekit::eventsourcingdb::event::EventCandidate;
 use architecturekit::eventsourcingdb::request_options::ReadEventsOptions;
 use architecturekit::eventsourcingdb::Event as StoredEvent;
-use architecturekit::{Envelope, Projection};
 use eventsourcingdb::size::MAX_EVENT_BYTES;
 use eventsourcingdb::StoreFailure;
 use futures::TryStreamExt as _;
@@ -27,7 +25,6 @@ use shared_kernel::authorization::{
     AuthorizationChecker, AuthorizationError, AuthorizationOperation, AuthorizationRequest, Caller,
 };
 use shared_kernel::event_bus::CloudEvent;
-use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
 
 const SOURCE: &str = "https://unicore.test";
@@ -770,32 +767,9 @@ async fn odd_and_empty_states_name_requests_of_their_own() {
     assert!(context.verification.request_object("unknown").await.is_none());
 }
 
-/// Feeds every request event to [`IntegrationEvents`] and keeps the integration events, as the bridge of the
-/// application does.
-#[derive(Default)]
-struct Collected {
-    numbering: Mutex<IntegrationEvents>,
-    events: Mutex<Vec<CloudEvent>>,
-}
-
-impl Projection for Collected {
-    type Event = AuthorizationRequestEvent;
-    type Error = Infallible;
-
-    async fn apply(&self, event: Envelope<AuthorizationRequestEvent>) -> Result<(), Infallible> {
-        let next = self
-            .numbering
-            .lock()
-            .unwrap()
-            .next(event.subject.as_str(), &event.data, event.time);
-        self.events.lock().unwrap().extend(next);
-        Ok(())
-    }
-}
-
-/// The integration events of the requests come from their stored events, with the types, payloads and IDs of the
-/// context before: `presentation.requested` with the client ID, `presentation.verified` with the decoded VP token, each
-/// with the ID `authorization_request:<state>:<sequence>`, counted over every event of the request.
+/// The integration events of the requests come from their stored events, as the integration event stream makes them,
+/// with the types and payloads of the context before: `presentation.requested` with the client ID,
+/// `presentation.verified` with the decoded VP token, each with the request's `state` as subject.
 #[tokio::test]
 async fn the_request_events_are_a_source_of_integration_events() {
     let database = Database::start().await;
@@ -812,33 +786,29 @@ async fn the_request_events_are_a_source_of_integration_events() {
         .unwrap();
     context.create("", false).await;
 
-    let collected = Arc::new(Collected::default());
-    let run = context.verification.start_request_projection(
-        Arc::clone(&collected),
-        "test-integration-events",
-        context.verification.child_token(),
-    );
-    architecturekit::wait_caught_up(&[&run]).await.unwrap();
-    let events = collected.events.lock().unwrap().clone();
-    let summary: Vec<(String, String, Option<String>)> = events
+    let events: Vec<CloudEvent> = stored(&database)
+        .await
         .iter()
-        .map(|event| (event.id.clone(), event.event_type.clone(), event.subject.clone()))
+        .filter_map(|event| {
+            (crate::integration_events::INTEGRATION_EVENTS.integration_event)(event.ty(), event.data()).unwrap()
+        })
+        .collect();
+    let summary: Vec<(String, Option<String>)> = events
+        .iter()
+        .map(|event| (event.event_type.clone(), event.subject.clone()))
         .collect();
     assert_eq!(
         summary,
         [
             (
-                "authorization_request:state-1:1".to_string(),
                 "com.impierce.unicore.verification.presentation.requested".to_string(),
                 Some("state-1".to_string())
             ),
             (
-                "authorization_request:state-1:4".to_string(),
                 "com.impierce.unicore.verification.presentation.verified".to_string(),
                 Some("state-1".to_string())
             ),
             (
-                "authorization_request::1".to_string(),
                 "com.impierce.unicore.verification.presentation.requested".to_string(),
                 Some(String::new())
             ),
@@ -846,7 +816,6 @@ async fn the_request_events_are_a_source_of_integration_events() {
     );
     for event in &events {
         assert_eq!(event.source, "/services/verification");
-        assert!(event.time.is_some());
     }
     let verified: &Value = events[1].data.as_ref().unwrap();
     assert_eq!(verified["validated"], true);

@@ -30,8 +30,8 @@ use crate::request::{
 use crate::subjects;
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use architecturekit::{
-    wait_caught_up, CancellationToken, CaughtUpError, Command, EventSchema, Events, ExecuteError, Phase, Projection,
-    ProjectionOptions, ProjectionRun, Reconnect, RegisterSchemasError, Revisioned, State, Store, Subjects,
+    wait_caught_up, CancellationToken, CaughtUpError, Command, EventSchema, Events, ExecuteError, Phase,
+    ProjectionOptions, ProjectionRun, Reconnect, RegisterSchemasError, State, Store, Subjects,
 };
 use eventsourcingdb::read_your_writes::written_event;
 use eventsourcingdb::{classify, error_chain, EventSize, StoreFailure, Supervision};
@@ -309,34 +309,10 @@ impl Verification {
         }
     }
 
-    /// A token that is cancelled when the context stops, for what runs on the context, such as the projections of
-    /// [`Verification::start_request_projection`].
+    /// A token that is cancelled when the context stops, for what runs on the context.
     #[must_use]
     pub fn child_token(&self) -> CancellationToken {
         self.token.child_token()
-    }
-
-    /// Starts `projection` on the events of every request, from the first one on, named `name`, until `token` is
-    /// cancelled: for the bridge of the integration events.
-    pub fn start_request_projection<P: Projection<Event = AuthorizationRequestEvent>>(
-        &self,
-        projection: Arc<P>,
-        name: &str,
-        token: CancellationToken,
-    ) -> ProjectionRun {
-        self.inner.store.start_projection(
-            Subjects::tree(subjects::root()),
-            projection,
-            token,
-            ProjectionOptions::named(name),
-        )
-    }
-
-    /// The ID of the last event the read model has seen, `None` before the first: where a consumer that starts now
-    /// begins to act.
-    pub async fn revision(&self) -> Option<architecturekit::Revision> {
-        let Ok(revision) = self.inner.requests.view.revision().await;
-        revision
     }
 
     /// Waits until the read model shows `written`, up to [`READ_YOUR_WRITES`], for a test that reads it after events
