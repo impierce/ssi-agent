@@ -381,4 +381,70 @@ pub mod tests {
         let body = String::from_utf8(body.to_vec()).unwrap();
         assert!(body.contains("invalid_grant"));
     }
+
+    /// Security regression: the `issuer_state` of an authorization request is chosen by the client. Naming an offer
+    /// that only has a Pre-Authorized Code grant, or that does not exist, must not yield an access token for it.
+    #[rstest]
+    #[case::offer_with_pre_authorized_code_grant_only(crate::tests::OFFER_ID)]
+    #[case::unknown_offer("unknown-offer")]
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn an_authorization_code_needs_an_offer_with_that_grant(#[case] issuer_state: &str) {
+        let issuance_state =
+            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
+        agent_issuance::state::initialize(&issuance_state).await.unwrap();
+
+        let library_state = setup_library_state(&issuance_state).await;
+        create_test_template_with_auth(&library_state, true).await;
+
+        let mut issuance_app = issuance::router((issuance_state.clone(), library_state));
+        credentials(&mut issuance_app).await;
+        offers(&mut issuance_app, TEMPLATE_ID).await.unwrap();
+
+        let authorization_state = Arc::new(
+            authorization_state(
+                &InMemory,
+                AuthorizationServices::default().await,
+                &Default::default(),
+                Default::default(),
+            )
+            .await,
+        );
+        agent_authorization::state::initialize(&authorization_state)
+            .await
+            .unwrap();
+        let mut app = authorization::router((authorization_state, issuance_state));
+
+        let request_uri = par(&mut app, issuer_state.to_string()).await;
+        let location = post_consent(&mut app, UNIME_CLIENT_ID.to_string(), request_uri, true).await;
+        let code = authorize_after_consent(&mut app, location).await;
+
+        let token_request = TokenRequest::AuthorizationCode {
+            client_id: UNIME_CLIENT_ID.to_string(),
+            code,
+            code_verifier: Some(String::from_utf8(code_verifier().to_vec()).unwrap()),
+            redirect_uri: UNIME_REDIRECT_URI.parse().ok(),
+            authorization_details: None,
+        };
+
+        let response = app
+            .call(
+                Request::builder()
+                    .method(http::Method::POST)
+                    .uri("/auth/token")
+                    .header(
+                        http::header::CONTENT_TYPE,
+                        mime::APPLICATION_WWW_FORM_URLENCODED.as_ref(),
+                    )
+                    .body(Body::from(to_form_urlencoded_string(&token_request).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["error"], "invalid_grant");
+    }
 }
