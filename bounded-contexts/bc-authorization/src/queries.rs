@@ -5,6 +5,7 @@ use crate::failures::ConsentQueryError;
 use crate::projections::{ClientItem, CodeItem, RequestItem, TokenItem};
 use crate::values::ConsentPageViewModel;
 use architecturekit::KeyedView;
+use oid4vci::authorization_details::AuthorizationDetailsObject;
 
 /// `get-client-by-id`.
 ///
@@ -72,10 +73,19 @@ where
         .await
         .map_err(|error| ConsentQueryError::Internal(error.to_string()))?
         .ok_or(ConsentQueryError::ClientNotFound)?;
-    Ok(ConsentPageViewModel {
+    Ok(consent_page_view(client, request.authorization_details, request_uri))
+}
+
+/// What the consent page shows of the request `request_uri` of `client`.
+pub(crate) fn consent_page_view(
+    client: ClientItem,
+    authorization_details: Option<Vec<AuthorizationDetailsObject>>,
+    request_uri: &str,
+) -> ConsentPageViewModel {
+    ConsentPageViewModel {
         client_id: client.client_id.clone(),
         client_name: client.client_name.unwrap_or(client.client_id),
-        authorization_details: request.authorization_details,
+        authorization_details,
         request_uri: request_uri.to_string(),
-    })
+    }
 }

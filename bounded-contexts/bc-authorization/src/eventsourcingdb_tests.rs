@@ -648,6 +648,26 @@ async fn rebuilds_the_read_models_on_a_new_start() {
     assert!(context.authorization.supervision().is_ready());
 }
 
+/// Anyone can push requests, so no instance keeps them in memory, and the consent page shows one pushed through another
+/// instance at once.
+#[tokio::test]
+async fn keeps_no_read_model_of_requests() {
+    let database = Database::start().await;
+    let first = start(&database).await;
+    let second = start_with(&database, FakeOffers::default(), ManualClock::default()).await;
+    assert_eq!(first.authorization.supervision().runs().len(), 1, "the clients only");
+
+    let request_uri = first
+        .authorization
+        .push_authorization_request(pushed_request())
+        .await
+        .unwrap()
+        .request_uri;
+
+    let page = second.authorization.consent_page(&request_uri).await.unwrap();
+    assert_eq!(page.client_id, "unime");
+}
+
 /// Events too large are refused before anything is written, with the refusal of their aggregate.
 #[tokio::test]
 async fn refuses_events_too_large_before_anything_is_written() {

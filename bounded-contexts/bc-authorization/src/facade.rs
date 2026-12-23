@@ -202,7 +202,6 @@ pub(crate) struct Inner {
     store: Store,
     deciders: Deciders,
     clients: Arc<projections::Clients>,
-    requests: Arc<projections::Requests>,
     presentations: Arc<dyn OpenId4VpPresentationService>,
     offers: Arc<dyn Offers>,
     signer: Arc<dyn TokenSigner>,
@@ -300,7 +299,6 @@ impl Inner {
                 },
             )
             .await?;
-        read_your_writes(&self.requests.view, &written, "oauth2-authorization-requests").await;
         the_written::<RequestCreated>(&written).map_err(Failed::Store)
     }
 
@@ -435,21 +433,12 @@ impl Authorization {
 
         let token = CancellationToken::new();
         let clients = Arc::new(projections::Clients::default());
-        let requests = Arc::new(projections::Requests::default());
-        let runs: Vec<ProjectionRun> = vec![
-            store.start_projection(
-                Subjects::tree(Aggregate::Client.root()),
-                Arc::clone(&clients),
-                token.clone(),
-                ProjectionOptions::named("authorization-clients"),
-            ),
-            store.start_projection(
-                Subjects::tree(Aggregate::OAuth2AuthorizationRequest.root()),
-                Arc::clone(&requests),
-                token.clone(),
-                ProjectionOptions::named("authorization-oauth2-authorization-requests"),
-            ),
-        ];
+        let runs: Vec<ProjectionRun> = vec![store.start_projection(
+            Subjects::tree(Aggregate::Client.root()),
+            Arc::clone(&clients),
+            token.clone(),
+            ProjectionOptions::named("authorization-clients"),
+        )];
         let Settings {
             presentations,
             offers,
@@ -474,7 +463,6 @@ impl Authorization {
                     issue_token: issue_token(size),
                 },
                 clients,
-                requests,
                 presentations,
                 offers,
                 signer,
@@ -682,7 +670,6 @@ impl Authorization {
                 }
                 Failed::Store(failure) => InteractiveAuthorizationError::Store(failure),
             })?;
-        read_your_writes(&self.inner.requests.view, &written, "oauth2-authorization-requests").await;
         let expired = written_event::<RequestExpired>(&written)
             .map_err(|error| InteractiveAuthorizationError::Store(StoreFailure::Unexpected(Box::new(error))))?
             .is_some();
@@ -773,19 +760,32 @@ impl Authorization {
     }
 
     /// `get-consent-page`, `GET /auth/consent`: what the consent page shows of the request `request_uri`, whatever its
-    /// consent status, from the read models. A request whose expiry has passed is refused as unknown.
+    /// consent status, from the events of the request and the read model of clients. A request whose expiry has passed is
+    /// refused as unknown.
     ///
     /// # Errors
     ///
-    /// If there is no such request, its expiry has passed, or its client is not registered.
+    /// If there is no such request, its expiry has passed, its client is not registered, or the store fails.
     pub async fn consent_page(&self, request_uri: &str) -> Result<ConsentPageViewModel, ConsentQueryError> {
-        queries::consent_page(
-            &self.inner.requests.view,
-            &self.inner.clients.view,
+        let request: Request = self
+            .inner
+            .load(&crate::request::subject(request_uri))
+            .await
+            .map_err(|error| ConsentQueryError::Internal(error_chain(&error)))?;
+        let record = request
+            .record
+            .filter(|record| self.inner.now() <= record.expires_at)
+            .ok_or(ConsentQueryError::RequestNotFound)?;
+        let client = self
+            .inner
+            .client(&record.client_id)
+            .await
+            .ok_or(ConsentQueryError::ClientNotFound)?;
+        Ok(queries::consent_page_view(
+            client,
+            record.authorization_details,
             request_uri,
-            self.inner.now(),
-        )
-        .await
+        ))
     }
 
     /// `POST /auth/consent`: records the end-user's decision on the request `request_uri` of `client_id`, and answers
@@ -833,14 +833,13 @@ impl Authorization {
         };
         // The decider refuses a second decision, and "state as read" a concurrent one, so of two concurrent decisions
         // only the first is recorded.
-        let written = result.map_err(|failure| match failure {
+        result.map_err(|failure| match failure {
             Failed::Refused(OAuth2AuthorizationRequestError::ConsentAlreadyDecided)
             | Failed::Store(StoreFailure::Conflict) => ConsentError::ConsentAlreadyDecided,
             Failed::Refused(OAuth2AuthorizationRequestError::NotFound) => ConsentError::RequestNotFound,
             Failed::Refused(refusal) => ConsentError::Internal(refusal.to_string()),
             Failed::Store(failure) => ConsentError::Store(failure),
         })?;
-        read_your_writes(&self.inner.requests.view, &written, "oauth2-authorization-requests").await;
         Ok(format!(
             "/auth/authorize?client_id={}&request_uri={}",
             urlencoding::encode(&client_id),
@@ -1058,10 +1057,14 @@ impl Authorization {
         self.inner.client(client_id).await
     }
 
-    /// `get-oauth2-authorization-request-by-id`.
+    /// `get-oauth2-authorization-request-by-id`, answered by the projection of `oauth2-authorization-requests` over the
+    /// events of the request's subject, since no running instance keeps that read model.
     #[cfg(feature = "test_utils")]
     pub async fn request(&self, id: &str) -> Option<projections::RequestItem> {
-        let Ok(request) = queries::request(&self.inner.requests.view, id).await;
+        let requests = self
+            .project_subject(crate::request::subject(id), projections::Requests::default())
+            .await?;
+        let Ok(request) = queries::request(&requests.view, id).await;
         request
     }
 

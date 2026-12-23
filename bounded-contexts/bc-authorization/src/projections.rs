@@ -3,10 +3,11 @@
 //! shape in which the services of the routes read the views before the move to `EventSourcingDB`. The read models take
 //! histories the deciders do not write, as the views did.
 //!
-//! The facade runs [`Clients`] and [`Requests`], rebuilt from the first event on every start. [`Requests`] keeps only
-//! the requests whose expiry has not passed by the time of the latest event it applied. [`Codes`] and [`Tokens`] are
-//! not kept by a running instance: no use case reads them; they answer the model's queries of a code and a token,
-//! which have no route.
+//! The facade runs [`Clients`], rebuilt from the first event on every start. [`Requests`], [`Codes`] and [`Tokens`] are
+//! not kept by a running instance: no use case reads them; they answer the model's queries of a request, a code and a
+//! token, which have no route. Requests above all, since anyone can push them: kept in memory, and rebuilt at every
+//! start, they would let anyone exhaust the memory of an instance for good. [`Requests`] keeps only the requests whose
+//! expiry has not passed by the time of the latest event it applied.
 
 use crate::client::{ClientEvent, ClientRegistered};
 use crate::code::CodeEvent;
@@ -114,7 +115,7 @@ read_model!(
     RequestItem,
     oauth2_authorization_request_id,
     "`oauth2-authorization-requests`: every request whose expiry has not passed by the time of the latest event applied, \
-     by its ID."
+     by its ID. Not kept by a running instance."
 );
 read_model!(
     Codes,
