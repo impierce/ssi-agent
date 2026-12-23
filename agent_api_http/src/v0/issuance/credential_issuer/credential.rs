@@ -770,4 +770,82 @@ pub mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(subject(&body), json!(holder));
     }
+
+    /// Security regression: the credential endpoint must reject an access token signed by a key that is not an
+    /// issuer key of this instance, even when `iss`, `aud` and `exp` are correct. `AccessTokenValidationService`
+    /// resolves whatever key the token's `kid` names and never checks it belongs to the issuer, so a forged token
+    /// with `issuer_state` set to a known offer id would collect that offer's credential with no pre-authorized
+    /// code, transaction code or consent. An attacker learns the offer id from the credential offer (e.g. a QR code).
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial_test::serial]
+    async fn credential_endpoint_rejects_a_foreign_signed_access_token() {
+        use crate::tests::ForeignKey;
+
+        let event_bus = shared_kernel::event_bus::EventBusHandle::new(1024);
+        let issuance_state = Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &event_bus).await);
+        agent_issuance::state::initialize(&issuance_state).await.unwrap();
+
+        let library_state = setup_library_state(&issuance_state).await;
+        let template_id = create_test_template_with_auth(&library_state, true).await;
+
+        let command = agent_issuance::nonce::command::NonceCommand::GenerateNonce {
+            c_nonce: TEST_NONCE.to_string(),
+        };
+        agent_shared::handlers::command_handler(
+            issuance_state.authorization_checker.clone(),
+            Caller::Internal,
+            TEST_NONCE,
+            &issuance_state.command.nonce,
+            command,
+        )
+        .await
+        .unwrap();
+
+        let mut issuance_app = router((issuance_state.clone(), library_state));
+
+        // A normal setup: attach a credential and publish the offer addressed by `OFFER_ID`.
+        credentials_with_template(&mut issuance_app, &template_id).await;
+        offers(&mut issuance_app, &template_id).await;
+
+        // The attacker never obtains a legitimate token. They sign one with their own key, correct `iss`/`aud`/`exp`,
+        // and `issuer_state` pointing at the known offer.
+        let attacker = ForeignKey::new();
+        let public_url = config().public_url.to_string();
+        let forged = attacker.sign(json!({
+            "iss": public_url,
+            "sub": "user_id",
+            "aud": public_url,
+            "exp": 99_999_999_999u64,
+            "iat": 0,
+            "jti": "forged-by-foreign-key",
+            "client_id": attacker.did(),
+            "issuer_state": OFFER_ID,
+        }));
+
+        let proof = key_proof("did:key", Some(holder_did("did:key").await), TEST_NONCE).await;
+        let response = issuance_app
+            .oneshot(
+                Request::builder()
+                    .method(http::Method::POST)
+                    .uri("/openid4vci/credential")
+                    .header(http::header::CONTENT_TYPE, mime::APPLICATION_JSON.as_ref())
+                    .header(http::header::AUTHORIZATION, format!("Bearer {forged}"))
+                    .body(Body::from(
+                        serde_json::to_vec(&json!({
+                            "credential_configuration_id": template_id,
+                            "proofs": { "jwt": [proof] }
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            response.status(),
+            StatusCode::UNAUTHORIZED,
+            "an access token signed by a key UniCore does not control must be rejected"
+        );
+    }
 }
