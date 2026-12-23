@@ -23,10 +23,11 @@ use crate::catalog::{
 use crate::error::{CatalogError, TemplateError};
 use crate::origin::TemplateOrigin;
 use crate::projections::{CatalogItem, Catalogs, TemplateItem, Templates};
+use crate::public_content::PublicTemplateContent;
 use crate::subjects::{CATALOGS, TEMPLATES};
 use crate::template::{
-    create_new_template, delete_template, update_template, CreateNewTemplate, DeleteTemplate, TemplateChanges,
-    TemplateDecider, TemplateEvent, UpdateTemplate,
+    create_new_template, delete_template, replace_content, update_template, CreateNewTemplate, DeleteTemplate,
+    ReplaceContent, TemplateChanges, TemplateDecider, TemplateEvent, UpdateTemplate,
 };
 use crate::values::{
     CatalogDisplay, CatalogVisibility, DataModel, Display, Expiration, HolderType, PropertyAttribute, Status,
@@ -226,6 +227,7 @@ struct Deciders {
     delete_catalog: CatalogDecider<DeleteCatalog>,
     create_new_template: TemplateDecider<CreateNewTemplate>,
     update_template: TemplateDecider<UpdateTemplate>,
+    replace_content: TemplateDecider<ReplaceContent>,
     delete_template: TemplateDecider<DeleteTemplate>,
 }
 
@@ -296,6 +298,7 @@ impl Library {
                 delete_catalog: delete_catalog(),
                 create_new_template: create_new_template(size.clone()),
                 update_template: update_template(size.clone()),
+                replace_content: replace_content(size.clone()),
                 delete_template: delete_template(),
             },
             templates,
@@ -647,6 +650,53 @@ impl Library {
                 UpdateTemplate {
                     template_id: id,
                     changes,
+                },
+            )
+            .await
+            .map_err(|error| LibraryError::store(error, LibraryError::Template))?;
+        let (revision, deadline) = templates_show(&self.templates, &written).await;
+        Ok(Written {
+            answer: (),
+            revision,
+            deadline,
+        })
+    }
+
+    /// `replace-content`: the public content and the origin of a template in one step, all or nothing. No route
+    /// sends it; it is for an application built on this crate, which keeps a copy of a template in line with its
+    /// source. `non_removable` of the schema property attributes is the library's to set, as for `update-template`.
+    ///
+    /// # Errors
+    ///
+    /// [`TemplateError::TemplateIdMissing`] for an empty ID; if the caller may not, the command is refused, or the
+    /// store fails.
+    pub async fn replace_template_content(
+        &self,
+        access: &Access,
+        template_id: &str,
+        mut content: PublicTemplateContent,
+        origin: Option<TemplateOrigin>,
+    ) -> Result<Written<()>, LibraryError> {
+        if template_id.is_empty() {
+            return Err(LibraryError::Template(TemplateError::TemplateIdMissing));
+        }
+        let id = id_or(template_id, || {
+            LibraryError::Template(TemplateError::TemplateNotFound(template_id.to_string()))
+        })?;
+        access.authorize_command(template_id, ReplaceContent::OPERATION).await?;
+        content.schema_properties_attributes = content.schema_properties_attributes.map(|attributes| {
+            attributes
+                .into_iter()
+                .map(|(key, attribute)| (key, attribute.strip_non_removable()))
+                .collect()
+        });
+        let written = self
+            .execute(
+                &self.deciders.replace_content,
+                ReplaceContent {
+                    template_id: id,
+                    content: Box::new(content),
+                    origin,
                 },
             )
             .await
