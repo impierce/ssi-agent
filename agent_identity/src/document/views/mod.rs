@@ -26,11 +26,9 @@ impl View<Document> for Document {
                 self.document_id.clone_from(document_id);
                 self.document.replace(document.clone());
             }
-            DocumentDidWebOverwritten { .. }
-            | PublicKeyAdded { .. }
-            | PublicKeyRemoved { .. }
-            | SigningKeySelected { .. }
-            | SigningKeyDeselected { .. } => self.apply(event.payload.clone()),
+            DocumentDidWebOverwritten { .. } | PublicKeyAdded { .. } | PublicKeyRemoved { .. } => {
+                self.apply(event.payload.clone())
+            }
             DocumentStatusUpdated { document_id, status } => {
                 self.document_id.clone_from(document_id);
                 self.status.clone_from(status);

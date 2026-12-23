@@ -1,15 +1,16 @@
 //! The identity's `did:web` document and the Key Management System, wired to each other through their ports: the
-//! document adds and signs with the KMS's keys, and the KMS asks the document before it deletes one.
+//! document adds and signs with the KMS's keys, and the KMS publishes its keys in the document.
 
 use agent_identity::document::key_source::{KeySource, KeySourceError};
-use agent_identity::document::keys::verification_method_of_key;
+use agent_identity::document::keys::{publish_key, published_keys, withdraw_key, WithdrawKeyError};
 use agent_identity::state::IdentityState;
+use agent_kms::key::publication::{KeyPublication, PublishError, PublishedKey, WithdrawError};
 use agent_kms::key::service::{signing_key, SigningKeyError};
-use agent_kms::key::usage::KeyUsage;
 use agent_kms::KmsState;
 use async_trait::async_trait;
 use identity_kit::keys::{KeySigner, KeyStore};
 use shared_kernel::cqrs_es::persist::PersistenceError;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// The keys of the Key Management System, as the keys the `did:web` document adds.
@@ -41,14 +42,39 @@ fn key_source_error(id: &str, error: SigningKeyError) -> KeySourceError {
     }
 }
 
-/// The identity's documents, as what uses the KMS's keys: a key is used by the verification method it was added as.
-pub(crate) struct DocumentKeyUsage(pub Arc<IdentityState>);
+/// The identity's `did:web` document, as where the KMS's keys are published: a key is published as the verification
+/// method it was added as.
+pub(crate) struct DocumentKeyPublication(pub Arc<IdentityState>);
 
 #[async_trait]
-impl KeyUsage for DocumentKeyUsage {
-    async fn user(&self, id: &str) -> Result<Option<String>, PersistenceError> {
-        let method = verification_method_of_key(&self.0, id).await?;
-        Ok(method.map(|method| method.to_string()))
+impl KeyPublication for DocumentKeyPublication {
+    async fn published_keys(&self) -> Result<HashMap<String, PublishedKey>, PersistenceError> {
+        Ok(published_keys(&self.0)
+            .await?
+            .into_iter()
+            .map(|(key_id, method)| {
+                let key = PublishedKey {
+                    name: method.to_string(),
+                };
+                (key_id, key)
+            })
+            .collect())
+    }
+
+    async fn publish(&self, id: &str, signer: KeySigner<Arc<dyn KeyStore>>) -> Result<(), PublishError> {
+        publish_key(&self.0, id, signer)
+            .await
+            .map(|_| ())
+            .map_err(|error| PublishError(error.to_string()))
+    }
+
+    async fn withdraw(&self, id: &str) -> Result<(), WithdrawError> {
+        withdraw_key(&self.0, id).await.map_err(|error| match error {
+            WithdrawKeyError::NoDidWebDocument => {
+                WithdrawError::Refused("the `did:web` document it is a key of is not enabled".to_string())
+            }
+            WithdrawKeyError::Persistence(_) | WithdrawKeyError::Command(_) => WithdrawError::Failed(error.to_string()),
+        })
     }
 }
 

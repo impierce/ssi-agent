@@ -287,12 +287,20 @@ This error occurs when a template is used for a public offer but its schema cont
 
 This error occurs when a credential is issued and an algorithm it is signed with has no signing key in the organisation's DID document for the preferred DID method. The message names the algorithm and the DID method. No credential is issued, and no other algorithm signs instead.
 
-The algorithm is the preferred signing algorithm. With the `kms` feature flag, it is each algorithm of the entry in force of the Signature Policy that covers the credential's template. Two algorithms sign for one issuer DID, so an entry with two algorithms also has this result when their keys belong to different DIDs, as with `did:key` and `did:jwk`.
+The algorithm is the preferred signing algorithm. With the `kms` feature flag, it is the algorithm of each key of the entry in force of the Signature Policy that covers the credential's template. Two keys sign for one issuer DID, so an entry with two keys also has this result when its keys belong to different DIDs, as with `did:key` and `did:jwk`.
 
 ### Resolution
 
-- Add a key of that algorithm to the document with `add-key-to-document` and select it with `select-signing-key`.
-- With the `kms` feature flag, `get-signing-algorithms` tells which algorithms are ready, and `update-signature-policy` changes the algorithms of a template.
+- With the `kms` feature flag, `get-all-keys` tells which keys can sign, and `update-signature-policy` changes the keys of a template.
+
+## Signing Key Unusable
+
+This error occurs when a credential is issued with the `kms` feature flag, and a key of the entry in force of the Signature Policy that covers the credential's template can't sign: it is not in the organisation's `did:web` document, its provider doesn't answer or lost it, or credentials are not issued with `did:web`. The message names the key and the reason. No credential is issued, and no other key signs instead.
+
+### Resolution
+
+- `get-all-keys` tells whether the key can sign (`ready`, `problem`).
+- `replace-signing-key` names another key of its algorithm in every Signature Policy at once, and `update-signature-policy` changes the keys of one policy.
 
 ## Unsupported Signing Algorithm For Format
 

@@ -1,8 +1,9 @@
 use crate::error::IntoApiErrorExt;
 use crate::extractors::{JsonBody, RequestActor};
 use crate::handlers::caller;
-use agent_kms::key::service::{self, RecordedKey};
+use agent_kms::key::service;
 use agent_kms::key_provider::{aggregate::KeyProviderType, settings::KeyProviderSettings};
+use agent_kms::policy::keys::{KeyUsage, ListedKey};
 use agent_kms::KmsState;
 use agent_shared::signing_algorithms::credential_signing_algorithm_schema;
 use axum::{
@@ -16,35 +17,73 @@ use identity_kit::jose::{Jwk, JwsAlgorithm};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-/// A key this instance created in one of its key providers.
+/// A key a Signature Policy can name: a built-in key of the issuer, or a key this instance created in one of its key
+/// providers or imported from one.
 #[derive(Debug, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 #[schema(as = Key)]
 pub struct KeyDto {
+    /// What a Schedule entry of a Signature Policy names the key by.
     pub id: String,
-    pub provider_type: KeyProviderType,
-    /// The provider's identifier for the key, which names this key for good.
-    pub provider_key_id: String,
+    /// Whether the issuer is configured with the key, outside every key provider. A built-in key can't be deleted.
+    pub built_in: bool,
+    /// `null` for a built-in key.
+    pub provider_type: Option<KeyProviderType>,
+    /// The provider's identifier for the key, which names this key for good. `null` for a built-in key.
+    pub provider_key_id: Option<String>,
     /// The label the key was created with, which also names it in the provider unless it is moved to another key.
     pub label: Option<String>,
     #[schema(schema_with = credential_signing_algorithm_schema)]
     pub algorithm: JwsAlgorithm,
-    pub public_key: Jwk,
+    pub public_key: Option<Jwk>,
     /// The settings the provider had when the key was recorded, which say where in the provider the key is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub settings: Option<KeyProviderSettings>,
+    /// The verification method the key signs as. A key of a provider is added to your organisation's `did:web`
+    /// document when it is created or imported, and is `null` here while it isn't in the document, such as a key
+    /// recorded without an enabled `did:web` document.
+    pub verification_method_id: Option<String>,
+    /// Whether the key can sign credentials now. An entry of a Signature Policy that starts now names only keys that
+    /// can.
+    pub ready: bool,
+    /// Why the key can't sign.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    /// How the Signature Policies use the key: `signing` when an entry in force names it, else `scheduled` when an
+    /// entry yet to start does, else `past` when only entries that ended do, else `unused`. A key that is `signing` or
+    /// `scheduled` can't be deleted. Credentials signed with a key no longer verify once it is deleted.
+    pub usage: KeyUsage,
+    /// Whether the key was replaced by another with `replace-signing-key`. A retired key is no longer offered for new
+    /// Schedule entries: it keeps signing where an entry still names it, and what it signed keeps verifying.
+    pub retired: bool,
 }
 
-impl From<RecordedKey> for KeyDto {
-    fn from(RecordedKey { id, reference }: RecordedKey) -> Self {
+impl From<ListedKey> for KeyDto {
+    fn from(ListedKey { key, usage, retired }: ListedKey) -> Self {
+        let built_in = key.is_built_in();
+        let (provider_type, provider_key_id, label, settings) = match key.reference {
+            Some(reference) => (
+                Some(reference.provider_type),
+                Some(reference.provider_key_id.into()),
+                reference.label,
+                reference.settings,
+            ),
+            None => (None, None, None, None),
+        };
         Self {
-            id,
-            provider_type: reference.provider_type,
-            provider_key_id: reference.provider_key_id.into(),
-            label: reference.label,
-            algorithm: reference.algorithm,
-            public_key: reference.public_key,
-            settings: reference.settings,
+            id: key.id,
+            built_in,
+            provider_type,
+            provider_key_id,
+            label,
+            algorithm: key.algorithm,
+            public_key: key.public_key,
+            settings,
+            verification_method_id: key.verification_method,
+            ready: key.obstacle.is_none(),
+            problem: key.obstacle,
+            usage,
+            retired,
         }
     }
 }
@@ -103,9 +142,10 @@ pub struct DeleteKeyRequest {
 
 /// Create a key
 ///
-/// Creates a key in an added key provider. The private key is generated in the provider and never leaves it.
-/// The key signs for the `did:web` document once it is added to it with `add-key-to-document` and selected with
-/// `select-signing-key`.
+/// Creates a key in an added key provider and adds its public key to your organisation's `did:web` document, as the
+/// verification method the response names. The private key is generated in the provider and never leaves it. Without
+/// an enabled `did:web` document, or when the document can't be changed, the key is created all the same and
+/// `verificationMethodId` is `null`.
 #[utoipa::path(
     post,
     path = "/create-key",
@@ -134,13 +174,16 @@ pub(crate) async fn create_key(
         .await
         .map_err(IntoApiErrorExt::into_api_error)?;
 
+    let key = service::listed(&state, key).await;
+
     Ok((StatusCode::CREATED, Json(KeyDto::from(key))).into_response())
 }
 
 /// Import a key
 ///
 /// Records a key that exists in an added key provider under `label`, but that this instance didn't record, such as a
-/// key whose creation was interrupted after the provider created it. `create-key` answers `409` for its label.
+/// key whose creation was interrupted after the provider created it, and adds its public key to your organisation's
+/// `did:web` document as `create-key` does. `create-key` answers `409` for its label.
 #[utoipa::path(
     post,
     path = "/import-key",
@@ -165,14 +208,20 @@ pub(crate) async fn import_key(
         .await
         .map_err(IntoApiErrorExt::into_api_error)?;
 
+    let key = service::listed(&state, key).await;
+
     Ok((StatusCode::CREATED, Json(KeyDto::from(key))).into_response())
 }
 
 /// Delete a key
 ///
-/// Deletes a key from its provider, which schedules its deletion where the provider does so, and frees its label. It
-/// no longer signs. The provider doesn't need to be added anymore. The key of a verification method in a DID document
-/// isn't deleted: remove the method with `remove-key-from-document` first.
+/// Removes the verification method of a key from your organisation's `did:web` document and deletes the key from its
+/// provider, which schedules its deletion where the provider does so, and frees its label. It no longer signs, and
+/// credentials it signed no longer verify. The provider doesn't need to be added anymore. When the provider fails to
+/// delete the key, it is no longer in the document, isn't added to it again, and stays listed: delete it again.
+///
+/// A key stays while a Schedule entry of a Signature Policy that is in force or yet to start names it: name another
+/// key there first, such as with `replace-signing-key`. A built-in key isn't a key of a provider and can't be deleted.
 #[utoipa::path(
     post,
     path = "/delete-key",
@@ -182,7 +231,7 @@ pub(crate) async fn import_key(
     responses(
         (status = 204, description = "Key deleted"),
         (status = 404, description = "There is no such key"),
-        (status = 409, description = "The key is the key of a verification method in a DID document"),
+        (status = 409, description = "A Signature Policy names the key, or the `did:web` document the key is in is not enabled"),
         (status = 502, description = "The provider could not delete the key"),
     )
 )]
@@ -201,7 +250,9 @@ pub(crate) async fn delete_key(
 
 /// List all keys
 ///
-/// Lists the keys this instance created or imported and didn't delete, in the order they were recorded.
+/// Lists every key a Signature Policy can name: the built-in keys the issuer is configured with, then the keys this
+/// instance created or imported and didn't delete, in the order they were recorded. Each is listed with the
+/// verification method it signs as, whether it can sign credentials now, and how the Signature Policies use it.
 #[utoipa::path(
     get,
     path = "/get-all-keys",

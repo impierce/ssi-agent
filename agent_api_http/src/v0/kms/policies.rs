@@ -3,9 +3,9 @@ use crate::extractors::{JsonBody, PathParams, RequestActor};
 use crate::handlers::caller;
 use agent_kms::policy::finding::Finding;
 use agent_kms::policy::ports::{TemplateLogo, TemplateStatus};
-use agent_kms::policy::schedule::{ScheduleEntry, ScheduleEntryDraft};
+use agent_kms::policy::schedule::{EffectiveFrom, ScheduleEntry, ScheduleEntryDraft, SigningEntry, SigningEntryDraft};
 use agent_kms::policy::service::{
-    self, AlgorithmReadiness, PolicyError, PolicySummary, SignaturePolicyReport, TemplateSchedules, TemplateSigning,
+    self, KeyReplacement, PolicyError, PolicySummary, SignaturePolicyReport, TemplateSchedules, TemplateSigning,
     Validation,
 };
 use agent_kms::policy::signature::{aggregate::ResolvedEntry, command::SignaturePolicyDraft};
@@ -20,11 +20,11 @@ use axum::{
 use chrono::{DateTime, Utc};
 use http::StatusCode;
 use http_api_problem::ApiError;
-use identity_kit::jose::JwsAlgorithm;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-/// Names the algorithms the credentials of a set of templates are signed with, as a Schedule.
+/// Names the keys the credentials of a set of templates are signed with, as a Schedule. The algorithm of a signature
+/// follows from its key.
 #[derive(Debug, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 #[schema(as = SignaturePolicy)]
@@ -43,9 +43,9 @@ pub struct SignaturePolicyDto {
     /// How many templates the policy names that the actor can't read.
     pub hidden_template_count: usize,
     /// Every entry, those of the past included, ordered by `effectiveFrom`.
-    pub schedule: Vec<ScheduleEntry>,
-    /// What needs attention about the policy as it is stored, such as an entry of the future whose algorithm has no
-    /// key yet. Told as of the moment of the request, like `validate-signature-policy` tells it for the unchanged
+    pub schedule: Vec<SigningEntry>,
+    /// What needs attention about the policy as it is stored, such as an entry of the future with a key that can't
+    /// sign yet. Told as of the moment of the request, like `validate-signature-policy` tells it for the unchanged
     /// policy.
     pub warnings: Vec<Finding>,
     pub created_at: DateTime<Utc>,
@@ -76,7 +76,7 @@ impl From<SignaturePolicyReport> for SignaturePolicyDto {
 #[schema(as = ResolvedScheduleEntry)]
 pub struct ResolvedScheduleEntryDto {
     #[serde(flatten)]
-    pub entry: ScheduleEntry,
+    pub entry: SigningEntry,
     /// `default` when the entry comes from the Default Signature Policy.
     pub policy_id: String,
 }
@@ -168,7 +168,7 @@ pub struct SignaturePolicyDraftDto {
     /// The templates the policy names, each of which the actor can read. Ignored for the Default.
     pub template_ids: Vec<String>,
     /// The entries from now on. Those of the past are kept as they are.
-    pub schedule: Vec<ScheduleEntryDraft>,
+    pub schedule: Vec<SigningEntryDraft>,
 }
 
 impl From<SignaturePolicyDraftDto> for SignaturePolicyDraft {
@@ -252,25 +252,34 @@ impl From<TemplateSchedules> for TemplateSigningSchedulesDto {
     }
 }
 
-/// An algorithm policies can name, and whether a key of it can sign for the issuing DID now.
 #[derive(Debug, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
-#[schema(as = SigningAlgorithm)]
-pub struct SigningAlgorithmDto {
-    #[schema(value_type = String, example = "ML-DSA-65")]
-    pub algorithm: JwsAlgorithm,
-    pub ready: bool,
-    /// Why it isn't ready.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub problem: Option<String>,
+pub struct ReplaceSigningKeyRequest {
+    /// The key to replace, as `get-all-keys` lists it.
+    pub key_id: String,
+    /// The key that signs instead: one of the same algorithm.
+    pub replacement_key_id: String,
+    /// From when the replacement signs instead: `now`, or an RFC 3339 date-time. Without it, from now.
+    #[schema(value_type = Option<String>, example = "now")]
+    pub effective_from: Option<EffectiveFrom>,
 }
 
-impl From<AlgorithmReadiness> for SigningAlgorithmDto {
-    fn from(readiness: AlgorithmReadiness) -> Self {
+/// What replacing a key changed in the Signature Policies.
+#[derive(Debug, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[schema(as = SigningKeyReplacement)]
+pub struct SigningKeyReplacementDto {
+    /// From when the replacement signs instead.
+    pub effective_from: DateTime<Utc>,
+    /// The Signature Policies that got an entry that names the replacement.
+    pub policy_ids: Vec<String>,
+}
+
+impl From<KeyReplacement> for SigningKeyReplacementDto {
+    fn from(replacement: KeyReplacement) -> Self {
         Self {
-            algorithm: readiness.algorithm,
-            ready: readiness.ready,
-            problem: readiness.problem,
+            effective_from: replacement.effective_from,
+            policy_ids: replacement.policy_ids,
         }
     }
 }
@@ -370,9 +379,11 @@ pub(crate) async fn get_signature_policy(
 
 /// Create a Signature Policy
 ///
-/// Creates a Signature Policy for templates no other policy names. An entry with `effectiveFrom` set to `now` starts
-/// when the policy is saved. Until the first entry starts, the templates follow the Default Signature Policy. A
-/// refused draft is answered with every reason in the `errors` member of the problem.
+/// Creates a Signature Policy for templates no other policy names. Each entry names the keys that sign by their IDs,
+/// as `get-all-keys` lists them: one key, or two keys of different algorithms for Dual Signing. An entry with
+/// `effectiveFrom` set to `now` starts when the policy is saved, and names only keys that can sign. Until the first
+/// entry starts, the templates follow the Default Signature Policy. A refused draft is answered with every reason in
+/// the `errors` member of the problem.
 #[utoipa::path(
     post,
     path = "/create-signature-policy",
@@ -401,11 +412,12 @@ pub(crate) async fn create_signature_policy(
 /// Update a Signature Policy
 ///
 /// Changes a Signature Policy; the ID `default` names the Default Signature Policy, whose name and templates can't be
-/// changed. The Schedule holds the entries from now on: entries of the past are kept as they are, and other
-/// algorithms for the entry in force add an entry from now instead of rewriting it. An entry from `now` with the
-/// algorithms in force adds nothing. A Schedule sent as it was read, every entry with its `effectiveFrom`, is left as
-/// it is; an entry from `now` starts at the moment of saving, whatever was in force when the Schedule was read. A
-/// refused draft is answered with every reason in the `errors` member of the problem.
+/// changed. The Schedule holds the entries from now on: entries of the past are kept as they are, and other keys for
+/// the entry in force add an entry from now instead of rewriting it. An entry from `now` with the keys in force adds
+/// nothing. A Schedule sent as it was read, every entry with its `effectiveFrom` and the IDs of its keys, is left as
+/// it is; an entry from `now` starts at the moment of saving, whatever was in force when the Schedule was read. A new
+/// entry names no key that was replaced with `replace-signing-key`, and the Schedule keeps the entries that name its
+/// replacement. A refused draft is answered with every reason in the `errors` member of the problem.
 #[utoipa::path(
     post,
     path = "/update-signature-policy",
@@ -517,31 +529,52 @@ pub(crate) async fn get_template_signing_schedules(
     Ok((StatusCode::OK, Json(TemplateSigningSchedulesDto::from(schedules))).into_response())
 }
 
-/// List the signing algorithms
+/// Replace a signing key
 ///
-/// Lists the algorithms policies can name, and whether a key of each can sign for the issuing DID now.
+/// Replaces a key by another of its algorithm in every Signature Policy at once, such as when a key is rotated. From
+/// `effectiveFrom` on, every Schedule entry that names the key names the replacement instead: a policy whose entry in
+/// force then names the key gets an entry from that moment, and its later entries are changed. Until then the key
+/// keeps signing. Entries of the past are kept as they are. A key no entry names from `effectiveFrom` on is not
+/// replaced.
+///
+/// The replaced key is retired from the moment of the request: no new Schedule entry can name it, no Schedule can be
+/// saved that keeps it signing after `effectiveFrom`, and what it signed keeps verifying until it is deleted.
+/// Replacing a key by the one it once replaced takes that one back into use. A replacement that signs from now has to
+/// be able to sign. A refused replacement changes nothing and is answered with every reason in the `errors` member of
+/// the problem.
 #[utoipa::path(
-    get,
-    path = "/get-signing-algorithms",
-    operation_id = "get_signing_algorithms",
+    post,
+    path = "/replace-signing-key",
+    operation_id = "replace_signing_key",
     tags = ["Key Management", "Policies"],
+    request_body = ReplaceSigningKeyRequest,
     responses(
-        (status = 200, description = "The signing algorithms retrieved successfully", body = [SigningAlgorithmDto]),
+        (status = 200, description = "Key replaced", body = SigningKeyReplacementDto),
+        (status = 404, description = "There is no such key"),
+        (status = 422, description = "The replacement is refused, or the request body does not match the expected schema"),
     )
 )]
 #[axum_macros::debug_handler]
-pub(crate) async fn get_signing_algorithms(
+pub(crate) async fn replace_signing_key(
     State(state): State<Arc<KmsState>>,
     RequestActor(actor): RequestActor,
+    JsonBody(ReplaceSigningKeyRequest {
+        key_id,
+        replacement_key_id,
+        effective_from,
+    }): JsonBody<ReplaceSigningKeyRequest>,
 ) -> Result<Response, ApiError> {
-    let algorithms: Vec<SigningAlgorithmDto> = service::get_signing_algorithms(&state, caller(actor))
-        .await
-        .map_err(IntoApiErrorExt::into_api_error)?
-        .into_iter()
-        .map(SigningAlgorithmDto::from)
-        .collect();
+    let replacement = service::replace_signing_key(
+        &state,
+        caller(actor),
+        &key_id,
+        &replacement_key_id,
+        effective_from.unwrap_or(EffectiveFrom::Now),
+    )
+    .await
+    .map_err(IntoApiErrorExt::into_api_error)?;
 
-    Ok((StatusCode::OK, Json(algorithms)).into_response())
+    Ok((StatusCode::OK, Json(SigningKeyReplacementDto::from(replacement))).into_response())
 }
 
 /// Get the Default Verification Policy
@@ -657,7 +690,7 @@ mod tests {
             &EventBusHandle::default(),
             true,
             KeyProviderAdapters::default(),
-            Arc::new(agent_kms::key::usage::Unused),
+            Arc::new(agent_kms::key::publication::NowherePublished),
             policy,
         )
         .await;
@@ -714,8 +747,30 @@ mod tests {
         json!({ "effectiveFrom": effective_from, "algorithms": algorithms })
     }
 
+    /// The ID of the built-in key of `algorithm`, the keys of this world.
+    fn key_id(algorithm: &str) -> String {
+        format!("built-in-{}", algorithm.to_lowercase())
+    }
+
+    /// A drafted entry of a Signature Policy that names the built-in keys of `algorithms`.
+    fn naming(effective_from: &str, algorithms: &[&str]) -> Value {
+        let key_ids: Vec<String> = algorithms.iter().map(|algorithm| key_id(algorithm)).collect();
+        json!({ "effectiveFrom": effective_from, "keyIds": key_ids })
+    }
+
+    /// An entry of a Signature Policy with the built-in keys of `algorithms`.
+    fn signing(effective_from: &str, algorithms: &[&str]) -> Value {
+        let keys: Vec<Value> = algorithms
+            .iter()
+            .map(|algorithm| json!({ "id": key_id(algorithm), "algorithm": algorithm }))
+            .collect();
+        json!({ "effectiveFrom": effective_from, "keys": keys })
+    }
+
     fn resolved(effective_from: &str, algorithms: &[&str], policy_id: &Value) -> Value {
-        json!({ "effectiveFrom": effective_from, "algorithms": algorithms, "policyId": policy_id })
+        let mut entry = signing(effective_from, algorithms);
+        entry["policyId"] = policy_id.clone();
+        entry
     }
 
     fn default_policy() -> Value {
@@ -726,7 +781,7 @@ mod tests {
             "hasGeneratedName": false,
             "templateIds": [],
             "hiddenTemplateCount": 0,
-            "schedule": [entry(T0, &["ES256"])],
+            "schedule": [signing(T0, &["ES256"])],
             "warnings": [],
             "createdAt": T0,
             "modifiedAt": T0
@@ -812,7 +867,7 @@ mod tests {
         let world = world().await;
         let named = create(
             &world,
-            json!({ "templateIds": ["diploma"], "schedule": [entry("now", &["EdDSA"])] }),
+            json!({ "templateIds": ["diploma"], "schedule": [naming("now", &["EdDSA"])] }),
         )
         .await;
 
@@ -825,7 +880,7 @@ mod tests {
     async fn creating_a_signature_policy_answers_with_it_under_a_generated_name() {
         let world = world().await;
 
-        let draft = json!({ "templateIds": ["diploma"], "schedule": [entry("now", &["EdDSA"])] });
+        let draft = json!({ "templateIds": ["diploma"], "schedule": [naming("now", &["EdDSA"])] });
         let (status, policy) = send(&world.app, "POST", "/v0/create-signature-policy", Some(draft)).await;
 
         let id = policy["id"].as_str().unwrap();
@@ -841,7 +896,7 @@ mod tests {
                     "hasGeneratedName": true,
                     "templateIds": ["diploma"],
                     "hiddenTemplateCount": 0,
-                    "schedule": [entry(T0, &["EdDSA"])],
+                    "schedule": [signing(T0, &["EdDSA"])],
                     "warnings": [],
                     "createdAt": T0,
                     "modifiedAt": T0
@@ -858,7 +913,7 @@ mod tests {
             "name": "Post-quantum",
             "description": "Moves diplomas and badges to ML-DSA-65",
             "templateIds": ["diploma", "badge"],
-            "schedule": [entry(T1, &["ML-DSA-65", "ES256"]), entry(T2, &["ML-DSA-65"])]
+            "schedule": [naming(T1, &["ML-DSA-65", "ES256"]), naming(T2, &["ML-DSA-65"])]
         });
         let (status, policy) = send(&world.app, "POST", "/v0/create-signature-policy", Some(draft)).await;
 
@@ -874,7 +929,7 @@ mod tests {
                     "description": "Moves diplomas and badges to ML-DSA-65",
                     "templateIds": ["diploma", "badge"],
                     "hiddenTemplateCount": 0,
-                    "schedule": [entry(T1, &["ES256", "ML-DSA-65"]), entry(T2, &["ML-DSA-65"])],
+                    "schedule": [signing(T1, &["ES256", "ML-DSA-65"]), signing(T2, &["ML-DSA-65"])],
                     "warnings": policy["warnings"],
                     "createdAt": T0,
                     "modifiedAt": T0
@@ -884,8 +939,8 @@ mod tests {
         assert_eq!(
             without_messages(&policy["warnings"]),
             json!([
-                { "type": "algorithm-not-ready", "algorithm": "ML-DSA-65", "effectiveFrom": T1 },
-                { "type": "algorithm-not-ready", "algorithm": "ML-DSA-65", "effectiveFrom": T2 }
+                { "type": "key-not-ready", "keyId": "built-in-ml-dsa-65", "algorithm": "ML-DSA-65", "effectiveFrom": T1 },
+                { "type": "key-not-ready", "keyId": "built-in-ml-dsa-65", "algorithm": "ML-DSA-65", "effectiveFrom": T2 }
             ])
         );
     }
@@ -895,7 +950,7 @@ mod tests {
         let world = world().await;
         let created = create(
             &world,
-            json!({ "templateIds": ["diploma"], "schedule": [entry(T1, &["ML-DSA-65"])] }),
+            json!({ "templateIds": ["diploma"], "schedule": [naming(T1, &["ML-DSA-65"])] }),
         )
         .await;
         let id = &created["id"];
@@ -919,7 +974,7 @@ mod tests {
         assert_eq!(policy["name"], "ML-DSA-65 for Diploma");
         assert_eq!(
             without_messages(&policy["warnings"]),
-            json!([{ "type": "algorithm-not-ready", "algorithm": "ML-DSA-65", "effectiveFrom": T1 }])
+            json!([{ "type": "key-not-ready", "keyId": "built-in-ml-dsa-65", "algorithm": "ML-DSA-65", "effectiveFrom": T1 }])
         );
         assert_eq!(policy["summary"]["warnings"], policy["warnings"]);
     }
@@ -964,11 +1019,11 @@ mod tests {
         let world = world().await;
         world.clock.set(T1);
 
-        let body = json!({ "id": "default", "templateIds": [], "schedule": [entry("now", &["EdDSA"])] });
+        let body = json!({ "id": "default", "templateIds": [], "schedule": [naming("now", &["EdDSA"])] });
         let response = send(&world.app, "POST", "/v0/update-signature-policy", Some(body)).await;
 
         let mut expected = default_policy();
-        expected["schedule"] = json!([entry(T0, &["ES256"]), entry(T1, &["EdDSA"])]);
+        expected["schedule"] = json!([signing(T0, &["ES256"]), signing(T1, &["EdDSA"])]);
         expected["modifiedAt"] = json!(T1);
         assert_eq!(response, (StatusCode::OK, expected));
     }
@@ -978,7 +1033,7 @@ mod tests {
         let world = world().await;
         let created = create(
             &world,
-            json!({ "templateIds": ["diploma"], "schedule": [entry("now", &["EdDSA"])] }),
+            json!({ "templateIds": ["diploma"], "schedule": [naming("now", &["EdDSA"])] }),
         )
         .await;
         world.clock.set(T1);
@@ -987,7 +1042,7 @@ mod tests {
             "id": created["id"],
             "name": "Diplomas and badges",
             "templateIds": ["diploma", "badge"],
-            "schedule": [entry(T2, &["ES256"])]
+            "schedule": [naming(T2, &["ES256"])]
         });
         let response = send(&world.app, "POST", "/v0/update-signature-policy", Some(body)).await;
 
@@ -1002,7 +1057,7 @@ mod tests {
                     "hasGeneratedName": false,
                     "templateIds": ["diploma", "badge"],
                     "hiddenTemplateCount": 0,
-                    "schedule": [entry(T0, &["EdDSA"]), entry(T2, &["ES256"])],
+                    "schedule": [signing(T0, &["EdDSA"]), signing(T2, &["ES256"])],
                     "warnings": [],
                     "createdAt": T0,
                     "modifiedAt": T1
@@ -1016,7 +1071,7 @@ mod tests {
         let world = world().await;
         let created = create(
             &world,
-            json!({ "templateIds": ["diploma"], "schedule": [entry("now", &["EdDSA"])] }),
+            json!({ "templateIds": ["diploma"], "schedule": [naming("now", &["EdDSA"])] }),
         )
         .await;
 
@@ -1033,7 +1088,7 @@ mod tests {
 
         let draft = json!({
             "templateIds": ["diploma", "missing"],
-            "schedule": [entry("now", &["ES256"]), entry(T1, &["ML-DSA-65"])]
+            "schedule": [naming("now", &["ES256"]), naming(T1, &["ML-DSA-65"])]
         });
         let (status, validation) = send(&world.app, "POST", "/v0/validate-signature-policy", Some(draft)).await;
 
@@ -1044,7 +1099,7 @@ mod tests {
         );
         assert_eq!(
             without_messages(&validation["warnings"]),
-            json!([{ "type": "algorithm-not-ready", "algorithm": "ML-DSA-65", "effectiveFrom": T1 }])
+            json!([{ "type": "key-not-ready", "keyId": "built-in-ml-dsa-65", "algorithm": "ML-DSA-65", "effectiveFrom": T1 }])
         );
         let policy_id = &validation["summary"]["templates"][0]["current"]["policyId"];
         assert_eq!(
@@ -1074,21 +1129,21 @@ mod tests {
         let world = world().await;
         let created = create(
             &world,
-            json!({ "templateIds": ["diploma"], "schedule": [entry("now", &["EdDSA"])] }),
+            json!({ "templateIds": ["diploma"], "schedule": [naming("now", &["EdDSA"])] }),
         )
         .await;
 
         let draft = json!({
             "id": created["id"],
             "templateIds": ["diploma"],
-            "schedule": [entry(T1, &["RS256"])]
+            "schedule": [naming(T1, &["RS256"])]
         });
         let (status, validation) = send(&world.app, "POST", "/v0/validate-signature-policy", Some(draft)).await;
 
         assert_eq!(status, StatusCode::OK, "{validation}");
         assert_eq!(
             without_messages(&validation["errors"]),
-            json!([{ "type": "algorithm-not-allowed", "algorithm": "RS256", "effectiveFrom": T1 }])
+            json!([{ "type": "key-not-found", "keyId": "built-in-rs256", "effectiveFrom": T1 }])
         );
         assert_eq!(
             validation["summary"]["templates"][0]["current"],
@@ -1102,7 +1157,7 @@ mod tests {
         let world = world().await;
         let created = create(
             &world,
-            json!({ "templateIds": ["diploma"], "schedule": [entry(T1, &["EdDSA"])] }),
+            json!({ "templateIds": ["diploma"], "schedule": [naming(T1, &["EdDSA"])] }),
         )
         .await;
 
@@ -1167,7 +1222,7 @@ mod tests {
 
         let (_, schedules) = send(&world.app, "GET", "/v0/get-template-signing-schedules", None).await;
         let (_, default) = send(&world.app, "GET", "/v0/get-signature-policy/default", None).await;
-        let draft = json!({ "templateIds": ["card"], "schedule": [entry("now", &["EdDSA"])] });
+        let draft = json!({ "templateIds": ["card"], "schedule": [naming("now", &["EdDSA"])] });
         let (_, validation) = send(&world.app, "POST", "/v0/validate-signature-policy", Some(draft)).await;
 
         let card = json!({ "uri": "https://issuer.example/card.png", "alt_text": "A card" });
@@ -1202,61 +1257,38 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn lists_the_signing_algorithms_with_their_readiness() {
+    async fn a_refused_replacement_of_a_key_changes_nothing() {
         let world = world().await;
+        world.clock.set(T1);
+        let policies = all_policies(&world).await;
+        let replace = |key: String, replacement: String| {
+            let body = json!({ "keyId": key, "replacementKeyId": replacement });
+            send(&world.app, "POST", "/v0/replace-signing-key", Some(body))
+        };
 
-        let (status, algorithms) = send(&world.app, "GET", "/v0/get-signing-algorithms", None).await;
+        // The keys of this world are the built-in ones, one per algorithm.
+        let other_algorithm = replace(key_id("ES256"), key_id("EdDSA")).await;
+        let itself = replace(key_id("ES256"), key_id("ES256")).await;
+        let missing = replace("missing".to_string(), key_id("EdDSA")).await;
 
-        let problem = &algorithms[2]["problem"];
-        assert!(
-            problem.as_str().is_some_and(|problem| !problem.is_empty()),
-            "{algorithms}"
+        for refused in [&other_algorithm, &itself] {
+            assert_problem(
+                refused,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "kms#key-not-replaced",
+                "Key Not Replaced",
+            );
+        }
+        assert_eq!(
+            without_messages(&other_algorithm.1["errors"]),
+            json!([{ "type": "replacement-not-allowed", "keyId": key_id("EdDSA"), "algorithm": "EdDSA" }])
         );
         assert_eq!(
-            (status, &algorithms),
-            (
-                StatusCode::OK,
-                &json!([
-                    { "algorithm": "ES256", "ready": true },
-                    { "algorithm": "EdDSA", "ready": true },
-                    { "algorithm": "ML-DSA-65", "ready": false, "problem": problem }
-                ])
-            )
+            without_messages(&itself.1["errors"]),
+            json!([{ "type": "replacement-not-allowed", "keyId": key_id("ES256") }])
         );
-    }
-
-    /// Allows the queries it names and nothing else.
-    struct Allows(Vec<&'static str>);
-
-    #[async_trait]
-    impl AuthorizationChecker for Allows {
-        async fn is_authorized(&self, request: &AuthorizationRequest) -> Result<(), AuthorizationError> {
-            match &request.operation {
-                AuthorizationOperation::Query { operation_name, .. } if self.0.contains(operation_name) => Ok(()),
-                _ => Err(AuthorizationError::Forbidden),
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn reading_the_signing_algorithms_is_an_operation_of_its_own() {
-        let allowed = world_with(true, Some(Arc::new(Allows(vec!["kms.signing_algorithms.list"])))).await;
-        let others = world_with(
-            true,
-            Some(Arc::new(Allows(vec![
-                "kms.signature_policies.list",
-                "kms.signature_policies.get",
-                "kms.verification_policy.get",
-                "library.templates.get",
-            ]))),
-        )
-        .await;
-
-        let (status, algorithms) = send(&allowed.app, "GET", "/v0/get-signing-algorithms", None).await;
-        let refused = send(&others.app, "GET", "/v0/get-signing-algorithms", None).await;
-
-        assert_eq!(status, StatusCode::OK, "{algorithms}");
-        assert_problem(&refused, StatusCode::FORBIDDEN, "authorization#forbidden", "Forbidden");
+        assert_problem(&missing, StatusCode::NOT_FOUND, "kms#key-not-found", "Key Not Found");
+        assert_eq!(all_policies(&world).await, policies);
     }
 
     #[tokio::test]
@@ -1266,7 +1298,7 @@ mod tests {
             &world,
             json!({
                 "templateIds": ["diploma"],
-                "schedule": [entry("now", &["ES256"]), entry(T2, &["ML-DSA-65"])]
+                "schedule": [naming("now", &["ES256"]), naming(T2, &["ML-DSA-65"])]
             }),
         )
         .await;
@@ -1276,14 +1308,14 @@ mod tests {
         let unchanged = json!({
             "id": created["id"],
             "templateIds": ["diploma"],
-            "schedule": [entry("now", &["ES256"]), entry(T2, &["ML-DSA-65"])]
+            "schedule": [naming("now", &["ES256"]), naming(T2, &["ML-DSA-65"])]
         });
         let (_, validation) = send(&world.app, "POST", "/v0/validate-signature-policy", Some(unchanged)).await;
 
         assert_eq!(policies[0]["warnings"], json!([]));
         assert_eq!(
             without_messages(&policies[1]["warnings"]),
-            json!([{ "type": "algorithm-not-ready", "algorithm": "ML-DSA-65", "effectiveFrom": T2 }])
+            json!([{ "type": "key-not-ready", "keyId": "built-in-ml-dsa-65", "algorithm": "ML-DSA-65", "effectiveFrom": T2 }])
         );
         assert_eq!(policies[1]["warnings"], validation["warnings"]);
     }
@@ -1295,10 +1327,10 @@ mod tests {
         let draft = json!({
             "name": "Post-quantum",
             "templateIds": ["diploma", "badge"],
-            "schedule": [entry("now", &["EdDSA"])]
+            "schedule": [naming("now", &["EdDSA"])]
         });
         let (_, named) = send(&world.app, "POST", "/v0/validate-signature-policy", Some(draft)).await;
-        let default = json!({ "id": "default", "templateIds": [], "schedule": [entry("now", &["EdDSA"])] });
+        let default = json!({ "id": "default", "templateIds": [], "schedule": [naming("now", &["EdDSA"])] });
         let (_, default) = send(&world.app, "POST", "/v0/validate-signature-policy", Some(default)).await;
 
         assert_eq!(named["suggestedName"], "EdDSA for 2 templates");
@@ -1311,11 +1343,11 @@ mod tests {
         let world = world().await;
         let created = create(
             &world,
-            json!({ "templateIds": ["diploma"], "schedule": [entry("now", &["EdDSA"])] }),
+            json!({ "templateIds": ["diploma"], "schedule": [naming("now", &["EdDSA"])] }),
         )
         .await;
         world.clock.set(T1);
-        let update = |templates: &[&str], algorithms: &[&str]| json!({ "id": created["id"], "templateIds": templates, "schedule": [entry("now", algorithms)] });
+        let update = |templates: &[&str], algorithms: &[&str]| json!({ "id": created["id"], "templateIds": templates, "schedule": [naming("now", algorithms)] });
 
         let body = update(&["diploma", "badge"], &["EdDSA"]);
         let (_, unchanged) = send(&world.app, "POST", "/v0/update-signature-policy", Some(body)).await;
@@ -1323,10 +1355,10 @@ mod tests {
         let (_, changed) = send(&world.app, "POST", "/v0/update-signature-policy", Some(body)).await;
 
         assert_eq!(unchanged["templateIds"], json!(["diploma", "badge"]));
-        assert_eq!(unchanged["schedule"], json!([entry(T0, &["EdDSA"])]));
+        assert_eq!(unchanged["schedule"], json!([signing(T0, &["EdDSA"])]));
         assert_eq!(
             changed["schedule"],
-            json!([entry(T0, &["EdDSA"]), entry(T1, &["ES256"])])
+            json!([signing(T0, &["EdDSA"]), signing(T1, &["ES256"])])
         );
     }
 
@@ -1339,14 +1371,14 @@ mod tests {
             "id": "default",
             "description": "Signs everything else",
             "templateIds": [],
-            "schedule": [entry("now", &["ES256"])]
+            "schedule": [naming("now", &["ES256"])]
         });
         let (_, signature) = send(&world.app, "POST", "/v0/update-signature-policy", Some(signature)).await;
         let verification = json!({ "schedule": [entry("now", &["EdDSA", "ES256"]), entry(T2, &["ML-DSA-65"])] });
         let (_, verification) = send(&world.app, "POST", "/v0/update-verification-policy", Some(verification)).await;
 
         assert_eq!(signature["description"], "Signs everything else");
-        assert_eq!(signature["schedule"], json!([entry(T0, &["ES256"])]));
+        assert_eq!(signature["schedule"], json!([signing(T0, &["ES256"])]));
         assert_eq!(
             verification["schedule"],
             json!([entry(T0, &["ES256", "EdDSA"]), entry(T2, &["ML-DSA-65"])])
@@ -1358,23 +1390,23 @@ mod tests {
         let world = world().await;
         let created = create(
             &world,
-            json!({ "templateIds": ["diploma"], "schedule": [entry("now", &["EdDSA"]), entry(T1, &["ES256"])] }),
+            json!({ "templateIds": ["diploma"], "schedule": [naming("now", &["EdDSA"]), naming(T1, &["ES256"])] }),
         )
         .await;
         world.clock.set(T2);
         let update = |description: &str, schedule: Value| json!({ "id": created["id"], "description": description, "templateIds": ["diploma"], "schedule": schedule });
 
-        let as_read = update("Diplomas", json!([entry(T0, &["EdDSA"]), entry(T1, &["ES256"])]));
+        let as_read = update("Diplomas", json!([naming(T0, &["EdDSA"]), naming(T1, &["ES256"])]));
         let (_, unchanged) = send(&world.app, "POST", "/v0/update-signature-policy", Some(as_read)).await;
-        let changed = update("Diplomas", json!([entry(T0, &["ES256"]), entry(T1, &["ES256"])]));
+        let changed = update("Diplomas", json!([naming(T0, &["ES256"]), naming(T1, &["ES256"])]));
         let refused = send(&world.app, "POST", "/v0/update-signature-policy", Some(changed)).await;
-        let from_now = update("Diplomas", json!([entry("now", &["EdDSA"]), entry(T1, &["ES256"])]));
+        let from_now = update("Diplomas", json!([naming("now", &["EdDSA"]), naming(T1, &["ES256"])]));
         let (_, reverted) = send(&world.app, "POST", "/v0/update-signature-policy", Some(from_now)).await;
 
         assert_eq!(unchanged["description"], "Diplomas");
         assert_eq!(
             unchanged["schedule"],
-            json!([entry(T0, &["EdDSA"]), entry(T1, &["ES256"])])
+            json!([signing(T0, &["EdDSA"]), signing(T1, &["ES256"])])
         );
         assert_refusal(
             &refused,
@@ -1385,7 +1417,11 @@ mod tests {
         );
         assert_eq!(
             reverted["schedule"],
-            json!([entry(T0, &["EdDSA"]), entry(T1, &["ES256"]), entry(T2, &["EdDSA"])])
+            json!([
+                signing(T0, &["EdDSA"]),
+                signing(T1, &["ES256"]),
+                signing(T2, &["EdDSA"])
+            ])
         );
     }
 
@@ -1394,23 +1430,23 @@ mod tests {
         let world = world().await;
         let created = create(
             &world,
-            json!({ "templateIds": ["diploma"], "schedule": [entry(T2, &["EdDSA"])] }),
+            json!({ "templateIds": ["diploma"], "schedule": [naming(T2, &["EdDSA"])] }),
         )
         .await;
         world.clock.set(T1);
         let update =
             |schedule: Value| json!({ "id": created["id"], "templateIds": ["diploma", "badge"], "schedule": schedule });
 
-        let as_read = update(json!([entry(T2, &["EdDSA"])]));
+        let as_read = update(json!([naming(T2, &["EdDSA"])]));
         let (_, unchanged) = send(&world.app, "POST", "/v0/update-signature-policy", Some(as_read)).await;
-        let from_now = update(json!([entry("now", &["ES256"]), entry(T2, &["EdDSA"])]));
+        let from_now = update(json!([naming("now", &["ES256"]), naming(T2, &["EdDSA"])]));
         let (_, started) = send(&world.app, "POST", "/v0/update-signature-policy", Some(from_now)).await;
 
         assert_eq!(unchanged["templateIds"], json!(["diploma", "badge"]));
-        assert_eq!(unchanged["schedule"], json!([entry(T2, &["EdDSA"])]));
+        assert_eq!(unchanged["schedule"], json!([signing(T2, &["EdDSA"])]));
         assert_eq!(
             started["schedule"],
-            json!([entry(T1, &["ES256"]), entry(T2, &["EdDSA"])])
+            json!([signing(T1, &["ES256"]), signing(T2, &["EdDSA"])])
         );
     }
 
@@ -1462,7 +1498,7 @@ mod tests {
     #[tokio::test]
     async fn an_unknown_signature_policy_is_not_found() {
         let world = world().await;
-        let draft = json!({ "id": "missing", "templateIds": ["diploma"], "schedule": [entry("now", &["ES256"])] });
+        let draft = json!({ "id": "missing", "templateIds": ["diploma"], "schedule": [naming("now", &["ES256"])] });
 
         for (method, uri, body) in [
             ("GET", "/v0/get-signature-policy/missing", None),
@@ -1522,22 +1558,22 @@ mod tests {
         let world = world().await;
         let diplomas = create(
             &world,
-            json!({ "templateIds": ["diploma"], "schedule": [entry("now", &["EdDSA"])] }),
+            json!({ "templateIds": ["diploma"], "schedule": [naming("now", &["EdDSA"])] }),
         )
         .await;
         let badges = create(
             &world,
-            json!({ "templateIds": ["badge"], "schedule": [entry("now", &["EdDSA"])] }),
+            json!({ "templateIds": ["badge"], "schedule": [naming("now", &["EdDSA"])] }),
         )
         .await;
         let conflict = json!([{ "type": "policy-conflict", "templateId": "diploma", "policyId": diplomas["id"] }]);
 
-        let draft = json!({ "templateIds": ["diploma"], "schedule": [entry("now", &["ES256"])] });
+        let draft = json!({ "templateIds": ["diploma"], "schedule": [naming("now", &["ES256"])] });
         let created = send(&world.app, "POST", "/v0/create-signature-policy", Some(draft)).await;
         let draft = json!({
             "id": badges["id"],
             "templateIds": ["badge", "diploma"],
-            "schedule": [entry(T0, &["EdDSA"])]
+            "schedule": [naming(T0, &["EdDSA"])]
         });
         let updated = send(&world.app, "POST", "/v0/update-signature-policy", Some(draft)).await;
 
@@ -1566,15 +1602,15 @@ mod tests {
         let not_signable = json!([{ "type": "format-not-signable", "templateId": "card", "effectiveFrom": T1 }]);
         let cards = create(
             &world,
-            json!({ "templateIds": ["card"], "schedule": [entry("now", &["ES256"])] }),
+            json!({ "templateIds": ["card"], "schedule": [naming("now", &["ES256"])] }),
         )
         .await;
         world.clock.set(T1);
 
         let draft =
-            json!({ "id": cards["id"], "templateIds": ["card"], "schedule": [entry("now", &["ES256", "EdDSA"])] });
+            json!({ "id": cards["id"], "templateIds": ["card"], "schedule": [naming("now", &["ES256", "EdDSA"])] });
         let updated = send(&world.app, "POST", "/v0/update-signature-policy", Some(draft)).await;
-        let draft = json!({ "id": "default", "templateIds": [], "schedule": [entry("now", &["ES256", "EdDSA"])] });
+        let draft = json!({ "id": "default", "templateIds": [], "schedule": [naming("now", &["ES256", "EdDSA"])] });
         let default = send(&world.app, "POST", "/v0/update-signature-policy", Some(draft)).await;
         let body = json!({ "id": cards["id"] });
         let deleted = send(&world.app, "POST", "/v0/delete-signature-policy", Some(body)).await;
@@ -1605,12 +1641,12 @@ mod tests {
     async fn a_refused_signature_policy_is_an_invalid_policy() {
         let world = world().await;
 
-        // An algorithm policies can't name is a finding, not a body that doesn't match the schema.
-        let draft = json!({ "templateIds": [], "schedule": [entry("now", &["RS256"])] });
+        // A key that doesn't exist is a finding, not a body that doesn't match the schema.
+        let draft = json!({ "templateIds": [], "schedule": [naming("now", &["RS256"])] });
         let unnameable = send(&world.app, "POST", "/v0/create-signature-policy", Some(draft)).await;
-        let draft = json!({ "templateIds": ["diploma"], "schedule": [entry("now", &["ML-DSA-65"])] });
+        let draft = json!({ "templateIds": ["diploma"], "schedule": [naming("now", &["ML-DSA-65"])] });
         let not_ready = send(&world.app, "POST", "/v0/create-signature-policy", Some(draft)).await;
-        let draft = json!({ "id": "default", "templateIds": [], "schedule": [entry("now", &[])] });
+        let draft = json!({ "id": "default", "templateIds": [], "schedule": [naming("now", &[])] });
         let empty = send(&world.app, "POST", "/v0/update-signature-policy", Some(draft)).await;
 
         for (response, errors) in [
@@ -1618,17 +1654,14 @@ mod tests {
                 unnameable,
                 json!([
                     { "type": "no-templates" },
-                    { "type": "algorithm-not-allowed", "algorithm": "RS256", "effectiveFrom": T0 }
+                    { "type": "key-not-found", "keyId": "built-in-rs256", "effectiveFrom": T0 }
                 ]),
             ),
             (
                 not_ready,
-                json!([{ "type": "algorithm-not-ready", "algorithm": "ML-DSA-65", "effectiveFrom": T0 }]),
+                json!([{ "type": "key-not-ready", "keyId": "built-in-ml-dsa-65", "algorithm": "ML-DSA-65", "effectiveFrom": T0 }]),
             ),
-            (
-                empty,
-                json!([{ "type": "entry-without-algorithm", "effectiveFrom": T0 }]),
-            ),
+            (empty, json!([{ "type": "entry-without-key", "effectiveFrom": T0 }])),
         ] {
             assert_refusal(
                 &response,
@@ -1666,7 +1699,7 @@ mod tests {
     async fn a_malformed_effective_from_does_not_match_the_schema() {
         let world = world().await;
 
-        let draft = json!({ "templateIds": ["diploma"], "schedule": [entry("tomorrow", &["ES256"])] });
+        let draft = json!({ "templateIds": ["diploma"], "schedule": [naming("tomorrow", &["ES256"])] });
         let signature = send(&world.app, "POST", "/v0/create-signature-policy", Some(draft)).await;
         let body = json!({ "schedule": [entry("2026-03-01", &["ES256"])] });
         let verification = send(&world.app, "POST", "/v0/update-verification-policy", Some(body)).await;
@@ -1682,8 +1715,8 @@ mod tests {
     }
 
     fn every_endpoint() -> [(&'static str, &'static str, Option<Value>); 10] {
-        let draft = json!({ "templateIds": ["diploma"], "schedule": [entry("now", &["ES256"])] });
-        let update = json!({ "id": "default", "templateIds": [], "schedule": [entry("now", &["EdDSA"])] });
+        let draft = json!({ "templateIds": ["diploma"], "schedule": [naming("now", &["ES256"])] });
+        let update = json!({ "id": "default", "templateIds": [], "schedule": [naming("now", &["EdDSA"])] });
 
         [
             ("GET", "/v0/get-all-signature-policies", None),
@@ -1693,7 +1726,11 @@ mod tests {
             ("POST", "/v0/delete-signature-policy", Some(json!({ "id": "default" }))),
             ("POST", "/v0/validate-signature-policy", Some(draft)),
             ("GET", "/v0/get-template-signing-schedules", None),
-            ("GET", "/v0/get-signing-algorithms", None),
+            (
+                "POST",
+                "/v0/replace-signing-key",
+                Some(json!({ "keyId": "built-in-es256", "replacementKeyId": "built-in-eddsa" })),
+            ),
             ("GET", "/v0/get-verification-policy", None),
             (
                 "POST",

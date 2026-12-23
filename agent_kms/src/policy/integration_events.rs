@@ -1,15 +1,16 @@
-use crate::policy::schedule::ScheduleEntry;
+use crate::policy::schedule::{ScheduleEntry, SigningEntry};
 use crate::policy::signature::{
     aggregate::{SignaturePolicies, DEFAULT_POLICY_ID},
     event::SignaturePolicyEvent,
 };
 use crate::policy::verification::{aggregate::VerificationPolicy, event::VerificationPolicyEvent};
+use chrono::{DateTime, Utc};
 use cqrs_es::EventEnvelope;
 use serde::{Deserialize, Serialize};
 use shared_kernel::event_bus::CloudEvent;
 use shared_kernel::{IntegrationEvent, ProjectIntegrationEvent};
 
-/// Public integration events emitted when Signature Policies change. A Signature Policy names the algorithms the
+/// Public integration events emitted when Signature Policies change. A Signature Policy names the keys the
 /// credentials of a set of templates are signed with, as a Schedule.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, IntegrationEvent)]
 #[serde(tag = "type", content = "data")]
@@ -21,8 +22,9 @@ pub enum SignaturePolicyIntegrationEvent {
         /// Unique identifier of the policy: `default`.
         #[integration_event(subject)]
         policy_id: String,
-        /// Schedule of the policy: entries of `effectiveFrom` (RFC 3339, UTC) and `algorithms`.
-        schedule: Vec<ScheduleEntry>,
+        /// Schedule of the policy: entries of `effectiveFrom` (RFC 3339, UTC) and `keys`, each an `id` and its
+        /// `algorithm`.
+        schedule: Vec<SigningEntry>,
     },
     /// Signature Policy created.
     #[serde(rename = "com.impierce.unicore.signature_policy.created")]
@@ -34,8 +36,9 @@ pub enum SignaturePolicyIntegrationEvent {
         name: Option<String>,
         /// Identifiers of the templates the policy names.
         template_ids: Vec<String>,
-        /// Schedule of the policy: entries of `effectiveFrom` (RFC 3339, UTC) and `algorithms`.
-        schedule: Vec<ScheduleEntry>,
+        /// Schedule of the policy: entries of `effectiveFrom` (RFC 3339, UTC) and `keys`, each an `id` and its
+        /// `algorithm`.
+        schedule: Vec<SigningEntry>,
     },
     /// Signature Policy updated. Carries the policy as it is from now on.
     #[serde(rename = "com.impierce.unicore.signature_policy.updated")]
@@ -47,8 +50,9 @@ pub enum SignaturePolicyIntegrationEvent {
         name: Option<String>,
         /// Identifiers of the templates the policy names. Empty for the Default.
         template_ids: Vec<String>,
-        /// Schedule of the policy: entries of `effectiveFrom` (RFC 3339, UTC) and `algorithms`.
-        schedule: Vec<ScheduleEntry>,
+        /// Schedule of the policy: entries of `effectiveFrom` (RFC 3339, UTC) and `keys`, each an `id` and its
+        /// `algorithm`.
+        schedule: Vec<SigningEntry>,
     },
     /// Signature Policy deleted.
     #[serde(rename = "com.impierce.unicore.signature_policy.deleted")]
@@ -56,6 +60,18 @@ pub enum SignaturePolicyIntegrationEvent {
         /// Unique identifier of the deleted policy.
         #[integration_event(subject)]
         policy_id: String,
+    },
+    /// Signing key replaced by another in every Signature Policy. Each policy this changed is told by an `updated`
+    /// event.
+    #[serde(rename = "com.impierce.unicore.signature_policy.key_replaced")]
+    SigningKeyReplaced {
+        /// Unique identifier of the replaced key, which no new Schedule entry names from now on.
+        #[integration_event(subject)]
+        key_id: String,
+        /// Unique identifier of the key that signs instead.
+        replacement_key_id: String,
+        /// Moment from which the replacement signs instead (RFC 3339, UTC).
+        effective_from: DateTime<Utc>,
     },
 }
 
@@ -91,6 +107,16 @@ impl From<SignaturePolicyEvent> for SignaturePolicyIntegrationEvent {
                 schedule,
             },
             SignaturePolicyEvent::SignaturePolicyDeleted { policy_id } => Self::SignaturePolicyDeleted { policy_id },
+            SignaturePolicyEvent::SigningKeyReplaced {
+                key_id,
+                replacement_key_id,
+                effective_from,
+                ..
+            } => Self::SigningKeyReplaced {
+                key_id,
+                replacement_key_id,
+                effective_from,
+            },
         }
     }
 }

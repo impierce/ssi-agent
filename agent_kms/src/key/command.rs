@@ -11,6 +11,8 @@ pub enum KeyCommand {
     CreateKey { reference: KeyReference },
     /// Records a key that already existed in its provider.
     ImportKey { reference: KeyReference },
+    /// Records that the key is being deleted: it is taken out of what it is published in, and isn't published again.
+    StartKeyDeletion,
     /// Records that the key was deleted from its provider.
     DeleteKey,
 }
@@ -22,7 +24,7 @@ impl CommandOperation for KeyOperation {
         match self {
             Self::CreateKey => "kms.keys.create",
             Self::ImportKey => "kms.keys.import",
-            Self::DeleteKey => "kms.keys.delete",
+            Self::StartKeyDeletion | Self::DeleteKey => "kms.keys.delete",
         }
     }
 }

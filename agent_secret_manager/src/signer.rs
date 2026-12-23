@@ -6,12 +6,14 @@ use identity_kit::jose::{JwsAlgorithm, SignError, Signer};
 use std::sync::Arc;
 
 /// Signs for one verification method of the [`Subject`], with that method as `kid`, as IdentityKit's [`Signer`]. It
-/// signs with the method's key even when another method is selected to sign in the meantime, so that its signatures
-/// always verify with the key their `kid` names.
+/// signs with the method's key even when another method signs for its algorithm in the meantime, so that its
+/// signatures always verify with the key their `kid` names.
 pub struct SubjectSigner {
     subject: Arc<Subject>,
     method: DidUrl,
     alg: JwsAlgorithm,
+    /// Whether only the method's own key signs, and never a configured issuer key.
+    own_key_only: bool,
 }
 
 impl SubjectSigner {
@@ -25,9 +27,26 @@ impl SubjectSigner {
         Some(Self::for_method(subject, method, alg))
     }
 
-    /// A signer for the verification method `method`, whose key signs with `alg`.
+    /// A signer for the verification method `method`, whose key signs with `alg`: its own key if it has one, else
+    /// the configured issuer key for `alg`.
     pub fn for_method(subject: Arc<Subject>, method: DidUrl, alg: JwsAlgorithm) -> Self {
-        Self { subject, method, alg }
+        Self {
+            subject,
+            method,
+            alg,
+            own_key_only: false,
+        }
+    }
+
+    /// A signer for the verification method `method` that signs with the method's own key of `alg` only, such as a
+    /// KMS key. It fails to sign when the method has no key of its own: no configured issuer key signs in its place.
+    pub fn for_own_key(subject: Arc<Subject>, method: DidUrl, alg: JwsAlgorithm) -> Self {
+        Self {
+            subject,
+            method,
+            alg,
+            own_key_only: true,
+        }
     }
 
     /// The verification method this signer signs for, which its signatures name as `kid`.
@@ -47,10 +66,14 @@ impl Signer for SubjectSigner {
     }
 
     async fn sign(&self, signing_input: &[u8]) -> Result<Vec<u8>, SignError> {
-        self.subject
-            .sign_for_method(&self.method, self.alg, signing_input)
-            .await
-            .map_err(SignError::msg)
+        if self.own_key_only {
+            self.subject.sign_with_method_key(&self.method, signing_input).await
+        } else {
+            self.subject
+                .sign_for_method(&self.method, self.alg, signing_input)
+                .await
+        }
+        .map_err(SignError::msg)
     }
 }
 
@@ -103,7 +126,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn signs_with_the_key_its_kid_names_after_another_key_is_selected() {
+    async fn signs_with_the_key_its_kid_names_after_another_method_signs_for_its_algorithm() {
         let subject = Arc::new(Subject::test_subject().await);
         let store: Arc<dyn KeyStore> = Arc::new(InMemoryKeyStore::new());
         let key = store
@@ -130,6 +153,48 @@ mod tests {
 
         let signature = signer.sign(b"message").await.unwrap();
 
+        assert!(DefaultVerifier
+            .verify(JwsAlgorithm::ES256, b"message", &signature, key.public_jwk())
+            .is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_signer_for_a_method_s_own_key_never_signs_with_a_configured_key() {
+        let subject = Arc::new(Subject::test_subject().await);
+        let store: Arc<dyn KeyStore> = Arc::new(InMemoryKeyStore::new());
+        let key = store
+            .generate(KeySpec::new(KeyType::P256, JwsAlgorithm::ES256))
+            .await
+            .unwrap();
+        let key = KeySigner::new(store, key, JwsAlgorithm::ES256).await.unwrap();
+        let method: DidUrl = "did:web:example.org#own-key".parse().unwrap();
+        let own = SubjectSigner::for_own_key(subject.clone(), method.clone(), JwsAlgorithm::ES256);
+        let either = SubjectSigner::for_method(subject.clone(), method.clone(), JwsAlgorithm::ES256);
+
+        // The configured issuer key signs for a method without a key, but not in the place of a key of its own.
+        let configured = either.sign(b"message").await;
+        let not_loaded = own.sign(b"message").await.unwrap_err();
+        subject
+            .set_method_key(
+                method.clone(),
+                MethodKey::Unavailable("its provider is unreachable".into()),
+            )
+            .await;
+        let unavailable = own.sign(b"message").await.unwrap_err();
+        subject
+            .set_method_key(method, MethodKey::Available(Box::new(key.clone())))
+            .await;
+        let signature = own.sign(b"message").await.unwrap();
+
+        assert!(configured.is_ok());
+        assert_eq!(
+            not_loaded.to_string(),
+            "The key of `did:web:example.org#own-key` can't sign: it isn't loaded"
+        );
+        assert_eq!(
+            unavailable.to_string(),
+            "The key of `did:web:example.org#own-key` can't sign: its provider is unreachable"
+        );
         assert!(DefaultVerifier
             .verify(JwsAlgorithm::ES256, b"message", &signature, key.public_jwk())
             .is_ok());

@@ -1,6 +1,7 @@
 use crate::policy::finding::{Finding, FindingType};
-use crate::policy::ports::{TemplateInfo, TemplateStatus};
-use crate::policy::schedule::{self, ScheduleEntry};
+use crate::policy::keys::KeyUsage;
+use crate::policy::ports::{built_in_key_id, TemplateInfo, TemplateStatus};
+use crate::policy::schedule::{self, Drafted, EffectiveFrom, EntryKey, SigningEntry};
 use crate::policy::signature::{
     command::{SignaturePolicyCommand, SignaturePolicyDraft},
     error::SignaturePolicyError,
@@ -19,11 +20,8 @@ pub const DEFAULT_POLICY_ID: &str = "default";
 /// The name of the Default Signature Policy.
 pub const DEFAULT_POLICY_NAME: &str = "Default";
 
-/// The most algorithms an entry of a Signature Policy names: two, for Dual Signing.
-pub const MAX_SIGNING_ALGORITHMS: usize = 2;
-
-/// Names the algorithms the credentials of a set of templates are signed with, as a Schedule. It names algorithms,
-/// never keys: which key signs for an algorithm remains the signing key selected for it.
+/// Names the keys the credentials of a set of templates are signed with, as a Schedule. The algorithm of a signature
+/// follows from its key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignaturePolicy {
     pub id: String,
@@ -36,7 +34,7 @@ pub struct SignaturePolicy {
     /// Default.
     pub template_ids: Vec<String>,
     /// Every entry, those of the past included, by `effective_from`.
-    pub schedule: Vec<ScheduleEntry>,
+    pub schedule: Vec<SigningEntry>,
     pub created_at: DateTime<Utc>,
     pub modified_at: DateTime<Utc>,
 }
@@ -52,10 +50,10 @@ impl SignaturePolicy {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedEntry {
     pub policy_id: String,
-    pub entry: ScheduleEntry,
+    pub entry: SigningEntry,
 }
 
-/// An entry that decides for the credentials of a template, with algorithms that can't sign them.
+/// An entry that decides for the credentials of a template, with keys whose algorithms can't sign them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unsignable {
     pub template_id: String,
@@ -111,6 +109,10 @@ pub enum Target<'a> {
 pub struct SignaturePolicies {
     /// The policies by ID: the Default first, the others in the order they were created.
     pub policies: IndexMap<String, SignaturePolicy>,
+    /// The keys that were replaced by another, in the order they were, each with the moment its replacement signs
+    /// instead. A new entry names none of them, and none signs from that moment on.
+    #[serde(default)]
+    pub retired_keys: IndexMap<String, DateTime<Utc>>,
 }
 
 impl SignaturePolicies {
@@ -169,6 +171,28 @@ impl SignaturePolicies {
         self.resolve(template_id, start)
     }
 
+    /// How the policies use the key `key_id` at `at`, and the policy with the entry that tells it.
+    #[must_use]
+    pub fn usage(&self, key_id: &str, at: DateTime<Utc>) -> (KeyUsage, Option<&SignaturePolicy>) {
+        let mut usage = (KeyUsage::Unused, None);
+        for policy in self.policies.values() {
+            let in_force = schedule::entry_at(&policy.schedule, at);
+            for entry in policy.schedule.iter().filter(|entry| entry.names(key_id)) {
+                let of_entry = if Some(entry) == in_force {
+                    KeyUsage::Signing
+                } else if entry.effective_from > at {
+                    KeyUsage::Scheduled
+                } else {
+                    KeyUsage::Past
+                };
+                if rank(of_entry) < rank(usage.0) {
+                    usage = (of_entry, Some(policy));
+                }
+            }
+        }
+        usage
+    }
+
     /// Every entry that decides for the credentials of `template_id` from `now` on, in the order they start, each
     /// with the start of the one after it.
     fn entries_from(&self, template_id: &str, now: DateTime<Utc>) -> Vec<(ResolvedEntry, Option<DateTime<Utc>>)> {
@@ -188,8 +212,8 @@ impl SignaturePolicies {
         entries.into_iter().zip(ends).collect()
     }
 
-    /// Every entry that decides from `now` on for one of `templates` whose credentials its algorithms can't sign. An
-    /// archived template is left out.
+    /// Every entry that decides from `now` on for one of `templates` whose credentials the algorithms of its keys
+    /// can't sign. An archived template is left out.
     #[must_use]
     pub fn unsignable(&self, templates: &[TemplateInfo], now: DateTime<Utc>) -> Vec<Unsignable> {
         let mut unsignable = Vec::new();
@@ -198,7 +222,7 @@ impl SignaturePolicies {
             template.status != TemplateStatus::Archived && !template.format.obstacles(&POLICY_ALGORITHMS).is_empty()
         }) {
             for (resolved, until) in self.entries_from(&template.id, now) {
-                for (algorithm, obstacle) in template.format.obstacles(&resolved.entry.algorithms) {
+                for (algorithm, obstacle) in template.format.obstacles(&resolved.entry.algorithms()) {
                     unsignable.push(Unsignable {
                         template_id: template.id.clone(),
                         resolved: resolved.clone(),
@@ -244,7 +268,90 @@ impl SignaturePolicies {
             .collect()
     }
 
-    /// The policy that saving `draft` at `now` stores.
+    /// The Schedule that saving the entries `draft` at `now` gives a policy whose Schedule is `stored`, with the keys
+    /// `keys` to name.
+    ///
+    /// # Errors
+    ///
+    /// Returns every reason `draft` is refused: those of the Schedule, each new entry that names a key that doesn't
+    /// exist or was replaced, and each stored entry that would keep a replaced key signing once its replacement signs
+    /// instead, such as when the entries a replacement gave the policy are left out.
+    pub fn plan_schedule(
+        &self,
+        stored: &[SigningEntry],
+        draft: &[schedule::SigningEntryDraft],
+        now: DateTime<Utc>,
+        keys: &[EntryKey],
+    ) -> Result<Vec<SigningEntry>, Vec<Finding>> {
+        // An entry of the past may name a key that is deleted by now: repeating it is no reason to refuse.
+        let mut known = keys.to_vec();
+        for key in stored.iter().flat_map(|entry| &entry.keys) {
+            if !known.iter().any(|known| known.id == key.id) {
+                known.push(key.clone());
+            }
+        }
+
+        let schedule = schedule::merge_signing(stored, draft, now, &known)?;
+
+        let now = schedule::whole_seconds(now);
+        let mut findings = Vec::new();
+        for (index, entry) in schedule.iter().enumerate() {
+            if stored.contains(entry) {
+                let ends = schedule.get(index + 1).map(|next| next.effective_from);
+                let lasts_beyond = |moment: DateTime<Utc>| ends.is_none_or(|ends| ends > moment);
+                for key in &entry.keys {
+                    let Some(replaced_from) = self.retired_keys.get(&key.id).copied() else {
+                        continue;
+                    };
+                    if lasts_beyond(replaced_from) && lasts_beyond(now) {
+                        findings.push(
+                            Finding::new(
+                                FindingType::KeyRetired,
+                                format!(
+                                    "The key `{}` was replaced by another from {replaced_from}, and this Schedule \
+                                     would keep it signing after that.",
+                                    key.id
+                                ),
+                            )
+                            .with_key(&key.id)
+                            .with_algorithm(key.algorithm.as_str())
+                            .with_effective_from(entry.effective_from),
+                        );
+                    }
+                }
+                continue;
+            }
+            for key in &entry.keys {
+                if !keys.iter().any(|known| known.id == key.id) {
+                    findings.push(
+                        Finding::new(FindingType::KeyNotFound, format!("No key `{}` exists.", key.id))
+                            .with_key(&key.id)
+                            .with_effective_from(entry.effective_from),
+                    );
+                } else if self.retired_keys.contains_key(&key.id) {
+                    findings.push(
+                        Finding::new(
+                            FindingType::KeyRetired,
+                            format!(
+                                "The key `{}` was replaced by another, so a new entry can't name it.",
+                                key.id
+                            ),
+                        )
+                        .with_key(&key.id)
+                        .with_algorithm(key.algorithm.as_str())
+                        .with_effective_from(entry.effective_from),
+                    );
+                }
+            }
+        }
+        if findings.is_empty() {
+            Ok(schedule)
+        } else {
+            Err(findings)
+        }
+    }
+
+    /// The policy that saving `draft` at `now` stores, with the keys `keys` to name.
     ///
     /// # Errors
     ///
@@ -255,6 +362,7 @@ impl SignaturePolicies {
         target: Target<'_>,
         draft: &SignaturePolicyDraft,
         now: DateTime<Utc>,
+        keys: &[EntryKey],
     ) -> Result<SignaturePolicy, SignaturePolicyError> {
         let now = schedule::whole_seconds(now);
         let (policy_id, stored) = match target {
@@ -309,16 +417,17 @@ impl SignaturePolicies {
             }
         }
 
-        let schedule = schedule::merge(
-            stored.map_or(&[], |stored| stored.schedule.as_slice()),
-            &draft.schedule,
-            now,
-            Some(MAX_SIGNING_ALGORITHMS),
-        )
-        .unwrap_or_else(|schedule_findings| {
-            findings.extend(schedule_findings);
-            Vec::new()
-        });
+        let schedule = self
+            .plan_schedule(
+                stored.map_or(&[], |stored| stored.schedule.as_slice()),
+                &draft.schedule,
+                now,
+                keys,
+            )
+            .unwrap_or_else(|schedule_findings| {
+                findings.extend(schedule_findings);
+                Vec::new()
+            });
 
         if !findings.is_empty() {
             return Err(SignaturePolicyError::Refused(findings));
@@ -349,8 +458,116 @@ impl SignaturePolicies {
         self
     }
 
+    /// What replacing `key` by `replacement` from `effective_from` on, at `now`, changes: each policy with an entry
+    /// that names `key` then, with the Schedule it gets. In force until `effective_from`, `key` keeps signing.
+    ///
+    /// # Errors
+    ///
+    /// Fails with every [`Finding`] that refuses the replacement.
+    pub fn plan_replacement(
+        &self,
+        key: &EntryKey,
+        replacement: &EntryKey,
+        effective_from: EffectiveFrom,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<SignaturePolicy>, SignaturePolicyError> {
+        let now = schedule::whole_seconds(now);
+        let start = effective_from.at(now);
+        let mut findings = Vec::new();
+
+        findings.extend(mismatch(key, replacement));
+        if start < now {
+            findings.push(
+                Finding::new(FindingType::EntryInPast, format!("{start} lies in the past.")).with_effective_from(start),
+            );
+        }
+        if !findings.is_empty() {
+            return Err(SignaturePolicyError::ReplacementRefused(findings));
+        }
+
+        let replaced = |keys: &[EntryKey]| -> Vec<EntryKey> {
+            keys.iter()
+                .map(|named| if named.id == key.id { replacement } else { named })
+                .cloned()
+                .collect()
+        };
+
+        let mut changed = Vec::new();
+        for policy in self.policies.values() {
+            let mut names_key = false;
+            // The entries of the future, of which those from `start` on name the replacement.
+            let mut draft: Vec<Drafted<Vec<EntryKey>>> = policy
+                .schedule
+                .iter()
+                .filter(|entry| entry.effective_from > now)
+                .map(|entry| {
+                    let replace = entry.effective_from >= start && entry.names(&key.id);
+                    names_key |= replace;
+                    Drafted {
+                        effective_from: EffectiveFrom::At(entry.effective_from),
+                        content: Some(if replace {
+                            replaced(&entry.keys)
+                        } else {
+                            entry.keys.clone()
+                        }),
+                    }
+                })
+                .collect();
+            // What is in force at `start` names the replacement from then on.
+            if let Some(in_force) = schedule::entry_at(&policy.schedule, start)
+                .filter(|entry| entry.names(&key.id) && (entry.effective_from < start || entry.effective_from <= now))
+            {
+                names_key = true;
+                draft.push(Drafted {
+                    effective_from: if start == now {
+                        EffectiveFrom::Now
+                    } else {
+                        EffectiveFrom::At(start)
+                    },
+                    content: Some(replaced(&in_force.keys)),
+                });
+            }
+            if !names_key {
+                continue;
+            }
+
+            match schedule::merge_entries(&policy.schedule, draft, now, Vec::new()) {
+                Ok(schedule) => changed.push(SignaturePolicy {
+                    schedule,
+                    modified_at: now,
+                    ..policy.clone()
+                }),
+                Err(refusals) => findings.extend(refusals.into_iter().map(|finding| Finding {
+                    message: format!(
+                        "In the Signature Policy `{}`: {}",
+                        policy.name.as_deref().unwrap_or(&policy.id),
+                        finding.message
+                    ),
+                    ..finding.with_policy(&policy.id)
+                })),
+            }
+        }
+
+        // A key no entry names from then on has nothing to be replaced in.
+        if findings.is_empty() && changed.is_empty() {
+            findings.push(
+                Finding::new(
+                    FindingType::ReplacementNotAllowed,
+                    format!("No Signature Policy names the key `{}` from {start} on.", key.id),
+                )
+                .with_key(&key.id)
+                .with_effective_from(start),
+            );
+        }
+        if findings.is_empty() {
+            Ok(changed)
+        } else {
+            Err(SignaturePolicyError::ReplacementRefused(findings))
+        }
+    }
+
     /// Refuses to save `policy` when one of its entries, or of the Default for a template it no longer names, would
-    /// decide for a template whose credentials its algorithms can't sign.
+    /// decide for a template whose credentials the algorithms of its keys can't sign.
     fn signable_with(
         &self,
         policy: &SignaturePolicy,
@@ -363,6 +580,74 @@ impl SignaturePolicies {
         } else {
             Err(SignaturePolicyError::Refused(findings))
         }
+    }
+}
+
+/// The order in which a use of a key tells how the key is used.
+fn rank(usage: KeyUsage) -> u8 {
+    match usage {
+        KeyUsage::Signing => 0,
+        KeyUsage::Scheduled => 1,
+        KeyUsage::Past => 2,
+        KeyUsage::Unused => 3,
+    }
+}
+
+/// Why `replacement` can't replace `key` whatever the policies say: it is the key itself, or signs with another
+/// algorithm.
+fn mismatch(key: &EntryKey, replacement: &EntryKey) -> Option<Finding> {
+    if key.id == replacement.id {
+        Some(
+            Finding::new(
+                FindingType::ReplacementNotAllowed,
+                format!("The key `{}` can't replace itself.", key.id),
+            )
+            .with_key(&replacement.id),
+        )
+    } else if key.algorithm != replacement.algorithm {
+        Some(
+            Finding::new(
+                FindingType::ReplacementNotAllowed,
+                format!(
+                    "The key `{}` signs with {}, and the key `{}` with {}: a key is replaced by one of its \
+                     algorithm.",
+                    key.id, key.algorithm, replacement.id, replacement.algorithm
+                ),
+            )
+            .with_key(&replacement.id)
+            .with_algorithm(replacement.algorithm.as_str()),
+        )
+    } else {
+        None
+    }
+}
+
+/// The event of the Default Signature Policy as it starts: with the built-in keys, which every issuer has.
+fn seeded(seeded_at: DateTime<Utc>) -> SignaturePolicyEvent {
+    SignaturePolicyEvent::DefaultSignaturePolicySeeded {
+        schedule: vec![SigningEntry {
+            effective_from: seeded_at,
+            keys: DEFAULT_SIGNATURE_POLICY_SEED
+                .into_iter()
+                .map(|algorithm| EntryKey {
+                    id: built_in_key_id(algorithm),
+                    algorithm,
+                })
+                .collect(),
+        }],
+        seeded_at,
+    }
+}
+
+/// The event of `policy` as it is from now on.
+fn updated(policy: SignaturePolicy) -> SignaturePolicyEvent {
+    SignaturePolicyEvent::SignaturePolicyUpdated {
+        policy_id: policy.id,
+        name: policy.name,
+        description: policy.description,
+        template_ids: policy.template_ids,
+        schedule: policy.schedule,
+        modified_at: policy.modified_at,
     }
 }
 
@@ -380,35 +665,27 @@ impl Aggregate for SignaturePolicies {
         _services: &Self::Services,
         sink: &EventSink<Self>,
     ) -> Result<(), Self::Error> {
-        use SignaturePolicyCommand::{CreatePolicy, DeletePolicy, SeedDefaultPolicy, UpdatePolicy};
-        use SignaturePolicyEvent::{
-            DefaultSignaturePolicySeeded, SignaturePolicyCreated, SignaturePolicyDeleted, SignaturePolicyUpdated,
-        };
+        use SignaturePolicyCommand::{CreatePolicy, DeletePolicy, ReplaceKey, SeedDefaultPolicy, UpdatePolicy};
+        use SignaturePolicyEvent::{SignaturePolicyCreated, SignaturePolicyDeleted, SigningKeyReplaced};
 
         let events = match command {
             SeedDefaultPolicy { now } => {
                 if self.default_policy().is_some() {
                     return Ok(());
                 }
-                let seeded_at = schedule::whole_seconds(now);
-                vec![DefaultSignaturePolicySeeded {
-                    schedule: vec![ScheduleEntry {
-                        effective_from: seeded_at,
-                        algorithms: DEFAULT_SIGNATURE_POLICY_SEED.to_vec(),
-                    }],
-                    seeded_at,
-                }]
+                vec![seeded(schedule::whole_seconds(now))]
             }
             CreatePolicy {
                 policy_id,
                 draft,
                 now,
                 templates,
+                keys,
             } => {
                 if policy_id == DEFAULT_POLICY_ID {
                     return Err(SignaturePolicyError::AlreadyExists(policy_id));
                 }
-                let policy = self.plan(Target::Create { policy_id: &policy_id }, &draft, now)?;
+                let policy = self.plan(Target::Create { policy_id: &policy_id }, &draft, now, &keys)?;
                 self.signable_with(&policy, &templates, now)?;
                 vec![SignaturePolicyCreated {
                     policy_id: policy.id,
@@ -424,17 +701,11 @@ impl Aggregate for SignaturePolicies {
                 draft,
                 now,
                 templates,
+                keys,
             } => {
-                let policy = self.plan(Target::Update { policy_id: &policy_id }, &draft, now)?;
+                let policy = self.plan(Target::Update { policy_id: &policy_id }, &draft, now, &keys)?;
                 self.signable_with(&policy, &templates, now)?;
-                vec![SignaturePolicyUpdated {
-                    policy_id: policy.id,
-                    name: policy.name,
-                    description: policy.description,
-                    template_ids: policy.template_ids,
-                    schedule: policy.schedule,
-                    modified_at: policy.modified_at,
-                }]
+                vec![updated(policy)]
             }
             DeletePolicy {
                 policy_id,
@@ -454,6 +725,26 @@ impl Aggregate for SignaturePolicies {
                     return Err(SignaturePolicyError::DeletionRefused(findings));
                 }
                 vec![SignaturePolicyDeleted { policy_id }]
+            }
+            ReplaceKey {
+                key,
+                replacement,
+                effective_from,
+                now,
+            } => {
+                let replaced_at = schedule::whole_seconds(now);
+                let mut events: Vec<SignaturePolicyEvent> = self
+                    .plan_replacement(&key, &replacement, effective_from, now)?
+                    .into_iter()
+                    .map(updated)
+                    .collect();
+                events.push(SigningKeyReplaced {
+                    key_id: key.id,
+                    replacement_key_id: replacement.id,
+                    effective_from: effective_from.at(replaced_at),
+                    replaced_at,
+                });
+                events
             }
         };
 
@@ -521,6 +812,16 @@ impl Aggregate for SignaturePolicies {
             SignaturePolicyEvent::SignaturePolicyDeleted { policy_id } => {
                 self.policies.shift_remove(&policy_id);
             }
+            SignaturePolicyEvent::SigningKeyReplaced {
+                key_id,
+                replacement_key_id,
+                effective_from,
+                ..
+            } => {
+                // Replacing a key by the one it once replaced takes that one back into use.
+                self.retired_keys.shift_remove(&replacement_key_id);
+                self.retired_keys.insert(key_id, effective_from);
+            }
         }
     }
 }
@@ -528,15 +829,17 @@ impl Aggregate for SignaturePolicies {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::policy::ports::test_utils::{entry_keys, signing_at, signing_entry as entry, signing_now};
     use crate::policy::ports::CredentialFormat;
-    use crate::policy::schedule::tests::{entry, instant};
-    use crate::policy::schedule::ScheduleEntryDraft;
+    use crate::policy::schedule::tests::instant;
+    use crate::policy::schedule::SigningEntryDraft;
     use cqrs_es::test::TestFramework;
     use identity_kit::jose::JwsAlgorithm::{EdDSA, MlDsa65, ES256};
 
     type Framework = TestFramework<SignaturePolicies>;
 
     const SEEDED: &str = "2027-01-01T00:00:00Z";
+    const SEEDED_LATER: &str = "2027-01-05T00:00:00Z";
     const NOW: &str = "2027-01-10T12:00:00Z";
     const T1: &str = "2027-03-01T00:00:00Z";
     const T2: &str = "2027-06-01T00:00:00Z";
@@ -548,7 +851,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn created(policy_id: &str, template_ids: &[&str], schedule: Vec<ScheduleEntry>) -> SignaturePolicyEvent {
+    fn created(policy_id: &str, template_ids: &[&str], schedule: Vec<SigningEntry>) -> SignaturePolicyEvent {
         SignaturePolicyEvent::SignaturePolicyCreated {
             policy_id: policy_id.to_string(),
             name: None,
@@ -559,7 +862,11 @@ pub(crate) mod tests {
         }
     }
 
-    fn draft(template_ids: &[&str], schedule: Vec<ScheduleEntryDraft>) -> SignaturePolicyDraft {
+    fn known() -> Vec<EntryKey> {
+        entry_keys(&POLICY_ALGORITHMS)
+    }
+
+    fn draft(template_ids: &[&str], schedule: Vec<SigningEntryDraft>) -> SignaturePolicyDraft {
         SignaturePolicyDraft {
             template_ids: template_ids.iter().map(ToString::to_string).collect(),
             schedule,
@@ -611,11 +918,12 @@ pub(crate) mod tests {
                     description: Some(" ".to_string()),
                     ..draft(
                         &["diploma", "diploma"],
-                        vec![ScheduleEntryDraft::at(instant(T1), &[ES256, MlDsa65])],
+                        vec![signing_at(instant(T1), &[ES256, MlDsa65])],
                     )
                 },
                 now: instant(NOW),
                 templates: vec![],
+                keys: known(),
             })
             .then_expect_events(vec![SignaturePolicyEvent::SignaturePolicyCreated {
                 policy_id: "policy".to_string(),
@@ -632,8 +940,9 @@ pub(crate) mod tests {
         let error = policies(vec![seeded()])
             .plan(
                 Target::Create { policy_id: "policy" },
-                &draft(&[], vec![ScheduleEntryDraft::now(&[ES256])]),
+                &draft(&[], vec![signing_now(&[ES256])]),
                 instant(NOW),
+                &known(),
             )
             .unwrap_err();
 
@@ -650,8 +959,9 @@ pub(crate) mod tests {
         let error = policies
             .plan(
                 Target::Create { policy_id: "policy" },
-                &draft(&["badge", "diploma"], vec![ScheduleEntryDraft::now(&[EdDSA])]),
+                &draft(&["badge", "diploma"], vec![signing_now(&[EdDSA])]),
                 instant(NOW),
+                &known(),
             )
             .unwrap_err();
 
@@ -676,6 +986,7 @@ pub(crate) mod tests {
                 Target::Update { policy_id: "policy" },
                 &draft(&["diploma", "badge"], vec![]),
                 instant(NOW),
+                &known(),
             )
             .unwrap();
 
@@ -695,8 +1006,9 @@ pub(crate) mod tests {
         let error = policies
             .plan(
                 Target::Create { policy_id: "policy" },
-                &draft(&["diploma"], vec![ScheduleEntryDraft::at(instant(SEEDED), &[ES256])]),
+                &draft(&["diploma"], vec![signing_at(instant(SEEDED), &[ES256])]),
                 instant(NOW),
+                &known(),
             )
             .unwrap_err();
 
@@ -712,9 +1024,10 @@ pub(crate) mod tests {
                 },
                 &SignaturePolicyDraft {
                     name: Some("Mine".to_string()),
-                    ..draft(&["diploma"], vec![ScheduleEntryDraft::at(instant(T1), &[MlDsa65])])
+                    ..draft(&["diploma"], vec![signing_at(instant(T1), &[MlDsa65])])
                 },
                 instant(NOW),
+                &known(),
             )
             .unwrap();
 
@@ -769,6 +1082,7 @@ pub(crate) mod tests {
                 draft: draft(&["diploma"], vec![]),
                 now: instant(NOW),
                 templates: vec![],
+                keys: known(),
             })
             .then_expect_error(SignaturePolicyError::NotFound("policy".to_string()));
     }
@@ -810,9 +1124,10 @@ pub(crate) mod tests {
             .given(vec![seeded()])
             .when(SignaturePolicyCommand::CreatePolicy {
                 policy_id: "cards".to_string(),
-                draft: draft(&["card"], vec![ScheduleEntryDraft::at(instant(T1), &[ES256, EdDSA])]),
+                draft: draft(&["card"], vec![signing_at(instant(T1), &[ES256, EdDSA])]),
                 now: instant(NOW),
                 templates: vec![card()],
+                keys: known(),
             })
             .then_expect_error(SignaturePolicyError::Refused(vec![not_signable(
                 "can't be signed with two algorithms.",
@@ -822,9 +1137,10 @@ pub(crate) mod tests {
             .given(vec![seeded()])
             .when(SignaturePolicyCommand::UpdatePolicy {
                 policy_id: DEFAULT_POLICY_ID.to_string(),
-                draft: draft(&[], vec![ScheduleEntryDraft::at(instant(T1), &[MlDsa65])]),
+                draft: draft(&[], vec![signing_at(instant(T1), &[MlDsa65])]),
                 now: instant(NOW),
                 templates: vec![card()],
+                keys: known(),
             })
             .then_expect_error(SignaturePolicyError::Refused(vec![not_signable(
                 "can't be signed with ML-DSA-65.",
@@ -837,6 +1153,7 @@ pub(crate) mod tests {
                 draft: draft(&["diploma"], vec![]),
                 now: instant(NOW),
                 templates: vec![card()],
+                keys: known(),
             })
             .then_expect_error(SignaturePolicyError::Refused(vec![not_signable(
                 "can't be signed with ML-DSA-65 under the Default Signature Policy.",
@@ -867,7 +1184,7 @@ pub(crate) mod tests {
         ]);
         let resolved = |template_id, at| {
             let resolved = policies.resolve(template_id, instant(at)).unwrap();
-            (resolved.policy_id, resolved.entry.algorithms)
+            (resolved.policy_id, resolved.entry.algorithms())
         };
 
         // A policy whose first entry lies in the future doesn't apply until then.
@@ -924,5 +1241,320 @@ pub(crate) mod tests {
             next(Some("badge"), T1),
             Some(("default".to_string(), instant("2027-04-01T00:00:00Z")))
         );
+    }
+
+    fn key(id: &str, algorithm: JwsAlgorithm) -> EntryKey {
+        EntryKey {
+            id: id.to_string(),
+            algorithm,
+        }
+    }
+
+    fn naming(effective_from: &str, keys: &[EntryKey]) -> SigningEntry {
+        SigningEntry {
+            effective_from: instant(effective_from),
+            keys: keys.to_vec(),
+        }
+    }
+
+    fn updated(policy_id: &str, template_ids: &[&str], schedule: Vec<SigningEntry>) -> SignaturePolicyEvent {
+        SignaturePolicyEvent::SignaturePolicyUpdated {
+            policy_id: policy_id.to_string(),
+            name: None,
+            description: None,
+            template_ids: template_ids.iter().map(ToString::to_string).collect(),
+            schedule,
+            modified_at: instant(NOW),
+        }
+    }
+
+    fn replaced(key_id: &str, replacement_key_id: &str, effective_from: &str) -> SignaturePolicyEvent {
+        SignaturePolicyEvent::SigningKeyReplaced {
+            key_id: key_id.to_string(),
+            replacement_key_id: replacement_key_id.to_string(),
+            effective_from: instant(effective_from),
+            replaced_at: instant(NOW),
+        }
+    }
+
+    fn replace(replacement: EntryKey, effective_from: EffectiveFrom) -> SignaturePolicyCommand {
+        SignaturePolicyCommand::ReplaceKey {
+            key: entry_keys(&[ES256]).remove(0),
+            replacement,
+            effective_from,
+            now: instant(NOW),
+        }
+    }
+
+    #[test]
+    fn replacing_a_key_from_now_adds_an_entry_to_every_policy_that_names_it() {
+        let (old, new, ml_dsa) = (
+            entry_keys(&[ES256]).remove(0),
+            key("rotated", ES256),
+            entry_keys(&[MlDsa65]).remove(0),
+        );
+        let dual = [old.clone(), ml_dsa.clone()];
+
+        Framework::with(())
+            .given(vec![
+                seeded(),
+                created(
+                    "dual",
+                    &["diploma"],
+                    vec![naming(SEEDED, &dual), naming(T1, std::slice::from_ref(&old))],
+                ),
+                created("other", &["badge"], vec![entry(SEEDED, &[EdDSA])]),
+            ])
+            .when(replace(new.clone(), EffectiveFrom::Now))
+            .then_expect_events(vec![
+                updated(
+                    DEFAULT_POLICY_ID,
+                    &[],
+                    vec![entry(SEEDED, &[ES256]), naming(NOW, std::slice::from_ref(&new))],
+                ),
+                updated(
+                    "dual",
+                    &["diploma"],
+                    vec![
+                        naming(SEEDED, &dual),
+                        naming(NOW, &[new.clone(), ml_dsa]),
+                        naming(T1, std::slice::from_ref(&new)),
+                    ],
+                ),
+                replaced(&old.id, "rotated", NOW),
+            ]);
+    }
+
+    #[test]
+    fn a_scheduled_replacement_leaves_the_key_signing_until_then() {
+        const BETWEEN: &str = "2027-04-01T00:00:00Z";
+        let (old, new) = (entry_keys(&[ES256]).remove(0), key("rotated", ES256));
+
+        Framework::with(())
+            .given(vec![
+                seeded(),
+                created(
+                    "policy",
+                    &["diploma"],
+                    vec![entry(SEEDED, &[ES256]), entry(T1, &[EdDSA]), entry(T2, &[ES256])],
+                ),
+            ])
+            .when(replace(new.clone(), EffectiveFrom::At(instant(BETWEEN))))
+            .then_expect_events(vec![
+                updated(
+                    DEFAULT_POLICY_ID,
+                    &[],
+                    vec![entry(SEEDED, &[ES256]), naming(BETWEEN, std::slice::from_ref(&new))],
+                ),
+                // What is in force then doesn't name the key, so only the later entry changes.
+                updated(
+                    "policy",
+                    &["diploma"],
+                    vec![
+                        entry(SEEDED, &[ES256]),
+                        entry(T1, &[EdDSA]),
+                        naming(T2, std::slice::from_ref(&new)),
+                    ],
+                ),
+                replaced(&old.id, "rotated", BETWEEN),
+            ]);
+    }
+
+    #[test]
+    fn a_key_no_entry_names_from_then_on_is_not_replaced() {
+        Framework::with(())
+            .given(vec![
+                seeded(),
+                updated(
+                    DEFAULT_POLICY_ID,
+                    &[],
+                    vec![entry(SEEDED, &[ES256]), entry(SEEDED_LATER, &[EdDSA])],
+                ),
+            ])
+            .when(replace(key("rotated", ES256), EffectiveFrom::Now))
+            .then_expect_error(SignaturePolicyError::ReplacementRefused(vec![Finding::new(
+                FindingType::ReplacementNotAllowed,
+                format!(
+                    "No Signature Policy names the key `built-in-es256` from {} on.",
+                    instant(NOW)
+                ),
+            )
+            .with_key("built-in-es256")
+            .with_effective_from(instant(NOW))]));
+    }
+
+    #[test]
+    fn a_replaced_key_is_retired_until_it_replaces_its_replacement() {
+        let (old, new) = (entry_keys(&[ES256]).remove(0), key("rotated", ES256));
+        let known = [known(), vec![new.clone()]].concat();
+        let retired = policies(vec![
+            seeded(),
+            updated(
+                DEFAULT_POLICY_ID,
+                &[],
+                vec![entry(SEEDED, &[ES256]), naming(T1, std::slice::from_ref(&new))],
+            ),
+            replaced(&old.id, "rotated", T1),
+        ]);
+        let plan = |policies: &SignaturePolicies, schedule: Vec<SigningEntryDraft>| {
+            policies.plan(
+                Target::Update {
+                    policy_id: DEFAULT_POLICY_ID,
+                },
+                &draft(&[], schedule),
+                instant(NOW),
+                &known,
+            )
+        };
+        let as_stored = vec![
+            signing_at(instant(SEEDED), &[ES256]),
+            SigningEntryDraft::at(instant(T1), &["rotated"]),
+        ];
+
+        // The key keeps signing where an entry names it, and that entry can be sent as it was read.
+        assert_eq!(retired.retired_keys.keys().collect::<Vec<_>>(), [&old.id]);
+        assert_eq!(
+            plan(&retired, as_stored).unwrap().schedule,
+            retired.policies[0].schedule
+        );
+        let refused = |schedule: Vec<SigningEntryDraft>| {
+            let SignaturePolicyError::Refused(findings) = plan(&retired, schedule).unwrap_err() else {
+                panic!("unexpected error");
+            };
+            findings
+                .into_iter()
+                .map(|finding| (finding.kind, finding.key_id, finding.effective_from))
+                .collect::<Vec<_>>()
+        };
+        let retired_key = |effective_from: &str| {
+            (
+                FindingType::KeyRetired,
+                Some("built-in-es256".to_string()),
+                Some(instant(effective_from)),
+            )
+        };
+        // A new entry doesn't name the key.
+        assert_eq!(
+            refused(vec![
+                signing_at(instant(SEEDED), &[ES256]),
+                SigningEntryDraft::at(instant(T1), &["rotated"]),
+                signing_at(instant(T2), &[ES256]),
+            ]),
+            [retired_key(T2)]
+        );
+        // Leaving out the entry the replacement gave the policy would keep the key signing.
+        assert_eq!(
+            refused(vec![signing_at(instant(SEEDED), &[ES256])]),
+            [retired_key(SEEDED)]
+        );
+        // Another key may sign from before the replacement on.
+        assert!(plan(&retired, vec![signing_now(&[EdDSA])]).is_ok());
+
+        let mut back = retired.clone();
+        back.apply(replaced("rotated", &old.id, NOW));
+        assert_eq!(back.retired_keys.keys().collect::<Vec<_>>(), ["rotated"]);
+        assert!(plan(&back, vec![signing_at(instant(T2), &[ES256])]).is_ok());
+    }
+
+    #[test]
+    fn refuses_a_replacement_that_cannot_be() {
+        let old = entry_keys(&[ES256]).remove(0);
+        let refused = |given: Vec<SignaturePolicyEvent>, command: SignaturePolicyCommand| {
+            let SignaturePolicyCommand::ReplaceKey {
+                key,
+                replacement,
+                effective_from,
+                now,
+            } = command
+            else {
+                panic!("not a replacement");
+            };
+            match policies(given).plan_replacement(&key, &replacement, effective_from, now) {
+                Err(SignaturePolicyError::ReplacementRefused(findings)) => findings,
+                other => panic!("expected a refusal, got {other:?}"),
+            }
+        };
+        let kinds = |findings: &[Finding]| findings.iter().map(|finding| finding.kind).collect::<Vec<_>>();
+
+        let itself = refused(vec![seeded()], replace(old.clone(), EffectiveFrom::Now));
+        let other_algorithm = refused(vec![seeded()], replace(key("other", EdDSA), EffectiveFrom::Now));
+        let past = refused(
+            vec![seeded()],
+            replace(key("rotated", ES256), EffectiveFrom::At(instant(SEEDED))),
+        );
+        // The entry in force started less than a minute ago.
+        let too_close = refused(
+            vec![
+                seeded(),
+                created("policy", &["diploma"], vec![entry("2027-01-10T11:59:30Z", &[ES256])]),
+            ],
+            replace(key("rotated", ES256), EffectiveFrom::Now),
+        );
+
+        assert_eq!(kinds(&itself), [FindingType::ReplacementNotAllowed]);
+        assert_eq!(kinds(&other_algorithm), [FindingType::ReplacementNotAllowed]);
+        assert_eq!(kinds(&past), [FindingType::EntryInPast]);
+        assert_eq!(kinds(&too_close), [FindingType::EntriesTooClose]);
+        assert_eq!(too_close[0].policy_id.as_deref(), Some("policy"));
+        assert!(too_close[0].message.starts_with("In the Signature Policy `policy`: "));
+    }
+
+    #[test]
+    fn a_key_is_used_as_the_entry_that_uses_it_most_tells() {
+        let policies = policies(vec![
+            seeded(),
+            created(
+                "policy",
+                &["diploma"],
+                vec![
+                    entry(SEEDED, &[EdDSA]),
+                    entry(SEEDED_LATER, &[ES256]),
+                    entry(T1, &[MlDsa65]),
+                ],
+            ),
+        ]);
+        let usage = |algorithm| {
+            let (usage, policy) = policies.usage(&entry_keys(&[algorithm])[0].id, instant(NOW));
+            (usage, policy.map(|policy| policy.id.as_str()))
+        };
+
+        assert_eq!(usage(ES256), (KeyUsage::Signing, Some(DEFAULT_POLICY_ID)));
+        assert_eq!(usage(EdDSA), (KeyUsage::Past, Some("policy")));
+        assert_eq!(usage(MlDsa65), (KeyUsage::Scheduled, Some("policy")));
+        assert_eq!(policies.usage("unknown", instant(NOW)), (KeyUsage::Unused, None));
+    }
+
+    #[test]
+    fn a_new_entry_names_only_keys_that_exist() {
+        let deleted = key("deleted", ES256);
+        let policies = policies(vec![
+            seeded(),
+            created(
+                "policy",
+                &["diploma"],
+                vec![
+                    naming(SEEDED, std::slice::from_ref(&deleted)),
+                    entry(SEEDED_LATER, &[EdDSA]),
+                ],
+            ),
+        ]);
+        let plan = |schedule: Vec<SigningEntryDraft>| {
+            policies.plan(
+                Target::Update { policy_id: "policy" },
+                &draft(&["diploma"], schedule),
+                instant(NOW),
+                &known(),
+            )
+        };
+
+        // An entry of the past that names a key deleted since can be sent as it was read.
+        let as_read = plan(vec![
+            SigningEntryDraft::at(instant(SEEDED), &["deleted"]),
+            signing_at(instant(SEEDED_LATER), &[EdDSA]),
+        ]);
+        let again = plan(vec![SigningEntryDraft::at(instant(T1), &["deleted"])]);
+
+        assert_eq!(as_read.unwrap().schedule, policies.policies["policy"].schedule);
+        assert_eq!(refusals(again.unwrap_err()), [FindingType::KeyNotFound]);
     }
 }

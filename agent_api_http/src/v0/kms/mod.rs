@@ -18,7 +18,7 @@ use key_providers::{
 use keys::{create_key, delete_key, get_all_keys, import_key};
 use policies::{
     create_signature_policy, delete_signature_policy, get_all_signature_policies, get_signature_policy,
-    get_signing_algorithms, get_template_signing_schedules, get_verification_policy, update_signature_policy,
+    get_template_signing_schedules, get_verification_policy, replace_signing_key, update_signature_policy,
     update_verification_policy, validate_signature_policy,
 };
 use std::sync::Arc;
@@ -39,10 +39,10 @@ pub fn router(kms_state: Arc<KmsState>) -> Router {
                 .route("/get-all-signature-policies", get(get_all_signature_policies))
                 .route("/get-key-provider-keys/{provider_type}", get(get_key_provider_keys))
                 .route("/get-signature-policy/{id}", get(get_signature_policy))
-                .route("/get-signing-algorithms", get(get_signing_algorithms))
                 .route("/get-template-signing-schedules", get(get_template_signing_schedules))
                 .route("/get-verification-policy", get(get_verification_policy))
                 .route("/remove-key-provider", post(remove_key_provider))
+                .route("/replace-signing-key", post(replace_signing_key))
                 .route("/test-key-provider-connection", post(test_key_provider_connection))
                 .route("/update-signature-policy", post(update_signature_policy))
                 .route("/update-verification-policy", post(update_verification_policy))
@@ -56,6 +56,7 @@ mod tests {
     use crate::{app_with_base_path, ApiState};
     use agent_kms::adapter::InMemoryKeyStore;
     use agent_kms::adapter::{KeyProviderAdapter, KeyProviderAdapters, UnreachableKeyProvider};
+    use agent_kms::key::publication::{KeyPublication, NowherePublished, PublishedInMemory};
     use agent_kms::key_provider::aggregate::KeyProviderType;
     use agent_kms::kms_state;
     use agent_store::in_memory::InMemory;
@@ -69,6 +70,11 @@ mod tests {
     use tower::ServiceExt;
 
     async fn app_with_kms() -> Router {
+        app_publishing_in(Arc::new(NowherePublished)).await
+    }
+
+    /// An app whose keys are published in `publication`.
+    async fn app_publishing_in(publication: Arc<dyn KeyPublication>) -> Router {
         let adapters: KeyProviderAdapters = [
             (
                 KeyProviderType::InMemory,
@@ -85,7 +91,7 @@ mod tests {
             &EventBusHandle::default(),
             true,
             adapters,
-            Arc::new(agent_kms::key::usage::Unused),
+            publication,
             agent_kms::policy::ports::PolicyPorts::default(),
         )
         .await;
@@ -147,7 +153,7 @@ mod tests {
             ("POST", "/v0/delete-signature-policy"),
             ("POST", "/v0/validate-signature-policy"),
             ("GET", "/v0/get-template-signing-schedules"),
-            ("GET", "/v0/get-signing-algorithms"),
+            ("POST", "/v0/replace-signing-key"),
             ("GET", "/v0/get-verification-policy"),
             ("POST", "/v0/update-verification-policy"),
         ] {
@@ -386,6 +392,42 @@ mod tests {
         let response = send(&app, "POST", "/v0/delete-key", Some(json!({ "id": key["id"] }))).await;
 
         assert_eq!(response, (StatusCode::NO_CONTENT, Value::Null));
+    }
+
+    #[tokio::test]
+    async fn a_created_key_is_answered_and_listed_with_its_verification_method() {
+        let app = app_publishing_in(Arc::new(PublishedInMemory::default())).await;
+        add(&app, "in_memory").await;
+
+        let key = create(&app, "issuer").await;
+        let (_, keys) = send(&app, "GET", "/v0/get-all-keys", None).await;
+
+        let method = format!("did:web:example.org#{}", key["id"].as_str().unwrap());
+        assert_eq!(key["verificationMethodId"], json!(method));
+        assert_eq!(keys, json!([key]));
+    }
+
+    #[tokio::test]
+    async fn a_key_is_created_without_a_verification_method_where_there_is_no_document() {
+        let app = app_with_kms().await;
+        add(&app, "in_memory").await;
+
+        let key = create(&app, "issuer").await;
+
+        assert_eq!(key["verificationMethodId"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn deleting_a_key_removes_it_from_the_document_too() {
+        let publication = Arc::new(PublishedInMemory::default());
+        let app = app_publishing_in(publication.clone()).await;
+        add(&app, "in_memory").await;
+        let key = create(&app, "issuer").await;
+
+        let response = send(&app, "POST", "/v0/delete-key", Some(json!({ "id": key["id"] }))).await;
+
+        assert_eq!(response, (StatusCode::NO_CONTENT, Value::Null));
+        assert!(publication.published_keys().await.unwrap().is_empty());
     }
 
     #[tokio::test]

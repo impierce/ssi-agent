@@ -69,8 +69,8 @@ impl QueryOperation for AllServicesView {
 pub struct IdentityState {
     pub services: Arc<crate::services::IdentityServices>,
     pub service_lifecycle_lock: Arc<tokio::sync::Mutex<()>>,
-    /// Held while the documents' keys or selected signing keys change together with the subject's, so that no load or
-    /// retry of the signing keys undoes such a change.
+    /// Held while the documents' keys change together with the subject's, so that no load or retry of the signing keys
+    /// undoes such a change.
     pub document_keys_lock: Arc<tokio::sync::Mutex<()>>,
     pub authorization_checker: Arc<dyn AuthorizationChecker>,
     pub command: CommandHandlers,

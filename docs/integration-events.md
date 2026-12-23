@@ -362,7 +362,7 @@ Credential template deleted from library.
 
 ### `SignaturePolicyIntegrationEvent` (`/services/signature-policy`)
 
-Public integration events emitted when Signature Policies change. A Signature Policy names the algorithms the
+Public integration events emitted when Signature Policies change. A Signature Policy names the keys the
 credentials of a set of templates are signed with, as a Schedule.
 
 #### `com.impierce.unicore.signature_policy.seeded`
@@ -376,7 +376,7 @@ Default Signature Policy created with its first Schedule entry.
 | Field | Type | Required | Description |
 | :--- | :--- | :--- | :--- |
 | `policy_id` | `String` | Yes | Unique identifier of the policy: `default`. |
-| `schedule` | `Vec<ScheduleEntry>` | Yes | Schedule of the policy: entries of `effectiveFrom` (RFC 3339, UTC) and `algorithms`. |
+| `schedule` | `Vec<SigningEntry>` | Yes | Schedule of the policy: entries of `effectiveFrom` (RFC 3339, UTC) and `keys`, each an `id` and its `algorithm`. |
 
 #### `com.impierce.unicore.signature_policy.created`
 
@@ -391,7 +391,7 @@ Signature Policy created.
 | `policy_id` | `String` | Yes | Unique identifier of the created policy. |
 | `name` | `String` | No | Name given to the policy. Absent for a policy shown with a generated name. |
 | `template_ids` | `Vec<String>` | Yes | Identifiers of the templates the policy names. |
-| `schedule` | `Vec<ScheduleEntry>` | Yes | Schedule of the policy: entries of `effectiveFrom` (RFC 3339, UTC) and `algorithms`. |
+| `schedule` | `Vec<SigningEntry>` | Yes | Schedule of the policy: entries of `effectiveFrom` (RFC 3339, UTC) and `keys`, each an `id` and its `algorithm`. |
 
 #### `com.impierce.unicore.signature_policy.updated`
 
@@ -406,7 +406,7 @@ Signature Policy updated. Carries the policy as it is from now on.
 | `policy_id` | `String` | Yes | Unique identifier of the updated policy; `default` for the Default Signature Policy. |
 | `name` | `String` | No | Name given to the policy. Absent for a policy shown with a generated name, and for the Default. |
 | `template_ids` | `Vec<String>` | Yes | Identifiers of the templates the policy names. Empty for the Default. |
-| `schedule` | `Vec<ScheduleEntry>` | Yes | Schedule of the policy: entries of `effectiveFrom` (RFC 3339, UTC) and `algorithms`. |
+| `schedule` | `Vec<SigningEntry>` | Yes | Schedule of the policy: entries of `effectiveFrom` (RFC 3339, UTC) and `keys`, each an `id` and its `algorithm`. |
 
 #### `com.impierce.unicore.signature_policy.deleted`
 
@@ -419,6 +419,21 @@ Signature Policy deleted.
 | Field | Type | Required | Description |
 | :--- | :--- | :--- | :--- |
 | `policy_id` | `String` | Yes | Unique identifier of the deleted policy. |
+
+#### `com.impierce.unicore.signature_policy.key_replaced`
+
+Signing key replaced by another in every Signature Policy. Each policy this changed is told by an `updated`
+event.
+
+- **Variant**: `SignaturePolicyIntegrationEvent::SigningKeyReplaced`
+- **CloudEvent `source`**: `/services/signature-policy`
+- **CloudEvent `subject`**: `key_id`
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| `key_id` | `String` | Yes | Unique identifier of the replaced key, which no new Schedule entry names from now on. |
+| `replacement_key_id` | `String` | Yes | Unique identifier of the key that signs instead. |
+| `effective_from` | `DateTime<Utc>` | Yes | Moment from which the replacement signs instead (RFC 3339, UTC). |
 
 ### `VerificationPolicyIntegrationEvent` (`/services/verification-policy`)
 

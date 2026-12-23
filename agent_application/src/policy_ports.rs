@@ -2,16 +2,17 @@
 //! issuer through their ports.
 
 use agent_kms::policy::ports::{
-    CredentialFormat, PolicyPorts, SigningReadiness, TemplateCatalog, TemplateInfo, TemplateLogo, TemplateStatus,
+    built_in_key_id, BuiltInKey, CredentialFormat, PolicyPorts, SigningReadiness, TemplateCatalog, TemplateInfo,
+    TemplateLogo, TemplateStatus,
 };
 use agent_library::state::LibraryState;
 use agent_library::template::aggregate::{issues_jwt_vc_json, Status};
 use agent_library::template::views::TemplateView;
 use agent_secret_manager::subject::{MethodKey, StorageKey, Subject};
-use agent_shared::algorithm_policies::Clock;
+use agent_shared::algorithm_policies::{Clock, POLICY_ALGORITHMS};
 use agent_shared::config::{get_preferred_did_method, SupportedDidMethod};
 use async_trait::async_trait;
-use identity_kit::jose::JwsAlgorithm;
+use identity_kit::did::DidUrl;
 use shared_kernel::authorization::QueryOperation;
 use shared_kernel::cqrs_es::persist::PersistenceError;
 use std::sync::Arc;
@@ -73,7 +74,8 @@ impl TemplateCatalog for LibraryTemplates {
     }
 }
 
-/// The keys the issuer signs with, as what makes an algorithm ready to sign credentials.
+/// The keys the issuer signs with: the configured issuer keys as the built-in keys, and the keys of its `did:web`
+/// document as what makes a key of the Key Management System ready to sign credentials.
 struct IssuerKeys(Arc<Subject>);
 
 #[async_trait]
@@ -82,30 +84,48 @@ impl SigningReadiness for IssuerKeys {
         get_preferred_did_method()
     }
 
-    async fn obstacle(&self, algorithm: JwsAlgorithm) -> Option<String> {
+    async fn built_in_keys(&self) -> Vec<BuiltInKey> {
         let did_method = self.issuing_did_method();
-        let Some(method) = self
-            .0
-            .get_verification_method_id(StorageKey::new(did_method, algorithm))
-            .await
-        else {
+        let mut keys = Vec::new();
+        for algorithm in POLICY_ALGORITHMS {
+            // The issuer is configured with a key for some algorithms only.
+            let Ok(signer) = self.0.issuer_signer(algorithm).await else {
+                continue;
+            };
+            let verification_method = self
+                .0
+                .get_verification_method_id(StorageKey::new(did_method, algorithm))
+                .await;
+            keys.push(BuiltInKey {
+                id: built_in_key_id(algorithm),
+                algorithm,
+                public_key: Some(signer.public_jwk().clone()),
+                obstacle: verification_method
+                    .is_none()
+                    .then(|| format!("The `{did_method}` issuer has no verification method for {algorithm}")),
+                verification_method: verification_method.map(|method| method.to_string()),
+            });
+        }
+        keys
+    }
+
+    async fn obstacle(&self, verification_method: &str) -> Option<String> {
+        let did_method = self.issuing_did_method();
+        if did_method != SupportedDidMethod::Web {
             return Some(format!(
-                "The `{did_method}` issuer has no verification method for {algorithm}"
+                "It signs for the `did:web` issuer, and credentials are issued with `{did_method}`"
             ));
+        }
+        let Ok(method) = verification_method.parse::<DidUrl>() else {
+            return Some(format!("`{verification_method}` isn't a verification method"));
         };
 
         match self.0.method_key(&method).await {
             Some(MethodKey::Available(_)) => None,
             Some(MethodKey::Unavailable(reason) | MethodKey::Gone(reason)) => {
-                Some(format!("The key of `{method}` can't sign: {reason}"))
+                Some(format!("Its key can't sign for `{method}`: {reason}"))
             }
-            // A method without a key of its own signs with the issuer key configured for the algorithm.
-            None => self
-                .0
-                .issuer_signer(algorithm)
-                .await
-                .err()
-                .map(|error| format!("No key signs for `{method}`: {error}")),
+            None => Some(format!("Its key isn't loaded for `{method}`")),
         }
     }
 }
@@ -117,7 +137,7 @@ mod tests {
     use agent_library::template::aggregate::{DataModel, Display, HolderType, Logo};
     use agent_library::template::views::all_templates::AllTemplatesView;
     use agent_store::in_memory::InMemory;
-    use identity_kit::did::DidUrl;
+    use identity_kit::jose::JwsAlgorithm;
     use identity_kit::keys::{InMemoryKeyStore, KeySigner, KeySpec, KeyStore, KeyType};
     use shared_kernel::cqrs_es::persist::ViewContext;
     use shared_kernel::event_bus::EventBusHandle;
@@ -217,35 +237,72 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_algorithm_is_ready_when_a_key_of_it_signs_for_the_issuing_did() {
+    #[serial_test::serial]
+    async fn the_configured_issuer_keys_are_the_built_in_keys() {
+        let issuer = IssuerKeys(Arc::new(Subject::test_subject().await));
+        let preferred = |did_method| {
+            agent_shared::config::set_config().set_preferred_did_method(did_method);
+        };
+        let configured = get_preferred_did_method();
+
+        // The test issuer has no `did:web` document.
+        preferred(SupportedDidMethod::Web);
+        let without_document = issuer.built_in_keys().await;
+        preferred(SupportedDidMethod::Key);
+        let keys = issuer.built_in_keys().await;
+        preferred(configured);
+
+        assert_eq!(
+            without_document
+                .iter()
+                .map(|key| key.obstacle.as_deref())
+                .collect::<Vec<_>>(),
+            [
+                Some("The `did:web` issuer has no verification method for ES256"),
+                Some("The `did:web` issuer has no verification method for EdDSA")
+            ]
+        );
+
+        let listed: Vec<_> = keys
+            .iter()
+            .map(|key| (key.id.as_str(), key.algorithm, key.obstacle.clone()))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("built-in-es256", JwsAlgorithm::ES256, None),
+                ("built-in-eddsa", JwsAlgorithm::EdDSA, None)
+            ]
+        );
+        assert!(keys
+            .iter()
+            .all(|key| key.public_key.is_some() && key.verification_method.is_some()));
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_key_of_the_did_web_document_is_ready_when_it_is_loaded_and_credentials_are_issued_with_did_web() {
         let issuer = Arc::new(Subject::test_subject().await);
         let keys = IssuerKeys(issuer.clone());
-        let did_method = keys.issuing_did_method();
-
-        assert_eq!(keys.obstacle(JwsAlgorithm::ES256).await, None);
-        assert!(keys
-            .obstacle(JwsAlgorithm::MlDsa65)
-            .await
-            .unwrap()
-            .contains("no verification method for ML-DSA-65"));
-
         let method: DidUrl = "did:web:issuer.example#ml-dsa".parse().unwrap();
-        issuer
-            .insert_verification_method_id(StorageKey::new(did_method, JwsAlgorithm::MlDsa65), method.clone())
-            .await
-            .unwrap();
-        assert!(keys
-            .obstacle(JwsAlgorithm::MlDsa65)
-            .await
-            .unwrap()
-            .starts_with("No key signs for `did:web:issuer.example#ml-dsa`"));
+        let obstacle = || keys.obstacle(method.as_str());
+        let preferred = |did_method| {
+            agent_shared::config::set_config().set_preferred_did_method(did_method);
+        };
+        let configured = get_preferred_did_method();
+        preferred(SupportedDidMethod::Web);
+
+        assert_eq!(
+            obstacle().await.unwrap(),
+            "Its key isn't loaded for `did:web:issuer.example#ml-dsa`"
+        );
 
         issuer
             .set_method_key(method.clone(), MethodKey::Gone("it was deleted".to_string()))
             .await;
         assert_eq!(
-            keys.obstacle(JwsAlgorithm::MlDsa65).await.unwrap(),
-            "The key of `did:web:issuer.example#ml-dsa` can't sign: it was deleted"
+            obstacle().await.unwrap(),
+            "Its key can't sign for `did:web:issuer.example#ml-dsa`: it was deleted"
         );
 
         let store: Arc<dyn KeyStore> = Arc::new(InMemoryKeyStore::new());
@@ -258,8 +315,15 @@ mod tests {
             .unwrap();
         let signer = KeySigner::new(store, key, JwsAlgorithm::MlDsa65).await.unwrap();
         issuer
-            .set_method_key(method, MethodKey::Available(Box::new(signer)))
+            .set_method_key(method.clone(), MethodKey::Available(Box::new(signer)))
             .await;
-        assert_eq!(keys.obstacle(JwsAlgorithm::MlDsa65).await, None);
+        assert_eq!(obstacle().await, None);
+
+        preferred(SupportedDidMethod::Key);
+        assert_eq!(
+            obstacle().await.unwrap(),
+            "It signs for the `did:web` issuer, and credentials are issued with `did:key`"
+        );
+        preferred(configured);
     }
 }

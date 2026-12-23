@@ -1,7 +1,7 @@
 use crate::adapter::{ConnectionError, KeyProviderAdapter, KeyProviderAdapters, ProviderKeys};
 use crate::key::{
     aggregate::Key,
-    usage::KeyUsage,
+    publication::KeyPublication,
     views::{AllKeysView, KeyView},
 };
 use crate::key_provider::{
@@ -44,8 +44,11 @@ pub struct KmsState {
     pub adapters: Arc<KeyProviderAdapters>,
     /// Whether development-only providers, such as the in-memory provider, may be used.
     pub development_providers_allowed: bool,
-    /// What signs with the keys, asked before a key is deleted.
-    pub key_usage: Arc<dyn KeyUsage>,
+    /// Where the keys are published: a key is published once it is recorded and withdrawn before it is deleted.
+    pub key_publication: Arc<dyn KeyPublication>,
+    /// Held while a key is recorded and published, and while one is withdrawn and deleted, so that in this process a
+    /// key isn't deleted between being recorded and published, nor imported twice at once.
+    pub key_changes: Arc<tokio::sync::Mutex<()>>,
     /// What the policies know of the world around them: the time, the templates and the keys that can sign.
     pub policy: PolicyPorts,
     /// Held while a policy is saved, so that two saves in this process are evaluated one after the other.
@@ -72,14 +75,14 @@ pub struct Queries {
 /// Constructs the CQRS components of the KMS bounded context.
 ///
 /// `adapters` holds the adapters, or the factories that build them, for every provider type this instance can connect
-/// to. `key_usage` tells what signs with a key, so that no such key is deleted. `policy` is what the policies know of
+/// to. `key_publication` is where the keys are published. `policy` is what the policies know of
 /// the time, the templates and the keys that can sign.
 pub async fn kms_state<CCB: CqrsComponentBuilder>(
     builder: &CCB,
     event_bus: &EventBusHandle,
     development_providers_allowed: bool,
     adapters: KeyProviderAdapters,
-    key_usage: Arc<dyn KeyUsage>,
+    key_publication: Arc<dyn KeyPublication>,
     policy: PolicyPorts,
 ) -> KmsState {
     let services = Arc::new(KeyProviderServices::new(development_providers_allowed));
@@ -124,7 +127,8 @@ pub async fn kms_state<CCB: CqrsComponentBuilder>(
         },
         adapters: Arc::new(adapters),
         development_providers_allowed,
-        key_usage,
+        key_publication,
+        key_changes: Arc::default(),
         policy,
         policy_saves: Arc::default(),
     }
@@ -309,7 +313,7 @@ pub async fn remove_key_provider(
 pub(crate) mod tests {
     use super::*;
     use crate::adapter::{test_utils::InMemoryFactory, UnreachableKeyProvider};
-    use crate::key::{aggregate::tests::reference, command::KeyCommand, usage::Unused};
+    use crate::key::{aggregate::tests::reference, command::KeyCommand, publication::NowherePublished};
     use crate::key_provider::settings::tests::stackit;
     use agent_store::in_memory::InMemory;
 
@@ -325,7 +329,7 @@ pub(crate) mod tests {
             &EventBusHandle::default(),
             true,
             adapters,
-            Arc::new(Unused),
+            Arc::new(NowherePublished),
             PolicyPorts::default(),
         )
         .await
@@ -355,7 +359,7 @@ pub(crate) mod tests {
             &EventBusHandle::default(),
             true,
             adapters,
-            Arc::new(Unused),
+            Arc::new(NowherePublished),
             PolicyPorts::default(),
         )
         .await;

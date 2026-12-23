@@ -26,12 +26,14 @@ pub struct KeyReference {
 }
 
 /// A key in one of this instance's key providers, identified by an id of this instance's own. A key is recorded once,
-/// when it is created or imported, and stays deleted once deleted. What the key is lives in its events and views.
+/// when it is created or imported, and stays deleted once deleted. Its deletion starts before its provider deletes
+/// it, and stays started when the provider fails to. What the key is lives in its events and views.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub enum Key {
     #[default]
     Unrecorded,
     Recorded,
+    Deleting,
     Deleted,
 }
 
@@ -53,8 +55,11 @@ impl Aggregate for Key {
             (KeyCommand::CreateKey { reference }, Key::Unrecorded) => KeyEvent::KeyCreated { reference },
             (KeyCommand::ImportKey { reference }, Key::Unrecorded) => KeyEvent::KeyImported { reference },
             (KeyCommand::CreateKey { .. } | KeyCommand::ImportKey { .. }, _) => return Err(KeyError::AlreadyRecorded),
-            (KeyCommand::DeleteKey, Key::Recorded) => KeyEvent::KeyDeleted,
-            (KeyCommand::DeleteKey, _) => return Err(KeyError::NotFound),
+            (KeyCommand::StartKeyDeletion, Key::Recorded) => KeyEvent::KeyDeletionStarted,
+            // Deleting a key again, after its provider failed to delete it, starts nothing new.
+            (KeyCommand::StartKeyDeletion, Key::Deleting) => return Ok(()),
+            (KeyCommand::DeleteKey, Key::Recorded | Key::Deleting) => KeyEvent::KeyDeleted,
+            (KeyCommand::StartKeyDeletion | KeyCommand::DeleteKey, _) => return Err(KeyError::NotFound),
         };
 
         sink.write(event, self).await;
@@ -64,6 +69,7 @@ impl Aggregate for Key {
     fn apply(&mut self, event: Self::Event) {
         *self = match event {
             KeyEvent::KeyCreated { .. } | KeyEvent::KeyImported { .. } => Key::Recorded,
+            KeyEvent::KeyDeletionStarted => Key::Deleting,
             KeyEvent::KeyDeleted => Key::Deleted,
         };
     }
@@ -90,6 +96,29 @@ pub(crate) mod tests {
             }))
             .unwrap(),
         }
+    }
+
+    #[test]
+    fn a_key_being_deleted_is_deleted_once_its_provider_deleted_it() {
+        let created = || KeyEvent::KeyCreated { reference: reference() };
+
+        TestFramework::<Key>::with(())
+            .given(vec![created()])
+            .when(KeyCommand::StartKeyDeletion)
+            .then_expect_events(vec![KeyEvent::KeyDeletionStarted]);
+        // Deleting it again, after its provider failed to, starts nothing new.
+        TestFramework::<Key>::with(())
+            .given(vec![created(), KeyEvent::KeyDeletionStarted])
+            .when(KeyCommand::StartKeyDeletion)
+            .then_expect_events(vec![]);
+        TestFramework::<Key>::with(())
+            .given(vec![created(), KeyEvent::KeyDeletionStarted])
+            .when(KeyCommand::DeleteKey)
+            .then_expect_events(vec![KeyEvent::KeyDeleted]);
+        TestFramework::<Key>::with(())
+            .given(vec![created(), KeyEvent::KeyDeletionStarted, KeyEvent::KeyDeleted])
+            .when(KeyCommand::StartKeyDeletion)
+            .then_expect_error(KeyError::NotFound);
     }
 
     #[test]

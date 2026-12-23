@@ -673,56 +673,6 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
-  /v0/add-key-to-document:
-    post:
-      tags:
-      - Identity
-      summary: Add key to document
-      description: |-
-        Adds the public key of a key created in the Key Management System to your organisation's `did:web` document, as a
-        verification method. The key is available to sign with right away, but only signs once it is selected as the
-        signing key. Adding a key again changes nothing.
-      operationId: add_key_to_document
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: object
-              required:
-              - keyId
-              properties:
-                keyId:
-                  type: string
-                  description: The ID of a key created in the Key Management System.
-                  example: 0b6a7f8e-3f4c-4d2a-9b1e-5c8d7e6f5a4b
-        required: true
-      responses:
-        '200':
-          description: Key added
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AddKeyToDocumentResponse'
-        '400':
-          description: Malformed JSON request body
-        '401':
-          description: Authentication required
-        '403':
-          description: Operation forbidden
-        '404':
-          description: No key has the given ID
-        '409':
-          description: There is no enabled `did:web` document to add the key to
-        '413':
-          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
-        '415':
-          description: Missing or unsupported `Content-Type`; the request body must be `application/json`
-        '422':
-          description: Request body does not match the expected schema
-        '501':
-          description: The key exists, but this instance can't sign with it
-        '502':
-          description: The key can't be had now, such as when its key provider doesn't answer
   /v0/add-linked-domains:
     post:
       tags:
@@ -1229,9 +1179,10 @@ paths:
       - Key Management
       summary: Create a key
       description: |-
-        Creates a key in an added key provider. The private key is generated in the provider and never leaves it.
-        The key signs for the `did:web` document once it is added to it with `add-key-to-document` and selected with
-        `select-signing-key`.
+        Creates a key in an added key provider and adds its public key to your organisation's `did:web` document, as the
+        verification method the response names. The private key is generated in the provider and never leaves it. Without
+        an enabled `did:web` document, or when the document can't be changed, the key is created all the same and
+        `verificationMethodId` is `null`.
       operationId: create_key
       requestBody:
         content:
@@ -1385,9 +1336,11 @@ paths:
       - Policies
       summary: Create a Signature Policy
       description: |-
-        Creates a Signature Policy for templates no other policy names. An entry with `effectiveFrom` set to `now` starts
-        when the policy is saved. Until the first entry starts, the templates follow the Default Signature Policy. A
-        refused draft is answered with every reason in the `errors` member of the problem.
+        Creates a Signature Policy for templates no other policy names. Each entry names the keys that sign by their IDs,
+        as `get-all-keys` lists them: one key, or two keys of different algorithms for Dual Signing. An entry with
+        `effectiveFrom` set to `now` starts when the policy is saved, and names only keys that can sign. Until the first
+        entry starts, the templates follow the Default Signature Policy. A refused draft is answered with every reason in
+        the `errors` member of the problem.
       operationId: create_signature_policy
       requestBody:
         content:
@@ -1625,9 +1578,13 @@ paths:
       - Key Management
       summary: Delete a key
       description: |-
-        Deletes a key from its provider, which schedules its deletion where the provider does so, and frees its label. It
-        no longer signs. The provider doesn't need to be added anymore. The key of a verification method in a DID document
-        isn't deleted: remove the method with `remove-key-from-document` first.
+        Removes the verification method of a key from your organisation's `did:web` document and deletes the key from its
+        provider, which schedules its deletion where the provider does so, and frees its label. It no longer signs, and
+        credentials it signed no longer verify. The provider doesn't need to be added anymore. When the provider fails to
+        delete the key, it is no longer in the document, isn't added to it again, and stays listed: delete it again.
+
+        A key stays while a Schedule entry of a Signature Policy that is in force or yet to start names it: name another
+        key there first, such as with `replace-signing-key`. A built-in key isn't a key of a provider and can't be deleted.
       operationId: delete_key
       requestBody:
         content:
@@ -1643,7 +1600,7 @@ paths:
         '404':
           description: There is no such key
         '409':
-          description: The key is the key of a verification method in a DID document
+          description: A Signature Policy names the key, or the `did:web` document the key is in is not enabled
         '413':
           description: Request body larger than `max_request_body_bytes` (2 MiB by default)
         '415':
@@ -1731,50 +1688,6 @@ paths:
           description: Template not found
         '409':
           description: The template is published and must be archived first, or it is already deleted
-        '413':
-          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
-        '415':
-          description: Missing or unsupported `Content-Type`; the request body must be `application/json`
-        '422':
-          description: Request body does not match the expected schema
-  /v0/deselect-signing-key:
-    post:
-      tags:
-      - Identity
-      summary: Deselect signing key
-      description: |-
-        Signs with the configured key of the given algorithm again in your organisation's `did:web` document. An algorithm
-        without a configured key, such as ML-DSA, has no key to sign with afterwards. Deselecting an algorithm without a
-        selected key is a no-op.
-      operationId: deselect_signing_key
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: object
-              required:
-              - algorithm
-              properties:
-                algorithm:
-                  type: string
-                  enum:
-                  - ES256
-                  - EdDSA
-                  - ML-DSA-44
-                  - ML-DSA-65
-                  - ML-DSA-87
-        required: true
-      responses:
-        '204':
-          description: Signing key deselected
-        '400':
-          description: Malformed JSON request body
-        '401':
-          description: Authentication required
-        '403':
-          description: Operation forbidden
-        '409':
-          description: There is no enabled `did:web` document
         '413':
           description: Request body larger than `max_request_body_bytes` (2 MiB by default)
         '415':
@@ -1974,7 +1887,10 @@ paths:
       tags:
       - Key Management
       summary: List all keys
-      description: Lists the keys this instance created or imported and didn't delete, in the order they were recorded.
+      description: |-
+        Lists every key a Signature Policy can name: the built-in keys the issuer is configured with, then the keys this
+        instance created or imported and didn't delete, in the order they were recorded. Each is listed with the
+        verification method it signs as, whether it can sign credentials now, and how the Signature Policies use it.
       operationId: get_all_keys
       responses:
         '200':
@@ -2169,49 +2085,6 @@ paths:
           description: Invalid path parameter
         '404':
           description: There is no such Signature Policy
-  /v0/get-signing-algorithms:
-    get:
-      tags:
-      - Key Management
-      - Policies
-      summary: List the signing algorithms
-      description: Lists the algorithms policies can name, and whether a key of each can sign for the issuing DID now.
-      operationId: get_signing_algorithms
-      responses:
-        '200':
-          description: The signing algorithms retrieved successfully
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/SigningAlgorithm'
-  /v0/get-signing-keys:
-    get:
-      tags:
-      - Identity
-      summary: Get signing keys
-      description: |-
-        Lists, per algorithm, the key your organisation's `did:web` document signs with now, the key selected to sign, and
-        why that key can't sign, if it can't.
-
-        Keys aren't checked in their key provider until they sign: a key deleted or disabled there is still listed as
-        signing, without a `problem`, until the next signature with it fails. From then on, its `problem` says why, and the
-        configured key signs instead while UniCore retries the key in the background.
-      operationId: get_signing_keys
-      responses:
-        '200':
-          description: The signing keys
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/SigningKey'
-        '401':
-          description: Authentication required
-        '403':
-          description: Operation forbidden
   /v0/get-template-by-id/{id}:
     get:
       tags:
@@ -2562,7 +2435,8 @@ paths:
       summary: Import a key
       description: |-
         Records a key that exists in an added key provider under `label`, but that this instance didn't record, such as a
-        key whose creation was interrupted after the provider created it. `create-key` answers `409` for its label.
+        key whose creation was interrupted after the provider created it, and adds its public key to your organisation's
+        `did:web` document as `create-key` does. `create-key` answers `409` for its label.
       operationId: import_key
       requestBody:
         content:
@@ -2894,46 +2768,6 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
-  /v0/remove-key-from-document:
-    post:
-      tags:
-      - Identity
-      summary: Remove key from document
-      description: |-
-        Removes the verification method of a key added with `add-key-to-document` from your organisation's `did:web`
-        document. Credentials it signed no longer verify. The selected signing key of an algorithm can't be removed:
-        select another key or deselect it first.
-      operationId: remove_key_from_document
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: object
-              required:
-              - verificationMethodId
-              properties:
-                verificationMethodId:
-                  type: string
-                  description: The verification method of an added key.
-                  example: did:web:example.org#kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k
-        required: true
-      responses:
-        '204':
-          description: Key removed
-        '400':
-          description: Malformed JSON request body
-        '401':
-          description: Authentication required
-        '403':
-          description: Operation forbidden
-        '409':
-          description: The key is the selected signing key, not an added key, or there is no enabled `did:web` document
-        '413':
-          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
-        '415':
-          description: Missing or unsupported `Content-Type`; the request body must be `application/json`
-        '422':
-          description: Request body does not match the expected schema
   /v0/remove-key-provider:
     post:
       tags:
@@ -3068,47 +2902,48 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
-  /v0/select-signing-key:
+  /v0/replace-signing-key:
     post:
       tags:
-      - Identity
-      summary: Select signing key
+      - Key Management
+      - Policies
+      summary: Replace a signing key
       description: |-
-        Signs with the given verification method from now on, for the algorithm of its key, in the DID document it belongs
-        to. Selecting the key that is already selected is a no-op.
-      operationId: select_signing_key
+        Replaces a key by another of its algorithm in every Signature Policy at once, such as when a key is rotated. From
+        `effectiveFrom` on, every Schedule entry that names the key names the replacement instead: a policy whose entry in
+        force then names the key gets an entry from that moment, and its later entries are changed. Until then the key
+        keeps signing. Entries of the past are kept as they are. A key no entry names from `effectiveFrom` on is not
+        replaced.
+
+        The replaced key is retired from the moment of the request: no new Schedule entry can name it, no Schedule can be
+        saved that keeps it signing after `effectiveFrom`, and what it signed keeps verifying until it is deleted.
+        Replacing a key by the one it once replaced takes that one back into use. A replacement that signs from now has to
+        be able to sign. A refused replacement changes nothing and is answered with every reason in the `errors` member of
+        the problem.
+      operationId: replace_signing_key
       requestBody:
         content:
           application/json:
             schema:
-              type: object
-              required:
-              - verificationMethodId
-              properties:
-                verificationMethodId:
-                  type: string
-                  description: The verification method to sign with, in one of your organisation's DID documents.
-                  example: did:web:example.org#kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k
+              $ref: '#/components/schemas/ReplaceSigningKeyRequest'
         required: true
       responses:
-        '204':
-          description: Signing key selected
+        '200':
+          description: Key replaced
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SigningKeyReplacement'
         '400':
-          description: The verification method's key names no supported algorithm
-        '401':
-          description: Authentication required
-        '403':
-          description: Operation forbidden
+          description: Malformed JSON request body
         '404':
-          description: No DID document has the verification method
-        '409':
-          description: The verification method's key is not available to sign with
+          description: There is no such key
         '413':
           description: Request body larger than `max_request_body_bytes` (2 MiB by default)
         '415':
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
-          description: Request body does not match the expected schema
+          description: The replacement is refused, or the request body does not match the expected schema
   /v0/services:
     get:
       tags:
@@ -3287,11 +3122,12 @@ paths:
       summary: Update a Signature Policy
       description: |-
         Changes a Signature Policy; the ID `default` names the Default Signature Policy, whose name and templates can't be
-        changed. The Schedule holds the entries from now on: entries of the past are kept as they are, and other
-        algorithms for the entry in force add an entry from now instead of rewriting it. An entry from `now` with the
-        algorithms in force adds nothing. A Schedule sent as it was read, every entry with its `effectiveFrom`, is left as
-        it is; an entry from `now` starts at the moment of saving, whatever was in force when the Schedule was read. A
-        refused draft is answered with every reason in the `errors` member of the problem.
+        changed. The Schedule holds the entries from now on: entries of the past are kept as they are, and other keys for
+        the entry in force add an entry from now instead of rewriting it. An entry from `now` with the keys in force adds
+        nothing. A Schedule sent as it was read, every entry with its `effectiveFrom` and the IDs of its keys, is left as
+        it is; an entry from `now` starts at the moment of saving, whatever was in force when the Schedule was read. A new
+        entry names no key that was replaced with `replace-signing-key`, and the Schedule keeps the entries that name its
+        replacement. A refused draft is answered with every reason in the `errors` member of the problem.
       operationId: update_signature_policy
       requestBody:
         content:
@@ -3585,15 +3421,6 @@ components:
           - $ref: '#/components/schemas/KeyProviderSettings'
             description: Required for `stackit_kms` providers, which keep keys in a key ring of your STACKIT project.
           - type: 'null'
-    AddKeyToDocumentResponse:
-      type: object
-      required:
-      - verificationMethodId
-      properties:
-        verificationMethodId:
-          type: string
-          description: The verification method of the key, named by the thumbprint of its public key.
-          example: did:web:example.org#kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k
     AddTemplatesRequest:
       type: object
       properties:
@@ -5509,15 +5336,6 @@ components:
           - type: 'null'
         id:
           type: string
-        signing_methods:
-          type: object
-          description: |-
-            The verification method selected to sign with, per algorithm. Without one, an algorithm signs with the
-            configured issuer key.
-          additionalProperties:
-            type: string
-          propertyNames:
-            type: string
         status:
           type: string
           enum:
@@ -5587,6 +5405,18 @@ components:
         offerId:
           type: string
         recipientEmail:
+          type: string
+    EntryKey:
+      type: object
+      description: A key as an entry of a Signature Policy names it, with the algorithm it signs with, which a key keeps for good.
+      required:
+      - id
+      - algorithm
+      properties:
+        algorithm:
+          type: string
+          example: ES256
+        id:
           type: string
     EventPublisher:
       type: object
@@ -5715,12 +5545,18 @@ components:
           type:
           - string
           - 'null'
+          description: The algorithm the finding is about, or that of its key.
         effectiveFrom:
           type:
           - string
           - 'null'
           format: date-time
           description: The start of the entry the finding is about.
+        keyId:
+          type:
+          - string
+          - 'null'
+          description: The key the finding is about.
         message:
           type: string
         policyId:
@@ -5743,17 +5579,21 @@ components:
       - entry-in-past
       - entries-too-close
       - entry-without-algorithm
-      - too-many-algorithms
+      - entry-without-key
+      - too-many-keys
       - duplicate-algorithm
       - algorithm-not-allowed
+      - key-not-found
+      - key-retired
+      - replacement-not-allowed
       - past-entry-changed
       - schedule-empty
       - no-templates
       - template-not-found
       - template-not-nameable
-      - algorithm-not-ready
+      - key-not-ready
       - format-not-signable
-      - did-changes-with-algorithm
+      - did-changes-with-key
       - covers-no-templates
       - template-archived
     FormFieldType:
@@ -6128,13 +5968,16 @@ components:
           $ref: '#/components/schemas/JwtVcJsonCredentialDefinition'
     Key:
       type: object
-      description: A key this instance created in one of its key providers.
+      description: |-
+        A key a Signature Policy can name: a built-in key of the issuer, or a key this instance created in one of its key
+        providers or imported from one.
       required:
       - id
-      - providerType
-      - providerKeyId
+      - builtIn
       - algorithm
-      - publicKey
+      - ready
+      - usage
+      - retired
       properties:
         algorithm:
           type: string
@@ -6144,25 +5987,65 @@ components:
           - ML-DSA-44
           - ML-DSA-65
           - ML-DSA-87
+        builtIn:
+          type: boolean
+          description: Whether the issuer is configured with the key, outside every key provider. A built-in key can't be deleted.
         id:
           type: string
+          description: What a Schedule entry of a Signature Policy names the key by.
         label:
           type:
           - string
           - 'null'
           description: The label the key was created with, which also names it in the provider unless it is moved to another key.
+        problem:
+          type:
+          - string
+          - 'null'
+          description: Why the key can't sign.
         providerKeyId:
-          type: string
-          description: The provider's identifier for the key, which names this key for good.
+          type:
+          - string
+          - 'null'
+          description: The provider's identifier for the key, which names this key for good. `null` for a built-in key.
         providerType:
-          $ref: '#/components/schemas/KeyProviderType'
+          oneOf:
+          - $ref: '#/components/schemas/KeyProviderType'
+            description: '`null` for a built-in key.'
+          - type: 'null'
         publicKey:
-          $ref: '#/components/schemas/Jwk'
+          oneOf:
+          - $ref: '#/components/schemas/Jwk'
+          - type: 'null'
+        ready:
+          type: boolean
+          description: |-
+            Whether the key can sign credentials now. An entry of a Signature Policy that starts now names only keys that
+            can.
+        retired:
+          type: boolean
+          description: |-
+            Whether the key was replaced by another with `replace-signing-key`. A retired key is no longer offered for new
+            Schedule entries: it keeps signing where an entry still names it, and what it signed keeps verifying.
         settings:
           oneOf:
           - $ref: '#/components/schemas/KeyProviderSettings'
             description: The settings the provider had when the key was recorded, which say where in the provider the key is.
           - type: 'null'
+        usage:
+          $ref: '#/components/schemas/KeyUsage'
+          description: |-
+            How the Signature Policies use the key: `signing` when an entry in force names it, else `scheduled` when an
+            entry yet to start does, else `past` when only entries that ended do, else `unused`. A key that is `signing` or
+            `scheduled` can't be deleted. Credentials signed with a key no longer verify once it is deleted.
+        verificationMethodId:
+          type:
+          - string
+          - 'null'
+          description: |-
+            The verification method the key signs as. A key of a provider is added to your organisation's `did:web`
+            document when it is created or imported, and is `null` here while it isn't in the document, such as a key
+            recorded without an enabled `did:web` document.
     KeyProofMetadata:
       type: object
       description: Algorithms supported by the Credential Issuer for a key proof type.
@@ -6208,6 +6091,16 @@ components:
       properties:
         providerType:
           $ref: '#/components/schemas/KeyProviderType'
+    KeyUsage:
+      type: string
+      description: |-
+        How the Signature Policies use a key, told by the entry that uses it most: one in force, else one yet to start,
+        else one of the past.
+      enum:
+      - signing
+      - scheduled
+      - past
+      - unused
     LdpVcCredentialDefinition:
       type: object
       description: Credential definition for the `ldp_vc` format.
@@ -7063,9 +6956,27 @@ components:
           items:
             type: string
           default: []
+    ReplaceSigningKeyRequest:
+      type: object
+      required:
+      - keyId
+      - replacementKeyId
+      properties:
+        effectiveFrom:
+          type:
+          - string
+          - 'null'
+          description: 'From when the replacement signs instead: `now`, or an RFC 3339 date-time. Without it, from now.'
+          example: now
+        keyId:
+          type: string
+          description: The key to replace, as `get-all-keys` lists it.
+        replacementKeyId:
+          type: string
+          description: 'The key that signs instead: one of the same algorithm.'
     ResolvedScheduleEntry:
       allOf:
-      - $ref: '#/components/schemas/ScheduleEntry'
+      - $ref: '#/components/schemas/SigningEntry'
       - type: object
         required:
         - policyId
@@ -7076,7 +6987,9 @@ components:
       description: An entry of a Schedule, and the Signature Policy it comes from.
     ScheduleEntry:
       type: object
-      description: 'One entry of a Schedule: the algorithms that apply from its start until the next entry starts.'
+      description: |-
+        One entry of the Schedule of the Default Verification Policy: the algorithms accepted from its start until the
+        next entry starts.
       required:
       - effectiveFrom
       - algorithms
@@ -7096,8 +7009,8 @@ components:
     ScheduleEntryDraft:
       type: object
       description: |-
-        An entry as a caller drafts it. Its algorithms are checked when the draft is validated, so one that can't be named
-        is reported instead of failing to parse.
+        An entry of the Default Verification Policy as a caller drafts it. Its algorithms are checked when the draft is
+        validated, so one that can't be named is reported instead of failing to parse.
       required:
       - effectiveFrom
       - algorithms
@@ -7208,7 +7121,9 @@ components:
           - type: 'null'
     SignaturePolicy:
       type: object
-      description: Names the algorithms the credentials of a set of templates are signed with, as a Schedule.
+      description: |-
+        Names the keys the credentials of a set of templates are signed with, as a Schedule. The algorithm of a signature
+        follows from its key.
       required:
       - id
       - isDefault
@@ -7249,7 +7164,7 @@ components:
         schedule:
           type: array
           items:
-            $ref: '#/components/schemas/ScheduleEntry'
+            $ref: '#/components/schemas/SigningEntry'
           description: Every entry, those of the past included, ordered by `effectiveFrom`.
         templateIds:
           type: array
@@ -7261,8 +7176,8 @@ components:
           items:
             $ref: '#/components/schemas/Finding'
           description: |-
-            What needs attention about the policy as it is stored, such as an entry of the future whose algorithm has no
-            key yet. Told as of the moment of the request, like `validate-signature-policy` tells it for the unchanged
+            What needs attention about the policy as it is stored, such as an entry of the future with a key that can't
+            sign yet. Told as of the moment of the request, like `validate-signature-policy` tells it for the unchanged
             policy.
     SignaturePolicyDraft:
       type: object
@@ -7283,7 +7198,7 @@ components:
         schedule:
           type: array
           items:
-            $ref: '#/components/schemas/ScheduleEntryDraft'
+            $ref: '#/components/schemas/SigningEntryDraft'
           description: The entries from now on. Those of the past are kept as they are.
         templateIds:
           type: array
@@ -7360,57 +7275,58 @@ components:
       - $ref: '#/components/schemas/Jwt'
       - $ref: '#/components/schemas/SdJwt'
       description: 'A credential in the compact serialization an issuer sent it in: a JWT or an SD-JWT.'
-    SigningAlgorithm:
+    SigningEntry:
       type: object
-      description: An algorithm policies can name, and whether a key of it can sign for the issuing DID now.
+      description: 'One entry of the Schedule of a Signature Policy: the keys that sign from its start until the next entry starts.'
       required:
-      - algorithm
-      - ready
+      - effectiveFrom
+      - keys
       properties:
-        algorithm:
+        effectiveFrom:
           type: string
-          example: ML-DSA-65
-        problem:
-          type:
-          - string
-          - 'null'
-          description: Why it isn't ready.
-        ready:
-          type: boolean
-    SigningKey:
+          format: date-time
+          description: An instant in UTC, in whole seconds.
+        keys:
+          type: array
+          items:
+            $ref: '#/components/schemas/EntryKey'
+          description: One key, or two of different algorithms for Dual Signing, in the order of the algorithms policies can name.
+    SigningEntryDraft:
       type: object
-      description: The key an algorithm of your organisation's `did:web` document signs with, as UniCore last saw it.
+      description: |-
+        An entry of a Signature Policy as a caller drafts it: it names its keys by ID. The keys are checked when the draft
+        is validated, so one that can't be named is reported instead of failing to parse.
       required:
-      - algorithm
-      - verificationMethodId
+      - effectiveFrom
+      - keyIds
       properties:
-        algorithm:
+        effectiveFrom:
           type: string
-          enum:
-          - ES256
-          - EdDSA
-          - ML-DSA-44
-          - ML-DSA-65
-          - ML-DSA-87
-        problem:
-          type:
-          - string
-          - 'null'
-          description: |-
-            Why the selected key, or else the signing key, can't sign: it couldn't be loaded, it failed the last time it
-            signed, or it was deleted. `null` doesn't prove the key works: a key deleted or disabled in its provider shows
-            `null` until a signature with it fails. Selecting another key with `select-signing-key`, or the configured one
-            with `deselect-signing-key`, resolves it.
-        selectedVerificationMethodId:
-          type:
-          - string
-          - 'null'
-          description: |-
-            The verification method selected to sign. When it differs from `verificationMethodId`, its key isn't available
-            and the configured key signs instead.
-        verificationMethodId:
+          description: '`now`, or an RFC 3339 date-time.'
+          example: now
+        keyIds:
+          type: array
+          items:
+            type: string
+          description: The IDs of one key, or of two keys of different algorithms for Dual Signing, as `get-all-keys` lists them.
+          example:
+          - built-in-es256
+    SigningKeyReplacement:
+      type: object
+      description: What replacing a key changed in the Signature Policies.
+      required:
+      - effectiveFrom
+      - policyIds
+      properties:
+        effectiveFrom:
           type: string
-          description: The verification method that signs now.
+          format: date-time
+          description: From when the replacement signs instead.
+        policyIds:
+          type: array
+          items:
+            type: string
+          description: The Signature Policies that got an entry that names the replacement.
     Source:
       type: string
       enum:
@@ -8385,7 +8301,7 @@ tags:
 - name: Key Management
   description: Connect key providers and create keys in them that never leave the provider. Only available when the `kms` feature flag is enabled.
 - name: Policies
-  description: Decide which algorithms sign the credentials of templates, and which are accepted when verifying, each as a Schedule. Only available when the `kms` feature flag is enabled.
+  description: Decide which keys sign the credentials of templates, and which algorithms are accepted when verifying, each as a Schedule. Only available when the `kms` feature flag is enabled.
 - name: Authorization Requests
   description: Manage requests for verifiable presentations and their responses.
 - name: Public

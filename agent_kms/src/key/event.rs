@@ -3,7 +3,8 @@ use cqrs_es::DomainEvent;
 use serde::{Deserialize, Serialize};
 use strum::Display;
 
-/// What happened to a key. A key's events are one of `KeyCreated` and `KeyImported`, then at most one `KeyDeleted`.
+/// What happened to a key. A key's events are one of `KeyCreated` and `KeyImported`, then at most one
+/// `KeyDeletionStarted`, then at most one `KeyDeleted`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Display)]
 pub enum KeyEvent {
     /// This instance created the key in its provider.
@@ -12,17 +13,19 @@ pub enum KeyEvent {
     /// operation was renamed.
     #[serde(alias = "KeyAdopted")]
     KeyImported { reference: KeyReference },
+    /// The key is being deleted: it is no longer published, and stays recorded until its provider deleted it.
+    KeyDeletionStarted,
     /// The key was deleted from its provider, and its label freed.
     KeyDeleted,
 }
 
 impl KeyEvent {
-    /// The key this event records, or `None` when it ends the key's life.
+    /// The key this event records, or `None` when it records something else about the key.
     #[must_use]
     pub fn recorded(&self) -> Option<&KeyReference> {
         match self {
             Self::KeyCreated { reference } | Self::KeyImported { reference } => Some(reference),
-            Self::KeyDeleted => None,
+            Self::KeyDeletionStarted | Self::KeyDeleted => None,
         }
     }
 }
