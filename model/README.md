@@ -21,6 +21,7 @@ state are in [`MIGRATION.md`](MIGRATION.md).
 | `BEHAVIOUR-CHANGES.md` | where `bc-holder` differs from the removed `agent_holder` |
 | `MIGRATION.md` | plan and state of the migration |
 | `RESOLVED-TODOS.md` | TODO comments removed from the code as solved by the migration, each with the reason |
+| `AFTER-MIGRATION.md` | what is kept only for the upgrade or to answer as the previous implementation answered, and when each can go |
 | `EVENTS.md` | one table over all events, for the review of which belong in the history |
 
 ## Contexts
