@@ -3,6 +3,9 @@
 //! stored. The deciders that write values of unbounded size, a credential or a presentation, check with
 //! [`EventSize`] before they decide, so that a value that cannot be kept is refused with an error of its own instead
 //! of failing the write.
+//!
+//! The same check refuses an event nested deeper than `serde_json` parses. The database would store it, but the client
+//! could never read it back: the projections would stop at it and the context would not start again.
 
 use architecturekit::{Event, Subject};
 use serde::Serialize;
@@ -30,10 +33,10 @@ impl EventSize {
         }
     }
 
-    /// Whether `event` on `subject` fits into the database.
+    /// Whether `event` on `subject` fits into the database and can be read back from it.
     #[must_use]
     pub fn fits<E: Event + Serialize>(&self, subject: &Subject, event: &E) -> bool {
-        self.bytes(subject, event) <= MAX_EVENT_BYTES
+        self.bytes(subject, event) <= MAX_EVENT_BYTES && can_be_read_back(event)
     }
 
     /// How many bytes `event` on `subject` takes as stored, at most.
@@ -41,6 +44,11 @@ impl EventSize {
     pub fn bytes<E: Event + Serialize>(&self, subject: &Subject, event: &E) -> usize {
         stored_json_bytes(event) + self.source_bytes + subject.as_str().len() + E::EVENT_TYPE.len() + ADDED_BYTES
     }
+}
+
+/// Whether `serde_json` parses what it writes for `value`. It writes any depth, but parses at most 127 levels.
+fn can_be_read_back(value: &impl Serialize) -> bool {
+    serde_json::to_string(value).is_ok_and(|json| serde_json::from_str::<serde_json::Value>(&json).is_ok())
 }
 
 /// The length of `value` as JSON the way the database stores it: as `serde_json` writes it, but with `<`, `>` and `&`
@@ -70,5 +78,12 @@ mod tests {
         assert_eq!(stored_json_bytes(&json!({ "x": "<" })), 14);
         assert_eq!(stored_json_bytes(&json!({ "x": "\u{2028}" })), 14);
         assert_eq!(stored_json_bytes(&json!({ "x": "é" })), 10);
+    }
+
+    #[test]
+    fn refuses_what_is_nested_too_deep_to_be_read_back() {
+        let nested = |levels: usize| (0..levels).fold(json!(1), |inner, _| json!([inner]));
+        assert!(can_be_read_back(&nested(127)));
+        assert!(!can_be_read_back(&nested(128)));
     }
 }
