@@ -194,11 +194,48 @@ impl Aggregate for AuthorizationRequest {
 
                 match authorization_response {
                     GenericAuthorizationResponse::SIOPv2(authorization_response) => {
+                        // The response must answer a SIOPv2 request, not an OID4VP one.
+                        let siopv2_request = self
+                            .authorization_request
+                            .as_ref()
+                            .ok_or(MissingAuthorizationRequest)?
+                            .as_siopv2_authorization_request()
+                            .ok_or_else(|| {
+                                InvalidSIOPv2AuthorizationResponse(anyhow::anyhow!(
+                                    "a SIOPv2 response was sent for a request that is not SIOPv2"
+                                ))
+                            })?;
+
+                        // `validate_response` checks the ID Token signature only. Its `nonce`, `aud` and `exp` are the
+                        // caller's to check: without this, an ID Token minted for another verifier or request, or an
+                        // expired one, can be replayed against this request.
                         #[allow(deprecated)]
-                        let _ = relying_party
+                        let id_token_claims = relying_party
                             .validate_response(&authorization_response)
                             .await
                             .map_err(InvalidSIOPv2AuthorizationResponse)?;
+
+                        if id_token_claims.nonce.as_deref() != Some(siopv2_request.body.extension.nonce.as_str()) {
+                            return Err(InvalidSIOPv2AuthorizationResponse(anyhow::anyhow!(
+                                "the ID Token `nonce` does not match the request"
+                            )));
+                        }
+
+                        if id_token_claims.rfc7519_claims.aud.as_deref() != Some(siopv2_request.body.client_id.as_str())
+                        {
+                            return Err(InvalidSIOPv2AuthorizationResponse(anyhow::anyhow!(
+                                "the ID Token `aud` is not this verifier"
+                            )));
+                        }
+
+                        match id_token_claims.rfc7519_claims.exp {
+                            Some(exp) if exp >= chrono::Utc::now().timestamp() => {}
+                            _ => {
+                                return Err(InvalidSIOPv2AuthorizationResponse(anyhow::anyhow!(
+                                    "the ID Token is expired or has no `exp`"
+                                )))
+                            }
+                        }
 
                         let id_token = authorization_response.extension.id_token.clone();
 
