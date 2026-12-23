@@ -302,12 +302,7 @@ pub mod tests {
         let mut app = router(verification_state);
 
         // A pending SIOPv2 request; the attacker learns its `state` (it travels in the request URL / QR code).
-        let form_url_encoded_authorization_request = authorization_requests(&mut app).await;
-        let state = form_url_encoded_authorization_request
-            .split("%2F")
-            .last()
-            .unwrap()
-            .to_string();
+        let state = siopv2_authorization_request(&mut app).await;
         request(&mut app, state.clone()).await;
 
         // A self-signed ID Token with a nonce the verifier never issued, an audience that is not this verifier, and

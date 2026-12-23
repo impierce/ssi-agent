@@ -337,11 +337,30 @@ impl ApplicationConfiguration {
 
     /// Validates whether the configuration is suitable for development (enforce restrictions).
     pub fn validate_development(&self) -> Result<(), SharedError> {
-        Ok(())
+        self.validate_signing_algorithms()
+    }
+
+    /// Refuses to enable algorithms that no configured issuer key can have: ML-DSA keys are held by the Key Management
+    /// System only, and `ES256K` isn't supported. Startup would otherwise fail after the DID documents are stored.
+    fn validate_signing_algorithms(&self) -> Result<(), SharedError> {
+        use JwsAlgorithm::*;
+
+        match self
+            .signing_algorithms_supported
+            .iter()
+            .find(|(algorithm, options)| options.enabled && matches!(algorithm, ES256K | MlDsa44 | MlDsa65 | MlDsa87))
+        {
+            Some((algorithm, _)) => Err(SharedError::InvalidConfiguration(format!(
+                "`{algorithm}` can't be enabled in `signing_algorithms_supported`"
+            ))),
+            None => Ok(()),
+        }
     }
 
     /// Validates whether the configuration is suitable for production (enforce restrictions).
     pub fn validate(&self) -> Result<(), SharedError> {
+        self.validate_signing_algorithms()?;
+
         if self.secret_manager.stronghold_password.is_empty() {
             return Err(SharedError::ConfigurationNotSuitableForProduction(
                 "Stronghold password missing".to_string(),
@@ -1528,6 +1547,42 @@ mod tests {
             },
         );
     }
+
+    #[test]
+    #[serial]
+    fn only_algorithms_an_issuer_key_can_have_are_enabled() {
+        for (algorithm, enabled, accepted) in [
+            ("ES256", true, true),
+            ("ES384", true, true),
+            ("ES256K", true, false),
+            ("ML-DSA-65", true, false),
+            ("ML-DSA-65", false, true),
+        ] {
+            let provisioned_config = config::Config::builder()
+                .add_source(config::File::from_str(
+                    &json!({
+                        "event_store": { "type": "in_memory" },
+                        "signing_algorithms_supported": { algorithm: { "enabled": enabled } }
+                    })
+                    .to_string(),
+                    config::FileFormat::Json,
+                ))
+                .build()
+                .unwrap();
+
+            let result = ApplicationConfiguration::load(provisioned_config, ApplicationProfile::Development);
+
+            match result {
+                Ok(_) => assert!(accepted, "{algorithm}, enabled: {enabled}"),
+                Err(SharedError::InvalidConfiguration(message)) => {
+                    assert!(!accepted, "{message}");
+                    assert!(message.contains(algorithm), "{message}");
+                }
+                Err(error) => panic!("{algorithm}: {error}"),
+            }
+        }
+    }
+
     fn kms_feature_flag(value: Option<&str>) -> Result<bool, SharedError> {
         temp_env::with_var("UNICORE__FEATURE__KMS", value, || {
             let provisioned_config = config::Config::builder()

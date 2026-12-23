@@ -25,7 +25,7 @@ use crate::public_offer::views::{AllPublicOffersView, PublicOfferView};
 use crate::reissuance::aggregate::Reissuance;
 use crate::reissuance::views::all_reissuances::AllReissuancesView;
 use crate::reissuance::views::ReissuanceView;
-use crate::server_config::aggregate::ServerConfig;
+use crate::server_config::aggregate::{into_proof_types_supported, ServerConfig};
 use crate::server_config::command::ServerConfigCommand;
 use crate::server_config::views::ServerConfigView;
 use crate::status_list::aggregate::StatusListAggregate;
@@ -341,7 +341,17 @@ pub async fn update_signing_algorithms(state: &IssuanceState) -> anyhow::Result<
     if let Some(server_config_view) = public_query_handler(SERVER_CONFIG_ID, &state.query.server_config).await? {
         let signing_algorithms_supported = get_all_enabled_signing_algorithms_supported();
 
-        if server_config_view.signing_algorithms_supported != signing_algorithms_supported {
+        // The stored list leaves out names that are no `JwsAlgorithm`, but the configurations may still advertise them.
+        let proof_types_supported = into_proof_types_supported(&signing_algorithms_supported);
+        let outdated_proof_types =
+            server_config_view
+                .credential_configurations
+                .values()
+                .any(|(_, credential_configuration, _)| {
+                    credential_configuration.proof_types_supported != proof_types_supported
+                });
+
+        if server_config_view.signing_algorithms_supported != signing_algorithms_supported || outdated_proof_types {
             let command = ServerConfigCommand::UpdateSigningAlgorithms {
                 signing_algorithms_supported,
             };

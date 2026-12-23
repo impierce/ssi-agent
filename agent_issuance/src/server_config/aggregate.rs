@@ -51,7 +51,9 @@ fn credential_signing_alg_values_supported(signing_algorithm: Option<JwsAlgorith
     }
 }
 
-fn into_proof_types_supported(signing_algorithms_supported: &[JwsAlgorithm]) -> HashMap<ProofType, KeyProofMetadata> {
+pub(crate) fn into_proof_types_supported(
+    signing_algorithms_supported: &[JwsAlgorithm],
+) -> HashMap<ProofType, KeyProofMetadata> {
     HashMap::from_iter([(
         ProofType::Jwt,
         KeyProofMetadata {
