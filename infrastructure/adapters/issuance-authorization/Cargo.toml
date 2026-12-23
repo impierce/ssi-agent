@@ -1,0 +1,31 @@
+[package]
+name = "issuance-authorization"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+agent_issuance = { path = "../../../agent_issuance" }
+agent_shared = { path = "../../../agent_shared" }
+bc-authorization = { path = "../../../bounded-contexts/bc-authorization" }
+
+anyhow.workspace = true
+async-trait.workspace = true
+
+[dev-dependencies]
+agent_issuance = { path = "../../../agent_issuance", features = ["test_utils"] }
+agent_secret_manager = { path = "../../../agent_secret_manager", features = ["test_utils"] }
+agent_shared = { path = "../../../agent_shared", features = ["test_utils"] }
+agent_store = { path = "../../../agent_store" }
+shared-kernel.workspace = true
+
+oid4vci.workspace = true
+
+tokio.workspace = true
+
+[lints]
+workspace = true

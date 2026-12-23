@@ -11,7 +11,7 @@ Listed as candidates by the `FINDINGS.md` of the event's context (nothing is rem
 | Context | Event | Reason in the findings |
 | --- | --- | --- |
 | authorization | `oauth2-authorization-request` `expired` | every reader decides on `expires_at` by the clock; the status `Expired` changes no decision of the aggregate; the authorize route refuses an expired request before it looks at the status |
-| authorization | `access-token` `issued` | the token endpoint reads it back once, within the request that wrote it, to build the claims; the issuance context checks tokens by their signature |
+| authorization | `access-token` `issued` | the token endpoint signs the token from the values it records, and reads nothing back; the issuance context checks tokens by their signature |
 | verification | `authorization-request` `form-url-encoded-created` | follows from the client ID of `created`, the configured request URI and the ID; the route reads it back once, within the request that wrote it |
 | verification | `authorization-request` `object-signed` | the route `GET /request/<request_id>` serves it; it could be signed when it is fetched |
 | issuance | `offer` `form-url-encoded-credential-offer-created` | follows from the offer and the configuration of the time |
@@ -128,11 +128,11 @@ Listed only in the first pass of `model/FINDINGS.md` section 5, which went over 
 | identity | `service` | `linked-domains-removed` | decisions: origins, resource, presentations; read models: `services`; reactions: `synchronize-document-services` | no (first pass) | yes: `resource` (refused over the limit, I-B-7) |
 | identity | `service` | `linked-verifiable-presentations-added` | decisions: origins, resource, presentations; read models: `services`; reactions: `synchronize-document-services` | no (first pass) | yes: `presentations` or `presentation_ids` (refused over the limit, I-B-7) |
 | identity | `service` | `linked-verifiable-presentations-removed` | decisions: origins, resource, presentations; read models: `services`; reactions: `synchronize-document-services` | no (first pass) | yes: `presentations` or `presentation_ids` (refused over the limit, I-B-7) |
-| authorization | `access-token` | `issued` | decisions: none; read models: `access-tokens` | yes (both lists) | yes: `issuer_state` |
-| authorization | `authorization-code` | `created` | decisions: code fields, redeemed flag; read models: `authorization-codes` | first pass only | yes: `redirect_uri`, `code_challenge`, `issuer_state` |
+| authorization | `access-token` | `issued` | decisions: issued once; read models: `access-tokens` | yes (both lists) | yes: `issuer_state` |
+| authorization | `authorization-code` | `created` | decisions: created once, code fields; read models: `authorization-codes` | first pass only | yes: `redirect_uri`, `code_challenge`, `issuer_state` |
 | authorization | `authorization-code` | `redeemed` | decisions: redeemed flag; read models: `authorization-codes`; reactions: `issue-access-token-after-redemption` | first pass only | not listed |
-| authorization | `client` | `registered` | decisions: none; read models: `clients` | no | no: small |
-| authorization | `oauth2-authorization-request` | `created` | decisions: expiry, consent status; read models: `oauth2-authorization-requests` | first pass only | yes: `authorization_details`, `scope`, `state`, `issuer_state`, `redirect_uri`, `code_challenge` (client other than `unime`) |
+| authorization | `client` | `registered` | decisions: registered once; read models: `clients` | no | no: small |
+| authorization | `oauth2-authorization-request` | `created` | decisions: created once, expiry; read models: `oauth2-authorization-requests` | first pass only | yes: `authorization_details`, `scope`, `state`, `issuer_state`, `redirect_uri`, `code_challenge` (client other than `unime`) |
 | authorization | `oauth2-authorization-request` | `expired` | decisions: none; read models: `oauth2-authorization-requests` | yes (both lists) | not listed |
 | authorization | `oauth2-authorization-request` | `consent-granted` | decisions: consent status; read models: `oauth2-authorization-requests`; reactions: `create-authorization-code-after-consent`, `create-authorization-code-after-openid4vp-response` | no | not listed |
 | authorization | `oauth2-authorization-request` | `consent-rejected` | decisions: consent status; read models: `oauth2-authorization-requests` | no | not listed |

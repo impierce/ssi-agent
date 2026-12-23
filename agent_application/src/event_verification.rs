@@ -1,7 +1,3 @@
-use agent_authorization::domain::{
-    access_token::aggregate::AccessToken, authorization_code::aggregate::AuthorizationCode, client::aggregate::Client,
-    oauth2_authorization_request::aggregate::OAuth2AuthorizationRequest,
-};
 use agent_issuance::{
     credential::aggregate::Credential as IssuanceCredential, nonce::aggregate::Nonce,
     offer::aggregate::Offer as IssuanceOffer, public_offer::aggregate::PublicOffer, reissuance::aggregate::Reissuance,
@@ -20,10 +16,10 @@ use std::sync::LazyLock;
 /// event definitions before the application transitions to the ready state.
 static CORE_EVENT_VERIFIERS: LazyLock<[EventVerifier; 24]> = LazyLock::new(|| {
     [
-        EventVerifier::for_aggregate::<AccessToken>(),
-        EventVerifier::for_aggregate::<AuthorizationCode>(),
-        EventVerifier::for_aggregate::<Client>(),
-        EventVerifier::for_aggregate::<OAuth2AuthorizationRequest>(),
+        EventVerifier::new("access_token", retired),
+        EventVerifier::new("authorization_code", retired),
+        EventVerifier::new("client", retired),
+        EventVerifier::new("oauth2_authorization_request", retired),
         EventVerifier::new("connection", retired),
         EventVerifier::new("document", retired),
         EventVerifier::new("profile", retired),
@@ -127,6 +123,29 @@ mod tests {
             }],
             core_event_verifiers(),
         );
+
+        assert!(report.is_compatible(), "{:?}", report.incompatible);
+    }
+
+    /// The events of `agent_authorization` are retired: accepted unread, also in a form no current type reads.
+    #[test]
+    fn retired_authorization_events_are_accepted_unread() {
+        let events = [
+            ("access_token", "AccessTokenIssued"),
+            ("authorization_code", "AuthorizationCodeCreated"),
+            ("client", "ClientRegistered"),
+            ("oauth2_authorization_request", "OAuth2AuthorizationRequestCreated"),
+        ]
+        .map(|(aggregate_type, event_type)| RawStoredEvent {
+            aggregate_type: aggregate_type.to_string(),
+            aggregate_id: "example-id".to_string(),
+            sequence: 1,
+            event_type: event_type.to_string(),
+            event_version: "1".to_string(),
+            payload: serde_json::json!({ event_type: { "unknown": true } }),
+        });
+
+        let report = verify_events_with(events, core_event_verifiers());
 
         assert!(report.is_compatible(), "{:?}", report.incompatible);
     }

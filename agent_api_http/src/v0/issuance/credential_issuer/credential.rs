@@ -267,8 +267,6 @@ pub mod tests {
         v0::issuance::{credentials::CredentialsEndpointRequest, offers::tests::offers},
     };
 
-    use agent_authorization::authorization_state;
-    use agent_authorization::services::AuthorizationServices;
     use agent_issuance::application::signing_at_creation::SigningAtCreationPolicy;
     use agent_issuance::credential::aggregate::CredentialExpiry;
     use agent_issuance::issuance_state;
@@ -569,20 +567,8 @@ pub mod tests {
 
         let grants = offers(&mut issuance_app, &template_id).await.unwrap();
 
-        let authorization_state = Arc::new(
-            authorization_state(
-                &InMemory,
-                AuthorizationServices::default().await,
-                &event_bus,
-                Default::default(),
-            )
-            .await,
-        );
-        agent_authorization::state::initialize(&authorization_state)
-            .await
-            .unwrap();
-
-        let mut authorization_app = authorization::router((authorization_state, issuance_state.clone()));
+        let (mut authorization_app, _authorization_database) =
+            authorization::tests::authorization_app(&issuance_state).await;
 
         let access_token: String = token(&mut authorization_app, is_pre_authorized, grants).await;
         let jwt = if with_anonymous_access {
@@ -695,19 +681,8 @@ pub mod tests {
             .unwrap();
         }
 
-        let authorization_state = Arc::new(
-            authorization_state(
-                &InMemory,
-                AuthorizationServices::default().await,
-                &event_bus,
-                Default::default(),
-            )
-            .await,
-        );
-        agent_authorization::state::initialize(&authorization_state)
-            .await
-            .unwrap();
-        let mut authorization_app = authorization::router((authorization_state, issuance_state.clone()));
+        let (mut authorization_app, _authorization_database) =
+            authorization::tests::authorization_app(&issuance_state).await;
         let access_token: String = token(&mut authorization_app, true, grants).await;
 
         let request_credential = |did_method: &'static str, iss: Option<String>| {

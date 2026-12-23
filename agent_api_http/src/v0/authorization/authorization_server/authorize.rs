@@ -1,9 +1,6 @@
+use crate::v0::authorization::AuthorizationState;
 use crate::v0::issuance::error::PublicError;
 use crate::v0::openapi::PROTOCOL_TAG;
-use agent_authorization::application::oauth2_authorization_service::{
-    OAuth2AuthorizationService, OAuth2AuthorizationServiceResponse,
-};
-use agent_authorization::state::AuthorizationState;
 use axum::extract::Query;
 use axum::response::Redirect;
 use axum::{
@@ -11,6 +8,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
+use bc_authorization::facade::AuthorizationRedirect;
 use http::header;
 use oid4vci::wallet::AuthorizationRequestByReference;
 use std::sync::Arc;
@@ -45,9 +43,9 @@ pub(crate) async fn authorize(
     State(state): State<Arc<AuthorizationState>>,
     Query(authorization_request): Query<AuthorizationRequestByReference>,
 ) -> Result<Response, PublicError> {
-    match OAuth2AuthorizationService::handle_authorization_request(&state, authorization_request).await? {
-        OAuth2AuthorizationServiceResponse::RedirectToConsent(location) => Ok(Redirect::to(&location).into_response()),
-        OAuth2AuthorizationServiceResponse::RedirectToClient(location) => {
+    match state.authorization.authorize(authorization_request).await? {
+        AuthorizationRedirect::ToConsent(location) => Ok(Redirect::to(&location).into_response()),
+        AuthorizationRedirect::ToClient(location) => {
             Ok((StatusCode::FOUND, [(header::LOCATION, location.to_string())]).into_response())
         }
     }
@@ -57,15 +55,12 @@ pub(crate) async fn authorize(
 pub mod tests {
     use super::*;
     use crate::tests::TEMPLATE_ID;
-    use crate::v0::authorization;
     use crate::v0::authorization::authorization_server::consent::tests::{get_consent, post_consent};
     use crate::v0::authorization::authorization_server::par::tests::par;
+    use crate::v0::authorization::tests::authorization_app;
     use crate::v0::issuance::credentials::tests::{create_test_template_with_auth, credentials, setup_library_state};
     use crate::v0::issuance::offers::tests::offers;
     use crate::v0::issuance::router;
-    use agent_authorization::authorization_state;
-    use agent_authorization::services::AuthorizationServices;
-    use agent_authorization::state::UNIME_CLIENT_ID;
     use agent_issuance::issuance_state;
     use agent_issuance::services::IssuanceServices;
     use agent_secret_manager::service::Service;
@@ -75,6 +70,8 @@ pub mod tests {
         http::{self, Request},
         Router,
     };
+    use bc_authorization::test_database::Database;
+    use bc_authorization::values::UNIME_CLIENT_ID;
     use oid4vci::credential_offer::AuthorizationCode;
     use tower::Service as _;
 
@@ -152,20 +149,7 @@ pub mod tests {
         let AuthorizationCode { issuer_state, .. } = authorization_code.unwrap();
         let issuer_state = issuer_state.unwrap();
 
-        let authorization_state = Arc::new(
-            authorization_state(
-                &InMemory,
-                AuthorizationServices::default().await,
-                &Default::default(),
-                Default::default(),
-            )
-            .await,
-        );
-        agent_authorization::state::initialize(&authorization_state)
-            .await
-            .unwrap();
-
-        let mut app = authorization::router((authorization_state, issuance_state));
+        let (mut app, _database) = authorization_app(&issuance_state).await;
 
         let request_uri = par(&mut app, issuer_state).await;
 
@@ -186,20 +170,7 @@ pub mod tests {
             Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
         agent_issuance::state::initialize(&issuance_state).await.unwrap();
 
-        let authorization_state = Arc::new(
-            authorization_state(
-                &InMemory,
-                AuthorizationServices::default().await,
-                &Default::default(),
-                Default::default(),
-            )
-            .await,
-        );
-        agent_authorization::state::initialize(&authorization_state)
-            .await
-            .unwrap();
-
-        let mut app = authorization::router((authorization_state, issuance_state));
+        let (mut app, _database) = authorization_app(&issuance_state).await;
 
         let request_uri = par(&mut app, "issuer-state".to_string()).await;
         let see_other_location = post_consent(&mut app, UNIME_CLIENT_ID.to_string(), request_uri, false).await;
@@ -216,25 +187,12 @@ pub mod tests {
         );
     }
 
-    async fn app() -> Router {
+    async fn app() -> (Router, Database) {
         let issuance_state =
             Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
         agent_issuance::state::initialize(&issuance_state).await.unwrap();
 
-        let authorization_state = Arc::new(
-            authorization_state(
-                &InMemory,
-                AuthorizationServices::default().await,
-                &Default::default(),
-                Default::default(),
-            )
-            .await,
-        );
-        agent_authorization::state::initialize(&authorization_state)
-            .await
-            .unwrap();
-
-        authorization::router((authorization_state, issuance_state))
+        authorization_app(&issuance_state).await
     }
 
     async fn submit_consent(app: &mut Router, client_id: &str, request_uri: &str) -> (StatusCode, serde_json::Value) {
@@ -267,7 +225,7 @@ pub mod tests {
     #[serial_test::serial]
     #[tokio::test]
     async fn consent_requires_a_registered_client() {
-        let mut app = app().await;
+        let (mut app, _database) = app().await;
 
         // Pushed authorization requests of unregistered clients are accepted, with any redirect URI.
         let response = app
@@ -302,7 +260,7 @@ pub mod tests {
     #[serial_test::serial]
     #[tokio::test]
     async fn consent_is_given_once_by_the_requesting_client() {
-        let mut app = app().await;
+        let (mut app, _database) = app().await;
         let request_uri = par(&mut app, "issuer-state".to_string()).await;
 
         let (status, body) = submit_consent(&mut app, "another-client", &request_uri).await;

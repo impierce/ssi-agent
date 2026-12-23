@@ -60,8 +60,6 @@ pub async fn token_status_list(
 pub mod tests {
     use std::sync::Arc;
 
-    use agent_authorization::authorization_state;
-    use agent_authorization::services::AuthorizationServices;
     use agent_issuance::issuance_state;
     use agent_issuance::{
         services::IssuanceServices,
@@ -241,20 +239,8 @@ pub mod tests {
 
         let grants = offers(app, template_id).await.unwrap();
 
-        let authorization_state = Arc::new(
-            authorization_state(
-                &InMemory,
-                AuthorizationServices::default().await,
-                &Default::default(),
-                Default::default(),
-            )
-            .await,
-        );
-        agent_authorization::state::initialize(&authorization_state)
-            .await
-            .unwrap();
-
-        let mut authorization_app = authorization::router((authorization_state, issuance_state.to_owned()));
+        let (mut authorization_app, _authorization_database) =
+            authorization::tests::authorization_app(issuance_state).await;
 
         let access_token: String = token(&mut authorization_app, true, grants).await;
         let jwt = key_proof("did:key", Some(holder_did("did:key").await), TEST_NONCE).await;

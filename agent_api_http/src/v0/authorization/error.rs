@@ -1,9 +1,7 @@
 use crate::v0::issuance::error::{IntoPublicError, PublicError};
-use agent_authorization::application::{
-    consent_query_service::ConsentQueryError, consent_service::ConsentError,
-    interactive_authorization_service::InteractiveAuthorizationError,
-    oauth2_authorization_service::OAuth2AuthorizationError, pushed_authorization_service::PushedAuthorizationError,
-    token_issuance_service::TokenIssuanceError,
+use bc_authorization::failures::{
+    ConsentError, ConsentQueryError, InteractiveAuthorizationError, OAuth2AuthorizationError, PushedAuthorizationError,
+    TokenIssuanceError,
 };
 use oid4vci::errors::{AuthorizationErrorResponse, TokenErrorResponse};
 
@@ -19,8 +17,7 @@ impl IntoPublicError for TokenIssuanceError {
             InvalidPreAuthorizedCodeError => PublicError::from(TokenErrorResponse::InvalidGrant),
             InactivePublicOfferError => PublicError::from(TokenErrorResponse::InvalidGrant),
             UnrequestedTxCodeError => PublicError::from(TokenErrorResponse::InvalidRequest),
-            MissingAccessTokenError => PublicError::from(TokenErrorResponse::InvalidRequest),
-            Internal(_) => PublicError::InternalServerError,
+            Internal(_) | Store(_) => PublicError::InternalServerError,
         }
     }
 }
@@ -40,7 +37,9 @@ impl IntoPublicError for PushedAuthorizationError {
             InvalidResponseTypeError => PublicError::from(TokenErrorResponse::InvalidRequest),
             MissingCodeChallengeError => PublicError::from(TokenErrorResponse::InvalidRequest),
             InvalidCodeChallengeMethodError => PublicError::from(TokenErrorResponse::InvalidRequest),
-            Internal(_) => PublicError::InternalServerError,
+            // A request too large to be kept is refused as a malformed one.
+            TooLarge => PublicError::from(TokenErrorResponse::InvalidRequest),
+            Internal(_) | Store(_) => PublicError::InternalServerError,
         }
     }
 }
@@ -65,8 +64,10 @@ impl IntoPublicError for InteractiveAuthorizationError {
             MissingOpenId4VPResponseError => PublicError::from(TokenErrorResponse::InvalidRequest),
             InvalidOpenId4VPResponseError(_) => PublicError::from(TokenErrorResponse::InvalidRequest),
             UnsupportedInteractionTypesError(_) => PublicError::from(TokenErrorResponse::InvalidRequest),
+            // A request too large to be kept is refused as a malformed one.
+            TooLarge => PublicError::from(TokenErrorResponse::InvalidRequest),
             MissingRedirectUriError => PublicError::InternalServerError,
-            Internal(_) => PublicError::InternalServerError,
+            Internal(_) | Store(_) => PublicError::InternalServerError,
         }
     }
 }
@@ -86,7 +87,7 @@ impl IntoPublicError for OAuth2AuthorizationError {
             InvalidClientIdError => PublicError::from(AuthorizationErrorResponse::InvalidRequest),
             MissingRedirectUriError => PublicError::from(AuthorizationErrorResponse::InvalidRequest),
             UnauthorizedClient => PublicError::from(AuthorizationErrorResponse::UnauthorizedClient),
-            Internal(_) => PublicError::InternalServerError,
+            Internal(_) | Store(_) => PublicError::InternalServerError,
         }
     }
 }
@@ -123,7 +124,7 @@ impl IntoPublicError for ConsentError {
             // Pushed authorization requests of unregistered clients are accepted, see `PushedAuthorizationService`.
             ClientNotFound => PublicError::from(AuthorizationErrorResponse::UnauthorizedClient),
             ClientMismatch | ConsentAlreadyDecided => PublicError::from(AuthorizationErrorResponse::InvalidRequest),
-            Internal(_) => PublicError::InternalServerError,
+            Internal(_) | Store(_) => PublicError::InternalServerError,
         }
     }
 }
@@ -138,6 +139,7 @@ impl From<ConsentError> for PublicError {
 mod tests {
     use super::*;
     use crate::v0::issuance::error::tests::assert_public_errors;
+    use eventsourcingdb::StoreFailure;
     use http::StatusCode;
 
     const INVALID_REQUEST: Option<&str> = Some("invalid_request");
@@ -161,8 +163,8 @@ mod tests {
             (InvalidPreAuthorizedCodeError, StatusCode::BAD_REQUEST, INVALID_GRANT),
             (InactivePublicOfferError, StatusCode::BAD_REQUEST, INVALID_GRANT),
             (UnrequestedTxCodeError, StatusCode::BAD_REQUEST, INVALID_REQUEST),
-            (MissingAccessTokenError, StatusCode::BAD_REQUEST, INVALID_REQUEST),
             (Internal("error".to_string()), StatusCode::INTERNAL_SERVER_ERROR, None),
+            (Store(StoreFailure::Conflict), StatusCode::INTERNAL_SERVER_ERROR, None),
         ])
         .await;
     }
@@ -181,7 +183,9 @@ mod tests {
                 StatusCode::BAD_REQUEST,
                 INVALID_REQUEST,
             ),
+            (TooLarge, StatusCode::BAD_REQUEST, INVALID_REQUEST),
             (Internal("error".to_string()), StatusCode::INTERNAL_SERVER_ERROR, None),
+            (Store(StoreFailure::Conflict), StatusCode::INTERNAL_SERVER_ERROR, None),
         ])
         .await;
     }
@@ -217,8 +221,10 @@ mod tests {
                 StatusCode::BAD_REQUEST,
                 INVALID_REQUEST,
             ),
+            (TooLarge, StatusCode::BAD_REQUEST, INVALID_REQUEST),
             (MissingRedirectUriError, StatusCode::INTERNAL_SERVER_ERROR, None),
             (Internal("error".to_string()), StatusCode::INTERNAL_SERVER_ERROR, None),
+            (Store(StoreFailure::Conflict), StatusCode::INTERNAL_SERVER_ERROR, None),
         ])
         .await;
     }
@@ -282,6 +288,17 @@ mod tests {
 
         assert_public_errors(vec![
             (ConsentError::RequestNotFound, StatusCode::BAD_REQUEST, INVALID_REQUEST),
+            (ConsentError::ClientMismatch, StatusCode::BAD_REQUEST, INVALID_REQUEST),
+            (
+                ConsentError::ConsentAlreadyDecided,
+                StatusCode::BAD_REQUEST,
+                INVALID_REQUEST,
+            ),
+            (
+                ConsentError::Store(StoreFailure::Unexpected("error".into())),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                None,
+            ),
             (
                 ConsentError::ClientNotFound,
                 StatusCode::BAD_REQUEST,

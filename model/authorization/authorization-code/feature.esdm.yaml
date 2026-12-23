@@ -60,7 +60,7 @@ scenarios:
             expires_at: <600 seconds after the time of the command>
 
   - name: create-code-again
-    description: A redeemed code is created again under its ID; it stays redeemed (`redeem-code-created-again`).
+    description: A redeemed code is created again under its ID. The use cases generate a new code every time.
     given:
       - event: created
         data: &code
@@ -87,18 +87,11 @@ scenarios:
         issuer_state: offer-1
         expires_in: 600
     then:
-      events:
-        - event: created
-          data:
-            authorization_code_id: example-authorization-code
-            client_id: unime
-            redirect_uri: unime://callback
-            code_challenge: <code challenge of the code verifier>
-            code_challenge_method: S256
-            issuer_state: offer-1
-            expires_at: <600 seconds after the time of the command>
+      rejection:
+        invariant: code-created-once
 
   - name: redeem-code-created-again
+    description: A history the deciders no longer write; a code created again stays redeemed.
     given:
       - event: created
         data: *code
@@ -317,7 +310,7 @@ scenarios:
         invariant: code-verifier-matches
 
   - name: redeem-unknown-code
-    description: A code never created has the empty client ID, so it is refused for the client.
+    description: A code never created is refused before anything else is compared.
     given: []
     when:
       command: redeem-authorization-code
@@ -325,12 +318,12 @@ scenarios:
       data: *redemption
     then:
       rejection:
-        invariant: redeemed-by-its-client
+        invariant: code-exists
 
   - name: redeem-unknown-code-for-empty-client
     description: >-
-      A code never created is redeemed for the empty client ID without redirect URI, and the event has the empty code.
-      The token endpoint refuses a client ID that names no registered client before it sends the command.
+      A code never created is refused also for the empty client ID without redirect URI. The token endpoint refuses a
+      client ID that names no registered client before it sends the command.
     given: []
     when:
       command: redeem-authorization-code
@@ -340,8 +333,5 @@ scenarios:
         redirect_uri: null
         code_verifier: null
     then:
-      events:
-        - event: redeemed
-          data:
-            authorization_code_id: ""
-            redeemed: true
+      rejection:
+        invariant: code-exists

@@ -89,7 +89,7 @@ scenarios:
             issuer_state: null
 
   - name: issue-token-again
-    description: An issued token is issued again under its ID and replaced.
+    description: An issued token is issued again under its ID. The token endpoint generates a new ID for every token.
     given:
       - event: issued
         data:
@@ -113,14 +113,5 @@ scenarios:
         refresh_token_expires_in: null
         issuer_state: null
     then:
-      events:
-        - event: issued
-          data:
-            access_token_id: example-access-token-id
-            user_id: user_id
-            client_id: client_id
-            scopes: null
-            issued_at: <time of the command>
-            access_token_expires_at: <3600 seconds after the time of the command>
-            refresh_token_expires_at: null
-            issuer_state: null
+      rejection:
+        invariant: issued-once

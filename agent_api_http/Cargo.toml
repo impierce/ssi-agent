@@ -9,11 +9,11 @@ authors.workspace = true
 publish.workspace = true
 
 [dependencies]
-agent_authorization = { path = "../agent_authorization" }
 agent_issuance = { path = "../agent_issuance" }
 agent_secret_manager = { path = "../agent_secret_manager" }
 agent_shared = { path = "../agent_shared" }
 agent_verification = { path = "../agent_verification" }
+bc-authorization = { path = "../bounded-contexts/bc-authorization" }
 bc-event-publishing.workspace = true
 bc-holder = { path = "../bounded-contexts/bc-holder" }
 bc-identity = { path = "../bounded-contexts/bc-identity" }
@@ -60,9 +60,6 @@ uuid.workspace = true
 
 [dev-dependencies]
 agent_api_http = { path = ".", features = ["test_utils"] }
-agent_authorization = { path = "../agent_authorization", features = [
-    "test_utils",
-] }
 agent_issuance = { path = "../agent_issuance", features = ["test_utils"] }
 agent_secret_manager = { path = "../agent_secret_manager", features = [
     "test_utils",
@@ -72,11 +69,13 @@ agent_store = { path = "../agent_store" }
 agent_verification = { path = "../agent_verification", features = [
     "test_utils",
 ] }
+bc-authorization = { path = "../bounded-contexts/bc-authorization", features = ["test_utils"] }
 bc-event-publishing = { workspace = true, features = ["test-utils"] }
 bc-holder = { path = "../bounded-contexts/bc-holder", features = ["test_utils"] }
 bc-identity = { path = "../bounded-contexts/bc-identity", features = ["test_utils"] }
 bc-key-management = { path = "../bounded-contexts/bc-key-management", features = ["test_utils"] }
 bc-library = { path = "../bounded-contexts/bc-library", features = ["test_utils"] }
+issuance-authorization = { path = "../infrastructure/adapters/issuance-authorization" }
 model-conformance = { path = "../model-conformance" }
 shared-kernel = { workspace = true, features = ["test-utils"] }
 verification-authorization = { path = "../infrastructure/adapters/verification-authorization" }

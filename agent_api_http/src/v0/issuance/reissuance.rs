@@ -178,8 +178,6 @@ mod tests {
         },
         API_VERSION,
     };
-    use agent_authorization::services::{AuthorizationServices, OAuth2AuthorizationRequestDomainServices};
-    use agent_authorization::state::authorization_state;
     use agent_issuance::{
         credential::{aggregate::Status as CredentialStatus, command::CredentialCommand, entity::Data},
         nonce::command::NonceCommand,
@@ -399,20 +397,7 @@ mod tests {
         let offer_id = body["offerId"].as_str().unwrap();
         let new_credential_id = body["newCredentialId"].as_str().unwrap();
 
-        let authorization_state = Arc::new(
-            authorization_state(
-                &InMemory,
-                AuthorizationServices::default().await,
-                &Default::default(),
-                OAuth2AuthorizationRequestDomainServices::default(),
-            )
-            .await,
-        );
-        agent_authorization::state::initialize(&authorization_state)
-            .await
-            .unwrap();
-
-        let mut authorization_app = authorization::router((authorization_state, state.clone()));
+        let (mut authorization_app, _authorization_database) = authorization::tests::authorization_app(&state).await;
         let access_token = token(
             &mut authorization_app,
             false,

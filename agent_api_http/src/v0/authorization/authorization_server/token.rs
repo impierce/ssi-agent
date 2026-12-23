@@ -1,8 +1,6 @@
 use crate::v0::authorization::AuthorizationState;
 use crate::v0::issuance::error::PublicError;
 use crate::v0::openapi::PROTOCOL_TAG;
-use agent_authorization::application::token_issuance_service::TokenIssuanceService;
-use agent_issuance::state::IssuanceState;
 use axum::{
     extract::{Json, State},
     http::StatusCode,
@@ -36,11 +34,10 @@ use std::sync::Arc;
 )]
 #[axum_macros::debug_handler]
 pub(crate) async fn token(
-    State((authorization_state, issuance_state)): State<(Arc<AuthorizationState>, Arc<IssuanceState>)>,
+    State(state): State<Arc<AuthorizationState>>,
     Form(token_request): Form<TokenRequest>,
 ) -> Result<Response, PublicError> {
-    let token_response =
-        TokenIssuanceService::issue_token(&authorization_state, &issuance_state, token_request).await?;
+    let token_response = state.authorization.issue_token(token_request).await?;
 
     Ok((StatusCode::OK, Json(token_response)).into_response())
 }
@@ -49,27 +46,19 @@ pub(crate) async fn token(
 pub mod tests {
     use super::*;
     use crate::tests::TEMPLATE_ID;
+    use crate::v0::authorization::tests::{authorization_app, code_verifier};
     use crate::v0::issuance::router;
     use crate::v0::{
-        authorization::{
-            self,
-            authorization_server::{
-                authorize::tests::{authorize_after_consent, authorize_before_consent},
-                consent::tests::{get_consent, post_consent},
-                par::tests::par,
-            },
+        authorization::authorization_server::{
+            authorize::tests::{authorize_after_consent, authorize_before_consent},
+            consent::tests::{get_consent, post_consent},
+            par::tests::par,
         },
         issuance::{
             self,
             credentials::tests::{create_test_template_with_auth, credentials, setup_library_state},
             offers::tests::offers,
         },
-    };
-    use agent_authorization::authorization_state;
-    use agent_authorization::services::AuthorizationServices;
-    use agent_authorization::state::UNIME_CLIENT_ID;
-    use agent_authorization::{
-        domain::oauth2_authorization_request::aggregate::test_utils::code_verifier, state::UNIME_REDIRECT_URI,
     };
     use agent_issuance::issuance_state;
     use agent_issuance::public_offer::command::PublicOfferCommand;
@@ -82,6 +71,7 @@ pub mod tests {
         http::{self, Request},
         Router,
     };
+    use bc_authorization::values::{UNIME_CLIENT_ID, UNIME_REDIRECT_URI};
     use oid4vc_core::utils::form_urlencoded::to_form_urlencoded_string;
     use oid4vci::{
         credential_offer::{AuthorizationCode, PreAuthorizedCode},
@@ -189,21 +179,7 @@ pub mod tests {
         credentials(&mut app).await;
         let grants = offers(&mut app, TEMPLATE_ID).await.unwrap();
 
-        let authorization_state = Arc::new(
-            authorization_state(
-                &InMemory,
-                AuthorizationServices::default().await,
-                &Default::default(),
-                Default::default(),
-            )
-            .await,
-        );
-
-        agent_authorization::state::initialize(&authorization_state)
-            .await
-            .unwrap();
-
-        let mut app = authorization::router((authorization_state.clone(), issuance_state.clone()));
+        let (mut app, _database) = authorization_app(&issuance_state).await;
 
         let _access_token = token(&mut app, is_pre_authorized, grants).await;
     }
@@ -247,21 +223,7 @@ pub mod tests {
         .await
         .unwrap();
 
-        let authorization_state = Arc::new(
-            authorization_state(
-                &InMemory,
-                AuthorizationServices::default().await,
-                &Default::default(),
-                Default::default(),
-            )
-            .await,
-        );
-
-        agent_authorization::state::initialize(&authorization_state)
-            .await
-            .unwrap();
-
-        let mut app = authorization::router((authorization_state, issuance_state));
+        let (mut app, _database) = authorization_app(&issuance_state).await;
 
         let pre_authorized_code = pre_authorized_code
             .expect("expected pre-authorized code for pre-authorized flow")
@@ -334,21 +296,7 @@ pub mod tests {
         .await
         .unwrap();
 
-        let authorization_state = Arc::new(
-            authorization_state(
-                &InMemory,
-                AuthorizationServices::default().await,
-                &Default::default(),
-                Default::default(),
-            )
-            .await,
-        );
-
-        agent_authorization::state::initialize(&authorization_state)
-            .await
-            .unwrap();
-
-        let mut app = authorization::router((authorization_state, issuance_state));
+        let (mut app, _database) = authorization_app(&issuance_state).await;
 
         let pre_authorized_code = pre_authorized_code
             .expect("expected pre-authorized code for pre-authorized flow")

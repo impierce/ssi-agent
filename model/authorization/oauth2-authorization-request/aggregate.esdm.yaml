@@ -7,26 +7,36 @@ scope:
 description: >-
   An authorization request a wallet pushed to `/auth/par`, as a pushed authorization request or as an interactive
   authorization request, from its creation to the end-user's consent, its refusal, a verified OpenID4VP presentation
-  or its expiry.
+  or its expiry. Its subject is `/authorization/oauth2-authorization-request/<segment>`, the segment derived from the
+  request's ID, so that every string a caller sends as a `request_uri` or `auth_session` names a subject. An event of
+  more than 64 KiB, such as one with large parameters a wallet chose, is refused before anything is written
+  (`OAuth2AuthorizationRequestError::TooLarge`), which no scenario shows.
 identifiedBy:
   source: generated
   generator: uuid-urn
 state:
   type: object
   description: >-
-    What the decisions on a request need: when it expires and where its consent stands. The aggregate keeps every
-    field of the request besides; no decision reads them. A request never created expires at 0. `created` sets the
-    request's fields and keeps the consent status.
+    What the decisions on a request need: whether it was created, when it expires and where its consent stands. The
+    aggregate keeps every field of the request besides; the use cases of the routes read them.
   properties:
-    oauth2_authorization_request_id: { type: string, default: "" }
+    created: { type: boolean, default: false }
     expires_at: { type: integer, default: 0, description: Unix time in seconds. }
     consent_status: { enum: [Pending, Granted, Rejected, Expired], default: Pending }
-  required: [oauth2_authorization_request_id, expires_at, consent_status]
+  required: [created, expires_at, consent_status]
 invariants:
+  - name: request-created-once
+    rule: >-
+      A request is created once; a second creation is refused
+      (`OAuth2AuthorizationRequestError::AlreadyCreated`).
+  - name: request-exists
+    rule: >-
+      Consent is granted or rejected, and an OpenID4VP response submitted, only on a request that was created; on any
+      other the command is refused before anything else (`OAuth2AuthorizationRequestError::NotFound`).
   - name: openid4vp-request-created
     rule: >-
       A request of the interaction type `urn:openid:dcp:iae:openid4vp_presentation` is created only if the OpenID4VP
-      presentation service creates an OpenID4VP request for it
+      presentation service created an OpenID4VP request for it, asked before the decision
       (`OAuth2AuthorizationRequestError::OpenID4VpCreationError`).
   - name: consent-decided-once
     rule: >-
@@ -38,5 +48,5 @@ invariants:
       has expired (`OAuth2AuthorizationRequestError::OpenID4VpVerificationError`).
 metadata:
   annotations:
-    unicore.rust-type: agent_authorization::domain::oauth2_authorization_request::aggregate::OAuth2AuthorizationRequest
+    unicore.rust-type: bc_authorization::request::Request
     unicore.aggregate-type: oauth2_authorization_request

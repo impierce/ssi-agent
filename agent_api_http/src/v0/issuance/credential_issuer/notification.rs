@@ -107,8 +107,6 @@ mod tests {
     use crate::v0::issuance::credentials::tests::{create_test_template, credentials, setup_library_state};
     use crate::v0::issuance::offers::tests::offers;
     use crate::v0::{authorization, issuance};
-    use agent_authorization::authorization_state;
-    use agent_authorization::services::AuthorizationServices;
     use agent_issuance::issuance_state;
     use agent_issuance::services::IssuanceServices;
     use agent_secret_manager::service::Service;
@@ -134,19 +132,8 @@ mod tests {
         credentials(&mut issuance_app).await;
         let grants = offers(&mut issuance_app, TEMPLATE_ID).await.unwrap();
 
-        let authorization_state = Arc::new(
-            authorization_state(
-                &InMemory,
-                AuthorizationServices::default().await,
-                &Default::default(),
-                Default::default(),
-            )
-            .await,
-        );
-        agent_authorization::state::initialize(&authorization_state)
-            .await
-            .unwrap();
-        let mut authorization_app = authorization::router((authorization_state, issuance_state.clone()));
+        let (mut authorization_app, _authorization_database) =
+            authorization::tests::authorization_app(&issuance_state).await;
 
         let access_token: String = token(&mut authorization_app, true, grants).await;
 
@@ -186,19 +173,8 @@ mod tests {
         credentials(&mut issuance_app).await;
         let grants = offers(&mut issuance_app, TEMPLATE_ID).await.unwrap();
 
-        let authorization_state = Arc::new(
-            authorization_state(
-                &InMemory,
-                AuthorizationServices::default().await,
-                &Default::default(),
-                Default::default(),
-            )
-            .await,
-        );
-        agent_authorization::state::initialize(&authorization_state)
-            .await
-            .unwrap();
-        let mut authorization_app = authorization::router((authorization_state, issuance_state.clone()));
+        let (mut authorization_app, _authorization_database) =
+            authorization::tests::authorization_app(&issuance_state).await;
 
         let access_token: String = token(&mut authorization_app, true, grants).await;
 

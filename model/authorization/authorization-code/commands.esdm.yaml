@@ -42,14 +42,10 @@ constraints:
       redirect URI checked against the client's registration (consent) or that of the request (OpenID4VP).
   - name: expiry-by-the-clock
     rule: >-
-      The aggregate adds `expires_in` to the time now; under `cfg(test)` of this crate it takes `expires_in` itself.
-  - name: not-checked-to-be-new
-    rule: >-
-      The aggregate does not check that the code is new; created again, its fields are replaced and whether it is
-      redeemed is kept.
+      The facade takes the time now and passes it with the command; the aggregate adds `expires_in` to it.
 metadata:
   annotations:
-    unicore.rust-type: agent_authorization::domain::authorization_code::command::AuthorizationCodeCommand::CreateAuthorizationCode
+    unicore.rust-type: bc_authorization::code::CreateCode
     unicore.operation: authorization.authorization_codes.create
     unicore.openapi-operation-id: auth_authorize
 ---
@@ -80,19 +76,20 @@ constraints:
     rule: >-
       `POST /auth/token` with `grant_type` `authorization_code` reads the client of `client_id` from the `clients`
       read model (`401` `invalid_client` if it is not registered) and sends the command to the aggregate named by
-      `code`, with the request's `redirect_uri` and `code_verifier`. Nothing else of the client is checked. Any failure
-      of the command is a `400` `invalid_grant`.
+      `code`, with the request's `redirect_uri` and `code_verifier`; the aggregate reads the time from the clock of the
+      facade's settings when it decides. Nothing else of the client is
+      checked. Any failure of the command, a conflict or a failure of the store included, is a `400` `invalid_grant`.
   - name: checks-in-order
     rule: >-
-      The aggregate checks, in this order: not redeemed, not expired, the client ID, the redirect URI, a code verifier
-      if the code has a challenge, and the verifier against the challenge. A code without challenge takes any verifier
+      The aggregate checks, in this order: created, not redeemed, not expired, the client ID, the redirect URI, a code
+      verifier if the code has a challenge, and the verifier against the challenge. A code without challenge takes any verifier
       or none.
   - name: token-after-redemption
     rule: >-
-      After the command, the service reads the code's issuer state from the `authorization-codes` read model and
-      issues an access token (policy `issue-access-token-after-redemption`).
+      After the command, the facade reads the code's issuer state from its events and issues an access token (policy
+      `issue-access-token-after-redemption`).
 metadata:
   annotations:
-    unicore.rust-type: agent_authorization::domain::authorization_code::command::AuthorizationCodeCommand::RedeemAuthorizationCode
+    unicore.rust-type: bc_authorization::code::RedeemCode
     unicore.operation: authorization.authorization_codes.redeem
     unicore.openapi-operation-id: auth_token

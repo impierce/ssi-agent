@@ -1,12 +1,8 @@
+use crate::v0::authorization::AuthorizationState;
 use crate::{
     utils::StringifiedForm,
     v0::{issuance::error::PublicError, openapi::PROTOCOL_TAG},
 };
-use agent_authorization::application::{
-    interactive_authorization_service::InteractiveAuthorizationService,
-    pushed_authorization_service::PushedAuthorizationService,
-};
-use agent_authorization::state::AuthorizationState;
 use agent_shared::sensitive_logging::{sensitive, sensitive_debug};
 use axum::{
     extract::{Json, State},
@@ -54,7 +50,7 @@ pub enum AuthorizationRequestDto {
         (status = 201, description = "Pushed authorization response", body = PushedAuthorizationResponse),
         (
             status = 400,
-            description = "The request body is not `application/x-www-form-urlencoded`, or the authorization request is invalid",
+            description = "The request body is not `application/x-www-form-urlencoded`, or the authorization request is invalid or too large to be kept",
         ),
         (status = 401, description = "The client is invalid", body = OID4VCError<TokenErrorResponse>),
         (status = 422, description = "The request body is not a valid authorization request"),
@@ -72,11 +68,9 @@ pub(crate) async fn par(
                 "Received interactive authorization request"
             );
 
-            let interactive_authorization_response =
-                InteractiveAuthorizationService::handle_interactive_authorization_request(
-                    &state,
-                    interactive_authorization_request,
-                )
+            let interactive_authorization_response = state
+                .authorization
+                .interactive_authorization_request(interactive_authorization_request)
                 .await?;
 
             Ok((StatusCode::OK, Json(interactive_authorization_response)).into_response())
@@ -92,27 +86,23 @@ pub(crate) async fn par(
                 "Received follow-up interactive authorization request"
             );
 
-            let interactive_authorization_follow_up_response =
-                InteractiveAuthorizationService::handle_interactive_authorization_request_follow_up(
-                    &state,
-                    auth_session,
-                    openid4vp_response,
-                    code_verifier,
-                )
+            let interactive_authorization_follow_up_response = state
+                .authorization
+                .interactive_authorization_follow_up(auth_session, openid4vp_response, code_verifier)
                 .await?;
 
             Ok((StatusCode::OK, Json(interactive_authorization_follow_up_response)).into_response())
         }
         AuthorizationRequestDto::PushedAuthorizationRequest(pushed_authorization_request) => {
             debug!(
-                state = ?pushed_authorization_request.state,
                 request = sensitive_debug(&pushed_authorization_request),
                 "Received pushed authorization request"
             );
 
-            let authorization_response =
-                PushedAuthorizationService::handle_pushed_authorization_request(&state, pushed_authorization_request)
-                    .await?;
+            let authorization_response = state
+                .authorization
+                .push_authorization_request(pushed_authorization_request)
+                .await?;
 
             Ok((StatusCode::CREATED, Json(authorization_response)).into_response())
         }
@@ -123,6 +113,7 @@ pub(crate) async fn par(
 pub mod tests {
     use super::*;
     use crate::tests::TEMPLATE_ID;
+    use crate::v0::authorization::tests::{authorization_app, authorization_state_with, code_challenge};
     use crate::v0::issuance::router;
     use crate::v0::{
         authorization,
@@ -131,13 +122,6 @@ pub mod tests {
             offers::tests::offers,
         },
     };
-    use agent_authorization::authorization_state;
-    use agent_authorization::{
-        application::interactive_authorization_service::INTERACTION_TYPE_OPENID4VP,
-        domain::oauth2_authorization_request::aggregate::test_utils::code_challenge,
-        services::OAuth2AuthorizationRequestDomainServices, state::UNIME_REDIRECT_URI,
-    };
-    use agent_authorization::{services::AuthorizationServices, state::UNIME_CLIENT_ID};
     use agent_issuance::issuance_state;
     use agent_issuance::services::IssuanceServices;
     use agent_secret_manager::service::Service;
@@ -148,6 +132,7 @@ pub mod tests {
         http::{self, Request},
         Router,
     };
+    use bc_authorization::values::{INTERACTION_TYPE_OPENID4VP, UNIME_CLIENT_ID, UNIME_REDIRECT_URI};
     use oid4vc_core::utils::form_urlencoded::to_form_urlencoded_string;
     use oid4vci::{
         authorization_details::{AuthorizationDetailsObject, OpenidCredential},
@@ -307,20 +292,7 @@ pub mod tests {
         let AuthorizationCode { issuer_state, .. } = authorization_code.unwrap();
         let issuer_state = issuer_state.unwrap();
 
-        let authorization_state = Arc::new(
-            authorization_state(
-                &InMemory,
-                AuthorizationServices::default().await,
-                &Default::default(),
-                Default::default(),
-            )
-            .await,
-        );
-        agent_authorization::state::initialize(&authorization_state)
-            .await
-            .unwrap();
-
-        let mut app = authorization::router((authorization_state, issuance_state));
+        let (mut app, _database) = authorization_app(&issuance_state).await;
 
         let _request_uri = par(&mut app, issuer_state).await;
     }
@@ -349,24 +321,12 @@ pub mod tests {
         let verification_state =
             Arc::new(verification_state(&InMemory, VerificationServices::default().await, &Default::default()).await);
 
-        let oauth2_authorization_request_domain_services = OAuth2AuthorizationRequestDomainServices::new(Box::new(
-            VerificationAuthorizationAdapter::new(verification_state.clone()),
-        ));
-
-        let authorization_state = Arc::new(
-            authorization_state(
-                &InMemory,
-                AuthorizationServices::default().await,
-                &Default::default(),
-                oauth2_authorization_request_domain_services,
-            )
-            .await,
-        );
-        agent_authorization::state::initialize(&authorization_state)
-            .await
-            .unwrap();
-
-        let mut app = authorization::router((authorization_state, issuance_state));
+        let (authorization_state, _database) = authorization_state_with(
+            &issuance_state,
+            Arc::new(VerificationAuthorizationAdapter::new(verification_state.clone())),
+        )
+        .await;
+        let mut app = authorization::router(authorization_state);
 
         let interactive_authorization_request = interactive_authorization_request(&mut app, issuer_state).await;
 
@@ -379,38 +339,28 @@ pub mod tests {
 
     mod interactive {
         use super::*;
-        use agent_authorization::services::OpenId4VpPresentationService;
+        use bc_authorization::ports::OpenId4VpPresentationService;
+        use bc_authorization::test_database::Database;
         use serde_json::Value;
         use tower::ServiceExt as _;
 
-        async fn app() -> Router {
-            app_with(|verification_state| Box::new(VerificationAuthorizationAdapter::new(verification_state))).await
+        async fn app() -> (Router, Database) {
+            app_with(|verification_state| Arc::new(VerificationAuthorizationAdapter::new(verification_state))).await
         }
 
         async fn app_with(
             presentation_service: impl FnOnce(
                 Arc<agent_verification::state::VerificationState>,
-            ) -> Box<dyn OpenId4VpPresentationService>,
-        ) -> Router {
+            ) -> Arc<dyn OpenId4VpPresentationService>,
+        ) -> (Router, Database) {
             let issuance_state =
                 Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
             let verification_state = Arc::new(
                 verification_state(&InMemory, VerificationServices::default().await, &Default::default()).await,
             );
-            let authorization_state = Arc::new(
-                authorization_state(
-                    &InMemory,
-                    AuthorizationServices::default().await,
-                    &Default::default(),
-                    OAuth2AuthorizationRequestDomainServices::new(presentation_service(verification_state)),
-                )
-                .await,
-            );
-            agent_authorization::state::initialize(&authorization_state)
-                .await
-                .unwrap();
-
-            authorization::router((authorization_state, issuance_state))
+            let (authorization_state, database) =
+                authorization_state_with(&issuance_state, presentation_service(verification_state)).await;
+            (authorization::router(authorization_state), database)
         }
 
         fn authorization_request() -> AuthorizationRequest {
@@ -456,7 +406,7 @@ pub mod tests {
 
         #[tokio::test]
         async fn an_interactive_authorization_request_requires_an_openid4vp_presentation() {
-            let app = app().await;
+            let (app, _database) = app().await;
 
             let (status, body) = post_par(&app, &interactive_request(authorization_request())).await;
 
@@ -470,7 +420,7 @@ pub mod tests {
 
         #[tokio::test]
         async fn invalid_interactive_authorization_requests_are_rejected() {
-            let app = app().await;
+            let (app, _database) = app().await;
 
             let unsupported_interaction_type = json!(InteractiveAuthorizationRequest {
                 authorization_request: authorization_request(),
@@ -513,7 +463,7 @@ pub mod tests {
 
         #[tokio::test]
         async fn follow_up_requests_need_a_known_session_and_a_valid_presentation() {
-            let app = app().await;
+            let (app, _database) = app().await;
             let (_, body) = post_par(&app, &interactive_request(authorization_request())).await;
             let auth_session = body["auth_session"].as_str().unwrap().to_string();
 
@@ -557,8 +507,8 @@ pub mod tests {
                 }
             }
 
-            let app = app_with(|verification_state| {
-                Box::new(AcceptingPresentationService(VerificationAuthorizationAdapter::new(
+            let (app, _database) = app_with(|verification_state| {
+                Arc::new(AcceptingPresentationService(VerificationAuthorizationAdapter::new(
                     verification_state,
                 )))
             })
