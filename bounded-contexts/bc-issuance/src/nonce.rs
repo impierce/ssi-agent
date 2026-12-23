@@ -4,7 +4,6 @@
 //! A nonce is generated once and redeemed once, and only a nonce that was generated is redeemed. Every command
 //! declares "state as read", so that of two redemptions at the same time one fails with a conflict.
 
-// TODO: add proper errors within NonceError
 use crate::error::NonceError::{self, AlreadyGenerated, AlreadyRedeemed, NotGenerated, TooLarge};
 use crate::schemas::event;
 use crate::services::Services;

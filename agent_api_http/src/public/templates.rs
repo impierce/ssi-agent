@@ -21,11 +21,6 @@ use std::sync::Arc;
         (status = 200, description = "All public templates retrieved successfully", body = [PublicTemplateDto])
     )
 )]
-// TODO: Read a dedicated `PublicTemplatesView` here once in-memory views built via event replay
-// exist as a general facility. Deriving from `all_templates` makes every request deserialize the
-// full template set — private and draft ones included — just to discard most of it. See
-// `docs/adr/0004-public-templates-view-derived-at-query-time.md` for why that refactor was deferred
-// and what it entails.
 #[axum_macros::debug_handler]
 pub(crate) async fn get_public_templates(State(state): State<Arc<LibraryState>>) -> Result<Response, ApiError> {
     let public_templates: Vec<PublicTemplateDto> = state
