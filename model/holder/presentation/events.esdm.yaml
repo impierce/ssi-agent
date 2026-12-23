@@ -15,6 +15,4 @@ data:
 metadata:
   annotations:
     cloudevents.type: com.impierce.unicore.holder.presentation.created
-    unicore.rust-type: agent_holder::presentation::event::PresentationEvent::PresentationCreated
-    unicore.event-type: PresentationCreated
-    unicore.event-version: "1"
+    unicore.rust-type: bc_holder::presentation::PresentationCreated

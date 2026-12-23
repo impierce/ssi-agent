@@ -1,18 +1,18 @@
-//! The facade against a real `EventSourcingDB` (feature `docker-tests`). Every test starts a database of its own, see
-//! [`crate::test_database`].
+//! The facade against a real `EventSourcingDB`. Every test starts a database of its own, see
+//! [`crate::test_database`]: the binary that `EVENTSOURCINGDB_BINARY` names, or else a container.
 
+use crate::access::{HolderError, StoreError};
 use crate::data::OfferStatus;
 use crate::error::OfferError;
 use crate::facade::{schemas, AcceptError, Holder};
 use crate::presentation::CreatePresentation;
 use crate::queries;
 use crate::received_offer::{CredentialOfferRejected, ReceiveCredentialOffer, ReceivedOffer};
+use crate::services::HolderServices;
 use crate::subjects::{HOLDER_CREDENTIALS, RECEIVED_OFFERS};
 use crate::test_database::Database;
+use crate::test_utils::{credential_jwt, serve_fake_issuer, serve_fake_issuer_with_token_gate, TokenGate};
 use crate::Id;
-use agent_holder::port::{HolderError, StoreError};
-use agent_holder::services::HolderServices;
-use agent_holder::test_utils::{credential_jwt, serve_fake_issuer, serve_fake_issuer_with_token_gate, TokenGate};
 use agent_secret_manager::service::Service as _;
 use architecturekit::eventsourcingdb::event::EventCandidate;
 use architecturekit::eventsourcingdb::Event as StoredEvent;
@@ -84,7 +84,7 @@ async fn holds_credentials_of_accepted_offers() {
 
     let received_offer_id = id();
     let received = holder
-        .receive_credential_offer(receive(&received_offer_id, &issuer_url))
+        .execute_receive_credential_offer(receive(&received_offer_id, &issuer_url))
         .await
         .unwrap();
     let [event] = received.as_slice() else {
@@ -97,7 +97,10 @@ async fn holds_credentials_of_accepted_offers() {
     );
     assert_eq!(event.source(), SOURCE);
 
-    let accepted = holder.accept_credential_offer(received_offer_id.clone()).await.unwrap();
+    let accepted = holder
+        .execute_accept_credential_offer(received_offer_id.clone())
+        .await
+        .unwrap();
     Holder::wait_for(&holder.received_offers.view, &accepted.received_offer)
         .await
         .unwrap();
@@ -119,7 +122,7 @@ async fn holds_credentials_of_accepted_offers() {
     );
     assert_eq!(holder_credential.credential.unwrap().signed().to_string(), credential);
 
-    let rejected = holder.reject_credential_offer(received_offer_id.clone()).await;
+    let rejected = holder.execute_reject_credential_offer(received_offer_id.clone()).await;
     assert!(
         matches!(
             rejected,
@@ -127,7 +130,7 @@ async fn holds_credentials_of_accepted_offers() {
         ),
         "{rejected:?}"
     );
-    let accepted_again = holder.accept_credential_offer(received_offer_id.clone()).await;
+    let accepted_again = holder.execute_accept_credential_offer(received_offer_id.clone()).await;
     assert!(
         matches!(
             accepted_again,
@@ -138,7 +141,7 @@ async fn holds_credentials_of_accepted_offers() {
         "{accepted_again:?}"
     );
     let received_again = holder
-        .receive_credential_offer(receive(&received_offer_id, &issuer_url))
+        .execute_receive_credential_offer(receive(&received_offer_id, &issuer_url))
         .await;
     assert!(
         matches!(
@@ -147,7 +150,7 @@ async fn holds_credentials_of_accepted_offers() {
         ),
         "{received_again:?}"
     );
-    let unknown = holder.accept_credential_offer(id()).await;
+    let unknown = holder.execute_accept_credential_offer(id()).await;
     assert!(
         matches!(
             unknown,
@@ -160,7 +163,7 @@ async fn holds_credentials_of_accepted_offers() {
 
     let presentation_id = id();
     let created = holder
-        .create_presentation(CreatePresentation {
+        .execute_create_presentation(CreatePresentation {
             presentation_id: presentation_id.clone(),
             signed_credentials: vec![credential.parse().unwrap()],
         })
@@ -232,10 +235,10 @@ async fn runs_on_a_database_that_requires_event_schemas() {
 
     let received_offer_id = id();
     holder
-        .receive_credential_offer(receive(&received_offer_id, &issuer_url))
+        .execute_receive_credential_offer(receive(&received_offer_id, &issuer_url))
         .await
         .unwrap();
-    holder.accept_credential_offer(received_offer_id).await.unwrap();
+    holder.execute_accept_credential_offer(received_offer_id).await.unwrap();
 
     let refused = database
         .client()
@@ -274,16 +277,19 @@ async fn a_decision_on_a_state_that_has_moved_on_fails_with_a_conflict() {
     let holder = Arc::new(start(&database, &services).await);
     let received_offer_id = id();
     holder
-        .receive_credential_offer(receive(&received_offer_id, &issuer_url))
+        .execute_receive_credential_offer(receive(&received_offer_id, &issuer_url))
         .await
         .unwrap();
 
     let accepting = tokio::spawn({
         let (holder, received_offer_id) = (Arc::clone(&holder), received_offer_id.clone());
-        async move { holder.accept_credential_offer(received_offer_id).await }
+        async move { holder.execute_accept_credential_offer(received_offer_id).await }
     });
     gate.arrived().await;
-    let rejected = holder.reject_credential_offer(received_offer_id.clone()).await.unwrap();
+    let rejected = holder
+        .execute_reject_credential_offer(received_offer_id.clone())
+        .await
+        .unwrap();
     assert_eq!(rejected[0].ty(), CredentialOfferRejected::EVENT_TYPE);
     gate.release();
 
@@ -297,7 +303,7 @@ async fn a_decision_on_a_state_that_has_moved_on_fails_with_a_conflict() {
     );
     assert_eq!(error.category(), Some(Category::Transient));
     assert!(matches!(
-        crate::port::store_error(error, crate::port::offer_error),
+        crate::api::store_error(error, crate::api::offer_error),
         HolderError::Store(StoreError::Conflict)
     ));
 
@@ -319,7 +325,7 @@ async fn projections_read_the_subject_tree_of_their_aggregate() {
 
     let received_offer_id = id();
     holder
-        .receive_credential_offer(receive(&received_offer_id, &issuer_url))
+        .execute_receive_credential_offer(receive(&received_offer_id, &issuer_url))
         .await
         .unwrap();
     let foreign = |subject: String, ty: &str, data: Value| {
@@ -405,7 +411,7 @@ async fn reads_its_own_writes_by_waiting_for_the_written_events() {
     for _ in 0..20 {
         let received_offer_id = id();
         let written = holder
-            .receive_credential_offer(receive(&received_offer_id, &issuer_url))
+            .execute_receive_credential_offer(receive(&received_offer_id, &issuer_url))
             .await
             .unwrap();
         Holder::wait_for(&holder.received_offers.view, &written).await.unwrap();
@@ -415,7 +421,7 @@ async fn reads_its_own_writes_by_waiting_for_the_written_events() {
 
     let received_offer_id = id();
     let written = holder
-        .receive_credential_offer(receive(&received_offer_id, &issuer_url))
+        .execute_receive_credential_offer(receive(&received_offer_id, &issuer_url))
         .await
         .unwrap();
     let elsewhere = Holder::wait_for(&holder.credentials.view, &written).await;
@@ -434,14 +440,14 @@ async fn rebuilds_the_read_models_on_a_new_start() {
     let (accepted_id, rejected_id) = (id(), id());
     for received_offer_id in [&accepted_id, &rejected_id] {
         holder
-            .receive_credential_offer(receive(received_offer_id, &issuer_url))
+            .execute_receive_credential_offer(receive(received_offer_id, &issuer_url))
             .await
             .unwrap();
     }
-    let accepted = holder.accept_credential_offer(accepted_id).await.unwrap();
-    let rejected = holder.reject_credential_offer(rejected_id).await.unwrap();
+    let accepted = holder.execute_accept_credential_offer(accepted_id).await.unwrap();
+    let rejected = holder.execute_reject_credential_offer(rejected_id).await.unwrap();
     let created = holder
-        .create_presentation(CreatePresentation {
+        .execute_create_presentation(CreatePresentation {
             presentation_id: id(),
             signed_credentials: vec![credential.parse().unwrap()],
         })
@@ -472,11 +478,11 @@ async fn rebuilds_the_read_models_on_a_new_start() {
     assert_eq!(rebuilt_presentations, presentations);
 }
 
-/// With its read models stopped, every command through the port is carried out and answers as carried out, from
+/// With its read models stopped, every use case is carried out and answers as carried out, from
 /// what it wrote: a read model that lags behind is no failure of the command.
 #[tokio::test]
 async fn commands_answer_without_waiting_for_a_read_model_that_lags() {
-    use agent_holder::port::{Access, HolderPort};
+    use crate::access::Access;
 
     let database = Database::start().await;
     let services = HolderServices::default().await;
@@ -486,38 +492,40 @@ async fn commands_answer_without_waiting_for_a_read_model_that_lags() {
     let (accepted_id, rejected_id) = (id(), id());
     for received_offer_id in [&accepted_id, &rejected_id] {
         holder
-            .receive_credential_offer(receive(received_offer_id, &issuer_url))
+            .execute_receive_credential_offer(receive(received_offer_id, &issuer_url))
             .await
             .unwrap();
     }
     holder.stop().await;
     let access = Access::public();
 
-    let offer = HolderPort::accept_credential_offer(&holder, &access, accepted_id.as_str())
+    let offer = holder
+        .accept_credential_offer(&access, accepted_id.as_str())
         .await
         .unwrap();
     assert_eq!(offer.received_offer_id, accepted_id.as_str());
     assert!(offer.credential_offer.is_some());
-    assert_eq!(
-        offer.status,
-        agent_holder::offer::aggregate::Status::CredentialsReceived
-    );
+    assert_eq!(offer.status, crate::views::Status::CredentialsReceived);
     assert_eq!(offer.credentials.len(), 1);
     assert!(offer.token_response.is_some());
-    HolderPort::reject_credential_offer(&holder, &access, rejected_id.as_str())
+    holder
+        .reject_credential_offer(&access, rejected_id.as_str())
         .await
         .unwrap();
-    let added = HolderPort::add_credential(&holder, &access, credential.parse().unwrap())
+    let added = holder
+        .add_credential(&access, credential.parse().unwrap())
         .await
         .unwrap();
     assert_eq!(added.signed.unwrap().to_string(), credential);
     assert!(added.data.is_some());
-    HolderPort::receive_credential_offer(&holder, &access, receive(&id(), &issuer_url).credential_offer)
+    holder
+        .receive_credential_offer(&access, receive(&id(), &issuer_url).credential_offer)
         .await
         .unwrap();
 
     // The read model has not seen them; a query reads it and finds the offer as it was.
-    let read = HolderPort::received_offer(&holder, &access, accepted_id.as_str())
+    let read = holder
+        .received_offer(&access, accepted_id.as_str())
         .await
         .unwrap()
         .unwrap();
@@ -567,7 +575,7 @@ async fn a_credential_too_large_to_be_added_is_refused_before_anything_is_writte
     let issuer_url = issuer(&credential).await;
     let holder = start(&database, &services).await;
 
-    let added = holder.add_credential(add(&credential)).await;
+    let added = holder.execute_add_credential(add(&credential)).await;
     assert!(
         matches!(
             added,
@@ -578,10 +586,10 @@ async fn a_credential_too_large_to_be_added_is_refused_before_anything_is_writte
 
     let received_offer_id = id();
     holder
-        .receive_credential_offer(receive(&received_offer_id, &issuer_url))
+        .execute_receive_credential_offer(receive(&received_offer_id, &issuer_url))
         .await
         .unwrap();
-    let accepted = holder.accept_credential_offer(received_offer_id.clone()).await;
+    let accepted = holder.execute_accept_credential_offer(received_offer_id.clone()).await;
     assert!(
         matches!(
             accepted,
@@ -609,10 +617,10 @@ async fn a_credential_too_large_for_its_response_is_refused_the_same_way() {
 
     let received_offer_id = id();
     holder
-        .receive_credential_offer(receive(&received_offer_id, &issuer_url))
+        .execute_receive_credential_offer(receive(&received_offer_id, &issuer_url))
         .await
         .unwrap();
-    let accepted = holder.accept_credential_offer(received_offer_id.clone()).await;
+    let accepted = holder.execute_accept_credential_offer(received_offer_id.clone()).await;
     assert!(
         matches!(
             accepted,
@@ -635,9 +643,9 @@ async fn a_presentation_too_large_to_be_kept_is_refused() {
     let holder = start(&database, &services).await;
 
     let credential = credential_named(&"a".repeat(20 * 1024));
-    holder.add_credential(add(&credential)).await.unwrap();
+    holder.execute_add_credential(add(&credential)).await.unwrap();
     let created = holder
-        .create_presentation(CreatePresentation {
+        .execute_create_presentation(CreatePresentation {
             presentation_id: id(),
             signed_credentials: vec![credential.parse().unwrap(), credential.parse().unwrap()],
         })
@@ -668,7 +676,7 @@ async fn the_size_check_keeps_what_the_database_takes() {
         let length = usize::midpoint(fits, refused);
         let command = add(&credential_named(&"<".repeat(length)));
         let subject = architecturekit::Command::subject(&command);
-        match holder.add_credential(command).await {
+        match holder.execute_add_credential(command).await {
             Ok(written) => {
                 let added = architecturekit::decode::<crate::holder_credential::CredentialAdded>(&written[0])
                     .unwrap()
@@ -699,7 +707,7 @@ async fn the_size_check_keeps_what_the_database_takes() {
         format!("{too_large:?}").contains("errors/event-too-large"),
         "{too_large:?}"
     );
-    let written = holder.add_credential(command).await.unwrap();
+    let written = holder.execute_add_credential(command).await.unwrap();
     let added = architecturekit::decode::<crate::holder_credential::CredentialAdded>(&written[0])
         .unwrap()
         .data;
@@ -783,11 +791,11 @@ impl architecturekit::State for Nothing {
     }
 }
 
-/// The failures of the store a command can meet are mapped to the errors of the port the HTTP API answers with: a
+/// The failures of the store a command can meet are mapped to the errors of the use cases the HTTP API answers with: a
 /// database that cannot be reached to `Unavailable`, data the database refuses to `Unexpected`. A conflict is checked
 /// in `a_decision_on_a_state_that_has_moved_on_fails_with_a_conflict`.
 #[tokio::test]
-async fn failures_of_the_store_map_to_errors_of_the_port() {
+async fn failures_of_the_store_map_to_holder_errors() {
     let database = Database::start().await;
     let services = HolderServices::default().await;
     let holder = start(&database, &services).await;
@@ -815,19 +823,19 @@ async fn failures_of_the_store_map_to_errors_of_the_port() {
         "{refused:?}"
     );
     assert!(matches!(
-        crate::port::store_error(refused, crate::port::offer_error),
+        crate::api::store_error(refused, crate::api::offer_error),
         HolderError::Store(StoreError::Unexpected(_))
     ));
 
     // A database that has stopped.
     drop(database);
-    let unreachable = holder.reject_credential_offer(id()).await.unwrap_err();
+    let unreachable = holder.execute_reject_credential_offer(id()).await.unwrap_err();
     assert!(
         matches!(unreachable, ExecuteError::Transient(Transient::Other(_))),
         "{unreachable:?}"
     );
     assert!(matches!(
-        crate::port::store_error(unreachable, crate::port::offer_error),
+        crate::api::store_error(unreachable, crate::api::offer_error),
         HolderError::Store(StoreError::Unavailable(_))
     ));
 }
@@ -836,7 +844,7 @@ async fn failures_of_the_store_map_to_errors_of_the_port() {
 /// writes second fails with a conflict instead of replacing the other.
 #[tokio::test]
 async fn a_receipt_racing_another_under_the_same_id_fails_with_a_conflict() {
-    use agent_holder::test_utils::serve_credential_offer_with_gate;
+    use crate::test_utils::serve_credential_offer_with_gate;
 
     let database = Database::start().await;
     let services = HolderServices::default().await;
@@ -859,10 +867,10 @@ async fn a_receipt_racing_another_under_the_same_id_fails_with_a_conflict() {
 
     let racing = tokio::spawn({
         let holder = Arc::clone(&holder);
-        async move { holder.receive_credential_offer(by_reference).await }
+        async move { holder.execute_receive_credential_offer(by_reference).await }
     });
     gate.arrived().await;
-    holder.receive_credential_offer(by_value).await.unwrap();
+    holder.execute_receive_credential_offer(by_value).await.unwrap();
     gate.release();
 
     let raced = racing.await.unwrap();
@@ -876,4 +884,24 @@ async fn a_receipt_racing_another_under_the_same_id_fails_with_a_conflict() {
         .await
         .unwrap();
     assert!(offer.credential_offer.is_some());
+}
+
+/// The container path of the test database (feature `docker-tests`): the holder context starts on a database in a
+/// Docker container, whatever `EVENTSOURCINGDB_BINARY` names, and keeps an offer it receives.
+#[cfg(feature = "docker-tests")]
+#[tokio::test]
+async fn runs_on_a_database_in_a_container() {
+    let database = Database::start_in_container().await;
+    let services = HolderServices::default().await;
+    let holder = start(&database, &services).await;
+    let issuer_url = issuer(&credential_jwt(&services.holder, None).await).await;
+    let received_offer_id = id();
+
+    holder
+        .execute_receive_credential_offer(receive(&received_offer_id, &issuer_url))
+        .await
+        .unwrap();
+
+    let loaded = holder.load_received_offer(&received_offer_id).await.unwrap();
+    assert_eq!(loaded.status, OfferStatus::Pending);
 }

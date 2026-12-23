@@ -14,10 +14,10 @@ use crate::v0::holder::holder::{
     offers::{accept::accept, reject::reject, *},
 };
 use crate::API_VERSION;
-use agent_holder::port::{Access, HolderError};
-use agent_holder::state::HolderState;
 use axum::routing::get;
 use axum::{routing::post, Router};
+use bc_holder::access::{Access, HolderError};
+use bc_holder::state::HolderState;
 use holder::{
     credentials::{credential, post_credentials},
     presentations::{get_presentations, post_presentations, presentation, presentation_signed::presentation_signed},

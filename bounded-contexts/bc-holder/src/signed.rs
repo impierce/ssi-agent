@@ -63,6 +63,10 @@ pub enum SdJwtCredentialError {
 
 /// Verifies `sd_jwt` as a VCDM 2.0 credential secured with SD-JWT (`vc+sd-jwt`): the signature of the issuer it
 /// names and its validity period, with the disclosures it carries applied. Status is not checked here.
+///
+/// # Errors
+///
+/// If it is no `vc+sd-jwt` credential, or does not verify.
 pub async fn verify_sd_jwt_credential(
     sd_jwt: &SdJwt,
     resolver: &(impl KeyResolver + ?Sized),
@@ -71,6 +75,10 @@ pub async fn verify_sd_jwt_credential(
 }
 
 /// [`verify_sd_jwt_credential`], with the validity period checked at `now` instead of the current time.
+///
+/// # Errors
+///
+/// If it is no `vc+sd-jwt` credential, or does not verify.
 pub async fn verify_sd_jwt_credential_at(
     sd_jwt: &SdJwt,
     resolver: &(impl KeyResolver + ?Sized),
@@ -99,6 +107,7 @@ pub const SD_JWT: &str = concat!(
 /// A `vc+sd-jwt` credential issued by the `did:key` of `holder` about itself, valid until `valid_until`, with its
 /// `name` selectively disclosable and disclosed.
 #[cfg(any(test, feature = "test_utils"))]
+#[allow(clippy::missing_panics_doc, reason = "a test helper")]
 pub async fn issue_vc_sd_jwt(
     holder: &agent_secret_manager::subject::Subject,
     valid_until: chrono::DateTime<chrono::Utc>,
@@ -129,6 +138,7 @@ pub async fn issue_vc_sd_jwt(
 
 /// `sd_jwt` with the signature of its issuer-signed JWT replaced.
 #[cfg(any(test, feature = "test_utils"))]
+#[allow(clippy::missing_panics_doc, clippy::must_use_candidate, reason = "a test helper")]
 pub fn with_forged_signature(sd_jwt: &SdJwt) -> SdJwt {
     let serialized = sd_jwt.to_string();
     let (jwt, disclosures) = serialized.split_once('~').unwrap();
@@ -139,15 +149,15 @@ pub fn with_forged_signature(sd_jwt: &SdJwt) -> SdJwt {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_issuance::credential::aggregate::test_utils::JWT_VC_JSON_OBV3_JWT;
+    use crate::projections::tests::CREDENTIAL as JWT;
 
     #[test]
     fn reads_and_writes_a_jwt_as_its_string() {
-        let credential: SignedCredential = serde_json::from_value(serde_json::json!(JWT_VC_JSON_OBV3_JWT)).unwrap();
+        let credential: SignedCredential = serde_json::from_value(serde_json::json!(JWT)).unwrap();
 
         assert!(matches!(credential, SignedCredential::Jwt(_)));
-        assert_eq!(serde_json::to_value(&credential).unwrap(), JWT_VC_JSON_OBV3_JWT);
-        assert_eq!(JWT_VC_JSON_OBV3_JWT.parse::<SignedCredential>().unwrap(), credential);
+        assert_eq!(serde_json::to_value(&credential).unwrap(), JWT);
+        assert_eq!(JWT.parse::<SignedCredential>().unwrap(), credential);
     }
 
     #[test]

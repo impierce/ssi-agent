@@ -4,7 +4,6 @@ members = [
     "agent_api_http",
     "agent_application",
     "agent_authorization",
-    "agent_holder",
     "agent_identity",
     "agent_issuance",
     "agent_kms",

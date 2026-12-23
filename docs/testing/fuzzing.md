@@ -34,7 +34,7 @@ report the intended design. Everything else is in scope:
 ./scripts/fuzz-openapi.sh
 ```
 
-The script builds the agent image, starts it against a throwaway Postgres via
+The script builds the agent image, starts it against a throwaway Postgres and EventSourcingDB via
 `agent_application/docker/compose.fuzz.yaml`, seeds it with resources (see below), runs Schemathesis
 inside the same compose network, and tears everything down. It needs Docker and nothing else — no
 local Python or Schemathesis installation.

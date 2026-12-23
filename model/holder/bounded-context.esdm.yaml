@@ -26,4 +26,4 @@ ubiquitousLanguage:
     definition: The party that offers and issues a credential to the holder over OpenID4VCI.
 metadata:
   annotations:
-    unicore.crate: agent_holder
+    unicore.crate: bc-holder

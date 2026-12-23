@@ -84,9 +84,9 @@ impl Projection for ReceivedOffers {
             return Ok(());
         };
         match &event.data {
-            // No event of `bc-holder` receives an offer twice (B-22), and none of `agent_holder` is carried over
-            // (B-24). Were one read, it would replace the offer and keep its status and credentials, as in
-            // `agent_holder`.
+            // No event of `bc-holder` receives an offer twice (B-22), and none of the `cqrs-es` implementation was
+            // carried over (B-24). Were one read, it would replace the offer and keep its status and credentials, as
+            // in the `cqrs-es` implementation.
             ReceivedOfferEvent::CredentialOfferReceived(_) => self.view.upsert(id, &event, |offer| {
                 id.clone_into(&mut offer.received_offer_id);
                 offer.received_at.get_or_insert(event.id);

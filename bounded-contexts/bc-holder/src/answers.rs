@@ -1,11 +1,11 @@
-//! The answers of the queries: the response types of the holder routes of the HTTP API, the view types of
-//! `agent_holder`, built from the items of the read models, so that the responses keep their shape.
+//! The answers of the queries: the response types of the holder routes of the HTTP API ([`crate::views`]), built
+//! from the items of the read models.
 
 use crate::data::OfferStatus;
 use crate::projections::{HolderCredentialItem, PresentationItem, ReceivedOfferItem};
-use agent_holder::credential::aggregate::{Credential as CredentialView, Data};
-use agent_holder::offer::aggregate::{Offer as OfferView, OfferCredential, Status};
-use agent_holder::presentation::aggregate::Presentation as PresentationView;
+use crate::views::{
+    Credential as CredentialView, Data, Offer as OfferView, OfferCredential, Presentation as PresentationView, Status,
+};
 
 impl From<OfferStatus> for Status {
     fn from(status: OfferStatus) -> Self {

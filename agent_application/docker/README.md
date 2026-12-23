@@ -28,7 +28,9 @@ volumes:
 3. _(optional)_ In case you are interested in the events that UniCore produces, you can create a runtime HTTP or NATS Event Publisher via `POST /v0/create-event-publisher` that sends
    certain events to a destination of your choice. More information about available integration events [can be found here](../../docs/integration-events.md).
 
-4. To start the **SSI Agent**, a **Postgres** database along with **pgadmin** (Postgres Admin Interface) simply run:
+4. To start the **SSI Agent**, a **Postgres** database along with **pgadmin** (Postgres Admin Interface), and an
+   **EventSourcingDB** (`thenativeweb/eventsourcingdb:1.3.0`, in evaluation mode without a licence), on which the holder
+   context runs, simply run:
 
 ```bash
 docker compose up

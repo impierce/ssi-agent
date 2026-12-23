@@ -4,10 +4,14 @@ use std::sync::{
 };
 
 use axum::{extract::State, http::StatusCode, response::IntoResponse};
+use eventsourcingdb::Supervision;
 
+/// Whether the application is ready: the persisted events of the event store were verified, and the projections of
+/// every bounded context on `EventSourcingDB` run.
 #[derive(Clone, Default)]
 pub struct ReadinessState {
     ready: Arc<AtomicBool>,
+    projections: Vec<Supervision>,
 }
 
 impl ReadinessState {
@@ -15,12 +19,19 @@ impl ReadinessState {
         self.ready.store(true, Ordering::Release);
     }
 
+    /// Also requires the projections `supervision` watches to run: to have caught up and not to have stopped.
+    #[must_use]
+    pub fn with_projections(mut self, supervision: Supervision) -> Self {
+        self.projections.push(supervision);
+        self
+    }
+
     fn is_ready(&self) -> bool {
-        self.ready.load(Ordering::Acquire)
+        self.ready.load(Ordering::Acquire) && self.projections.iter().all(Supervision::is_ready)
     }
 }
 
-/// A readiness probe that reports whether persisted events are compatible.
+/// A readiness probe that reports whether persisted events are compatible and projections run.
 #[utoipa::path(
     get,
     path = "/readyz",

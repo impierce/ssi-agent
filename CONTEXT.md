@@ -6,7 +6,7 @@ This guide helps AI agents and developers navigate the ssi-agent codebase by map
 
 UniCore uses **domain-driven design (DDD)** with the **CQRS-ES pattern** (Command Query Responsibility Segregation + Event Sourcing):
 
-- **Bounded Contexts**: Organized as separate crates (e.g., `agent_issuance`, `agent_holder`). Each context owns its domain model, commands, queries, and events.
+- **Bounded Contexts**: Organized as separate crates (e.g., `agent_issuance`, `bounded-contexts/bc-holder`). Each context owns its domain model, commands, queries, and events.
 - **CQRS**: Commands modify state, queries read state. Separated for clarity and independent optimization.
 - **Event Sourcing**: All state changes are captured as immutable events. State is reconstructed by replaying events. Enables audit trails, temporal queries, and event-driven integration.
 - **Aggregates**: Domain-driven design root entities that group related data and enforce business invariants.
@@ -18,7 +18,7 @@ Find where domain concepts live in code:
 | Context               | Domain Focus                        | Primary Aggregates                    | Key Files                                               |
 | --------------------- | ----------------------------------- | ------------------------------------- | ------------------------------------------------------- |
 | `agent_issuance`      | Issuance Flow, Credential Offer     | `Offer`, `Credential`                 | `src/offer/aggregate.rs`, `src/credential/aggregate.rs` |
-| `agent_holder`        | Holder, Wallet, Credential Storage  | `Holder`, `CredentialContainer`       | `src/holder/aggregate.rs`                               |
+| `bc-holder`           | Holder, Wallet, Credential Storage  | `ReceivedOffer`, `HolderCredential`, `Presentation` | `src/received_offer.rs`, `src/facade.rs` (on ArchitectureKit and EventSourcingDB) |
 | `agent_verification`  | Verification, Presentation          | `Presentation`, `VerificationRequest` | `src/presentation/aggregate.rs`                         |
 | `agent_authorization` | OAuth2, SIOP v2                     | `OAuth2AuthorizationRequest`          | `src/domain/oauth2_authorization_request/`              |
 | `agent_identity`      | DID, Profile, Service               | `IdentityProfile`, `DIDDocument`      | `src/document/aggregate.rs`, `src/profile/aggregate.rs` |

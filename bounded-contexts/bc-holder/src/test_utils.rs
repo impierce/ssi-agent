@@ -1,11 +1,16 @@
-//! Test helpers shared by the tests of this crate and by those of `bc-holder`, which implements the same bounded
-//! context: signed test credentials, a fake credential issuer, a status list host, the fixtures of the scenarios of
-//! the model under `model/holder`, and an adapter that runs scenarios against the aggregates of this crate
-//! ([`cqrs_adapter`]).
+//! Test helpers (feature `test_utils`) shared by the tests of this crate and by those of the crates that run the
+//! holder context: signed test credentials, a fake credential issuer, a status list host, and the fixtures of the
+//! scenarios of the model under `model/holder`.
 
-pub mod cqrs_adapter;
+#![allow(
+    clippy::missing_errors_doc,
+    clippy::missing_panics_doc,
+    clippy::must_use_candidate,
+    clippy::struct_excessive_bools,
+    reason = "test helpers, which panic on what a test does not expect"
+)]
 
-use crate::credential::signed::{issue_vc_sd_jwt, with_forged_signature, SD_JWT};
+use crate::signed::{issue_vc_sd_jwt, with_forged_signature, SD_JWT};
 use agent_secret_manager::subject::Subject;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use identity_kit::status_list::{StatusList, StatusListToken, StatusType};
@@ -349,8 +354,34 @@ pub async fn received_offer_fixtures(holder: &Subject, generated_holder_credenti
         json!({ "credentials": [{ "credential": vc_sd_jwt }] }),
     )
     .await;
+    // More than an event of 64 KiB can keep, in the issuer's metadata of `badge` and in its token response.
+    let oversized = "x".repeat(70 * 1024);
+    let oversized_metadata_issuer_url = serve_fake_issuer(
+        json!({ "badge": {
+            "format": "jwt_vc_json",
+            "credential_definition": { "type": ["VerifiableCredential"] },
+            "scope": oversized,
+        }}),
+        json!({ "access_token": "token-1", "token_type": "bearer" }),
+        json!({ "credentials": [{ "credential": credential }] }),
+    )
+    .await;
+    let oversized_token_issuer_url = serve_fake_issuer(
+        json!({ "badge": configuration }),
+        json!({ "access_token": oversized, "token_type": "bearer" }),
+        json!({ "credentials": [{ "credential": credential }] }),
+    )
+    .await;
     Fixtures::new()
         .value("<credential issuer URL>", issuer_url.as_str().trim_end_matches('/'))
+        .value(
+            "<credential issuer URL with oversized metadata>",
+            oversized_metadata_issuer_url.as_str().trim_end_matches('/'),
+        )
+        .value(
+            "<credential issuer URL with an oversized token response>",
+            oversized_token_issuer_url.as_str().trim_end_matches('/'),
+        )
         .value(
             "<vc+sd-jwt credential issuer URL>",
             vc_sd_jwt_issuer_url.as_str().trim_end_matches('/'),
@@ -374,7 +405,7 @@ pub async fn holder_credential_fixtures(holder: &Subject) -> Fixtures {
     let valid_vc_sd_jwt = issue_vc_sd_jwt(holder, chrono::Utc::now() + chrono::Days::new(1)).await;
     let expired_vc_sd_jwt = issue_vc_sd_jwt(holder, chrono::Utc::now() - chrono::Days::new(1)).await;
     let decoded_vc_sd_jwt = serde_json::to_value(
-        crate::credential::signed::verify_sd_jwt_credential(&valid_vc_sd_jwt, holder)
+        crate::signed::verify_sd_jwt_credential(&valid_vc_sd_jwt, holder)
             .await
             .unwrap()
             .credential(),
@@ -479,4 +510,18 @@ pub async fn presentation_fixtures(holder: &Subject, not_before: i64) -> Fixture
             "<VCDM 2.0 presentation JWT enveloping the vc+sd-jwt credential>",
             vcdm_2_0,
         )
+}
+
+/// Starts a test database ([`crate::test_database`]) and names it in the `eventsourcingdb` section of the configuration,
+/// which the application requires. The configuration must have been loaded with the settings of the test before, as
+/// from environment variables. Keep the database until the test ends.
+pub async fn configure_test_database() -> crate::test_database::Database {
+    let database = crate::test_database::Database::start().await;
+    agent_shared::config::config_mut().eventsourcingdb = Some(agent_shared::config::EventSourcingDbConfig {
+        url: database.url().clone(),
+        api_token: database.api_token().to_string(),
+        source: None,
+        start_timeout_ms: None,
+    });
+    database
 }

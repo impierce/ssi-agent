@@ -6,12 +6,12 @@ use crate::error::PresentationError::{
     self, InvalidUrlError, KeyIdError, MissingIdentifierError, PresentationTooLargeError, SerializationError,
     SigningError,
 };
+use crate::presentation_claims::presentation_claims;
+use crate::services::HolderServices;
+use crate::signed::SignedCredential;
 use crate::size::EventSize;
 use crate::subjects::PRESENTATIONS;
 use crate::Id;
-use agent_holder::credential::signed::SignedCredential;
-use agent_holder::presentation::aggregate::presentation_claims;
-use agent_holder::services::HolderServices;
 use agent_shared::config::SupportedDidMethod;
 use architecturekit::{Command, Decider, Event, Events, Precondition, State, Subject};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
@@ -60,7 +60,7 @@ pub struct CreatePresentation {
 
 /// As is, a presentation created again under the same ID replaces the earlier one; the decision reads no state.
 impl CreatePresentation {
-    /// The operation name of the command, for authorization and the log, as `agent_holder` names it.
+    /// The operation name of the command, for authorization and the log, as the `cqrs-es` implementation named it.
     pub const OPERATION: &'static str = "holder.presentations.create";
 }
 

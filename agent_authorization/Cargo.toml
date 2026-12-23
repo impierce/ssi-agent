@@ -39,7 +39,6 @@ once_cell = { workspace = true, optional = true }
 rstest = { workspace = true, optional = true }
 
 [dev-dependencies]
-agent_holder = { path = "../agent_holder", features = ["test_utils"] }
 agent_authorization = { path = ".", features = ["test_utils"] }
 agent_secret_manager = { path = "../agent_secret_manager", features = [
     "test_utils",

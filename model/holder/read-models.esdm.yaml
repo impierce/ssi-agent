@@ -52,7 +52,7 @@ projections:
     rule: Set `status`.
 metadata:
   annotations:
-    unicore.rust-views: agent_holder::offer::queries::ReceivedOfferView, agent_holder::offer::queries::all_offers::AllReceivedOffersView
+    unicore.rust-views: bc_holder::projections::ReceivedOffers
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: read-model
@@ -85,7 +85,7 @@ projections:
       `data`. A credential added again under the same ID replaces the earlier one, with all its fields.
 metadata:
   annotations:
-    unicore.rust-views: agent_holder::credential::queries::HolderCredentialView, agent_holder::credential::queries::all_credentials::AllHolderCredentialsView
+    unicore.rust-views: bc_holder::projections::HolderCredentials
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: read-model
@@ -112,4 +112,4 @@ projections:
       again under the same ID replaces the earlier one.
 metadata:
   annotations:
-    unicore.rust-views: agent_holder::presentation::views::PresentationView, agent_holder::presentation::views::all_presentations::AllPresentationsView
+    unicore.rust-views: bc_holder::projections::Presentations

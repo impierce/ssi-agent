@@ -2,12 +2,12 @@ pub mod presentation_signed;
 
 use crate::extractors::{JsonBody, PathParams, RequestActor};
 use crate::v0::holder::{access, into_api_error};
-use agent_holder::{presentation::aggregate::Presentation, state::HolderState};
 use axum::{
     extract::State,
     response::{IntoResponse, Response},
     Json,
 };
+use bc_holder::{state::HolderState, views::Presentation};
 use http_api_problem::ApiError;
 use hyper::StatusCode;
 use serde::{Deserialize, Serialize};

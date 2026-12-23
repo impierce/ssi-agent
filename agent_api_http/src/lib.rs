@@ -8,7 +8,6 @@ pub mod metrics;
 pub mod utils;
 
 use agent_authorization::state::AuthorizationState;
-use agent_holder::state::HolderState;
 use agent_identity::{document::key_source::KeySource, state::IdentityState};
 use agent_issuance::state::IssuanceState;
 use agent_kms::KmsState;
@@ -22,6 +21,7 @@ use axum::{
     response::{IntoResponse, Response},
     Router,
 };
+use bc_holder::state::HolderState;
 use http::{
     header::{AUTHORIZATION, COOKIE, PROXY_AUTHORIZATION, SET_COOKIE},
     HeaderMap, HeaderName,

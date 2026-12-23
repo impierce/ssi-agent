@@ -4,7 +4,7 @@ name: request-credential-after-acceptance
 scope:
   domain: unicore
 description: >-
-  As is: not a subscriber to the event. `accept_credential_offer` of the holder port, which the handler of
+  As is: not a subscriber to the event. `Holder::accept_credential_offer` of `bc-holder`, which the handler of
   `POST /holder/offers/{offer_id}/accept` calls, sends the command right after `accept-credential-offer` succeeded,
   within the same call.
 deliveryGuarantee: at-most-once
@@ -22,7 +22,7 @@ constraints:
       A failed or interrupted request is not resumed. The offer stays `Accepted` until it is accepted again.
 metadata:
   annotations:
-    unicore.rust-fn: bc_holder::facade::Holder::accept_credential_offer_checked
+    unicore.rust-fn: bc_holder::facade::Holder::execute_accept_credential_offer_checked
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: policy
@@ -30,10 +30,10 @@ name: keep-received-credentials
 scope:
   domain: unicore
 description: >-
-  As is: not a subscriber to the event. `accept_credential_offer` of the holder port, which the handler of
+  As is: not a subscriber to the event. `Holder::accept_credential_offer` of `bc-holder`, which the handler of
   `POST /holder/offers/{offer_id}/accept` calls, takes the credentials of the offer from the written
-  `credential-response-received` event after `send-credential-request` succeeded (the adapter on `cqrs-es` reads
-  them from the `received-offers` read model), and sends one `add-credential` per credential, within the same call.
+  `credential-response-received` event after `send-credential-request` succeeded (`agent_holder` read them from the
+  `received-offers` read model), and sends one `add-credential` per credential, within the same call.
 deliveryGuarantee: at-most-once
 handles:
   - boundedContext: holder
@@ -51,4 +51,4 @@ constraints:
       credential, which the `credential-response-received` event still holds.
 metadata:
   annotations:
-    unicore.rust-fn: bc_holder::facade::Holder::accept_credential_offer_checked
+    unicore.rust-fn: bc_holder::facade::Holder::execute_accept_credential_offer_checked

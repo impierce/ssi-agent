@@ -16,20 +16,23 @@ architecturekit = "1.0.2"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
 tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
 
 # `test_utils` dependencies
 testcontainers-modules = { version = "0.15", optional = true }
-tokio = { workspace = true, optional = true }
 
 [dev-dependencies]
-tokio.workspace = true
+eventsourcingdb = { path = ".", features = ["test_utils"] }
+
+architecturekit = { version = "1.0.2", features = ["testing"] }
+tracing-test.workspace = true
 
 [features]
 # `test_database`, for the database tests of the crates whose bounded contexts run on EventSourcingDB.
-test_utils = ["dep:testcontainers-modules", "dep:tokio"]
+test_utils = ["dep:testcontainers-modules"]
 
 [lints]
 workspace = true

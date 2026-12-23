@@ -1,7 +1,7 @@
 //! What every bounded context that runs on `ArchitectureKit` and `EventSourcingDB` needs alike: connecting from the
 //! `eventsourcingdb` section of the configuration ([`connection`]), the IDs of subjects ([`id`]), the size limit of an
 //! event ([`size`]), executing a command with the log lines of the command handler of `cqrs-es` and telling the
-//! failures of the store apart ([`execute`]), reading one's own writes ([`read_your_writes`]), and a real database
+//! failures of the store apart ([`execute`]), reading one's own writes ([`read_your_writes`]), watching the projections ([`supervision`]), and a real database
 //! for tests (`test_database`, feature `test_utils`).
 
 pub mod connection;
@@ -9,6 +9,7 @@ pub mod execute;
 pub mod id;
 pub mod read_your_writes;
 pub mod size;
+pub mod supervision;
 #[cfg(feature = "test_utils")]
 pub mod test_database;
 
@@ -16,6 +17,7 @@ pub use connection::Connection;
 pub use execute::{classify, execute, StoreFailure};
 pub use id::{IdError, SubjectId};
 pub use size::EventSize;
+pub use supervision::Supervision;
 
 /// `error` and its sources, each after a colon, for one log line.
 #[must_use]

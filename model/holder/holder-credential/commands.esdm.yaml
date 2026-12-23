@@ -31,6 +31,6 @@ constraints:
       credential of about 40 KiB is too large.
 metadata:
   annotations:
-    unicore.rust-type: agent_holder::credential::command::CredentialCommand::AddCredential
+    unicore.rust-type: bc_holder::holder_credential::AddCredential
     unicore.operation: holder.credentials.add
     unicore.openapi-operation-id: create_holder_credential

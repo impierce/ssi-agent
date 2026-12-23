@@ -10,7 +10,6 @@ publish.workspace = true
 
 [dependencies]
 agent_authorization = { path = "../agent_authorization" }
-agent_holder = { path = "../agent_holder" }
 agent_identity = { path = "../agent_identity" }
 agent_issuance = { path = "../agent_issuance" }
 agent_kms = { path = "../agent_kms" }
@@ -19,6 +18,7 @@ agent_secret_manager = { path = "../agent_secret_manager" }
 agent_shared = { path = "../agent_shared" }
 agent_verification = { path = "../agent_verification" }
 bc-event-publishing.workspace = true
+bc-holder = { path = "../bounded-contexts/bc-holder" }
 shared-kernel.workspace = true
 
 anyhow.workspace = true
@@ -61,7 +61,6 @@ agent_api_http = { path = ".", features = ["test_utils"] }
 agent_authorization = { path = "../agent_authorization", features = [
     "test_utils",
 ] }
-agent_holder = { path = "../agent_holder", features = ["test_utils"] }
 agent_identity = { path = "../agent_identity", features = ["test_utils"] }
 agent_issuance = { path = "../agent_issuance", features = ["test_utils"] }
 agent_kms = { path = "../agent_kms", features = ["test_utils"] }
@@ -98,9 +97,6 @@ wiremock.workspace = true
 
 [features]
 test_utils = []
-# Runs the holder API tests against `bc-holder` on a real EventSourcingDB too: the binary that
-# `EVENTSOURCINGDB_BINARY` names, or else a Docker container.
-docker-tests = []
 allow-localhost = [
     "agent_identity/allow-localhost",
     "bc-event-publishing/allow-localhost",

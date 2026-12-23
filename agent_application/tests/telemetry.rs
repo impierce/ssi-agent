@@ -84,6 +84,7 @@ async fn traces_logs_and_metrics_are_exported_via_otlp() {
 
     let guard = init_telemetry(&LogFormat::Json);
 
+    let _database = bc_holder::test_utils::configure_test_database().await;
     let app = router(state(Arc::new(Subject::test_subject().await)).await.unwrap());
     for uri in ["/v0/profile", "/healthz"] {
         let response = app

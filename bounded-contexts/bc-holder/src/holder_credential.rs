@@ -5,11 +5,11 @@ use crate::data::{Credential, CredentialData};
 use crate::error::CredentialError::{
     self, CredentialDecodingError, CredentialTooLarge, InvalidCredential, InvalidCredentialStatus,
 };
+use crate::services::HolderServices;
+use crate::signed::{verify_sd_jwt_credential_at, SdJwtCredentialError, SignedCredential};
 use crate::size::EventSize;
 use crate::subjects::HOLDER_CREDENTIALS;
 use crate::Id;
-use agent_holder::credential::signed::{verify_sd_jwt_credential_at, SdJwtCredentialError, SignedCredential};
-use agent_holder::services::HolderServices;
 use agent_shared::credential_status_checker::CredentialStatusChecker;
 use architecturekit::{Command, Decider, Event, Events, Precondition, State, Subject};
 use chrono::{DateTime, Utc};
@@ -59,7 +59,7 @@ pub struct AddCredential {
 /// As is, adding a credential under an existing ID replaces it, and the decision reads no state, so nothing is
 /// required of the subject. The ID is a new UUID anyway.
 impl AddCredential {
-    /// The operation name of the command, for authorization and the log, as `agent_holder` names it.
+    /// The operation name of the command, for authorization and the log, as the `cqrs-es` implementation named it.
     pub const OPERATION: &'static str = "holder.credentials.add";
 }
 
@@ -148,7 +148,7 @@ pub fn add_credential(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_holder::credential::signed::issue_vc_sd_jwt;
+    use crate::signed::issue_vc_sd_jwt;
     use agent_secret_manager::service::Service as _;
     use architecturekit::testing::given;
     use architecturekit::ExecuteError;
