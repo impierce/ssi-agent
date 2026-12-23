@@ -231,7 +231,12 @@ pub async fn assert_state_survives_a_restart(type_: EventStoreType, connection_s
 
     let (status, keys) = send(&app, Request::get("/v0/get-all-keys").body(Body::empty()).unwrap()).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(keys[0]["id"], "persisted-key");
+    // The built-in keys are listed first.
+    assert!(keys
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|key| key["id"] == "persisted-key" && key["builtIn"] == false));
 
     let (status, documents) = send(
         &app,
