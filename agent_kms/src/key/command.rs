@@ -2,7 +2,7 @@ use crate::key::aggregate::KeyReference;
 use shared_kernel::authorization::CommandOperation;
 use strum::EnumDiscriminants;
 
-/// What the `Key` aggregate is asked to record. A key is recorded once, by `CreateKey` or `AdoptKey`, and deleted
+/// What the `Key` aggregate is asked to record. A key is recorded once, by `CreateKey` or `ImportKey`, and deleted
 /// once; any other order is refused.
 #[derive(Debug, EnumDiscriminants)]
 #[strum_discriminants(name(KeyOperation))]
@@ -10,7 +10,7 @@ pub enum KeyCommand {
     /// Records a key this instance has just created in its provider.
     CreateKey { reference: KeyReference },
     /// Records a key that already existed in its provider.
-    AdoptKey { reference: KeyReference },
+    ImportKey { reference: KeyReference },
     /// Records that the key was deleted from its provider.
     DeleteKey,
 }
@@ -21,7 +21,7 @@ impl CommandOperation for KeyOperation {
     fn operation_name(&self) -> &'static str {
         match self {
             Self::CreateKey => "kms.keys.create",
-            Self::AdoptKey => "kms.keys.adopt",
+            Self::ImportKey => "kms.keys.import",
             Self::DeleteKey => "kms.keys.delete",
         }
     }

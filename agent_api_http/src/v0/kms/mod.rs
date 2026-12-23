@@ -4,6 +4,7 @@ pub mod error;
 pub mod key_providers;
 pub mod keys;
 pub mod openapi;
+pub mod policies;
 
 use crate::API_VERSION;
 use agent_kms::KmsState;
@@ -14,7 +15,12 @@ use axum::{
 use key_providers::{
     add_key_provider, get_all_key_providers, get_key_provider_keys, remove_key_provider, test_key_provider_connection,
 };
-use keys::{adopt_key, create_key, delete_key, get_all_keys};
+use keys::{create_key, delete_key, get_all_keys, import_key};
+use policies::{
+    create_signature_policy, delete_signature_policy, get_all_signature_policies, get_signature_policy,
+    get_signing_algorithms, get_template_signing_schedules, get_verification_policy, update_signature_policy,
+    update_verification_policy, validate_signature_policy,
+};
 use std::sync::Arc;
 
 pub fn router(kms_state: Arc<KmsState>) -> Router {
@@ -23,14 +29,24 @@ pub fn router(kms_state: Arc<KmsState>) -> Router {
             API_VERSION,
             Router::new()
                 .route("/add-key-provider", post(add_key_provider))
-                .route("/adopt-key", post(adopt_key))
+                .route("/import-key", post(import_key))
                 .route("/create-key", post(create_key))
+                .route("/create-signature-policy", post(create_signature_policy))
                 .route("/delete-key", post(delete_key))
+                .route("/delete-signature-policy", post(delete_signature_policy))
                 .route("/get-all-keys", get(get_all_keys))
                 .route("/get-all-key-providers", get(get_all_key_providers))
+                .route("/get-all-signature-policies", get(get_all_signature_policies))
                 .route("/get-key-provider-keys/{provider_type}", get(get_key_provider_keys))
+                .route("/get-signature-policy/{id}", get(get_signature_policy))
+                .route("/get-signing-algorithms", get(get_signing_algorithms))
+                .route("/get-template-signing-schedules", get(get_template_signing_schedules))
+                .route("/get-verification-policy", get(get_verification_policy))
                 .route("/remove-key-provider", post(remove_key_provider))
-                .route("/test-key-provider-connection", post(test_key_provider_connection)),
+                .route("/test-key-provider-connection", post(test_key_provider_connection))
+                .route("/update-signature-policy", post(update_signature_policy))
+                .route("/update-verification-policy", post(update_verification_policy))
+                .route("/validate-signature-policy", post(validate_signature_policy)),
         )
         .with_state(kms_state)
 }
@@ -70,6 +86,7 @@ mod tests {
             true,
             adapters,
             Arc::new(agent_kms::key::usage::Unused),
+            agent_kms::policy::ports::PolicyPorts::default(),
         )
         .await;
 
@@ -83,7 +100,7 @@ mod tests {
         )
     }
 
-    async fn send(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+    pub(super) async fn send(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
         let request = Request::builder()
             .method(method)
             .uri(uri)
@@ -120,9 +137,19 @@ mod tests {
             ("POST", "/v0/test-key-provider-connection"),
             ("GET", "/v0/get-key-provider-keys/aws_kms_ambient"),
             ("POST", "/v0/create-key"),
-            ("POST", "/v0/adopt-key"),
+            ("POST", "/v0/import-key"),
             ("POST", "/v0/delete-key"),
             ("GET", "/v0/get-all-keys"),
+            ("GET", "/v0/get-all-signature-policies"),
+            ("GET", "/v0/get-signature-policy/default"),
+            ("POST", "/v0/create-signature-policy"),
+            ("POST", "/v0/update-signature-policy"),
+            ("POST", "/v0/delete-signature-policy"),
+            ("POST", "/v0/validate-signature-policy"),
+            ("GET", "/v0/get-template-signing-schedules"),
+            ("GET", "/v0/get-signing-algorithms"),
+            ("GET", "/v0/get-verification-policy"),
+            ("POST", "/v0/update-verification-policy"),
         ] {
             assert_eq!(send(&app, method, uri, None).await.0, StatusCode::NOT_FOUND, "{uri}");
         }
@@ -362,12 +389,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn adopting_an_unknown_label_is_not_found() {
+    async fn importing_an_unknown_label_is_not_found() {
         let app = app_with_kms().await;
         add(&app, "in_memory").await;
 
         let body = json!({ "providerType": "in_memory", "label": "missing" });
-        let (status, problem) = send(&app, "POST", "/v0/adopt-key", Some(body)).await;
+        let (status, problem) = send(&app, "POST", "/v0/import-key", Some(body)).await;
 
         assert_eq!(
             (status, &problem["type"]),

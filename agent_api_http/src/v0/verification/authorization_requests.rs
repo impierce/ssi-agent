@@ -3,9 +3,11 @@ use crate::{
     handlers::{command_handler, internal_command_handler, internal_query_handler, query_handler},
     API_VERSION,
 };
-use agent_shared::generate_random_string;
+use agent_shared::{generate_random_string, policy_verification::SignatureResult};
 use agent_verification::{
-    authorization_request::{aggregate::AuthorizationRequest, command::AuthorizationRequestCommand},
+    authorization_request::{
+        aggregate::AuthorizationRequest, command::AuthorizationRequestCommand, policy::CredentialSignatures,
+    },
     generic_oid4vc::GenericAuthorizationRequest,
     state::VerificationState,
 };
@@ -35,6 +37,12 @@ struct AuthorizationRequestResponse {
     vp_token: Option<DecodedVpToken>,
     state: Option<String>,
     validated: bool,
+    /// What the Default Verification Policy decided about the issuer's signatures of each presented SD-JWT: per
+    /// credential query ID, one list of signatures per presentation, in the order of the VP token. Only present for
+    /// a response verified while policies decide (`kms` feature flag).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<std::collections::BTreeMap<String, Vec<Vec<SignatureResult>>>>)]
+    credential_signatures: Option<CredentialSignatures>,
 }
 
 impl From<AuthorizationRequest> for AuthorizationRequestResponse {
@@ -47,6 +55,7 @@ impl From<AuthorizationRequest> for AuthorizationRequestResponse {
             vp_token: authorization_request.vp_token,
             state: authorization_request.state,
             validated: authorization_request.validated,
+            credential_signatures: authorization_request.credential_signatures,
         }
     }
 }

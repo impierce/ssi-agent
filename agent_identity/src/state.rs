@@ -14,6 +14,7 @@ use crate::{
     document::{aggregate::Document, views::DocumentView},
     service::{aggregate::Service, views::ServiceView},
 };
+use agent_shared::algorithm_policies::ISSUER_DOCUMENT_ALGORITHMS;
 use agent_shared::config::{config, config_mut, Display, SupportedDidMethod, ToggleOptions};
 use agent_shared::handlers::command_handler;
 use agent_shared::{
@@ -619,12 +620,18 @@ fn get_did_methods_with_or_without_fixed_algorithm(
     // Retrieve all the configured DID methods.
     let did_methods = configuration.did_methods.clone();
 
-    // Retrieve all enabled signing algorithms, wrapping each in `Some`.
-    let enabled_algorithms = configuration
-        .signing_algorithms_supported
-        .iter()
-        .filter(|(_, options)| options.enabled)
-        .map(|(algorithm, _)| Some(*algorithm));
+    // Retrieve the signing algorithms documents are created for, wrapping each in `Some`: the enabled ones, or a fixed
+    // set when policies decide instead of the configuration.
+    let enabled_algorithms: Vec<_> = if configuration.feature.kms {
+        ISSUER_DOCUMENT_ALGORITHMS.into_iter().map(Some).collect()
+    } else {
+        configuration
+            .signing_algorithms_supported
+            .iter()
+            .filter(|(_, options)| options.enabled)
+            .map(|(algorithm, _)| Some(*algorithm))
+            .collect()
+    };
 
     // Partition DID methods into those that support updates and those that do not.
     let (update_supporting_did_methods, non_update_supporting_did_methods): (Vec<_>, Vec<_>) = did_methods
@@ -703,5 +710,35 @@ pub async fn identity_state<CCB: CqrsComponentBuilder>(
             all_services,
             profile,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    fn fixed_algorithms(configuration: &agent_shared::config::ApplicationConfiguration) -> HashSet<Algorithm> {
+        get_did_methods_with_or_without_fixed_algorithm(configuration)
+            .into_iter()
+            .filter_map(|(_did_method, algorithm)| algorithm)
+            .collect()
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn documents_are_created_for_es256_and_eddsa_when_policies_decide() {
+        let mut configuration = config().clone();
+        for options in configuration.signing_algorithms_supported.values_mut() {
+            options.enabled = false;
+        }
+        assert!(fixed_algorithms(&configuration).is_empty());
+
+        configuration.feature.kms = true;
+
+        assert_eq!(
+            fixed_algorithms(&configuration),
+            HashSet::from([Algorithm::ES256, Algorithm::EdDSA])
+        );
     }
 }

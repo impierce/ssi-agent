@@ -1,3 +1,5 @@
+use crate::credential::signed::SdJwtCredentialError;
+use agent_shared::algorithm_policies::PoliciesUnavailable;
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -36,4 +38,17 @@ pub enum OfferError {
     UnsupportedCredentialFormatError,
     #[error("The received credential is invalid: {0}")]
     InvalidCredentialError(String),
+    #[error(transparent)]
+    PoliciesUnavailable(PoliciesUnavailable),
+}
+
+impl OfferError {
+    /// Why a received SD-JWT credential is not kept, as an error of the offer it was received for.
+    pub(crate) fn from_sd_jwt_credential_error(error: SdJwtCredentialError) -> Self {
+        match error {
+            SdJwtCredentialError::UnsupportedFormat(_) => Self::UnsupportedCredentialFormatError,
+            SdJwtCredentialError::Invalid(reason) => Self::InvalidCredentialError(reason),
+            SdJwtCredentialError::PoliciesUnavailable(error) => Self::PoliciesUnavailable(error),
+        }
+    }
 }

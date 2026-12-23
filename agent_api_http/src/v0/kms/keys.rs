@@ -89,7 +89,7 @@ pub struct CreateKeyRequest {
 
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct AdoptKeyRequest {
+pub struct ImportKeyRequest {
     pub provider_type: KeyProviderType,
     /// The label that names the key in the provider.
     pub label: String,
@@ -137,18 +137,18 @@ pub(crate) async fn create_key(
     Ok((StatusCode::CREATED, Json(KeyDto::from(key))).into_response())
 }
 
-/// Adopt a key
+/// Import a key
 ///
 /// Records a key that exists in an added key provider under `label`, but that this instance didn't record, such as a
 /// key whose creation was interrupted after the provider created it. `create-key` answers `409` for its label.
 #[utoipa::path(
     post,
-    path = "/adopt-key",
-    operation_id = "adopt_key",
+    path = "/import-key",
+    operation_id = "import_key",
     tags = ["Key Management"],
-    request_body = AdoptKeyRequest,
+    request_body = ImportKeyRequest,
     responses(
-        (status = 201, description = "Key adopted", body = KeyDto),
+        (status = 201, description = "Key imported", body = KeyDto),
         (status = 400, description = "The key isn't of an algorithm keys can be created for, or the provider refuses it"),
         (status = 404, description = "No provider of this type has been added, or no key has this label"),
         (status = 409, description = "The key is already recorded"),
@@ -156,12 +156,12 @@ pub(crate) async fn create_key(
     )
 )]
 #[axum_macros::debug_handler]
-pub(crate) async fn adopt_key(
+pub(crate) async fn import_key(
     State(state): State<Arc<KmsState>>,
     RequestActor(actor): RequestActor,
-    JsonBody(AdoptKeyRequest { provider_type, label }): JsonBody<AdoptKeyRequest>,
+    JsonBody(ImportKeyRequest { provider_type, label }): JsonBody<ImportKeyRequest>,
 ) -> Result<Response, ApiError> {
-    let key = service::adopt_key(&state, caller(actor), provider_type, label)
+    let key = service::import_key(&state, caller(actor), provider_type, label)
         .await
         .map_err(IntoApiErrorExt::into_api_error)?;
 
@@ -201,7 +201,7 @@ pub(crate) async fn delete_key(
 
 /// List all keys
 ///
-/// Lists the keys this instance created or adopted and didn't delete, in the order they were recorded.
+/// Lists the keys this instance created or imported and didn't delete, in the order they were recorded.
 #[utoipa::path(
     get,
     path = "/get-all-keys",

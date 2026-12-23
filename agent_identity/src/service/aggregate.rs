@@ -4,11 +4,13 @@ use crate::{
     state::LINKED_VERIFIABLE_PRESENTATION_SERVICE_ID,
 };
 use agent_secret_manager::signer::SubjectSigner;
+use agent_shared::algorithm_policies::{policies_decide, PROTOCOL_SIGNING_ALGORITHM};
 use chrono::{DateTime, TimeDelta, Utc};
 use cqrs_es::{event_sink::EventSink, Aggregate};
 use identity_kit::{
     did::{DidUrl, Service as DocumentService, VerificationMethod},
     domain_linkage::{self, DomainLinkageConfiguration, DomainLinkageCredentialBuilder},
+    jose::JwsAlgorithm,
     linked_vp,
     vc::Timestamp,
 };
@@ -206,9 +208,14 @@ async fn issue_linked_domains(
                 .public_key_jwk()
                 .and_then(|jwk| jwk.alg())
                 .ok_or_else(|| MissingVerificationMethodAlgorithm(verification_method_id.to_string()))?;
-            let alg = alg
+            let alg: JwsAlgorithm = alg
                 .parse()
                 .map_err(|_| UnsupportedVerificationMethodAlgorithm(alg.to_string()))?;
+            // When policies decide, Domain Linkage Credentials are signed with one algorithm only: a verification
+            // method of another algorithm issues none.
+            if policies_decide() && alg != PROTOCOL_SIGNING_ALGORITHM {
+                continue;
+            }
 
             let signer = SubjectSigner::for_method(subject.clone(), verification_method_id.clone(), alg);
             let credential = DomainLinkageCredentialBuilder::new(
@@ -705,6 +712,43 @@ pub mod service_tests {
         };
         let jws = CompactJws::decode(credential.as_str()).unwrap();
         assert!(jws.verify(&DefaultVerifier, kms_key.public_jwk()).is_ok());
+    }
+
+    /// When policies decide, Domain Linkage Credentials are signed with ES256 only.
+    #[rstest]
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn only_es256_methods_issue_domain_linkage_credentials_when_policies_decide(
+        linked_domains_service_id: String,
+        both_verification_methods: Vec<VerificationMethod>,
+    ) {
+        use agent_shared::algorithm_policies::test_utils::{with_policies, FixedPolicies};
+        use identity_kit::jose::CompactJws;
+
+        web_did_method();
+
+        let events = with_policies(
+            FixedPolicies::default(),
+            ServiceTestFramework::with(IdentityServices::default())
+                .given_no_previous_events()
+                .when_async(ServiceCommand::AddLinkedDomains {
+                    service_id: linked_domains_service_id,
+                    verification_methods: both_verification_methods,
+                    origins: vec![url("https://my-domain.example.org")],
+                }),
+        )
+        .await
+        .inspect_result()
+        .unwrap();
+
+        let [ServiceEvent::LinkedDomainsAdded { resource, .. }] = events.as_slice() else {
+            panic!("unexpected events: {events:?}");
+        };
+        let algorithms: Vec<_> = linked_dids(resource)
+            .iter()
+            .map(|jwt| CompactJws::decode(jwt.as_str()).unwrap().alg())
+            .collect();
+        assert_eq!(algorithms, [JwsAlgorithm::ES256]);
     }
 
     #[rstest]

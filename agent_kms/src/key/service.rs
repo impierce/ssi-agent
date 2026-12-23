@@ -1,4 +1,4 @@
-//! Creating, adopting, deleting and listing keys, and handing them out to sign with. A key is authorized on its own id
+//! Creating, importing, deleting and listing keys, and handing them out to sign with. A key is authorized on its own id
 //! before its provider is asked anything.
 
 use crate::adapter::KeyRefusal;
@@ -31,7 +31,7 @@ pub struct RecordedKey {
     pub reference: KeyReference,
 }
 
-/// Why a key could not be created or adopted.
+/// Why a key could not be created or imported.
 #[derive(Debug, Error)]
 pub enum RecordKeyError {
     #[error(transparent)]
@@ -154,7 +154,7 @@ pub async fn create_key(
 ///
 /// Fails when the caller isn't authorized, the provider isn't added, no key has the label, the key is recorded
 /// already, it is not a key keys are created for, or the provider refuses it.
-pub async fn adopt_key(
+pub async fn import_key(
     state: &KmsState,
     caller: Caller,
     provider_type: KeyProviderType,
@@ -165,7 +165,7 @@ pub async fn adopt_key(
         state.authorization_checker.as_ref(),
         caller.clone(),
         &id,
-        &KeyOperation::AdoptKey,
+        &KeyOperation::ImportKey,
     )
     .await
     .map_err(RecordKeyError::Authorization)?;
@@ -204,7 +204,7 @@ pub async fn adopt_key(
         caller,
         &id,
         &state.command.keys,
-        KeyCommand::AdoptKey {
+        KeyCommand::ImportKey {
             reference: reference.clone(),
         },
     )
@@ -390,6 +390,7 @@ mod tests {
     use crate::key_provider::settings::tests::stackit;
     use crate::key_provider::{aggregate::KeyProviders, command::KeyProviderCommand};
     use crate::kms_state;
+    use crate::policy::ports::PolicyPorts;
     use crate::state::tests::{add_stackit, stackit_state};
     use agent_shared::application_state::Command;
     use agent_store::in_memory::InMemory;
@@ -517,7 +518,15 @@ mod tests {
             provider.clone() as Arc<dyn KeyProviderAdapter>,
         )]
         .into();
-        let state = kms_state(&InMemory, &EventBusHandle::default(), true, adapters, Arc::new(Unused)).await;
+        let state = kms_state(
+            &InMemory,
+            &EventBusHandle::default(),
+            true,
+            adapters,
+            Arc::new(Unused),
+            PolicyPorts::default(),
+        )
+        .await;
         command_handler(
             state.authorization_checker.clone(),
             Caller::Internal,
@@ -545,8 +554,8 @@ mod tests {
         .await
     }
 
-    async fn adopt(state: &KmsState, label: &str) -> Result<RecordedKey, RecordKeyError> {
-        adopt_key(state, Caller::Internal, KeyProviderType::InMemory, label.to_string()).await
+    async fn import(state: &KmsState, label: &str) -> Result<RecordedKey, RecordKeyError> {
+        import_key(state, Caller::Internal, KeyProviderType::InMemory, label.to_string()).await
     }
 
     /// Records `reference` as the key `id`, without asking its provider.
@@ -712,7 +721,7 @@ mod tests {
             .await
             .unwrap();
 
-        let result = adopt(&state, "issuer").await;
+        let result = import(&state, "issuer").await;
 
         assert!(matches!(
             result,
@@ -721,7 +730,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn adopts_a_key_its_provider_has_under_the_label() {
+    async fn imports_a_key_its_provider_has_under_the_label() {
         let provider = Arc::new(TestProvider::default());
         let state = state(&provider).await;
         provider
@@ -730,7 +739,7 @@ mod tests {
             .await
             .unwrap();
 
-        let key = adopt(&state, "issuer").await.unwrap();
+        let key = import(&state, "issuer").await.unwrap();
 
         assert_eq!(
             (key.reference.provider_key_id, key.reference.algorithm),
@@ -760,7 +769,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_akp_key_is_adopted_by_its_alg() {
+    async fn an_akp_key_is_imported_by_its_alg() {
         let provider = Arc::new(TestProvider::default());
         let state = state(&provider).await;
         provider
@@ -769,18 +778,18 @@ mod tests {
             .await
             .unwrap();
 
-        let key = adopt(&state, "issuer").await.unwrap();
+        let key = import(&state, "issuer").await.unwrap();
 
         assert_eq!(key.reference.algorithm, JwsAlgorithm::MlDsa87);
     }
 
     #[tokio::test]
-    async fn refuses_to_adopt_a_recorded_key() {
+    async fn refuses_to_import_a_recorded_key() {
         let provider = Arc::new(TestProvider::default());
         let state = state(&provider).await;
         create(&state, Some("issuer")).await.unwrap();
 
-        let result = adopt(&state, "issuer").await;
+        let result = import(&state, "issuer").await;
 
         assert!(matches!(result, Err(RecordKeyError::AlreadyRecorded(_))));
     }
@@ -1006,7 +1015,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn refuses_to_adopt_another_version_of_a_recorded_key() {
+    async fn refuses_to_import_another_version_of_a_recorded_key() {
         let provider = Arc::new(TestProvider {
             versioned: true,
             ..TestProvider::default()
@@ -1028,13 +1037,13 @@ mod tests {
         )
         .await;
 
-        let result = adopt(&state, "issuer").await;
+        let result = import(&state, "issuer").await;
 
         assert!(matches!(result, Err(RecordKeyError::AlreadyRecorded(_))));
     }
 
     #[tokio::test]
-    async fn refuses_to_adopt_by_a_label_the_provider_refuses() {
+    async fn refuses_to_import_by_a_label_the_provider_refuses() {
         let provider = Arc::new(TestProvider {
             refusal: Some(KeyRefusal::InvalidLabel("reads as a key id".to_string())),
             ..TestProvider::default()
@@ -1046,7 +1055,7 @@ mod tests {
             .await
             .unwrap();
 
-        let result = adopt(&state, "issuer").await;
+        let result = import(&state, "issuer").await;
 
         assert!(matches!(
             result,

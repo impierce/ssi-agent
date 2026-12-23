@@ -26,7 +26,6 @@ fn template_created_event_with_status(template_id: &str, status: Status) -> Temp
         schema: Box::new(None),
         schema_properties_attributes: None,
         holder_authorization: Authorization::default(),
-        signing_algorithm: None,
         origin: None,
     }
 }
@@ -68,7 +67,6 @@ async fn test_create_template(
             schema: Box::new(schema.clone()),
             schema_properties_attributes: schema_properties_attributes.clone(),
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         })
         .await
@@ -89,7 +87,6 @@ async fn test_create_template(
             schema: Box::new(schema),
             schema_properties_attributes,
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         }])
 }
@@ -116,7 +113,6 @@ async fn test_create_template_without_title(template_id: String) {
             schema: Box::new(None),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         })
         .await
@@ -145,7 +141,6 @@ async fn test_create_template_with_empty_title(template_id: String) {
             schema: Box::new(None),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         })
         .await
@@ -174,7 +169,6 @@ async fn test_create_template_rejects_archived_status_on_create(template_id: Str
             schema: Box::new(None),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         })
         .await
@@ -203,7 +197,6 @@ async fn test_update_title_with_empty_string(template_id: String) {
             schema: Box::new(None),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         }])
         .when_async(TemplateCommand::UpdateTitle {
@@ -241,7 +234,6 @@ async fn test_update_display_keeps_empty_name_instead_of_materializing_the_title
             schema: Box::new(None),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         }])
         .when_async(TemplateCommand::UpdateDisplay {
@@ -377,7 +369,6 @@ async fn test_update_type_normalizes_standard_input(template_id: String) {
             schema: Box::new(None),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         }])
         .when_async(TemplateCommand::UpdateType {
@@ -436,7 +427,6 @@ async fn test_update_type_rejects_conflicting_open_badges_subtypes(template_id: 
             }))),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         }])
         .when_async(TemplateCommand::UpdateType {
@@ -528,7 +518,6 @@ async fn test_create_open_badges_template_rejects_extra_types(template_id: Strin
             }))),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         })
         .await
@@ -557,7 +546,6 @@ async fn test_update_status_reject_invalid_archived_to_draft(template_id: String
             schema: Box::new(None),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         }])
         .when_async(TemplateCommand::UpdateStatus {
@@ -605,7 +593,6 @@ async fn test_create_open_badges_template_missing_required_achievement_propertie
             }))),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         }).await
         .then_expect_error_message(
@@ -661,7 +648,6 @@ async fn test_create_open_badges_template_with_array_type_in_schema(
             }))),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         }).await
         .then_expect_error_message(
@@ -741,7 +727,6 @@ async fn test_create_template_with_invalid_schema(template_id: String) {
             schema: Box::new(Some(invalid_schema)),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         }).await
         .then_expect_error_message("Invalid JSON Schema: \"not_a_valid_type\" is not valid under any of the schemas listed in the 'anyOf' keyword")
@@ -769,7 +754,6 @@ async fn test_create_template_with_no_schema(template_id: String) {
             schema: Box::new(None),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         })
         .await
@@ -790,7 +774,6 @@ async fn test_create_template_with_no_schema(template_id: String) {
             schema: Box::new(None),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         }])
 }
@@ -821,7 +804,6 @@ async fn test_update_schema_with_invalid_schema(template_id: String) {
             schema: Box::new(None),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         }])
         .when_async(TemplateCommand::UpdateSchema {
@@ -860,7 +842,6 @@ async fn test_update_schema_with_valid_schema(template_id: String) {
             schema: Box::new(None),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         }])
         .when_async(TemplateCommand::UpdateSchema {
@@ -919,7 +900,6 @@ async fn test_create_template_with_invalid_schema_properties_attributes(template
             schema: Box::new(Some(schema)),
             schema_properties_attributes: Some(attrs),
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         }).await
         .then_expect_error_message("Invalid schema_properties_attributes key(s): The following keys do not match any field in schema.properties: [nonexistent]")
@@ -957,7 +937,6 @@ async fn test_create_template_with_attributes_but_no_schema(template_id: String)
             schema: Box::new(None),
             schema_properties_attributes: Some(attrs),
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         }).await
         .then_expect_error_message("Invalid schema_properties_attributes key(s): The following keys do not match any field in schema.properties: [name]")
@@ -1002,7 +981,6 @@ async fn test_create_template_rejects_schema_properties_attributes_for_vc_1_1(te
             schema: Box::new(Some(schema)),
             schema_properties_attributes: Some(attrs),
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         })
         .await
@@ -1048,7 +1026,6 @@ async fn test_update_field_attributes_with_invalid_keys(template_id: String) {
             schema: Box::new(Some(schema)),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         }])
         .when_async(TemplateCommand::UpdateSchemaPropertiesAttributes {
@@ -1090,7 +1067,6 @@ async fn test_update_field_attributes_with_no_schema(template_id: String) {
             schema: Box::new(None),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         }])
         .when_async(TemplateCommand::UpdateSchemaPropertiesAttributes {
@@ -1139,7 +1115,6 @@ async fn test_update_field_attributes_rejected_for_vc_1_1(template_id: String) {
             schema: Box::new(Some(schema)),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         }])
         .when_async(TemplateCommand::UpdateSchemaPropertiesAttributes {
@@ -1197,7 +1172,6 @@ async fn test_update_field_attributes_rejects_duplicate_trimmed_keys(template_id
             schema: Box::new(Some(schema)),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         }])
         .when_async(TemplateCommand::UpdateSchemaPropertiesAttributes {
@@ -1273,7 +1247,6 @@ async fn test_update_schema_prunes_attributes(template_id: String) {
             schema: Box::new(Some(original_schema)),
             schema_properties_attributes: Some(attrs),
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         }])
         .when_async(TemplateCommand::UpdateSchema {
@@ -1345,7 +1318,6 @@ async fn test_update_schema_no_prune_needed(template_id: String) {
             schema: Box::new(Some(original_schema)),
             schema_properties_attributes: Some(attrs),
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         }])
         .when_async(TemplateCommand::UpdateSchema {
@@ -1426,7 +1398,6 @@ async fn test_update_schema_rejects_removal_of_immutable_property(template_id: S
             schema: Box::new(Some(original_schema)),
             schema_properties_attributes: Some(attrs),
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         }])
         .when_async(TemplateCommand::UpdateSchema {
@@ -1588,7 +1559,6 @@ async fn test_update_schema_allows_removal_of_non_immutable_property(template_id
             schema: Box::new(Some(original_schema)),
             schema_properties_attributes: Some(attrs),
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         }])
         .when_async(TemplateCommand::UpdateSchema {
@@ -1645,7 +1615,6 @@ async fn test_create_open_badges_template_errors_when_required_properties_missin
             schema: Box::new(Some(schema)),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         }).await
         .then_expect_error_message("Missing required OpenBadges 3.0 schema properties: The following required fields must be present in the schema for OpenBadges 3.0 templates: [/achievement/criteria, /achievement/name]")
@@ -1740,7 +1709,6 @@ async fn test_create_open_badges_template_succeeds_with_required_properties(temp
             schema: Box::new(Some(schema)),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         })
         .await
@@ -1761,7 +1729,6 @@ async fn test_create_open_badges_template_succeeds_with_required_properties(temp
             schema: Box::new(Some(expected_schema)),
             schema_properties_attributes: Some(expected_attrs),
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         }])
 }
@@ -1882,7 +1849,6 @@ async fn test_create_open_badges_template_allows_profile_object_on_subject_root(
             schema: Box::new(Some(schema)),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         })
         .await
@@ -1903,7 +1869,6 @@ async fn test_create_open_badges_template_allows_profile_object_on_subject_root(
             schema: Box::new(Some(expected_schema)),
             schema_properties_attributes: Some(expected_attrs),
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         }])
 }
@@ -1963,7 +1928,6 @@ async fn test_create_open_badges_template_rejects_unknown_profile_property(templ
             schema: Box::new(Some(schema)),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         }).await
         .then_expect_error_message("Disallowed OpenBadges 3.0 schema properties: The following properties are not allowed for OpenBadges 3.0 templates at path `/profile`: [phoneNumber]")
@@ -2005,7 +1969,6 @@ async fn test_create_open_badges_template_rejects_profile_field_wrong_type(templ
             schema: Box::new(Some(schema)),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         }).await
         .then_expect_error_message("Invalid type or format for OpenBadges 3.0 schema properties: The following fields do not match the required type/format: [/profile/givenName]")
@@ -2047,7 +2010,6 @@ async fn test_create_open_badges_template_rejects_profile_email_without_format(t
             schema: Box::new(Some(schema)),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         }).await
         .then_expect_error_message("Invalid type or format for OpenBadges 3.0 schema properties: The following fields do not match the required type/format: [/profile/email]")
@@ -2092,7 +2054,6 @@ async fn test_create_open_badges_template_rejects_non_object_profile(
             schema: Box::new(Some(schema)),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         }).await
         .then_expect_error_message("Invalid type or format for OpenBadges 3.0 schema properties: The following fields do not match the required type/format: [/profile]")
@@ -2130,7 +2091,6 @@ async fn test_create_open_badges_template_rejects_array_profile(template_id: Str
             schema: Box::new(Some(schema)),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         }).await
         .then_expect_error_message(
@@ -2178,7 +2138,6 @@ async fn test_create_open_badges_template_rejects_unsanctioned_format_on_profile
             schema: Box::new(Some(schema)),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         }).await
         .then_expect_error_message("Invalid type or format for OpenBadges 3.0 schema properties: The following fields do not match the required type/format: [/profile/familyName, /profile/givenName]")
@@ -2273,7 +2232,6 @@ async fn test_create_open_badges_template_succeeds_with_const_required_propertie
             schema: Box::new(Some(schema)),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         })
         .await
@@ -2294,7 +2252,6 @@ async fn test_create_open_badges_template_succeeds_with_const_required_propertie
             schema: Box::new(Some(expected_schema)),
             schema_properties_attributes: Some(expected_attrs),
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         }])
 }
@@ -2359,7 +2316,6 @@ async fn test_update_attributes_cannot_change_immutable_flag(template_id: String
             schema: Box::new(Some(schema)),
             schema_properties_attributes: Some(existing_attrs),
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         }])
         .when_async(TemplateCommand::UpdateSchemaPropertiesAttributes {
@@ -2417,7 +2373,6 @@ async fn test_create_open_badges_template_rejects_disallowed_properties(template
             schema: Box::new(Some(schema)),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         }).await
         .then_expect_error_message("Disallowed OpenBadges 3.0 schema properties: The following properties are not allowed for OpenBadges 3.0 templates at path `/`: [not_allowed_field]")
@@ -2517,7 +2472,6 @@ async fn test_update_schema_rejects_disallowed_open_badges_properties(template_i
             schema: Box::new(Some(original_schema)),
             schema_properties_attributes: Some(attrs),
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         }])
         .when_async(TemplateCommand::UpdateSchema {
@@ -2620,7 +2574,6 @@ async fn test_create_open_badges_template_allows_valid_optional_properties(templ
             schema: Box::new(Some(schema)),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         })
         .await
@@ -2641,7 +2594,6 @@ async fn test_create_open_badges_template_allows_valid_optional_properties(templ
             schema: Box::new(Some(expected_schema)),
             schema_properties_attributes: Some(expected_attrs),
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         }])
 }
@@ -2731,7 +2683,6 @@ async fn test_create_open_badges_template_preserves_dollar_schema_keyword(templa
             schema: Box::new(Some(schema)),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         })
         .await
@@ -2752,7 +2703,6 @@ async fn test_create_open_badges_template_preserves_dollar_schema_keyword(templa
             schema: Box::new(Some(expected_schema)),
             schema_properties_attributes: Some(expected_attrs),
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         }])
 }
@@ -2825,7 +2775,6 @@ async fn test_create_template_with_nested_schema_and_jp_attribute_key(template_i
             schema: Box::new(Some(schema)),
             schema_properties_attributes: Some(attrs.clone()),
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         })
         .await
@@ -2846,7 +2795,6 @@ async fn test_create_template_with_nested_schema_and_jp_attribute_key(template_i
             schema: Box::new(Some(expected_schema)),
             schema_properties_attributes: Some(attrs),
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         }])
 }
@@ -2924,7 +2872,6 @@ async fn test_create_template_preserves_property_attribute_type(template_id: Str
             schema: Box::new(Some(schema.clone())),
             schema_properties_attributes: Some(attributes.clone()),
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         })
         .await
@@ -2945,7 +2892,6 @@ async fn test_create_template_preserves_property_attribute_type(template_id: Str
             schema: Box::new(Some(schema)),
             schema_properties_attributes: Some(attributes),
             holder_authorization: Authorization::default(),
-            signing_algorithm: None,
             origin: None,
         }])
 }
@@ -2973,7 +2919,6 @@ fn test_update_commands_skip_noop_changes(template_id: String) {
         schema: Box::new(None),
         schema_properties_attributes: None,
         holder_authorization: Authorization::default(),
-        signing_algorithm: None,
         origin: None,
     };
 
@@ -3079,7 +3024,6 @@ fn create_command_with_origin(template_id: &str, origin: Option<TemplateOrigin>)
         schema: Box::new(None),
         schema_properties_attributes: None,
         holder_authorization: Authorization::default(),
-        signing_algorithm: None,
         origin: origin.map(Box::new),
     }
 }
@@ -3124,7 +3068,6 @@ fn template_created_event_with_origin(template_id: &str, origin: Option<Template
         schema,
         schema_properties_attributes,
         holder_authorization,
-        signing_algorithm: None,
         origin: origin.map(Box::new),
     }
 }
@@ -3454,7 +3397,6 @@ fn create_command(
         }))),
         schema_properties_attributes,
         holder_authorization: Authorization::default(),
-        signing_algorithm: None,
         origin: None,
     }
 }
@@ -3602,7 +3544,6 @@ fn source_command(template_id: &str) -> TemplateCommand {
         }))),
         schema_properties_attributes: Some(HashMap::from([("/score".to_string(), disclosable())])),
         holder_authorization: Authorization::default(),
-        signing_algorithm: None,
         origin: None,
     }
 }
@@ -3661,7 +3602,6 @@ fn open_badges_command(template_id: &str) -> TemplateCommand {
         }))),
         schema_properties_attributes: None,
         holder_authorization: Authorization::default(),
-        signing_algorithm: None,
         origin: None,
     }
 }
@@ -4283,234 +4223,4 @@ async fn test_untyped_property_with_properties_is_addressed_as_an_object(templat
         );
         assert!(replaced(vec![], command).await.is_ok(), "{key}");
     }
-}
-
-/// Templates created before they had a signing algorithm sign with the preferred one.
-#[test]
-fn a_template_without_a_signing_algorithm_has_none() {
-    let stored: TemplateEvent = serde_json::from_value(serde_json::json!({
-        "TemplateCreated": {
-            "template_id": "template_id",
-            "source_template_id": null,
-            "title": "Test",
-            "display": null,
-            "data_model": "w3c_vc_data_model_v1-1",
-            "holder_type": "individual",
-            "modified_at": "2024-01-01T00:00:00Z",
-            "tags": null,
-            "status": "draft",
-            "visibility": "private",
-            "credential_expiration": { "type": "never" },
-            "description": null,
-            "type": [],
-            "schema": null,
-            "schema_properties_attributes": null,
-            "holder_authorization": { "pre_authorized": true }
-        }
-    }))
-    .unwrap();
-    let mut template = Template::default();
-
-    template.apply(stored);
-
-    assert_eq!(template.signing_algorithm, None);
-}
-
-#[rstest]
-#[case::sets_it(None, Some(JwsAlgorithm::MlDsa65))]
-#[case::clears_it(Some(JwsAlgorithm::MlDsa65), None)]
-#[serial_test::serial]
-#[tokio::test]
-async fn update_signing_algorithm_sets_and_clears_it(
-    template_id: String,
-    #[case] before: Option<JwsAlgorithm>,
-    #[case] after: Option<JwsAlgorithm>,
-) {
-    let created = sd_jwt_template_created_event(&template_id, before);
-
-    TemplateTestFramework::with(())
-        .given(vec![created])
-        .when_async(TemplateCommand::UpdateSigningAlgorithm {
-            template_id: template_id.clone(),
-            signing_algorithm: after,
-        })
-        .await
-        .then_expect_events(vec![TemplateEvent::SigningAlgorithmUpdated {
-            template_id,
-            signing_algorithm: after,
-            modified_at: test_utils::modified_at(),
-        }])
-}
-
-/// The creation of a draft template whose credentials are issued as SD-JWT VCs, signed with `signing_algorithm`.
-fn sd_jwt_template_created_event(template_id: &str, signing_algorithm: Option<JwsAlgorithm>) -> TemplateEvent {
-    template_created_event(
-        template_id,
-        DataModel::W3CVcDataModelV2_0,
-        HolderType::Individual,
-        signing_algorithm,
-    )
-}
-
-/// The creation of a draft template of `data_model` for holders of `holder_type`, signed with `signing_algorithm`.
-fn template_created_event(
-    template_id: &str,
-    data_model: DataModel,
-    holder_type: HolderType,
-    signing_algorithm: Option<JwsAlgorithm>,
-) -> TemplateEvent {
-    let mut created = template_created_event_with_status(template_id, Status::Draft);
-    if let TemplateEvent::TemplateCreated {
-        data_model: created_data_model,
-        holder_type: created_holder_type,
-        signing_algorithm: created_signing_algorithm,
-        ..
-    } = &mut created
-    {
-        *created_data_model = data_model;
-        *created_holder_type = holder_type;
-        *created_signing_algorithm = signing_algorithm;
-    }
-    created
-}
-
-/// A template of data model 1.1, or for organizations, issues `jwt_vc_json` credentials, which ML-DSA can't sign.
-#[rstest]
-#[case::data_model_1_1(DataModel::W3CVcDataModelV1_1, HolderType::Individual)]
-#[case::organization(DataModel::W3CVcDataModelV2_0, HolderType::Organization)]
-#[serial_test::serial]
-#[tokio::test]
-async fn a_template_issued_as_jwt_vc_json_refuses_an_ml_dsa_signing_algorithm(
-    template_id: String,
-    #[case] data_model: DataModel,
-    #[case] holder_type: HolderType,
-) {
-    for algorithm in [JwsAlgorithm::MlDsa44, JwsAlgorithm::MlDsa65, JwsAlgorithm::MlDsa87] {
-        TemplateTestFramework::with(())
-            .given(vec![template_created_event(
-                &template_id,
-                data_model.clone(),
-                holder_type.clone(),
-                None,
-            )])
-            .when_async(TemplateCommand::UpdateSigningAlgorithm {
-                template_id: template_id.clone(),
-                signing_algorithm: Some(algorithm),
-            })
-            .await
-            .then_expect_error_message(&format!(
-                "The template's credentials are issued as `jwt_vc_json`, which can't be signed with {algorithm}; use \
-                 ES256 or EdDSA"
-            ));
-    }
-}
-
-#[rstest]
-#[case::data_model_1_1(DataModel::W3CVcDataModelV1_1, HolderType::Individual)]
-#[case::organization(DataModel::W3CVcDataModelV2_0, HolderType::Organization)]
-#[serial_test::serial]
-#[tokio::test]
-async fn a_template_issued_as_jwt_vc_json_takes_the_algorithms_of_its_format(
-    template_id: String,
-    #[case] data_model: DataModel,
-    #[case] holder_type: HolderType,
-) {
-    for algorithm in [JwsAlgorithm::ES256, JwsAlgorithm::EdDSA] {
-        TemplateTestFramework::with(())
-            .given(vec![template_created_event(
-                &template_id,
-                data_model.clone(),
-                holder_type.clone(),
-                None,
-            )])
-            .when_async(TemplateCommand::UpdateSigningAlgorithm {
-                template_id: template_id.clone(),
-                signing_algorithm: Some(algorithm),
-            })
-            .await
-            .then_expect_events(vec![TemplateEvent::SigningAlgorithmUpdated {
-                template_id: template_id.clone(),
-                signing_algorithm: Some(algorithm),
-                modified_at: test_utils::modified_at(),
-            }]);
-    }
-}
-
-#[rstest]
-#[serial_test::serial]
-#[tokio::test]
-async fn a_new_template_issued_as_jwt_vc_json_refuses_an_ml_dsa_signing_algorithm(template_id: String) {
-    TemplateTestFramework::with(())
-        .given_no_previous_events()
-        .when_async(TemplateCommand::CreateNewTemplate {
-            template_id,
-            source_template_id: None,
-            title: "Diploma".to_string(),
-            display: Box::new(None),
-            data_model: DataModel::W3CVcDataModelV2_0,
-            holder_type: HolderType::Organization,
-            tags: None,
-            status: Status::Draft,
-            visibility: Visibility::Private,
-            credential_expiration: None,
-            description: None,
-            r#type: vec![],
-            schema: Box::new(None),
-            schema_properties_attributes: None,
-            holder_authorization: Authorization::default(),
-            signing_algorithm: Some(JwsAlgorithm::MlDsa65),
-            origin: None,
-        })
-        .await
-        .then_expect_error_message(
-            "The template's credentials are issued as `jwt_vc_json`, which can't be signed with ML-DSA-65; use ES256 \
-             or EdDSA",
-        )
-}
-
-#[rstest]
-#[serial_test::serial]
-#[tokio::test]
-async fn a_new_template_refuses_an_unsupported_signing_algorithm(template_id: String) {
-    TemplateTestFramework::with(())
-        .given_no_previous_events()
-        .when_async(TemplateCommand::CreateNewTemplate {
-            template_id,
-            source_template_id: None,
-            title: "Diploma".to_string(),
-            display: Box::new(None),
-            data_model: DataModel::W3CVcDataModelV2_0,
-            holder_type: HolderType::Individual,
-            tags: None,
-            status: Status::Draft,
-            visibility: Visibility::Private,
-            credential_expiration: None,
-            description: None,
-            r#type: vec![],
-            schema: Box::new(None),
-            schema_properties_attributes: None,
-            holder_authorization: Authorization::default(),
-            signing_algorithm: Some(JwsAlgorithm::RS256),
-            origin: None,
-        })
-        .await
-        .then_expect_error_message(
-            "Credentials can't be signed with RS256; use ES256, EdDSA, ML-DSA-44, ML-DSA-65 or ML-DSA-87",
-        )
-}
-
-#[rstest]
-#[serial_test::serial]
-#[tokio::test]
-async fn a_template_refuses_an_unsupported_signing_algorithm(template_id: String) {
-    TemplateTestFramework::with(())
-        .given(vec![template_created_event_with_status(&template_id, Status::Draft)])
-        .when_async(TemplateCommand::UpdateSigningAlgorithm {
-            template_id,
-            signing_algorithm: Some(JwsAlgorithm::RS256),
-        })
-        .await
-        .then_expect_error_message(
-            "Credentials can't be signed with RS256; use ES256, EdDSA, ML-DSA-44, ML-DSA-65 or ML-DSA-87",
-        )
 }

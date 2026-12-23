@@ -306,42 +306,6 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
-  /v0/adopt-key:
-    post:
-      tags:
-      - Key Management
-      summary: Adopt a key
-      description: |-
-        Records a key that exists in an added key provider under `label`, but that this instance didn't record, such as a
-        key whose creation was interrupted after the provider created it. `create-key` answers `409` for its label.
-      operationId: adopt_key
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/AdoptKeyRequest'
-        required: true
-      responses:
-        '201':
-          description: Key adopted
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Key'
-        '400':
-          description: The key isn't of an algorithm keys can be created for, or the provider refuses it
-        '404':
-          description: No provider of this type has been added, or no key has this label
-        '409':
-          description: The key is already recorded
-        '413':
-          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
-        '415':
-          description: Missing or unsupported `Content-Type`; the request body must be `application/json`
-        '422':
-          description: Request body does not match the expected schema
-        '502':
-          description: The provider could not be asked for the key
   /v0/authorization_requests:
     get:
       tags:
@@ -892,6 +856,40 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+  /v0/create-signature-policy:
+    post:
+      tags:
+      - Key Management
+      - Policies
+      summary: Create a Signature Policy
+      description: |-
+        Creates a Signature Policy for templates no other policy names. An entry with `effectiveFrom` set to `now` starts
+        when the policy is saved. Until the first entry starts, the templates follow the Default Signature Policy. A
+        refused draft is answered with every reason in the `errors` member of the problem.
+      operationId: create_signature_policy
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SignaturePolicyDraft'
+        required: true
+      responses:
+        '201':
+          description: Signature Policy created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SignaturePolicy'
+        '400':
+          description: Malformed JSON request body
+        '409':
+          description: Another Signature Policy already names one of the templates
+        '413':
+          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
+        '415':
+          description: Missing or unsupported `Content-Type`; the request body must be `application/json`
+        '422':
+          description: The policy is refused, or the request body does not match the expected schema
   /v0/credentials:
     get:
       tags:
@@ -1157,6 +1155,37 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+  /v0/delete-signature-policy:
+    post:
+      tags:
+      - Key Management
+      - Policies
+      summary: Delete a Signature Policy
+      description: |-
+        Deletes a Signature Policy. Its templates follow the Default Signature Policy from then on. The Default can't be
+        deleted, and neither can a policy with a template whose credentials the Default can't sign.
+      operationId: delete_signature_policy
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeleteSignaturePolicyRequest'
+        required: true
+      responses:
+        '204':
+          description: Signature Policy deleted
+        '400':
+          description: Malformed JSON request body
+        '404':
+          description: There is no such Signature Policy
+        '409':
+          description: The policy is the Default Signature Policy
+        '413':
+          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
+        '415':
+          description: Missing or unsupported `Content-Type`; the request body must be `application/json`
+        '422':
+          description: The Default Signature Policy can't sign the credentials of a template of the policy
   /v0/delete-template:
     post:
       tags:
@@ -1423,7 +1452,7 @@ paths:
       tags:
       - Key Management
       summary: List all keys
-      description: Lists the keys this instance created or adopted and didn't delete, in the order they were recorded.
+      description: Lists the keys this instance created or imported and didn't delete, in the order they were recorded.
       operationId: get_all_keys
       responses:
         '200':
@@ -1449,6 +1478,23 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/PublicOfferStatusDto'
+  /v0/get-all-signature-policies:
+    get:
+      tags:
+      - Key Management
+      - Policies
+      summary: List all Signature Policies
+      description: Lists every Signature Policy, the Default first, then the others in the order they were created.
+      operationId: get_all_signature_policies
+      responses:
+        '200':
+          description: All Signature Policies retrieved successfully
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/SignaturePolicy'
   /v0/get-catalog-by-id/{catalog_id}:
     get:
       tags:
@@ -1573,6 +1619,51 @@ paths:
           description: No provider of this type has been added
         '502':
           description: The provider could not be reached
+  /v0/get-signature-policy/{id}:
+    get:
+      tags:
+      - Key Management
+      - Policies
+      summary: Get a Signature Policy
+      description: |-
+        Retrieves one Signature Policy with its summary: what each template it decides for is signed with, now and next,
+        and what needs attention. The Default Signature Policy has the ID `default`.
+      operationId: get_signature_policy
+      parameters:
+      - name: id
+        in: path
+        description: The ID of the Signature Policy; `default` for the Default
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Signature Policy retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SignaturePolicyWithSummary'
+        '400':
+          description: Invalid path parameter
+        '404':
+          description: There is no such Signature Policy
+  /v0/get-signing-algorithms:
+    get:
+      tags:
+      - Key Management
+      - Policies
+      summary: List the signing algorithms
+      description: Lists the algorithms policies can name, and whether a key of each can sign for the issuing DID now.
+      operationId: get_signing_algorithms
+      responses:
+        '200':
+          description: The signing algorithms retrieved successfully
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/SigningAlgorithm'
   /v0/get-signing-keys:
     get:
       tags:
@@ -1625,6 +1716,42 @@ paths:
           description: Invalid path parameter
         '404':
           description: Template not found
+  /v0/get-template-signing-schedules:
+    get:
+      tags:
+      - Key Management
+      - Policies
+      summary: List the signing Schedules of all templates
+      description: |-
+        Lists what the credentials of every template the actor can read are signed with, now and next, and the Signature
+        Policy each entry comes from. The other templates are only counted.
+      operationId: get_template_signing_schedules
+      responses:
+        '200':
+          description: The signing Schedules of all templates retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TemplateSigningSchedules'
+  /v0/get-verification-policy:
+    get:
+      tags:
+      - Key Management
+      - Policies
+      summary: Get the Default Verification Policy
+      description: |-
+        Retrieves the Default Verification Policy: the Schedule of algorithms accepted for the issuer's signature of a
+        credential and the holder's signature of a presentation, in every verification flow.
+      operationId: get_verification_policy
+      responses:
+        '200':
+          description: Default Verification Policy retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VerificationPolicy'
+        '503':
+          description: The policies of this instance don't exist yet
   /v0/holder/credentials:
     get:
       tags:
@@ -1906,6 +2033,42 @@ paths:
           description: Operation forbidden
         '404':
           description: Signed credential presentation not found
+  /v0/import-key:
+    post:
+      tags:
+      - Key Management
+      summary: Import a key
+      description: |-
+        Records a key that exists in an added key provider under `label`, but that this instance didn't record, such as a
+        key whose creation was interrupted after the provider created it. `create-key` answers `409` for its label.
+      operationId: import_key
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ImportKeyRequest'
+        required: true
+      responses:
+        '201':
+          description: Key imported
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Key'
+        '400':
+          description: The key isn't of an algorithm keys can be created for, or the provider refuses it
+        '404':
+          description: No provider of this type has been added, or no key has this label
+        '409':
+          description: The key is already recorded
+        '413':
+          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
+        '415':
+          description: Missing or unsupported `Content-Type`; the request body must be `application/json`
+        '422':
+          description: Request body does not match the expected schema
+        '502':
+          description: The provider could not be asked for the key
   /v0/list-all-credential-reissuances:
     get:
       tags:
@@ -2594,6 +2757,45 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema, or invalid event publisher configuration or event types
+  /v0/update-signature-policy:
+    post:
+      tags:
+      - Key Management
+      - Policies
+      summary: Update a Signature Policy
+      description: |-
+        Changes a Signature Policy; the ID `default` names the Default Signature Policy, whose name and templates can't be
+        changed. The Schedule holds the entries from now on: entries of the past are kept as they are, and other
+        algorithms for the entry in force add an entry from now instead of rewriting it. An entry from `now` with the
+        algorithms in force adds nothing. A Schedule sent as it was read, every entry with its `effectiveFrom`, is left as
+        it is; an entry from `now` starts at the moment of saving, whatever was in force when the Schedule was read. A
+        refused draft is answered with every reason in the `errors` member of the problem.
+      operationId: update_signature_policy
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateSignaturePolicyRequest'
+        required: true
+      responses:
+        '200':
+          description: Signature Policy updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SignaturePolicy'
+        '400':
+          description: Malformed JSON request body
+        '404':
+          description: There is no such Signature Policy
+        '409':
+          description: Another Signature Policy already names one of the templates
+        '413':
+          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
+        '415':
+          description: Missing or unsupported `Content-Type`; the request body must be `application/json`
+        '422':
+          description: The policy is refused, or the request body does not match the expected schema
   /v0/update-template:
     post:
       tags:
@@ -2617,6 +2819,77 @@ paths:
           description: Template not found
         '409':
           description: The template is deleted, or the requested status change is not allowed
+        '413':
+          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
+        '415':
+          description: Missing or unsupported `Content-Type`; the request body must be `application/json`
+        '422':
+          description: Request body does not match the expected schema
+  /v0/update-verification-policy:
+    post:
+      tags:
+      - Key Management
+      - Policies
+      summary: Update the Default Verification Policy
+      description: |-
+        Changes the Schedule of the Default Verification Policy. The Schedule holds the entries from now on: entries of the
+        past are kept as they are, and other algorithms for the entry in force add an entry from now instead of rewriting
+        it. An entry from `now` with the algorithms in force adds nothing. A Schedule sent as it was read, every entry with
+        its `effectiveFrom`, is left as it is; an entry from `now` starts at the moment of saving, whatever was in force
+        when the Schedule was read. An entry accepts any number of algorithms. A refused Schedule is answered with every
+        reason in the `errors` member of the problem.
+      operationId: update_verification_policy
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateVerificationPolicyRequest'
+        required: true
+      responses:
+        '200':
+          description: Default Verification Policy updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VerificationPolicy'
+        '400':
+          description: Malformed JSON request body
+        '413':
+          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
+        '415':
+          description: Missing or unsupported `Content-Type`; the request body must be `application/json`
+        '422':
+          description: The Schedule is refused, or the request body does not match the expected schema
+        '503':
+          description: The policies of this instance don't exist yet
+  /v0/validate-signature-policy:
+    post:
+      tags:
+      - Key Management
+      - Policies
+      summary: Validate a Signature Policy
+      description: |-
+        Checks a drafted Signature Policy without storing anything: the draft of a new policy, or with `id` the changes to
+        that policy. Answers with what refuses saving it (`errors`), what needs attention (`warnings`) and the summary of
+        the policy as the draft makes it. A draft that would be refused is a successful response with `errors`.
+      operationId: validate_signature_policy
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ValidateSignaturePolicyRequest'
+        required: true
+      responses:
+        '200':
+          description: The draft was validated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SignaturePolicyValidation'
+        '400':
+          description: Malformed JSON request body
+        '404':
+          description: There is no Signature Policy with this `id`
         '413':
           description: Request body larger than `max_request_body_bytes` (2 MiB by default)
         '415':
@@ -2778,17 +3051,6 @@ components:
           items:
             type: string
           default: []
-    AdoptKeyRequest:
-      type: object
-      required:
-      - providerType
-      - label
-      properties:
-        label:
-          type: string
-          description: The label that names the key in the provider.
-        providerType:
-          $ref: '#/components/schemas/KeyProviderType'
     ApplicationProfile:
       type: string
       enum:
@@ -2804,6 +3066,22 @@ components:
           - object
           - 'null'
           description: 'TODO: Replace this generic object schema with schemas for the supported OpenID authorization request types.'
+        credential_signatures:
+          type:
+          - object
+          - 'null'
+          description: |-
+            What the Default Verification Policy decided about the issuer's signatures of each presented SD-JWT: per
+            credential query ID, one list of signatures per presentation, in the order of the VP token. Only present for
+            a response verified while policies decide (`kms` feature flag).
+          additionalProperties:
+            type: array
+            items:
+              type: array
+              items:
+                $ref: '#/components/schemas/SignatureResult'
+          propertyNames:
+            type: string
         form_url_encoded_authorization_request:
           type:
           - string
@@ -3318,16 +3596,6 @@ components:
             $ref: '#/components/schemas/PropertyAttribute'
           propertyNames:
             type: string
-        signingAlgorithm:
-          oneOf:
-          - type: string
-            enum:
-            - ES256
-            - EdDSA
-            - ML-DSA-44
-            - ML-DSA-65
-            - ML-DSA-87
-          - type: 'null'
         status:
           type: string
           default: draft
@@ -3471,14 +3739,6 @@ components:
           - string
           - 'null'
         signed: {}
-        signing_algorithm:
-          type: string
-          enum:
-          - ES256
-          - EdDSA
-          - ML-DSA-44
-          - ML-DSA-65
-          - ML-DSA-87
         status:
           type: string
           enum:
@@ -3786,6 +4046,13 @@ components:
       - offerId
       properties:
         offerId:
+          type: string
+    DeleteSignaturePolicyRequest:
+      type: object
+      required:
+      - id
+      properties:
+        id:
           type: string
     DeleteTemplateEndpointRequest:
       type: object
@@ -4115,6 +4382,58 @@ components:
           value:
             type: string
             description: Absolute datetime in ISO 8601 format, e.g. `"2026-12-31T23:59:59Z"`.
+    Finding:
+      type: object
+      description: One error or warning about a policy, with what it is about.
+      required:
+      - type
+      - message
+      properties:
+        algorithm:
+          type:
+          - string
+          - 'null'
+        effectiveFrom:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: The start of the entry the finding is about.
+        message:
+          type: string
+        policyId:
+          type:
+          - string
+          - 'null'
+          description: The other policy of a Policy Conflict.
+        templateId:
+          type:
+          - string
+          - 'null'
+          description: The template the finding is about. Left out for a template the actor can't read.
+        type:
+          $ref: '#/components/schemas/FindingType'
+    FindingType:
+      type: string
+      description: The kinds of findings.
+      enum:
+      - policy-conflict
+      - entry-in-past
+      - entries-too-close
+      - entry-without-algorithm
+      - too-many-algorithms
+      - duplicate-algorithm
+      - algorithm-not-allowed
+      - past-entry-changed
+      - schedule-empty
+      - no-templates
+      - template-not-found
+      - template-not-nameable
+      - algorithm-not-ready
+      - format-not-signable
+      - did-changes-with-algorithm
+      - covers-no-templates
+      - template-archived
     FormFieldType:
       type: string
       enum:
@@ -4180,6 +4499,17 @@ components:
       description: Marks a configuration payload as being for an `http` webhook event publisher.
       enum:
       - http
+    ImportKeyRequest:
+      type: object
+      required:
+      - providerType
+      - label
+      properties:
+        label:
+          type: string
+          description: The label that names the key in the provider.
+        providerType:
+          $ref: '#/components/schemas/KeyProviderType'
     Info:
       allOf:
       - $ref: '#/components/schemas/Version'
@@ -4742,6 +5072,28 @@ components:
           oneOf:
           - $ref: '#/components/schemas/ConnectionDisplayProperties'
           - type: 'null'
+    PolicySummary:
+      type: object
+      description: What a Signature Policy means for the templates it decides for.
+      required:
+      - templates
+      - hiddenTemplateCount
+      - warnings
+      properties:
+        hiddenTemplateCount:
+          type: integer
+          description: How many templates the policy decides for that the actor can't read.
+          minimum: 0
+        templates:
+          type: array
+          items:
+            $ref: '#/components/schemas/TemplateSigning'
+          description: The templates the policy decides for that the actor can read.
+        warnings:
+          type: array
+          items:
+            $ref: '#/components/schemas/Finding'
+          description: What doesn't refuse saving the policy, but needs attention.
     PresentationView:
       type: object
       required:
@@ -5014,6 +5366,56 @@ components:
           items:
             type: string
           default: []
+    ResolvedScheduleEntry:
+      allOf:
+      - $ref: '#/components/schemas/ScheduleEntry'
+      - type: object
+        required:
+        - policyId
+        properties:
+          policyId:
+            type: string
+            description: '`default` when the entry comes from the Default Signature Policy.'
+      description: An entry of a Schedule, and the Signature Policy it comes from.
+    ScheduleEntry:
+      type: object
+      description: 'One entry of a Schedule: the algorithms that apply from its start until the next entry starts.'
+      required:
+      - effectiveFrom
+      - algorithms
+      properties:
+        algorithms:
+          type: array
+          items:
+            type: string
+          description: In the order of the algorithms policies can name.
+          example:
+          - ES256
+          - ML-DSA-65
+        effectiveFrom:
+          type: string
+          format: date-time
+          description: An instant in UTC, in whole seconds.
+    ScheduleEntryDraft:
+      type: object
+      description: |-
+        An entry as a caller drafts it. Its algorithms are checked when the draft is validated, so one that can't be named
+        is reported instead of failing to parse.
+      required:
+      - effectiveFrom
+      - algorithms
+      properties:
+        algorithms:
+          type: array
+          items:
+            type: string
+          example:
+          - ES256
+          - ML-DSA-65
+        effectiveFrom:
+          type: string
+          description: '`now`, or an RFC 3339 date-time.'
+          example: now
     SchemaViolation:
       type: object
       description: One violation of the template schema by a credential's claims.
@@ -5107,11 +5509,177 @@ components:
           oneOf:
           - $ref: '#/components/schemas/Service'
           - type: 'null'
+    SignaturePolicy:
+      type: object
+      description: Names the algorithms the credentials of a set of templates are signed with, as a Schedule.
+      required:
+      - id
+      - isDefault
+      - name
+      - hasGeneratedName
+      - templateIds
+      - hiddenTemplateCount
+      - schedule
+      - warnings
+      - createdAt
+      - modifiedAt
+      properties:
+        createdAt:
+          type: string
+          format: date-time
+        description:
+          type:
+          - string
+          - 'null'
+        hasGeneratedName:
+          type: boolean
+        hiddenTemplateCount:
+          type: integer
+          description: How many templates the policy names that the actor can't read.
+          minimum: 0
+        id:
+          type: string
+          description: '`default` for the Default Signature Policy.'
+        isDefault:
+          type: boolean
+          description: Whether this is the Default Signature Policy, which covers every template no other policy names.
+        modifiedAt:
+          type: string
+          format: date-time
+        name:
+          type: string
+          description: The given name, or a generated one that describes what is in force. The Default is always called `Default`.
+        schedule:
+          type: array
+          items:
+            $ref: '#/components/schemas/ScheduleEntry'
+          description: Every entry, those of the past included, ordered by `effectiveFrom`.
+        templateIds:
+          type: array
+          items:
+            type: string
+          description: The templates the policy names that the actor can read. Deleted templates are left out. Empty for the Default.
+        warnings:
+          type: array
+          items:
+            $ref: '#/components/schemas/Finding'
+          description: |-
+            What needs attention about the policy as it is stored, such as an entry of the future whose algorithm has no
+            key yet. Told as of the moment of the request, like `validate-signature-policy` tells it for the unchanged
+            policy.
+    SignaturePolicyDraft:
+      type: object
+      description: What a Signature Policy is to be.
+      required:
+      - templateIds
+      - schedule
+      properties:
+        description:
+          type:
+          - string
+          - 'null'
+        name:
+          type:
+          - string
+          - 'null'
+          description: Without a name, the policy is shown with a generated one. Ignored for the Default.
+        schedule:
+          type: array
+          items:
+            $ref: '#/components/schemas/ScheduleEntryDraft'
+          description: The entries from now on. Those of the past are kept as they are.
+        templateIds:
+          type: array
+          items:
+            type: string
+          description: The templates the policy names, each of which the actor can read. Ignored for the Default.
+    SignaturePolicyValidation:
+      type: object
+      description: The outcome of validating a drafted Signature Policy. It is not stored.
+      required:
+      - errors
+      - warnings
+      - summary
+      - suggestedName
+      properties:
+        errors:
+          type: array
+          items:
+            $ref: '#/components/schemas/Finding'
+          description: Why saving the draft is refused. Empty when it is allowed.
+        suggestedName:
+          type: string
+          description: |-
+            The name the policy is shown with when the draft gives it none, such as "ML-DSA-65 for 4 templates". `Default`
+            for the Default Signature Policy.
+        summary:
+          $ref: '#/components/schemas/PolicySummary'
+          description: The summary of the policy as the draft makes it.
+        warnings:
+          type: array
+          items:
+            $ref: '#/components/schemas/Finding'
+          description: What doesn't refuse saving the draft, but needs attention.
+    SignaturePolicyWithSummary:
+      allOf:
+      - $ref: '#/components/schemas/SignaturePolicy'
+      - type: object
+        required:
+        - summary
+        properties:
+          summary:
+            $ref: '#/components/schemas/PolicySummary'
+      description: A Signature Policy with its summary.
+    SignatureResult:
+      type: object
+      description: One signature of a credential, as the evaluation found it.
+      required:
+      - algorithm
+      - kid
+      - status
+      properties:
+        algorithm:
+          type: string
+          description: The algorithm as the protected header names it, also when this instance doesn't know it.
+        kid:
+          type: string
+          description: The `kid` of the protected header.
+        reason:
+          type:
+          - string
+          - 'null'
+          description: Why the signature failed or was ignored.
+        status:
+          $ref: '#/components/schemas/SignatureStatus'
+    SignatureStatus:
+      type: string
+      description: What the evaluation decided about one signature.
+      enum:
+      - verified
+      - failed
+      - ignored
     SignedCredential:
       oneOf:
       - $ref: '#/components/schemas/Jwt'
       - $ref: '#/components/schemas/SdJwt'
       description: 'A credential in the compact serialization an issuer sent it in: a JWT or an SD-JWT.'
+    SigningAlgorithm:
+      type: object
+      description: An algorithm policies can name, and whether a key of it can sign for the issuing DID now.
+      required:
+      - algorithm
+      - ready
+      properties:
+        algorithm:
+          type: string
+          example: ML-DSA-65
+        problem:
+          type:
+          - string
+          - 'null'
+          description: Why it isn't ready.
+        ready:
+          type: boolean
     SigningKey:
       type: object
       description: The key an algorithm of your organisation's `did:web` document signs with, as UniCore last saw it.
@@ -5273,16 +5841,6 @@ components:
             $ref: '#/components/schemas/PropertyAttribute'
           propertyNames:
             type: string
-        signingAlgorithm:
-          oneOf:
-          - type: string
-            enum:
-            - ES256
-            - EdDSA
-            - ML-DSA-44
-            - ML-DSA-65
-            - ML-DSA-87
-          - type: 'null'
         status:
           type: string
           enum:
@@ -5349,6 +5907,56 @@ components:
         sourceTemplateId:
           type: string
           description: Identifier of the template at the publisher. Opaque.
+    TemplateSigning:
+      type: object
+      description: What the credentials of a template are signed with, now and next.
+      required:
+      - templateId
+      - templateTitle
+      - templateStatus
+      - current
+      properties:
+        current:
+          $ref: '#/components/schemas/ResolvedScheduleEntry'
+          description: The entry in force.
+        next:
+          oneOf:
+          - $ref: '#/components/schemas/ResolvedScheduleEntry'
+            description: The entry that replaces `current` when it starts. Left out when nothing is scheduled.
+          - type: 'null'
+        templateId:
+          type: string
+        templateLogo:
+          oneOf:
+          - $ref: '#/components/schemas/TemplateLogo'
+            description: The logo of the template's display. Left out when the template has none.
+          - type: 'null'
+        templateStatus:
+          $ref: '#/components/schemas/TemplateStatus'
+        templateTitle:
+          type: string
+    TemplateSigningSchedules:
+      type: object
+      description: What the credentials of every template the actor can read are signed with.
+      required:
+      - templates
+      - hiddenTemplateCount
+      properties:
+        hiddenTemplateCount:
+          type: integer
+          description: How many templates exist that the actor can't read.
+          minimum: 0
+        templates:
+          type: array
+          items:
+            $ref: '#/components/schemas/TemplateSigning'
+    TemplateStatus:
+      type: string
+      description: The status of a template a policy can know of. A deleted template isn't known.
+      enum:
+      - draft
+      - published
+      - archived
     TxCodeConstraints:
       type: object
       properties:
@@ -5403,6 +6011,16 @@ components:
           - 'null'
           minLength: 1
       additionalProperties: false
+    UpdateSignaturePolicyRequest:
+      allOf:
+      - $ref: '#/components/schemas/SignaturePolicyDraft'
+      - type: object
+        required:
+        - id
+        properties:
+          id:
+            type: string
+            description: '`default` for the Default Signature Policy.'
     UpdateTemplateEndpointRequest:
       type: object
       required:
@@ -5447,16 +6065,6 @@ components:
             $ref: '#/components/schemas/PropertyAttribute'
           propertyNames:
             type: string
-        signingAlgorithm:
-          oneOf:
-          - type: string
-            enum:
-            - ES256
-            - EdDSA
-            - ML-DSA-44
-            - ML-DSA-65
-            - ML-DSA-87
-          - type: 'null'
         status:
           oneOf:
           - type: string
@@ -5493,6 +6101,26 @@ components:
           - type: 'null'
           default: null
       additionalProperties: false
+    UpdateVerificationPolicyRequest:
+      type: object
+      required:
+      - schedule
+      properties:
+        schedule:
+          type: array
+          items:
+            $ref: '#/components/schemas/ScheduleEntryDraft'
+          description: The entries from now on. Those of the past are kept as they are.
+    ValidateSignaturePolicyRequest:
+      allOf:
+      - $ref: '#/components/schemas/SignaturePolicyDraft'
+      - type: object
+        properties:
+          id:
+            type:
+            - string
+            - 'null'
+            description: The policy the draft changes. Without it, the draft is validated as a new policy.
     Validation:
       oneOf:
       - type: object
@@ -5547,6 +6175,23 @@ components:
           type: string
           description: The verification method type, such as `JsonWebKey2020`, `JsonWebKey` or `Multikey`.
       additionalProperties: true
+    VerificationPolicy:
+      type: object
+      description: |-
+        The Default Verification Policy: the Schedule of algorithms accepted for the issuer's signature of a credential and
+        the holder's signature of a presentation, in every verification flow.
+      required:
+      - schedule
+      - modifiedAt
+      properties:
+        modifiedAt:
+          type: string
+          format: date-time
+        schedule:
+          type: array
+          items:
+            $ref: '#/components/schemas/ScheduleEntry'
+          description: Every entry, those of the past included, ordered by `effectiveFrom`.
     Version:
       type: object
       properties:
@@ -5878,6 +6523,8 @@ tags:
   description: Create and manage catalogs to organize and share your templates.
 - name: Key Management
   description: Connect key providers and create keys in them that never leave the provider. Only available when the `kms` feature flag is enabled.
+- name: Policies
+  description: Decide which algorithms sign the credentials of templates, and which are accepted when verifying, each as a Schedule. Only available when the `kms` feature flag is enabled.
 - name: Authorization Requests
   description: Manage requests for verifiable presentations and their responses.
 - name: Public

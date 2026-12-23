@@ -44,7 +44,7 @@ This error occurs when the provider fails a request that should have worked. The
 
 ## Key Already Exists
 
-This error occurs when `create-key` is called with a label that already names a key in the provider. A retried request whose first attempt created the key gets this error instead of a second key. When this instance never recorded that key, such as when its creation was interrupted, record it with `adopt-key`.
+This error occurs when `create-key` is called with a label that already names a key in the provider. A retried request whose first attempt created the key gets this error instead of a second key. When this instance never recorded that key, such as when its creation was interrupted, record it with `import-key`.
 
 ## Key In Use
 
@@ -52,11 +52,11 @@ This error occurs when `delete-key` names the key of a verification method in a 
 
 ## Key Already Recorded
 
-This error occurs when `adopt-key` names a key that this instance has already recorded, also under another of its versions, such as a STACKIT key rotated since it was recorded.
+This error occurs when `import-key` names a key that this instance has already recorded, also under another of its versions, such as a STACKIT key rotated since it was recorded.
 
 ## Key Not Found
 
-This error occurs when `delete-key` names a key that doesn't exist or was deleted, or when `adopt-key` names a label no key in the provider has.
+This error occurs when `delete-key` names a key that doesn't exist or was deleted, or when `import-key` names a label no key in the provider has.
 
 ## Key Not Supported By Provider
 
@@ -72,8 +72,44 @@ This error occurs when keys can't be created for the requested algorithm at all.
 
 ## Unsupported Key
 
-This error occurs when `adopt-key` names a key that is not an `ES256` (P-256), `EdDSA` (Ed25519), `ML-DSA-44`, `ML-DSA-65` or `ML-DSA-87` key.
+This error occurs when `import-key` names a key that is not an `ES256` (P-256), `EdDSA` (Ed25519), `ML-DSA-44`, `ML-DSA-65` or `ML-DSA-87` key.
 
 ## Invalid Key Label
 
 This error occurs when the provider can't use the label to name a key, such as a label with characters its names don't allow.
+
+## Signature Policy Not Found
+
+This error occurs when a request names a Signature Policy that doesn't exist or was deleted. The Default Signature Policy has the ID `default`.
+
+## Default Signature Policy Not Deletable
+
+This error occurs when `delete-signature-policy` names the Default Signature Policy. It covers every template no other policy names, so it can be changed with `update-signature-policy`, but not deleted.
+
+## Policies Not Seeded
+
+This error occurs when the Default Verification Policy is read or changed before the policies of this instance exist. The Default Signature Policy and the Default Verification Policy are created when UniCore starts with the `kms` feature flag enabled.
+
+## Policy Conflict
+
+This error occurs when a Signature Policy is saved that names a template another Signature Policy already names. Apart from the Default, at most one Signature Policy names a template, whatever the dates of their Schedules. The extension member `errors` lists every reason the policy is refused. Each conflict among them has the type `policy-conflict` and names the other policy (`policyId`) and the template (`templateId`); the template is left out when the actor can't read it. Take the template out of one of the two policies.
+
+## Invalid Policy
+
+This error occurs when a Signature Policy or the Default Verification Policy is saved and refused for a reason other than a [Policy Conflict](#policy-conflict), or when a Signature Policy is deleted and the Default Signature Policy can't sign the credentials of one of its templates (`format-not-signable`). Nothing is stored. The extension member `errors` lists every reason, each with a `type`, a `message`, and what it is about (`templateId`, `algorithm`, `effectiveFrom`):
+
+- `entry-in-past`: a new entry is dated in the past.
+- `entries-too-close`: two entries start less than a minute apart.
+- `entry-without-algorithm`: an entry names no algorithm.
+- `too-many-algorithms`: an entry of a Signature Policy names more than two algorithms.
+- `duplicate-algorithm`: an entry names an algorithm twice.
+- `algorithm-not-allowed`: an entry names an algorithm policies can't name. `get-signing-algorithms` lists the ones they can.
+- `past-entry-changed`: an entry of the past is changed.
+- `schedule-empty`: the Schedule has no entry.
+- `no-templates`: a Signature Policy other than the Default is created without templates.
+- `template-not-found`: a named template doesn't exist, or the actor can't read it.
+- `template-not-nameable`: a template is newly named whose status isn't `draft` or `published`.
+- `algorithm-not-ready`: an entry starts now, and no key of one of its algorithms can sign for the issuing DID.
+- `format-not-signable`: an entry with ML-DSA or two algorithms would come to decide for a template whose credentials are issued as `jwt_vc_json`, or decide for it longer than it does. This holds for an entry in force or to come, of the saved policy, or of the Default Signature Policy for a template that leaves its policy or whose policy starts later. An entry that already decides for the template refuses nothing, and archived templates are left out.
+
+`validate-signature-policy` reports the same reasons for a drafted Signature Policy without saving it.

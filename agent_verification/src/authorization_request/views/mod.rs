@@ -36,10 +36,12 @@ impl View<AuthorizationRequest> for AuthorizationRequest {
             }
             OID4VPAuthorizationResponseVerified {
                 vp_token,
+                credential_signatures,
                 state,
                 validated,
             } => {
                 self.vp_token.replace(vp_token.clone());
+                self.credential_signatures.clone_from(credential_signatures);
                 self.state.clone_from(state);
                 self.validated = *validated;
             }

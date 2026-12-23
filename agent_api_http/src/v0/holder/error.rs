@@ -28,6 +28,11 @@ impl IntoApiErrorExt for CredentialError {
                 .message("The credential's status could not be verified, or the credential is no longer valid.")
                 .source(self)
                 .finish(),
+            CredentialError::PoliciesUnavailable(_) => ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
+                .title("Unexpected Error")
+                .type_url(type_url("unexpected#unexpected-error"))
+                .source(self)
+                .finish(),
         }
     }
 }
@@ -132,6 +137,12 @@ impl IntoApiErrorExt for OfferError {
                 .title("Invalid Credential")
                 .type_url(type_url("holder#invalid-credential"))
                 .message("The credential the issuer sent does not verify: its issuer signature or validity period does not hold.")
+                .source(self)
+                .finish(),
+
+            OfferError::PoliciesUnavailable(_) => ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
+                .title("Unexpected Error")
+                .type_url(type_url("unexpected#unexpected-error"))
                 .source(self)
                 .finish(),
         }
@@ -377,6 +388,13 @@ mod tests {
                 InvalidCredentialError("error".to_string()),
                 StatusCode::BAD_GATEWAY,
                 Some("holder#invalid-credential"),
+            ),
+            (
+                PoliciesUnavailable(agent_shared::algorithm_policies::PoliciesUnavailable(
+                    "error".to_string(),
+                )),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Some("unexpected#unexpected-error"),
             ),
         ]);
     }

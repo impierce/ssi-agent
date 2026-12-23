@@ -310,7 +310,6 @@ impl ResolvedTemplate {
             },
             credential_configuration: Box::new(self.credential_configuration.clone()),
             expires_at,
-            signing_algorithm: self.template.signing_algorithm,
         })
     }
 
@@ -1193,7 +1192,6 @@ pub mod tests {
                     pre_authorized,
                     tx_code_constraints: None,
                 },
-                signing_algorithm: None,
                 origin: None,
             },
         )

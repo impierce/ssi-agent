@@ -15,7 +15,11 @@ use agent_issuance::{
     offer::aggregate::Offer as IssuanceOffer, public_offer::aggregate::PublicOffer, reissuance::aggregate::Reissuance,
     server_config::aggregate::ServerConfig, status_list::aggregate::StatusListAggregate,
 };
-use agent_kms::{key::aggregate::Key, key_provider::aggregate::KeyProviders};
+use agent_kms::{
+    key::aggregate::Key,
+    key_provider::aggregate::KeyProviders,
+    policy::{signature::aggregate::SignaturePolicies, verification::aggregate::VerificationPolicy},
+};
 use agent_library::{catalog::aggregate::Catalog, template::aggregate::Template};
 pub use agent_store::event_verification::{EventVerificationError, EventVerificationReport, EventVerifier};
 use agent_verification::authorization_request::aggregate::AuthorizationRequest;
@@ -27,7 +31,7 @@ use std::sync::LazyLock;
 /// Used during application startup by persistent event stores (e.g. PostgreSQL, MongoDB)
 /// to verify that all historical persisted events can still be deserialized into current domain
 /// event definitions before the application transitions to the ready state.
-static CORE_EVENT_VERIFIERS: LazyLock<[EventVerifier; 24]> = LazyLock::new(|| {
+static CORE_EVENT_VERIFIERS: LazyLock<[EventVerifier; 26]> = LazyLock::new(|| {
     [
         EventVerifier::for_aggregate::<AccessToken>(),
         EventVerifier::for_aggregate::<AuthorizationCode>(),
@@ -53,6 +57,8 @@ static CORE_EVENT_VERIFIERS: LazyLock<[EventVerifier; 24]> = LazyLock::new(|| {
         EventVerifier::for_aggregate::<EventPublisher>(),
         EventVerifier::for_aggregate::<KeyProviders>(),
         EventVerifier::for_aggregate::<Key>(),
+        EventVerifier::for_aggregate::<SignaturePolicies>(),
+        EventVerifier::for_aggregate::<VerificationPolicy>(),
     ]
 });
 

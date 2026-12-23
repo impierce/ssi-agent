@@ -12,6 +12,11 @@ use crate::key_provider::{
     settings::KeyProviderSettings,
     views::KeyProvidersView,
 };
+use crate::policy::{
+    ports::PolicyPorts,
+    signature::{aggregate::SignaturePolicies, views::SignaturePoliciesView},
+    verification::{aggregate::VerificationPolicy, views::VerificationPolicyView},
+};
 use agent_shared::{
     application_state::{CommandHandler, CqrsComponentBuilder},
     handlers::{
@@ -41,12 +46,18 @@ pub struct KmsState {
     pub development_providers_allowed: bool,
     /// What signs with the keys, asked before a key is deleted.
     pub key_usage: Arc<dyn KeyUsage>,
+    /// What the policies know of the world around them: the time, the templates and the keys that can sign.
+    pub policy: PolicyPorts,
+    /// Held while a policy is saved, so that two saves in this process are evaluated one after the other.
+    pub policy_saves: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Clone)]
 pub struct CommandHandlers {
     pub key_providers: CommandHandler<KeyProviders>,
     pub keys: CommandHandler<Key>,
+    pub signature_policies: CommandHandler<SignaturePolicies>,
+    pub verification_policy: CommandHandler<VerificationPolicy>,
 }
 
 #[derive(Clone)]
@@ -54,18 +65,22 @@ pub struct Queries {
     pub key_providers: Arc<dyn DynViewRepository<KeyProvidersView, KeyProviders>>,
     pub key: Arc<dyn DynViewRepository<KeyView, Key>>,
     pub all_keys: Arc<dyn DynViewRepository<AllKeysView, Key>>,
+    pub signature_policies: Arc<dyn DynViewRepository<SignaturePoliciesView, SignaturePolicies>>,
+    pub verification_policy: Arc<dyn DynViewRepository<VerificationPolicyView, VerificationPolicy>>,
 }
 
 /// Constructs the CQRS components of the KMS bounded context.
 ///
 /// `adapters` holds the adapters, or the factories that build them, for every provider type this instance can connect
-/// to. `key_usage` tells what signs with a key, so that no such key is deleted.
+/// to. `key_usage` tells what signs with a key, so that no such key is deleted. `policy` is what the policies know of
+/// the time, the templates and the keys that can sign.
 pub async fn kms_state<CCB: CqrsComponentBuilder>(
     builder: &CCB,
-    _event_bus: &EventBusHandle,
+    event_bus: &EventBusHandle,
     development_providers_allowed: bool,
     adapters: KeyProviderAdapters,
     key_usage: Arc<dyn KeyUsage>,
+    policy: PolicyPorts,
 ) -> KmsState {
     let services = Arc::new(KeyProviderServices::new(development_providers_allowed));
 
@@ -77,21 +92,41 @@ pub async fn kms_state<CCB: CqrsComponentBuilder>(
     let (keys_command_handler, key, all_keys) = builder
         .commands_and_queries::<KeyView, Key, AllKeysView>((), vec![])
         .await;
+    // One aggregate holds every Signature Policy and one the Default Verification Policy, so their own views are all
+    // there is to list.
+    let (signature_policies_command_handler, signature_policies, _) = builder
+        .commands_and_queries::<SignaturePoliciesView, SignaturePolicies, SignaturePoliciesView>(
+            (),
+            vec![event_bus.query()],
+        )
+        .await;
+    let (verification_policy_command_handler, verification_policy, _) = builder
+        .commands_and_queries::<VerificationPolicyView, VerificationPolicy, VerificationPolicyView>(
+            (),
+            vec![event_bus.query()],
+        )
+        .await;
 
     KmsState {
         authorization_checker: Arc::new(AllowAllAuthorizationChecker),
         command: CommandHandlers {
             key_providers: key_providers_command_handler,
             keys: keys_command_handler,
+            signature_policies: signature_policies_command_handler,
+            verification_policy: verification_policy_command_handler,
         },
         query: Queries {
             key_providers,
             key,
             all_keys,
+            signature_policies,
+            verification_policy,
         },
         adapters: Arc::new(adapters),
         development_providers_allowed,
         key_usage,
+        policy,
+        policy_saves: Arc::default(),
     }
 }
 
@@ -285,7 +320,15 @@ pub(crate) mod tests {
             Arc::new(UnreachableKeyProvider("connection refused".to_string())) as Arc<dyn KeyProviderAdapter>,
         )]
         .into();
-        kms_state(&InMemory, &EventBusHandle::default(), true, adapters, Arc::new(Unused)).await
+        kms_state(
+            &InMemory,
+            &EventBusHandle::default(),
+            true,
+            adapters,
+            Arc::new(Unused),
+            PolicyPorts::default(),
+        )
+        .await
     }
 
     async fn add(state: &KmsState, provider_type: KeyProviderType) {
@@ -307,7 +350,15 @@ pub(crate) mod tests {
     /// A state with a STACKIT KMS provider added with `settings`, its adapters built by `factory`.
     pub(crate) async fn stackit_state(factory: &InMemoryFactory, settings: KeyProviderSettings) -> KmsState {
         let adapters = KeyProviderAdapters::default().with_factory(KeyProviderType::StackitKms, factory.clone());
-        let state = kms_state(&InMemory, &EventBusHandle::default(), true, adapters, Arc::new(Unused)).await;
+        let state = kms_state(
+            &InMemory,
+            &EventBusHandle::default(),
+            true,
+            adapters,
+            Arc::new(Unused),
+            PolicyPorts::default(),
+        )
+        .await;
         add_stackit(&state, settings).await;
         state
     }

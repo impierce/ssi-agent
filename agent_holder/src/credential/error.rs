@@ -1,3 +1,4 @@
+use agent_shared::algorithm_policies::PoliciesUnavailable;
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -8,4 +9,6 @@ pub enum CredentialError {
     InvalidCredential(String),
     #[error("Credential status invalid")]
     InvalidCredentialStatus,
+    #[error(transparent)]
+    PoliciesUnavailable(PoliciesUnavailable),
 }

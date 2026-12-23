@@ -2,6 +2,7 @@ mod document_keys;
 pub mod event_verification;
 mod metadata;
 pub mod openapi;
+mod policy_ports;
 mod probes;
 pub mod telemetry;
 
@@ -20,10 +21,16 @@ use agent_kms::{
     adapter::{InMemoryKeyStore, KeyProviderAdapter, KeyProviderAdapters},
     key::usage::KeyUsage,
     key_provider::aggregate::KeyProviderType,
-    kms_state, KmsState,
+    kms_state,
+    policy::{
+        ports::PolicyPorts,
+        service::{seed_policies, KmsAlgorithmPolicies},
+    },
+    KmsState,
 };
 use agent_secret_manager::{service::Service as _, subject::Subject};
 use agent_shared::{
+    algorithm_policies::{install_algorithm_policies, remove_algorithm_policies, system_clock, Clock},
     config::{config, EventStoreType},
     profile::ApplicationProfile,
 };
@@ -39,6 +46,7 @@ use document_keys::{DocumentKeyUsage, KmsKeySource};
 pub use event_verification::{core_event_verifiers, EventVerificationError, EventVerificationReport, EventVerifier};
 use kms_aws::AwsKmsAmbientKeyProvider;
 use kms_stackit::StackitKmsFactory;
+use policy_ports::policy_ports;
 use probes::{
     liveness::{healthz, livez},
     readiness::{readyz, ReadinessState},
@@ -164,6 +172,12 @@ pub async fn run() -> io::Result<()> {
 }
 
 pub async fn state(subject: Arc<Subject>) -> io::Result<ApplicationState> {
+    state_at(subject, system_clock()).await
+}
+
+/// The state of the application, whose Signature Policies and Default Verification Policy tell the time by `clock`:
+/// which entry of a Schedule is in force, and where an entry "from now" starts.
+pub async fn state_at(subject: Arc<Subject>, clock: Clock) -> io::Result<ApplicationState> {
     agent_shared::config::warn_deprecated_settings();
     let identity_services = |holder_state: &Arc<HolderState>| {
         Arc::new(IdentityServices {
@@ -243,8 +257,13 @@ pub async fn state(subject: Arc<Subject>) -> io::Result<ApplicationState> {
                 verification_state,
                 event_publishing_context,
             );
-            kms_state =
-                kms_state_if_enabled(&builder, &event_bus, Arc::new(DocumentKeyUsage(states.0.clone()))).await?;
+            kms_state = kms_state_if_enabled(
+                &builder,
+                &event_bus,
+                Arc::new(DocumentKeyUsage(states.0.clone())),
+                policy_ports(clock.clone(), states.1.clone(), subject.clone()),
+            )
+            .await?;
             event_verification = EventVerification::Postgres(builder);
             states
         }
@@ -303,8 +322,13 @@ pub async fn state(subject: Arc<Subject>) -> io::Result<ApplicationState> {
                 verification_state,
                 event_publishing_context,
             );
-            kms_state =
-                kms_state_if_enabled(&builder, &event_bus, Arc::new(DocumentKeyUsage(states.0.clone()))).await?;
+            kms_state = kms_state_if_enabled(
+                &builder,
+                &event_bus,
+                Arc::new(DocumentKeyUsage(states.0.clone())),
+                policy_ports(clock.clone(), states.1.clone(), subject.clone()),
+            )
+            .await?;
             event_verification = EventVerification::MongoDb(builder);
             states
         }
@@ -354,8 +378,13 @@ pub async fn state(subject: Arc<Subject>) -> io::Result<ApplicationState> {
                 verification_state,
                 event_publishing_context,
             );
-            kms_state =
-                kms_state_if_enabled(&InMemory, &event_bus, Arc::new(DocumentKeyUsage(states.0.clone()))).await?;
+            kms_state = kms_state_if_enabled(
+                &InMemory,
+                &event_bus,
+                Arc::new(DocumentKeyUsage(states.0.clone())),
+                policy_ports(clock.clone(), states.1.clone(), subject.clone()),
+            )
+            .await?;
             event_verification = EventVerification::InMemory;
             states
         }
@@ -432,8 +461,10 @@ async fn kms_state_if_enabled<CCB: CqrsComponentBuilder>(
     builder: &CCB,
     event_bus: &shared_kernel::event_bus::EventBusHandle,
     key_usage: Arc<dyn KeyUsage>,
+    policy: PolicyPorts,
 ) -> io::Result<Option<Arc<KmsState>>> {
     if !config().feature.kms {
+        remove_algorithm_policies();
         return Ok(None);
     }
 
@@ -460,9 +491,22 @@ async fn kms_state_if_enabled<CCB: CqrsComponentBuilder>(
     );
     let development_providers_allowed = matches!(ApplicationProfile::load(), ApplicationProfile::Development);
 
-    Ok(Some(Arc::new(
-        kms_state(builder, event_bus, development_providers_allowed, adapters, key_usage).await,
-    )))
+    let kms_state = Arc::new(
+        kms_state(
+            builder,
+            event_bus,
+            development_providers_allowed,
+            adapters,
+            key_usage,
+            policy,
+        )
+        .await,
+    );
+
+    seed_policies(&kms_state).await.map_err(io::Error::other)?;
+    install_algorithm_policies(Arc::new(KmsAlgorithmPolicies(kms_state.clone())));
+
+    Ok(Some(kms_state))
 }
 
 /// Builds the full core SSI agent Router (app + metadata + probes).
@@ -591,17 +635,26 @@ mod tests {
         let event_bus = shared_kernel::event_bus::EventBusHandle::default();
 
         set_config().feature.kms = false;
-        assert!(kms_state_if_enabled(&InMemory, &event_bus, Arc::new(Unused))
-            .await
-            .unwrap()
-            .is_none());
+        assert!(
+            kms_state_if_enabled(&InMemory, &event_bus, Arc::new(Unused), PolicyPorts::default())
+                .await
+                .unwrap()
+                .is_none()
+        );
 
         set_config().feature.kms = true;
-        let enabled = kms_state_if_enabled(&InMemory, &event_bus, Arc::new(Unused))
+        let enabled = kms_state_if_enabled(&InMemory, &event_bus, Arc::new(Unused), PolicyPorts::default())
             .await
             .unwrap();
         set_config().feature.kms = false;
-        assert!(enabled.is_some());
+        let report = agent_kms::policy::service::get_signature_policies(
+            enabled.as_ref().unwrap(),
+            shared_kernel::authorization::Caller::Internal,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.len(), 1, "the Default Signature Policy is seeded");
+        assert!(report[0].is_default);
     }
 
     #[tokio::test]
@@ -611,7 +664,7 @@ mod tests {
         set_config().feature.kms = true;
         set_config().deployment_alias = Some("eridani/eu".to_string());
 
-        let result = kms_state_if_enabled(&InMemory, &event_bus, Arc::new(Unused)).await;
+        let result = kms_state_if_enabled(&InMemory, &event_bus, Arc::new(Unused), PolicyPorts::default()).await;
         set_config().feature.kms = false;
         set_config().deployment_alias = None;
 

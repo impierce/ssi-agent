@@ -7,7 +7,8 @@ use crate::{
 };
 use agent_issuance::{application::access_token_validation_service::AccessTokenClaims, state::IssuanceState};
 use agent_shared::{
-    config::{config, get_preferred_did_method, get_preferred_signing_algorithm},
+    algorithm_policies::protocol_signing_algorithm,
+    config::{config, get_preferred_did_method},
     handlers::{public_command_handler, public_query_handler},
 };
 use jsonwebtoken;
@@ -222,7 +223,7 @@ impl TokenIssuanceService {
             issuer_state,
         };
 
-        let header = jsonwebtoken::Header::new(get_preferred_signing_algorithm());
+        let header = jsonwebtoken::Header::new(protocol_signing_algorithm());
         let access_token = jwt::encode(
             authorization_state.signer.clone(),
             header,

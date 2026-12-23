@@ -18,7 +18,7 @@ use agent_issuance::{
     },
     credential::{aggregate::status_list_id_of, command::CredentialCommand, views::CredentialView},
     offer::{command::OfferCommand, views::OfferView},
-    server_config::views::ServerConfigView,
+    server_config::{advertised::advertised_now, views::ServerConfigView},
     state::{IssuanceState, SERVER_CONFIG_ID},
     status_list::application::index_allocation::{add_index, status_list_with_room},
 };
@@ -101,6 +101,11 @@ pub(crate) async fn credential(
             ),
             _ => return Err(internal_server_error()),
         };
+    // Proofs are verified against what is advertised now, not what was when the offer was created.
+    let credential_issuer_metadata = Box::new(advertised_now(*credential_issuer_metadata).await.map_err(|error| {
+        error!(error = %error, "Failed to resolve the algorithms of the credential issuer metadata");
+        internal_server_error()
+    })?);
 
     let proofs = credential_request.proofs.clone();
     let is_public_offer = is_public_offer(&state, &offer_id).await?;

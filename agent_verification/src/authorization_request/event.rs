@@ -1,3 +1,4 @@
+use super::policy::CredentialSignatures;
 use crate::generic_oid4vc::GenericAuthorizationRequest;
 use cqrs_es::DomainEvent;
 use oid4vp::token::vp_token_validator::DecodedVpToken;
@@ -21,6 +22,10 @@ pub enum AuthorizationRequestEvent {
     },
     OID4VPAuthorizationResponseVerified {
         vp_token: DecodedVpToken,
+        /// What the Default Verification Policy decided about the signatures of the presented credentials. Only
+        /// present when policies decided about the response.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        credential_signatures: Option<CredentialSignatures>,
         state: Option<String>,
         validated: bool,
     },

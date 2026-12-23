@@ -1,7 +1,6 @@
 use agent_secret_manager::signer::SubjectSigner;
 use agent_shared::{
-    config::{get_preferred_did_method, get_preferred_signing_algorithm},
-    handlers::public_query_handler,
+    algorithm_policies::protocol_signing_algorithm, config::get_preferred_did_method, handlers::public_query_handler,
 };
 use identity_kit::{jose::JwsAlgorithm, status_list::StatusListToken, vc::Timestamp};
 
@@ -29,8 +28,7 @@ impl TokenStatusListService {
 
         let status_list_token = StatusListToken::new(sub_url.to_string(), Timestamp::now(), status_list.list);
 
-        let alg =
-            JwsAlgorithm::try_from(get_preferred_signing_algorithm()).map_err(|_| StatusListError::JwtEncodeError)?;
+        let alg = JwsAlgorithm::try_from(protocol_signing_algorithm()).map_err(|_| StatusListError::JwtEncodeError)?;
         let signer = SubjectSigner::new(state.subject.clone(), get_preferred_did_method(), alg)
             .await
             .ok_or(StatusListError::JwtEncodeError)?;

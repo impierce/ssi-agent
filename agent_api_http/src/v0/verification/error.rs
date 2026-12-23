@@ -31,6 +31,13 @@ impl IntoApiErrorExt for AuthorizationRequestError {
                 ))
                 .source(self)
                 .finish(),
+            PoliciesUnavailable(_) => ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
+                .title("Unexpected Error")
+                .type_url(format!(
+                    "{DOCUMENTATION_URL}problem-details/unexpected#unexpected-error"
+                ))
+                .source(self)
+                .finish(),
 
             // Public API Errors
 
@@ -83,6 +90,13 @@ pub mod tests {
             ),
             (
                 AuthorizationRequestSigningError(anyhow::anyhow!("error")),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                unexpected,
+            ),
+            (
+                PoliciesUnavailable(agent_shared::algorithm_policies::PoliciesUnavailable(
+                    "error".to_string(),
+                )),
                 StatusCode::INTERNAL_SERVER_ERROR,
                 unexpected,
             ),

@@ -350,7 +350,65 @@ Connects UniCore to external key providers, so that keys can be generated in, an
 UniCore loads the KMS keys of the `did:web` document once, at startup, and doesn't ask their provider about them again while they sign. A key deleted or disabled in its provider still shows as available in `get-signing-keys` until the next signature with it fails. From then on, the configured key of its algorithm signs instead. An algorithm without a configured key, such as ML-DSA, has nothing to sign instead, so issuing fails with [Signing Key Failed](../problem-details/identity.md#signing-key-failed). Meanwhile UniCore asks the provider for the key again in the background, after 1 second and then twice as long each time, up to every 5 minutes, until the key signs again or turns out to be deleted. A key that couldn't be loaded at startup is retried the same way. Keys that sign are never asked about. This assumes a single UniCore instance per deployment: keys added, selected or removed through another instance aren't picked up.
 
 With PostgreSQL, the KMS's tables are only created with a new database. Enabling the feature on an existing database
-needs them created by hand, until the KMS leaves development and gets an upgrade note.
+needs them created by hand, until the KMS leaves development and gets an upgrade note. These are `key_providers`,
+`all_key_providerss`, `key`, `all_keys`, `signature_policies`, `all_signature_policiess`, `verification_policy` and
+`all_verification_policys`, as `agent_application/docker/db/init.sql` defines them.
+
+##### Signature Policies and the Default Verification Policy
+
+With the flag enabled, policies decide which algorithms sign and verify credentials, and
+`signing_algorithms_supported` (`enabled`, `preferred`) is ignored:
+
+- A **Signature Policy** names the algorithms the credentials of its templates are signed with, as a Schedule:
+  entries of a start (`effectiveFrom`) and one or two of `ES256`, `EdDSA` and `ML-DSA-65`. The entry in force when a
+  credential is signed decides, so an offer created under one entry and redeemed under the next is signed under the
+  next. The **Default Signature Policy** covers every template no other policy names. At most one other policy names
+  a template.
+- An entry with two algorithms signs one credential with both, from the same issuer DID and each with its own `kid`,
+  in JWS General JSON Serialization (RFC 7515, section 7.2.1, as SD-JWT allows it in RFC 9901, section 8). An entry
+  with one algorithm signs in compact serialization. Wallets and verifiers that only read compact JWS can't read a
+  credential signed with two algorithms. A `jwt_vc_json` credential can't be signed with two algorithms, nor with
+  ML-DSA.
+- The credentials of a template with the data model `w3c_vc_data_model_v1-1` or the holder type `organization` are
+  issued as `jwt_vc_json`. Saving or deleting a policy is refused when an entry with ML-DSA or two algorithms would
+  then come to decide for such a template, or decide for it longer than it does (`format-not-signable`), unless the
+  template is archived. What is stored refuses nothing: a template created under such an entry is warned about in the
+  summary of the policy the entry belongs to, and its credentials are not issued.
+- When an algorithm of the entry in force has no key that can sign for the issuing DID, credentials of the affected
+  templates are not issued ([No Signing Key For Algorithm](../problem-details/issuance.md#no-signing-key-for-algorithm)).
+  No other algorithm signs instead. `did:key` and `did:jwk` issuers sign with ES256 or EdDSA only, and never with two
+  algorithms. `get-signing-algorithms` tells which algorithms are ready.
+- The **Default Verification Policy** names the algorithms accepted when credentials and presentations are verified,
+  as a Schedule too. The entry in force when a response is verified decides, also when its request advertised other
+  algorithms. It holds for the issuer's signature of a credential, for the holder's signature of a presentation and
+  for a Key Binding JWT. The verifier metadata and the wallet's key proofs name the algorithms in force that the
+  OpenID libraries know, so ML-DSA is accepted but not advertised.
+- A credential signed more than once is verified signature by signature: a signature in an algorithm that is not
+  accepted is ignored, every signature in an accepted algorithm must verify, at least one must be in an accepted
+  algorithm, and the `kid` of every signature must be a DID URL of the credential's issuer. A verified authorization
+  response lists what was decided about each signature (`credential_signatures`: algorithm, `kid`, and `verified`,
+  `failed` or `ignored` with the reason).
+- A verifier takes a credential in JWS General JSON Serialization as a JSON object or as its string in the VP token,
+  for `dc+sd-jwt` queries and for `vc+sd-jwt` queries without cryptographic holder binding. A presentation signed by
+  the holder as a W3C Verifiable Presentation carries compact credentials only. The wallet of UniCore verifies a
+  received credential in this serialization, but does not store or present it.
+- The issuer metadata names the algorithms in force when it is read.
+- Authorization requests, access tokens, status list tokens and Domain Linkage Credentials are signed with ES256,
+  whatever the policies say. A Domain Linkage Credential is only issued for an ES256 verification method.
+- `did:key` and `did:jwk` documents are created for ES256 and EdDSA.
+
+When UniCore first starts with the flag enabled, it creates the Default Signature Policy with one entry from that
+moment, `ES256`, and the Default Verification Policy with one entry from that moment, `ES256` and `EdDSA`. Nothing is
+read from the configuration for this.
+
+**Upgrade note:** a deployment that prefers EdDSA (`signing_algorithms_supported.eddsa.preferred`) signs credentials
+with ES256 once the flag is enabled. To keep EdDSA, change the Default Signature Policy with
+`update-signature-policy` after the first start. Authorization requests, access tokens, status list tokens and Domain
+Linkage Credentials are then signed with ES256 either way.
+
+The policies are read and changed with the `*-signature-policy`, `get-template-signing-schedules`,
+`get-signing-algorithms` and `*-verification-policy` endpoints (see the OpenAPI document), and their changes are
+published as [integration events](../integration-events.md).
 
 Progress:
 
@@ -358,6 +416,7 @@ Progress:
 - [x] Generate keys in a provider
 - [x] Sign credentials and presentations with provider keys, for `did:web`
 - [x] Use provider keys in DID documents, for `did:web`
+- [x] Decide signing and verification algorithms with policies
 - [ ] Replace Stronghold as the secret manager
 
 ##### AWS KMS
@@ -370,12 +429,12 @@ The deployment alias names the deployment the instance belongs to, such as `erid
 
 The IAM role or user UniCore runs as needs these actions:
 
-| Used for                                          | Actions                                                                            |
-| ------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| Testing the connection, listing and adopting keys | `kms:ListKeys`, `kms:DescribeKey`                                                  |
-| Creating keys                                     | `kms:CreateKey`, `kms:TagResource`, `kms:CreateAlias`                              |
-| Signing                                           | `kms:GetPublicKey`, `kms:Sign`                                                     |
-| Deleting keys                                     | `kms:DescribeKey`, `kms:ScheduleKeyDeletion`, `kms:ListAliases`, `kms:DeleteAlias` |
+| Used for                                           | Actions                                                                            |
+| -------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| Testing the connection, listing and importing keys | `kms:ListKeys`, `kms:DescribeKey`                                                  |
+| Creating keys                                      | `kms:CreateKey`, `kms:TagResource`, `kms:CreateAlias`                              |
+| Signing                                            | `kms:GetPublicKey`, `kms:Sign`                                                     |
+| Deleting keys                                      | `kms:DescribeKey`, `kms:ScheduleKeyDeletion`, `kms:ListAliases`, `kms:DeleteAlias` |
 
 `kms:CreateAlias` is checked on both the key and the alias, so it needs `alias/<alias>/*` as a resource too. A key that could not be named after it was created is scheduled for deletion again, which also needs `kms:ScheduleKeyDeletion`. Keys the role may not describe are left out of key listings. ML-DSA keys need no other actions: signing with one reads its public key with `kms:GetPublicKey` to compute the μ it signs. Both requests name the key by its ARN, also when a label names it, so a policy condition on `kms:RequestAlias` doesn't match them.
 

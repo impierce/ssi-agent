@@ -1,8 +1,9 @@
-use crate::credential::signed::{verify_sd_jwt_credential, SdJwtCredentialError, SignedCredential};
+use crate::credential::signed::{verify_sd_jwt_credential, verify_serialized_sd_jwt_credential, SignedCredential};
 use crate::offer::command::OfferCommand;
 use crate::offer::error::OfferError;
 use crate::offer::event::OfferEvent;
 use crate::services::HolderServices;
+use agent_shared::sd_jwt_json::SdJwtJson;
 use agent_shared::sensitive_logging::sensitive_debug;
 use cqrs_es::{event_sink::EventSink, Aggregate};
 use oid4vci::credential_issuer::credential_configurations_supported::CredentialConfigurationsSupportedObject;
@@ -179,7 +180,7 @@ impl Aggregate for Offer {
                     return Err(CredentialOfferStatusNotAcceptedError);
                 }
 
-                let wallet = &services.wallet;
+                let wallet = &services.wallet_now().await.map_err(PoliciesUnavailable)?;
 
                 let credential_offer = self.credential_offer.as_ref().ok_or(MissingCredentialOfferError)?;
 
@@ -249,22 +250,27 @@ impl Aggregate for Offer {
                         // having received its credentials.
                         let credential = match credential_response.credential {
                             CredentialResponseType::Immediate { credentials, .. } => {
-                                let credential = credentials
+                                let serialized = &credentials
                                     .first()
                                     // OpenID4VCI requires at least one credential in an immediate response.
                                     .ok_or(CredentialResponseError)?
-                                    .credential
+                                    .credential;
+                                if SdJwtJson::is_json(serialized) {
+                                    // A credential in JWS JSON serialization is verified like a compact one, so
+                                    // that one that does not verify is reported as such. `SignedCredential` holds
+                                    // compact serializations only, so one that does verify is refused as well.
+                                    verify_serialized_sd_jwt_credential(serialized, &*services.holder)
+                                        .await
+                                        .map_err(OfferError::from_sd_jwt_credential_error)?;
+                                    return Err(UnsupportedCredentialFormatError);
+                                }
+                                let credential = serialized
                                     .parse::<SignedCredential>()
                                     .map_err(|_| UnsupportedCredentialFormatError)?;
                                 if let SignedCredential::SdJwt(sd_jwt) = &credential {
                                     verify_sd_jwt_credential(sd_jwt, &*services.holder)
                                         .await
-                                        .map_err(|error| match error {
-                                            SdJwtCredentialError::UnsupportedFormat(_) => {
-                                                UnsupportedCredentialFormatError
-                                            }
-                                            SdJwtCredentialError::Invalid(reason) => InvalidCredentialError(reason),
-                                        })?;
+                                        .map_err(OfferError::from_sd_jwt_credential_error)?;
                                 }
                                 credential
                             }
@@ -454,7 +460,6 @@ pub mod tests {
                 schema: Box::new(None),
                 schema_properties_attributes: None,
                 holder_authorization: Authorization::default(),
-                signing_algorithm: None,
                 origin: None,
             },
         )
@@ -861,6 +866,148 @@ pub mod tests {
         .await
         .unwrap_err();
         assert!(matches!(error, UnsupportedCredentialFormatError), "{error:?}");
+    }
+
+    mod by_policy {
+        use super::*;
+        use crate::credential::signed::issue_vc_sd_jwt_as;
+        use agent_secret_manager::subject::Subject;
+        use agent_shared::policy_verification::test_utils::{
+            resolver_with_documents, with_tampered_signature, PoliciesGuard, TestIssuer, UnavailablePolicies,
+        };
+        use identity_kit::jose::JwsAlgorithm;
+        use oid4vci::credential_issuer::credential_configurations_supported::AlgIdentifier;
+
+        const ES256: JwsAlgorithm = JwsAlgorithm::ES256;
+        const EDDSA: JwsAlgorithm = JwsAlgorithm::EdDSA;
+        const ML_DSA_65: JwsAlgorithm = JwsAlgorithm::MlDsa65;
+
+        async fn issuer() -> TestIssuer {
+            TestIssuer::new("did:web:issuer.example", &[ES256, ML_DSA_65]).await
+        }
+
+        /// Holder services that resolve the keys of `issuer` as well.
+        async fn services(issuer: &TestIssuer) -> Arc<HolderServices> {
+            let mut holder = Subject::test_subject().await;
+            holder.key_resolver = resolver_with_documents(&[issuer.document()]);
+            let HolderServices { holder, wallet } = HolderServices::new(Arc::new(holder));
+            Arc::new(HolderServices {
+                holder,
+                wallet: wallet.with_http_client(reqwest_0_13::Client::new()),
+            })
+        }
+
+        /// The result of requesting the credential of an offer whose issuer answers with `credential`. The issuer
+        /// takes key proofs signed with EdDSA only.
+        async fn receive(services: Arc<HolderServices>, credential: String) -> Result<Vec<OfferEvent>, OfferError> {
+            let mut credential_configurations = credential_configurations_supported();
+            for key_proof in credential_configurations
+                .values_mut()
+                .flat_map(|configuration| configuration.proof_types_supported.values_mut())
+            {
+                key_proof.proof_signing_alg_values_supported = vec![AlgIdentifier::String("EdDSA".to_string())];
+            }
+
+            send_credential_request(
+                services,
+                received_offer_id(),
+                credential_configurations,
+                json!({ "credentials": [{ "credential": credential }] }),
+            )
+            .await
+        }
+
+        #[tokio::test]
+        #[serial_test::serial]
+        async fn received_credential_in_an_accepted_algorithm_is_kept() {
+            let _policies = PoliciesGuard::accepting(&[EDDSA, ES256]);
+            let issuer = issuer().await;
+            let sd_jwt = issue_vc_sd_jwt_as(&issuer, ES256).await;
+
+            let events = receive(services(&issuer).await, sd_jwt.to_string()).await.unwrap();
+
+            let [OfferEvent::CredentialResponseReceived { credentials, .. }] = events.as_slice() else {
+                panic!("one credential response received");
+            };
+            assert_eq!(credentials[0].credential, SignedCredential::SdJwt(sd_jwt));
+        }
+
+        #[tokio::test]
+        #[serial_test::serial]
+        async fn received_credential_in_an_algorithm_that_is_not_accepted_is_refused() {
+            let _policies = PoliciesGuard::accepting(&[EDDSA, ML_DSA_65]);
+            let issuer = issuer().await;
+            let sd_jwt = issue_vc_sd_jwt_as(&issuer, ES256).await;
+
+            let error = receive(services(&issuer).await, sd_jwt.to_string()).await.unwrap_err();
+
+            let InvalidCredentialError(reason) = error else {
+                panic!("invalid, not {error:?}");
+            };
+            assert_eq!(
+                reason,
+                "No signature of the credential is in an accepted algorithm: it is signed with ES256, accepted are \
+                 EdDSA, ML-DSA-65"
+            );
+        }
+
+        /// A credential in JWS JSON serialization is verified while policies decide, and never kept:
+        /// `SignedCredential` holds compact serializations only.
+        #[tokio::test]
+        #[serial_test::serial]
+        async fn received_json_serialized_credential_is_verified_and_not_kept() {
+            let issuer = issuer().await;
+            let compact = issue_vc_sd_jwt_as(&issuer, ES256).await.to_string();
+            let dual = issuer.sign_with(&compact, &[ES256, ML_DSA_65]).await;
+
+            let error = receive(services(&issuer).await, dual.to_string()).await.unwrap_err();
+            assert!(matches!(error, UnsupportedCredentialFormatError), "{error:?}");
+
+            let _policies = PoliciesGuard::accepting(&[EDDSA, ML_DSA_65]);
+
+            let error = receive(services(&issuer).await, dual.to_string()).await.unwrap_err();
+            assert!(matches!(error, UnsupportedCredentialFormatError), "{error:?}");
+
+            let error = receive(services(&issuer).await, with_tampered_signature(&dual, 1).to_string())
+                .await
+                .unwrap_err();
+            let InvalidCredentialError(reason) = error else {
+                panic!("invalid, not {error:?}");
+            };
+            assert!(
+                reason.starts_with("Signature 1, in algorithm ML-DSA-65, does not verify"),
+                "{reason}"
+            );
+        }
+
+        /// The wallet signs its key proof in an algorithm of the entry in force: with none the issuer takes, the
+        /// credential request fails.
+        #[tokio::test]
+        #[serial_test::serial]
+        async fn credential_request_needs_a_key_proof_algorithm_of_the_entry_in_force() {
+            let _policies = PoliciesGuard::accepting(&[ES256, ML_DSA_65]);
+            let issuer = issuer().await;
+            let sd_jwt = issue_vc_sd_jwt_as(&issuer, ES256).await;
+
+            let error = receive(services(&issuer).await, sd_jwt.to_string()).await.unwrap_err();
+
+            assert!(matches!(error, CredentialResponseError), "{error:?}");
+        }
+
+        #[tokio::test]
+        #[serial_test::serial]
+        async fn credential_request_fails_when_the_policies_cannot_be_read() {
+            let _policies = PoliciesGuard::install(Arc::new(UnavailablePolicies));
+            let issuer = issuer().await;
+            let sd_jwt = issue_vc_sd_jwt_as(&issuer, ES256).await;
+
+            let error = receive(services(&issuer).await, sd_jwt.to_string()).await.unwrap_err();
+
+            assert_eq!(
+                error.to_string(),
+                "The policies can't be read: the store is unreachable"
+            );
+        }
     }
 
     #[rstest]
