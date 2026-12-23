@@ -37,8 +37,8 @@ scope:
   boundedContext: issuance
 description: >-
   Every status list, by its ID, with its entries and the indices in use, in the order of their first event, for the
-  index allocation to find a list with room. `get-status-list` and `get-status-list-token` are answered from the state
-  of the list's subject instead. `agent_issuance` keeps a view per list and a view of all.
+  index allocation to find a list with room. `get-status-list` is answered from the state of the list's
+  subject and `get-status-list-token` from its last event instead. `agent_issuance` keeps a view per list and a view of all.
 paradigm: document
 schema:
   type: object
@@ -261,9 +261,9 @@ description: >-
   Every credential offer, by its ID, with its grant types, the offer by value and its `credential_offer_uri`, the
   holder, the credentials, the credential offer string, the pre-authorized and transaction codes, the delivery
   options, the last credential response, the status (`Created`, `Pending`, `Issued`) and the number of credential
-  responses, in the order of their first event, for `list-offers`, the token endpoint of the authorization context
-  (by pre-authorized code) and `amountIssued` of the list of public offers. `get-offer` and `get-credential-offer`
-  are answered from the state of the offer's subject instead. `agent_issuance` keeps a view per offer and a view of
+  responses, in the order of their first event, for `list-offers`, `get-credential-offer`, the token endpoint of the
+  authorization context (by pre-authorized code) and `amountIssued` of the list of public offers. `get-offer` is
+  answered from the state of the offer's subject instead. `agent_issuance` keeps a view per offer and a view of
   all.
 paradigm: document
 schema:

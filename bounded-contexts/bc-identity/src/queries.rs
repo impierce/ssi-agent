@@ -123,13 +123,18 @@ pub async fn verification_method_of_key<V: View<DocumentItem>>(
     view: &V,
     key_id: &str,
 ) -> Result<Option<DidUrl>, V::Error> {
-    Ok(all_documents(view).await?.into_values().find_map(|document| {
+    Ok(method_of_key(all_documents(view).await?.into_values(), key_id))
+}
+
+/// The verification method the key `key_id` was added as in one of `documents`.
+pub(crate) fn method_of_key(mut documents: impl Iterator<Item = Document>, key_id: &str) -> Option<DidUrl> {
+    documents.find_map(|document| {
         document
             .added_keys
             .into_iter()
             .find(|(_, added)| added == key_id)
             .map(|(method, _)| method)
-    }))
+    })
 }
 
 /// Every service, deleted ones included, by ID, in the order of their first events.
