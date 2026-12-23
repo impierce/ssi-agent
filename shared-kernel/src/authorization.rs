@@ -92,7 +92,8 @@ impl PartialEq<String> for ActorSubject {
 pub struct Actor {
     /// Stable typed authentication subject for the caller (e.g. user email).
     pub subject: ActorSubject,
-    /// Optional internal entity identifier (e.g. database UUID) used for event provenance.
+    /// Optional internal entity identifier (e.g. database UUID) of the caller. No event records it; [`Actor::id`]
+    /// prefers it to the subject.
     pub caller_id: Option<String>,
 }
 
@@ -146,7 +147,8 @@ pub trait CommandOperation {
     fn operation_name(&self) -> &'static str;
 }
 
-/// Provides a stable operation name for an authorized direct view lookup.
+/// Provides the stable operation name of an authorized query, implemented by a type that stands for the query: a
+/// view or a marker type of the context.
 ///
 /// Operation names are compatibility-sensitive authorization identifiers. They describe the
 /// attempted operation rather than a permission and must not be renamed casually once published.

@@ -1,6 +1,6 @@
 # ADR 0007: Hide Soft-Deleted Views Behind Application Queries
 
-**Status**: Accepted
+**Status**: Superseded by [ADR 0013](./0013-architecturekit-and-eventsourcingdb-as-foundation.md): view repositories, `SoftDeletable`, `load_by_id` and `live_query_handler` are removed; the read models of each context hide what it deletes in their queries
 **Date**: 2026-10-05
 **Context**: Reading templates, catalogs, connections and services, which are deleted by setting a flag on their views
 

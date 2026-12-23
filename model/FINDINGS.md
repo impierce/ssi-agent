@@ -426,3 +426,121 @@ Suspected, not verified:
 | --- | --- | --- | --- |
 | After EventSourcingDB loses its data while UniCore runs (a temporary data directory, a restore of an older backup), the projections reconnect from their checkpoint, the ID of the last event they applied. If the database then numbers its events from 0 again, new events have IDs at or below that checkpoint and may never reach the read models until UniCore restarts and rebuilds them; commands would still be carried out, each after B-7's wait. | ArchitectureKit's projections, `bc-holder` | An in-memory projection reads again from its checkpoint after a reconnect; the database numbers events from 0. | A database test that starts the holder, writes events, restarts the database process on the same port with an empty data directory, writes again and reads the read model; the same with a backup restored. |
 
+
+## 8. Removal of the previous foundation
+
+Step 9 of `model/MIGRATION.md`: every bounded context runs on ArchitectureKit 1.0.2 and EventSourcingDB 1.3.0, and what
+is left of `cqrs-es`, the MongoDB and PostgreSQL event stores and the code around them is removed. Started from
+`29560059` of `claude/foundation-event-publishing`, on `claude/foundation-removal`.
+
+### Inventory before the removal
+
+Taken at `29560059` with `cargo tree -i <crate> --workspace -e normal,dev,build` and a grep of the sources, so that the
+deletion can be checked against it. "Used by" names what still referred to an item at that commit.
+
+Dependencies:
+
+| Crate | Pulled in by | Used by |
+| --- | --- | --- |
+| `cqrs-es` 0.5.0 | `agent_store`, `shared-kernel`, `agent_shared`, `agent_api_http`, `mongo-es`, `postgres-es` | the items below; no context |
+| `mongo-es` 0.4.2 | `agent_store`, `infrastructure/stores/mongodb` | `agent_store::mongodb` |
+| `postgres-es` 0.5.0 | `agent_store` | `agent_store::postgres` |
+| `mongodb` 3.9.1 (driver), `bson` | `agent_store`, `mongo-es` | `agent_store::mongodb` (`MongoEventSource`, history reader, event verification) |
+| `sqlx` 0.8 (PostgreSQL) | `agent_store`, `postgres-es` | `agent_store::postgres`; nothing else uses PostgreSQL |
+| `testcontainers-modules` feature `postgres` | `agent_application` (dev) | `tests/postgres.rs` |
+
+Crates and modules:
+
+| What | Where | Used by |
+| --- | --- | --- |
+| `agent_store` (`MongoDB::new`, `Postgres::new`, the in-memory store, `MongoEventSource`, the history reader, `event_verification`) | `agent_store/` | `agent_application` (`EventVerification`, `event_verification`), `agent_api_http` (dev-dependency, unused) |
+| `mongodb` (workspace crate: a `CqrsFramework` over `mongo-es`) | `infrastructure/stores/mongodb` | nothing |
+| `event_verification` (the verifiers of the retired aggregate types, `core_event_verifiers`) | `agent_application/src/event_verification.rs` | `ApplicationState::verify_persisted_events(_with)`, `run`, the application tests |
+| `EventVerification` (`Postgres`, `MongoDb`, `InMemory`), `ApplicationState::event_verification`, `verify_persisted_events`, `verify_persisted_events_with` | `agent_application/src/lib.rs` | `run` (it marks the application ready), the application tests, applications built on `agent_application` |
+| `integration_projector` | `agent_application/src/integration_projector.rs` | still used: `core_integration_events`, `integration_event_docs` and the generator of `docs/integration-events.md` live there under the name of the removed projectors |
+| `command_handler`, `view_repository`, `streaming_event_store`, `custom_queries`, `application_service`, `service_registry` (built on `application_service`), `test_utils` (`MockCommandHandler`, `in_memory::MemViewRepository`), the re-export `cqrs_es` | `shared-kernel/src` | `agent_store`, `infrastructure/stores/mongodb`, `agent_shared` (`application_state`, `handlers` and their tests) |
+| `event_bus`: `EventBusHandle`, `HistoryAscendingResult`, `DedupWindow`, `EventSource`, `EventSourceStream`, `EventHistoryReader`, `Position`, `SubscribePosition`, `SourceEvent`, the `cqrs_es::Query` impl | `shared-kernel/src/event_bus.rs` | `agent_store::mongodb`; staying and used: `CloudEvent`, `Extension`, `EventFilter`, `EventBus`, `BusEventStream`, `EventBusError` |
+| `integration_event`: `EventProjector`, `ProjectIntegrationEvent`, `collect_projector_docs`, `IntegrationEvent::into_projected_cloud_event` | `shared-kernel/src/integration_event.rs` | nothing; staying: `IntegrationEvent`, `ContextIntegrationEvents`, the docs types and renderers |
+| `application_state` (`Command`, `CommandHandler`, `CqrsComponents`, `CqrsComponentBuilder`), `generic_query`, `custom_queries` (`CustomQuery`, `ListAllQuery`; `newest_first` is re-exported by `agent_api_http::utils`, and nothing calls it) | `agent_shared/src` | `agent_store`, `agent_api_http::handlers` |
+| `handlers`: `command_handler`, `public_command_handler`, `query_handler`, `public_query_handler`, `live_query_handler`, `CommandHandlerError`, `QueryHandlerError::Persistence(PersistenceError)` | `agent_shared/src/handlers.rs` | `agent_api_http::handlers`, `error.rs`; `QueryHandlerError` by the port `Templates` of `bc-issuance` and `LibraryState`; staying: `authorize_query`, `authorize_command`, `authorize_command_operation`, used by the `Access` of every context |
+| `conformance::CqrsAdapter` (the scenarios on the `cqrs-es` test framework) and the optional dependency on `model-conformance` | `agent_shared/src/conformance.rs` | nothing: every context runs its scenarios on its deciders |
+| `handlers.rs`: `command_handler`, `internal_command_handler`, `public_command_handler`, `query_handler`, `internal_query_handler`, `public_query_handler`, `authorize_command` | `agent_api_http/src/handlers.rs` | nothing but `caller`, which every route module uses |
+| `ErrorWrapper` and the `IntoApiErrorExt`/`PublicError` impls of `AggregateError`, `PersistenceError`, `CommandHandlerError` | `agent_api_http/src/error.rs` | nothing but their tests; the helpers `aggregate_conflict`, `database_connection_error` and `unexpected_error` are used by the holder, library and other errors; `deserialization_error` only by `AggregateError` |
+| `IntoApiErrorExt for EventBusError` (`Event Bus Lagged` `503`, `Event Source Error`, `Unsupported Position`, `Event Bus Closed`) | `agent_api_http/src/error.rs` | nothing but its test: `GET /v0/events` answers a lag with a `lagged` frame and a failed catch-up with its own `events#event-source-error` |
+
+Configuration, tests, CI and deployment:
+
+| What | Where |
+| --- | --- |
+| `event_store` (`EventStoreConfig`, `EventStoreType`, `EventStorePostgresConfig`), its production checks ("in-memory", "connection string") and its development default `in_memory` | `agent_shared/src/config/mod.rs` |
+| `UNICORE__EVENT_STORE__CONNECTION_STRING` set by the `test_utils` configuration | `agent_shared/src/config/provisioned.rs` |
+| `event_store:` in the example, fuzz and test configurations | `agent_application/example.config.yaml`, `agent_application/docker/fuzz.config.yaml`, `agent_shared/tests/test.config.yaml` |
+| The restart tests on the previous stores, which assert that it holds no events, and their shared flow | `agent_application/tests/mongodb.rs`, `postgres.rs`, `common/mod.rs` (`docker-tests`) |
+| `config_mut().event_store = ...` and `UNICORE__EVENT_STORE__TYPE` in the application tests | `agent_application/tests/eventsourcingdb.rs`, `startup.rs` |
+| `cqrs-postgres-db` and `pg-admin` (with `db/init.sql`, `db/pgadmin4/servers.json`) | `agent_application/docker/compose.yaml` |
+| `fuzz-postgres` | `agent_application/docker/compose.fuzz.yaml`, `scripts/fuzz-openapi.sh`, `docs/testing/fuzzing.md` |
+| MongoDB in the quick start | `docs/introduction/quick-start.md` |
+| `RUSTSEC-2026-0459` (`libsqlite3-sys`, recorded because of `sqlx`) | `.cargo/audit.toml` |
+| CI: the job `test-docker` runs the `docker-tests` of `agent_application` (`postgres`, `mongodb`, `telemetry`) and of the contexts; no Helm chart or Kubernetes manifest is in the repository | `.github/workflows/format-lint-test.yaml` |
+| Documentation of the previous foundation | ADRs 0008, 0011 (and others, judged in the ADR of the new foundation), `CONTEXT.md`, `README.md`, `.github/copilot-instructions.md`, `docs/configuration/CONFIGURATION.md`, `docs/deployment/memory.md`, `docs/problem-details/events.md` and `persistence.md`, `infrastructure/stores/README.md`, `shared-kernel/README.md`, `agent_store/README.md`, `AGENTS.md` (`CLAUDE.md`) |
+
+Left in the contexts by the cut-over of event publishing (`model/event-publishing/FINDINGS.md`, section 10), each to be
+checked with a grep before it goes: `bc-issuance` (`IntegrationEvents`, `cloud_event`, `OFFER`, `CREDENTIAL`,
+`REISSUANCE`, `WithIntegrationEvent::AGGREGATE_TYPE` and `aggregate_id`, `Issuance::start_projection_of`,
+`revision_of`), `bc-identity` (`integration_events::cloud_event`, `AGGREGATE_TYPE`,
+`Identity::start_connection_projection`, `connections_view`), `bc-verification` (`IntegrationEvents`, `cloud_event`,
+`AGGREGATE_TYPE`, `Verification::start_request_projection`, `revision()`), `bc-library`
+(`integration_events::cloud_event`, `AGGREGATE_TYPE`), `bc-event-publishing` (the `test-utils` feature, the
+dev-dependency on `agent_shared` with `test_utils`, the `RwLock` of `KnownEventTypes`).
+
+### Decisions
+
+| Question | Decision | Alternative | Why |
+| --- | --- | --- | --- |
+| R1: what a configuration with `event_store` does | Refused at load, with a message that names the migration guide by its title and where it is (`docs/migration-guides` of the UniCore repository), not by a path a deployment without a checkout cannot open, and not by a URL, since the guides are not known to be published (B-35); the YAML key and `UNICORE__EVENT_STORE` / `UNICORE__EVENT_STORE__*` in any letter case count; so do an empty or null section (`event_store: ~`, `event_store:`, `event_store: {}`), since `config` 0.14.1 returns it as a value, and the key in other letter case (`Event_Store:`), since `config` lowercases the keys of a file, as it did when the section was read. | Ignore it with a warning, as `event_publishers` is | A deployment that updates would otherwise start without a sign that its previous database is no longer read; the refusal costs one edit of the configuration. |
+| R2: what marks the application ready | `ApplicationState::mark_ready`, which `run` calls right after the start; an application built on `agent_application` calls it where it called `verify_persisted_events` (B-36). The projections still gate `/readyz`. | Mark ready inside `ApplicationState::new`; keep a no-op `verify_persisted_events` | An embedding application decides when everything of its own has started, as before; a no-op under the old name would hide that nothing is verified any more. |
+| R3: `integration_projector` | Renamed to `integration_events`, items unchanged. | Delete it, move its items to `bc-event-publishing` | Still used: the type lists of the stream and the generator of `docs/integration-events.md` live there; only its name refers to the removed projectors. |
+| R4: the restart test on the previous stores | One restart test on EventSourcingDB in `agent_application/tests/restart.rs`, run in every test run, with every assertion of before but those on the previous store (B-38). | Delete it with the stores | It is the only test that restarts the whole application on the same database. |
+| R5: `QueryHandlerError` | Keeps its name and `Authorization`; `Persistence(PersistenceError)` becomes `Unexpected(Box<dyn Error + Send + Sync>)`, answered `500 unexpected#unexpected-error` as before. | Replace it with each context's own error | The port `Templates` of `bc-issuance` and `LibraryState` use it; the answer stays the same. |
+| R6: `EventBusError` | `Lagged` and `Closed` stay; `Source` and `UnsupportedPosition` and the problem mapping of the error go (B-37). `Lagged` is produced by the integration event stream and handled by its subscribers. `Closed` is reserved for an implementation of `EventBus` whose stream can end: nothing produces it, the workers of `bc-event-publishing` (`http.rs`, `nats.rs`) and the catch-all arm of `GET /v0/events` (frame `{"error": "Event bus error"}`) match it as part of the port's contract. | Keep the mapping | No route answered with it since the event publishing context moved. |
+| R7: `service_registry` | Deleted with `application_service`, which it was built on. | Keep it | Nothing used it. |
+| R8: the `NUL` check of `agent_api_http` | Kept; its comment names the previous store as the reason it was added. | Remove it with PostgreSQL | Removing it would change what the API answers (`request#unsupported-character`). |
+| R9: the leftovers in the contexts (inventory, last paragraph), and the items of `shared-kernel/src/authorization.rs` this removal left without a user: `AuthorizationCheckerFor`, `AuthorizationConfigurationError`, `Actor::id`, `Actor::type_name`, `ActorSubject::id`, `ActorSubject::type_name`, `Actor::service_account`, `Actor::with_caller_id` | Left as they are. The `shared-kernel` items are kept for applications built on UniCore, unused in this workspace; the doc of `Actor::caller_id` no longer speaks of event provenance, and that of `QueryOperation` no longer describes the removed view lookup as current (its TODO is unchanged). | Remove them in this step | The contexts' leftovers are inside the contexts and work; removing them changes the contexts' code and conformance tests, which is each context's step 4. The `shared-kernel` items are public API of an application built on UniCore (the authorization of its own routes); their callers in the workspace wrote the caller metadata of `cqrs-es` and are gone with it. |
+
+### What was removed
+
+- Crates: `agent_store`, `infrastructure/stores/mongodb`. Dependencies: `cqrs-es`, `mongo-es`, `postgres-es` and with
+  them `mongodb`, `bson`, `sqlx` and `libsqlite3-sys`; from `shared-kernel` also `tokio`, `tokio-stream`, `tracing`,
+  `url` and the feature `test-utils`; from `agent_shared` `model-conformance`, `indexmap` and `time`; the `postgres`
+  feature of `testcontainers-modules`; the advisory ignore `RUSTSEC-2026-0459`.
+- Modules: `agent_application::event_verification`, `EventVerification` and `verify_persisted_events(_with)`;
+  `shared-kernel`'s `application_service`, `command_handler`, `custom_queries`, `service_registry`,
+  `streaming_event_store`, `view_repository` and `test_utils`, the `cqrs_es` parts of `event_bus` and the projectors of
+  `integration_event`; `agent_shared`'s `application_state`, `conformance`, `custom_queries`, `generic_query` and the
+  handlers but the authorization helpers; `agent_api_http`'s handlers but `caller`, and the error impls of `cqrs_es`
+  and `EventBusError`; `newest_first` and `newest_first_ref` of `agent_api_http::utils`, which nothing called, and
+  with them the `indexmap` dependency of `agent_api_http`.
+- Configuration: `event_store` and its production checks. Tests: `agent_application/tests/mongodb.rs`, `postgres.rs`,
+  `common/`. Docker: `cqrs-postgres-db`, `pg-admin`, `fuzz-postgres`, `agent_application/docker/db/`.
+- Documentation: ADR 0013 describes the new foundation; ADRs 0007, 0008 and 0011 are superseded by it, ADR 0004 is
+  annotated; the event store is gone from the configuration, quick start, memory, problem details, `CONTEXT.md`,
+  `AGENTS.md`, the copilot instructions and the READMEs of `shared-kernel` and `infrastructure/stores`.
+
+### End state
+
+`cargo tree -i <crate> --workspace` matches no package for `cqrs-es`, `mongo-es`, `postgres-es`, `mongodb`, `bson` and
+`sqlx`, and `Cargo.lock` has none of them. What remains of the previous foundation is in the documentation of the
+contexts, which compares their behaviour with the implementation on `cqrs-es`, in the model of the event publishing
+context (its glossary still describes the event bus), and in the leftovers of R9.
+
+Left outside the contexts, on purpose: the `shared-kernel` authorization items of R9, kept for applications built on
+UniCore and unused in this workspace; `EventBusError::Closed`, reserved and produced by nothing (R6); and
+`Extension::new` of `shared_kernel::event_bus`, which nothing calls (it was not called at `29560059` either).
+
+Found unused during the removal and not touched by it, since they were unused already at `29560059` and none of them
+was used by the removed crates:
+
+- the `[workspace.dependencies]` `derive_more`, `mockall`, `serde_json_path_to_error`, `strum_macros` and `temp-env`,
+  which no member uses (`agent_shared` declares its own `temp-env`);
+- `futures` as a normal dependency of `agent_application`, used only by its tests;
+- the feature `local_development` of `agent_shared`, which nothing enables or reads.

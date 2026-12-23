@@ -1,34 +1,11 @@
 # Shared Kernel
 
-Infrastructure and abstractions shared across all bounded contexts in the SSI Agent.
+What the bounded contexts and the application share. The bounded contexts run on ArchitectureKit and EventSourcingDB
+([ADR 0013](../docs/adr/0013-architecturekit-and-eventsourcingdb-as-foundation.md)); what they share to store their
+events is in `infrastructure/stores/eventsourcingdb`.
 
-## Overview
-
-The shared kernel provides domain-driven design patterns that every bounded context needs:
-
-- **Command/Query separation** via an actor-style [`ApplicationService`](src/application_service.rs)
-- **Command execution abstractions** for decoupling from specific event stores
-- **View repository patterns** with dyn-compatible wrappers for different persistence backends
-- **Standard CQRS queries** to avoid repetitive boilerplate
-- **Type-keyed service registry** for runtime dependency injection
-
-## Architecture
-
-### Application Service
-
-An actor-style service that serialises access to an [`ApplicationContext`], processing commands and queries sequentially over `mpsc` channels. This pattern ensures:
-
-- **No interior mutability** — the context is owned by the service, not wrapped in `Mutex`
-- **Concurrent channel senders** — the presentation layer can send messages concurrently
-- **Single-threaded context access** — the context itself is never accessed concurrently
-
-See [`application_service`](src/application_service.rs) for the full pattern.
-
-### Command Handler Factory
-
-Bounded contexts use [`CommandHandlerFactory`](src/command_handler.rs) to construct aggregate command handlers without knowing which persistent store is in use:
-
-```rust
-let store: Arc<dyn CommandHandlerFactory> = Arc::new(InMemoryStore);
-let handler: CommandHandler<MyAggregate> = store.create_handler(services, queries).await;
-```
+| Module | What |
+| --- | --- |
+| [`authorization`](src/authorization.rs) | The authorization primitives of the commands and queries of the contexts: the caller, the requests to the authorization context and the operation names of commands. |
+| [`event_bus`](src/event_bus.rs) | The CNCF `CloudEvent`, the `EventFilter` of integration events, and the port `EventBus`, which the integration event stream of `bc-event-publishing` implements and the workers and server-sent events subscribe through. |
+| [`integration_event`](src/integration_event.rs) | The `IntegrationEvent` contract of each context, its documentation (`docs/integration-events.md`), and `ContextIntegrationEvents`, which turns a stored domain event into its integration event. |

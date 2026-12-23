@@ -82,8 +82,8 @@ Use `%` (`Display`) for identifiers. A `?` (`Debug`) field on a domain type is a
   `debug`, by its operation name.
 - **`apply` doesn't log.** It runs on every replay of an aggregate, not only when an event is new, so a line there
   repeats the aggregate's whole history on every command.
-- **Committed events are logged once**, at `debug`, by aggregate ID, sequence and event type, by `SimpleLoggingQuery`
-  in `agent_store`. Payloads are not logged.
+- **Committed events are logged once**, at `debug`, by aggregate ID, event ID and event type, by `execute` in
+  `infrastructure/stores/eventsourcingdb`. Payloads are not logged.
 
 ## What already protects you
 

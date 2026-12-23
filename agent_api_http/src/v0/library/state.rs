@@ -105,9 +105,7 @@ impl bc_issuance::templates::Templates for LibraryState {
             .await
             .map_err(|error| match error {
                 LibraryError::Authorization(error) => QueryHandlerError::Authorization(error),
-                other => {
-                    QueryHandlerError::Persistence(cqrs_es::persist::PersistenceError::UnknownError(Box::new(other)))
-                }
+                other => QueryHandlerError::Unexpected(Box::new(other)),
             })
     }
 }

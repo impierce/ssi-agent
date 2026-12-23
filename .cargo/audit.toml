@@ -38,15 +38,6 @@ ignore = [
     # TODO: remove once Stronghold no longer pulls in iota-crypto with k256 v0.13.
     "RUSTSEC-2026-0387",
 
-    # RUSTSEC-2026-0459: libsqlite3-sys v0.30.1 — the bundled C SQLite is affected by CVE-2026-119375.
-    # libsqlite3-sys is only an entry in `Cargo.lock`: `sqlx` 0.8 lists its SQLite driver
-    # (`sqlx-sqlite`) as an optional dependency, which Cargo records even though no crate enables
-    # it. UniCore uses `sqlx` with PostgreSQL only, so SQLite is never compiled or linked
-    # (`cargo tree -i libsqlite3-sys --all-features --target all` prints nothing). Patched in 0.39.0,
-    # which needs a `sqlx` release that depends on it.
-    # TODO: remove once `sqlx` depends on libsqlite3-sys >= 0.39.0.
-    "RUSTSEC-2026-0459",
-
     # RUSTSEC-2026-0620: curve25519-dalek v4.1.3 — wrong scalar multiplication results in the
     # AVX-512 backend. No 4.x release is patched; 5.x is, and `Cargo.lock` has curve25519-dalek >= 5.1.0
     # for identity-kit's ed25519-dalek v3. v4.1.3 is a transitive dependency of ed25519-dalek v2

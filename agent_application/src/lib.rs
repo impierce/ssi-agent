@@ -1,6 +1,5 @@
 mod authorization;
 mod document_keys;
-pub mod event_verification;
 mod identity;
 mod issuance;
 mod library;
@@ -13,11 +12,7 @@ mod verification;
 use agent_api_http::v0::identity::IdentityState as IdentityRoutesState;
 use agent_api_http::{app, metrics::track_metrics, ApiState, API_VERSION};
 use agent_secret_manager::{service::Service as _, subject::Subject};
-use agent_shared::{
-    config::{config, EventStoreType},
-    profile::ApplicationProfile,
-};
-use agent_store::{mongodb::MongoDB, postgres::Postgres};
+use agent_shared::{config::config, profile::ApplicationProfile};
 use bc_authorization::signing::ConfiguredSigner;
 use bc_event_publishing::stream::IntegrationEventStream;
 use bc_event_publishing::workers::PublisherWorkers;
@@ -30,7 +25,6 @@ use bc_key_management::values::{InMemoryKeyStore, KeyProviderAdapter, KeyProvide
 use bc_verification::relying_party::ServicesRelyingParty;
 use bc_verification::services::VerificationServices;
 use document_keys::{DocumentKeyUsage, KmsKeySource};
-pub use event_verification::{core_event_verifiers, EventVerificationError, EventVerificationReport, EventVerifier};
 use eventsourcingdb::Connection;
 use issuance_authorization::IssuanceOffers;
 use kms_aws::AwsKmsAmbientKeyProvider;
@@ -43,7 +37,7 @@ use shared_kernel::authorization::{ActorExtractor, NoActorExtractor};
 use std::sync::Arc;
 use tokio::io;
 use tower_http::cors::CorsLayer;
-use tracing::{error, info, warn};
+use tracing::{info, warn};
 use verification_authorization::VerificationAuthorizationAdapter;
 
 // Re-export states
@@ -56,9 +50,9 @@ pub use agent_api_http::v0::verification::VerificationState;
 pub use bc_holder::state::HolderState;
 
 mod event_publishing;
-pub mod integration_projector;
+pub mod integration_events;
 pub use identity::IdentityTasks;
-pub use integration_projector::{
+pub use integration_events::{
     core_integration_event_docs, core_integration_events, integration_event_docs, ContextIntegrationEvents,
     IntegrationEventGroupDoc,
 };
@@ -70,7 +64,6 @@ pub struct ApplicationState {
     pub integration_events: Arc<IntegrationEventStream>,
     /// The workers of the event publishers. The router keeps them running; they stop when it is dropped.
     pub publisher_workers: Arc<PublisherWorkers>,
-    pub event_verification: EventVerification,
     readiness: ReadinessState,
     /// The tasks that consume the template events of the library context. The router keeps them running; they stop
     /// when it is dropped, or with [`LibraryTasks::stop`].
@@ -101,42 +94,10 @@ impl ApplicationState {
         Arc::clone(&self.integration_events)
     }
 
-    pub async fn verify_persisted_events(&self) {
-        verify_persisted_events(self.event_verification.verify_events().await, &self.readiness);
-    }
-
-    pub async fn verify_persisted_events_with(&self, verifiers: &[EventVerifier]) {
-        verify_persisted_events(
-            self.event_verification.verify_events_with(verifiers).await,
-            &self.readiness,
-        );
-    }
-
+    /// Lets `/readyz` answer `200` once the projections of every context run and have caught up. An application built
+    /// on this crate calls it when everything of its own has started too; [`run`] calls it right after the start.
     pub fn mark_ready(&self) {
         self.readiness.mark_ready();
-    }
-}
-
-pub enum EventVerification {
-    Postgres(Postgres),
-    MongoDb(MongoDB),
-    InMemory,
-}
-
-impl EventVerification {
-    pub async fn verify_events(&self) -> Result<EventVerificationReport, EventVerificationError> {
-        self.verify_events_with(core_event_verifiers()).await
-    }
-
-    pub async fn verify_events_with(
-        &self,
-        verifiers: &[EventVerifier],
-    ) -> Result<EventVerificationReport, EventVerificationError> {
-        match self {
-            Self::Postgres(store) => store.verify_events_with(verifiers).await,
-            Self::MongoDb(store) => store.verify_events_with(verifiers).await,
-            Self::InMemory => Ok(EventVerificationReport::default()),
-        }
     }
 }
 
@@ -150,7 +111,7 @@ pub async fn run() -> io::Result<()> {
 
     let subject = Arc::new(Subject::new().await);
     let state = state(subject).await?;
-    state.verify_persisted_events().await;
+    state.mark_ready();
 
     serve(router(state)).await
 }
@@ -195,17 +156,7 @@ async fn build_state(
     };
     let verification_services = Arc::new(VerificationServices::new(subject.clone()));
 
-    let event_store_type = config().event_store.type_.clone();
     let readiness = ReadinessState::default();
-
-    // TODO: Refactor this to reduce code duplication.
-    // The event store of `cqrs-es` is no longer read by any context; it is opened only to verify the events left in it,
-    // which every context accepts unread (`event_verification`).
-    let event_verification = match event_store_type {
-        EventStoreType::Postgres => EventVerification::Postgres(Postgres::new().await),
-        EventStoreType::MongoDb => EventVerification::MongoDb(MongoDB::new().await),
-        EventStoreType::InMemory => EventVerification::InMemory,
-    };
     let holder_state = Arc::new(holder_state(holder_services).await?);
 
     info!(configuration = %config().redacted(), "Configuration");
@@ -288,7 +239,6 @@ async fn build_state(
         },
         integration_events: event_publishing.stream,
         publisher_workers: Arc::new(event_publishing.workers),
-        event_verification,
         readiness,
         library_tasks: Arc::new(library_tasks),
         identity_tasks: Arc::new(identity_tasks),
@@ -434,7 +384,6 @@ where
         api,
         integration_events,
         publisher_workers,
-        event_verification: _,
         readiness,
         library_tasks,
         identity_tasks,
@@ -480,34 +429,6 @@ pub fn configuration_router() -> axum::Router {
         "/configuration",
         axum::routing::get(agent_api_http::v0::configuration::configuration),
     )
-}
-
-fn verify_persisted_events(
-    result: Result<EventVerificationReport, EventVerificationError>,
-    readiness: &ReadinessState,
-) {
-    match result {
-        Ok(report) if report.is_compatible() => {
-            info!(checked = report.checked, "Persisted event verification succeeded");
-            readiness.mark_ready();
-        }
-        Ok(report) => {
-            for event in report.incompatible {
-                error!(
-                    aggregate_type = %event.aggregate_type,
-                    aggregate_id = %event.aggregate_id,
-                    sequence = event.sequence,
-                    event_type = %event.event_type,
-                    event_version = %event.event_version,
-                    reason = %event.reason,
-                    "Incompatible persisted event"
-                );
-            }
-        }
-        Err(error) => {
-            error!(%error, "Failed to verify persisted events");
-        }
-    }
 }
 
 async fn serve(app: axum::Router) -> io::Result<()> {

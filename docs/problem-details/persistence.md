@@ -21,18 +21,9 @@ It can be caused by network issues, misconfigured database settings, or downtime
 
 Verify the database connection settings and ensure that the database server is operational. Consult system logs for additional details to diagnose and resolve connection issues.
 
-## Deserialization Error
-
-This error is raised when the system fails to deserialize events from the event store. Typically, this occurs due to a
-schema mismatch—often resulting from changes in the event format without supporting data migration.
-
-### Resolution
-
-Because data migration is currently not supported in UniCore, the only resolution is to reset the event store by wiping the existing data.
-
 ## Event Verification Failed
 
-Only for the holder context, which runs on EventSourcingDB. An event read from the database does not match its hash. This
+An event read from the database does not match its hash. This
 may point to a change of the stored events outside UniCore.
 
 ### Resolution
@@ -41,7 +32,7 @@ Stop writing to the affected context and investigate the database. Do not retry 
 
 ## Outcome Unknown
 
-Only for the contexts that run on EventSourcingDB. The connection to the database failed while events were written,
+The connection to the database failed while events were written,
 so it is not known whether they were stored.
 
 `create-key` reads the key's events when this happens, and answers from them; it fails with this error only when they

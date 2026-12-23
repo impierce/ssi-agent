@@ -86,7 +86,7 @@ fn cloud_event_webhook() -> PathItem {
             `filter.types` matches the event's `type`, with any custom `headers` configured on that publisher \
             (e.g. a shared secret).\n\n\
             Delivery is fire-and-forget: each request times out after 10 seconds and is not retried, and events are \
-            dropped when the publisher falls behind the event bus. The response status is only logged.",
+            dropped when the publisher falls behind the integration event stream. The response status is only logged.",
         ))
         .tag("Events")
         .request_body(Some(

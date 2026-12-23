@@ -7,39 +7,22 @@
 | Memory request | `128Mi` |
 | Memory limit | `512Mi` |
 
-An idle instance with a MongoDB event store uses about 45 MiB. Under sustained load from 16 concurrent clients
-(template changes, credential and offer creation, catalog changes and list requests), memory peaked at 324 MiB and
-returned to about 80 MiB within seconds after the load ended. The limit leaves headroom for larger event stores and
-longer bursts; see [What memory grows with](#what-memory-grows-with).
+These values were measured on the previous foundation, with a MongoDB event store (see [Measurements](#measurements)),
+and have not been measured again since every context runs on EventSourcingDB. There, an idle instance used about
+45 MiB; under sustained load from 16 concurrent clients (template changes, credential and offer creation, catalog
+changes and list requests), memory peaked at 324 MiB and returned to about 80 MiB within seconds after the load ended.
+See [What memory grows with](#what-memory-grows-with).
 
 ## What memory grows with
 
-- **Concurrent commands on long-lived aggregates.** With the MongoDB event store, loading an aggregate replays its events
-  one at a time, so a single load needs memory for one event and the aggregate state, not for the whole history. With
-  the PostgreSQL event store, a load holds the whole history of the aggregate in memory. The server config is the
-  largest aggregate: each of its events carries every credential configuration, so it grows with the number of
-  published templates.
-- **List views.** Lists such as all credentials or all offers are stored as one document each. Every command that
-  changes an item of that list, and every request for the list, loads the whole document, so it grows with the number
-  of credentials and offers issued.
-- **Startup.** Persisted events are verified at startup while they are read, so verification does not hold the event
-  store in memory.
-
-The server config only gets a new event when a credential configuration actually changes: publishing, unpublishing or
-deleting a template, or changing the title, display, type, schema, schema attributes or holder authorization of a
-published template. Other template edits and restarts do not add events.
-
-To check the size of the server config history and of the list views in MongoDB:
-
-```javascript
-db.events.aggregate([
-  { $match: { aggregate_type: "server_config" } },
-  { $group: { _id: null, events: { $sum: 1 }, bytes: { $sum: { $bsonSize: "$$ROOT" } } } },
-]);
-["all_credentials", "all_offers", "all_templates"].forEach((name) =>
-  printjson({ name, bytes: db.getCollection(name).aggregate([{ $project: { s: { $bsonSize: "$$ROOT" } } }]).toArray() }),
-);
-```
+- **Read models.** Every context keeps its read models in memory, built from all of its events at start and kept up
+  to date by projections. They hold everything a context recorded unless a projection takes it out, so memory grows
+  with the credentials, offers, templates and other records of a deployment, on every instance. The issuance context
+  keeps every credential with its claims and signed credential and every offer with its codes
+  (`model/issuance/FINDINGS.md`, section 8).
+- **Startup.** Each context reads all of its events to build its read models before UniCore is ready.
+- **Commands.** A command reads the events of its subject to decide, so a subject with many events, such as the server
+  config, costs more per command.
 
 ## Allocator
 
@@ -51,7 +34,7 @@ background thread only on Linux.
 
 ## Measurements
 
-Measured with a release build against MongoDB, on a copy of an event store with 2,357 events, 258 of them server config
+Measured on the previous foundation, with a release build against MongoDB, on a copy of an event store with 2,357 events, 258 of them server config
 events (13 MB). Values are resident memory.
 
 | Scenario | Before | After |

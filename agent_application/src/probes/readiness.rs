@@ -6,8 +6,8 @@ use std::sync::{
 use axum::{extract::State, http::StatusCode, response::IntoResponse};
 use eventsourcingdb::Supervision;
 
-/// Whether the application is ready: the persisted events of the event store were verified, and the projections of
-/// every bounded context on `EventSourcingDB` run.
+/// Whether the application is ready: it was marked ready, and the projections of every bounded context on
+/// `EventSourcingDB` run.
 #[derive(Clone, Default)]
 pub struct ReadinessState {
     ready: Arc<AtomicBool>,
@@ -31,7 +31,7 @@ impl ReadinessState {
     }
 }
 
-/// A readiness probe that reports whether persisted events are compatible and projections run.
+/// A readiness probe that reports whether the application was marked ready and its projections run.
 #[utoipa::path(
     get,
     path = "/readyz",

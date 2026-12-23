@@ -15,10 +15,6 @@ serve_openapi_enabled: true
 feature:
   kms: true
 
-event_store:
-  type: "postgres"
-  # connection_string <== injected through `UNICORE__EVENT_STORE__CONNECTION_STRING`
-
 application_url: "http://localhost:3033"
 
 did_methods:

@@ -60,7 +60,7 @@ impl Access {
         .map_err(LibraryError::Authorization)
     }
 
-    /// Checks whether the caller may ask the query of `V`, for `resource_id`, as `cqrs-es`'s query handler does.
+    /// Checks whether the caller may ask the query of `V`, for `resource_id`, as `cqrs-es`'s query handler did.
     ///
     /// # Errors
     ///

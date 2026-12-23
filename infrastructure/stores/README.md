@@ -1,29 +1,13 @@
 # Event Store Infrastructure
 
-Implementations of event sourcing and view projection stores for use by bounded contexts.
+What the bounded contexts share to store their events.
 
 ## Available Stores
 
-- **eventsourcingdb** — what the bounded contexts on ArchitectureKit and EventSourcingDB share
-- **mongodb** — MongoDB-backed event store and view repository
+- **eventsourcingdb** — what the bounded contexts on ArchitectureKit and EventSourcingDB share: connecting from the
+  `eventsourcingdb` section, subject IDs, the size check, executing a command with its log lines, telling a refusal
+  from a store failure, reading one's own writes, supervising projections, and a database for tests
 
-## Usage
-
-Bounded contexts depend on `shared-kernel` factory traits (`CommandHandlerFactory`, `ViewRepositoryFactory`) rather than concrete store implementations. Store implementations provide these traits, enabling simple dependency injection during application startup.
-
-### Example
-
-```rust
-use mongodb::MongoDBStore;
-
-let store = MongoDBStore::new("mongodb://localhost:27017").await;
-let handler = store.create_handler::<MyAggregate>(services, queries).await;
-```
-
-## Adding a New Store
-
-1. Create a new crate (`your-backend-store`)
-2. Implement `CommandHandlerFactory` and `ViewRepositoryFactory` from `shared-kernel`
-3. Wire the store into the application startup
-
-See `mongodb` for a reference implementation.
+Every bounded context runs on EventSourcingDB
+([ADR 0013](../../docs/adr/0013-architecturekit-and-eventsourcingdb-as-foundation.md)). Each one builds its own
+`Store`, deciders and projections with this crate; there is no other store to choose.

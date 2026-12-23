@@ -2,7 +2,7 @@
 #
 # Deliberately separate from `compose.yaml` rather than an override of it:
 #   - its own project name, so a fuzz run never disturbs a local development stack;
-#   - no pgadmin, no persistent volumes, no event publishers;
+#   - no persistent volumes, no event publishers;
 #   - an internal network without a route to the outside, so no generated request reaches a third
 #     party, whatever URL or domain it carries. Readiness checks and seeding therefore run inside the
 #     network too, from the Schemathesis container.
@@ -14,24 +14,6 @@ networks:
     internal: true
 
 services:
-  fuzz-postgres:
-    image: postgres:17
-    networks: [fuzz]
-    environment:
-      POSTGRES_DB: fuzz
-      POSTGRES_USER: fuzz_user
-      POSTGRES_PASSWORD: fuzz_pass
-    volumes:
-      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
-    # The event store is thrown away after every run, so it never needs to touch a disk.
-    tmpfs:
-      - /var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U fuzz_user -d fuzz"]
-      interval: 2s
-      timeout: 3s
-      retries: 30
-
   fuzz-eventsourcingdb:
     image: thenativeweb/eventsourcingdb:1.3.0
     networks: [fuzz]
@@ -52,16 +34,12 @@ services:
     # UniCore does not start until EventSourcingDB answers, which takes a moment after its container started.
     restart: on-failure
     depends_on:
-      fuzz-postgres:
-        condition: service_healthy
       fuzz-eventsourcingdb:
         condition: service_started
     environment:
       UNICORE__PROFILE: development
       UNICORE__CONFIG_FILE: /app/config.yaml
       UNICORE__APPLICATION_URL: "http://localhost:3033"
-      UNICORE__EVENT_STORE__TYPE: postgres
-      UNICORE__EVENT_STORE__CONNECTION_STRING: postgresql://fuzz_user:fuzz_pass@fuzz-postgres:5432/fuzz
       UNICORE__EVENTSOURCINGDB__URL: http://fuzz-eventsourcingdb:3000
       # Throwaway instance, throwaway token. Never reuse this value anywhere else.
       UNICORE__EVENTSOURCINGDB__API_TOKEN: "fuzz-only-eventsourcingdb-token"

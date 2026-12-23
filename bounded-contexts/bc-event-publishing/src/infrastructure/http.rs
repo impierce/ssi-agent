@@ -202,14 +202,6 @@ impl HttpEventPublisherWorker {
                     );
                     continue;
                 }
-                Err(err) => {
-                    tracing::error!(
-                        publisher_id = %self.id,
-                        error = %err,
-                        "HTTP event publisher worker encountered event bus error"
-                    );
-                    continue;
-                }
             };
 
             let target_host = self.target_host.as_deref().unwrap_or("<unknown>");

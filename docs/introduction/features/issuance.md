@@ -80,10 +80,3 @@ and offer before retrying. The HTTP endpoint generates fresh identifiers on ever
 and does not provide idempotent retries. Persistence conflicts return 503; template,
 schema, and credential errors retain the same problem types as normal issuance.
 
-For PostgreSQL, new databases receive `reissuance` and `all_reissuances` view tables
-from `agent_application/docker/db/init.sql`. Existing databases must have both added
-before enabling this endpoint. Apply the two corresponding `CREATE TABLE` definitions
-from that initialization file to the existing database; do not rerun the full file.
-The command-line `psql` client can apply the selected definitions after review. Each
-table requires `view_id text PRIMARY KEY`, `version bigint NOT NULL CHECK (version >= 0)`,
-and `payload json NOT NULL`. Restart the application after applying the schema update.

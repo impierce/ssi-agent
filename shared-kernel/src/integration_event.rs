@@ -1,7 +1,5 @@
 use crate::event_bus::CloudEvent;
-use cqrs_es::{Aggregate, EventEnvelope};
 use serde::{de::DeserializeOwned, Serialize};
-use std::collections::HashMap;
 use std::fmt::Write as _;
 
 /// Static documentation metadata for a group of [`IntegrationEvent`] variants (typically one enum per bounded context).
@@ -198,32 +196,6 @@ pub trait IntegrationEvent: Serialize + Send + Sync + 'static {
             _ => Err(err),
         })
     }
-
-    /// Projects this integration event into a CNCF [`CloudEvent`] v1.0 preserving the originating
-    /// [`EventEnvelope<A>`]'s deterministic `id` (`{A::TYPE}:{aggregate_id}:{sequence}`),
-    /// `timestamp`, and caller provenance (`callerid`, `callertype`).
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`serde_json::Error`] if serialization of `self` into a JSON value fails.
-    fn into_projected_cloud_event<A: Aggregate>(
-        self,
-        envelope: &EventEnvelope<A>,
-    ) -> Result<CloudEvent, serde_json::Error>
-    where
-        Self: Sized,
-    {
-        let caller_id = envelope.metadata.get("callerid").filter(|s| !s.is_empty()).cloned();
-        let caller_type = envelope.metadata.get("callertype").filter(|s| !s.is_empty()).cloned();
-        let mut cloud_event = self.into_cloud_event(caller_id, caller_type)?;
-        cloud_event.id = format!("{}:{}:{}", A::TYPE, envelope.aggregate_id, envelope.sequence);
-        cloud_event.time = envelope
-            .metadata
-            .get("timestamp")
-            .and_then(|timestamp_str| chrono::DateTime::parse_from_rfc3339(timestamp_str).ok())
-            .map(|datetime| datetime.with_timezone(&chrono::Utc));
-        Ok(cloud_event)
-    }
 }
 
 /// The integration events of a bounded context on `EventSourcingDB`, for the integration event stream of the
@@ -260,124 +232,6 @@ impl ContextIntegrationEvents {
     pub fn event_types(&self) -> impl Iterator<Item = &'static str> {
         self.docs.variants.iter().map(|variant| variant.event_type)
     }
-}
-
-/// Implemented by [`Aggregate`]s whose domain events project into public [`IntegrationEvent`]s.
-///
-/// Aggregates that only emit private internal domain events do not implement this trait.
-pub trait ProjectIntegrationEvent: Aggregate {
-    /// The public [`IntegrationEvent`] enum that this aggregate's domain events project into.
-    type IntegrationEvent: IntegrationEvent;
-
-    /// Projects a domain [`EventEnvelope`] for this aggregate into a public [`CloudEvent`],
-    /// returning `None` if the domain event has no public integration event mapping.
-    fn project_integration_event(envelope: &EventEnvelope<Self>) -> Option<CloudEvent>;
-}
-
-/// Type-erased descriptor for projecting persisted domain events of a specific [`Aggregate`] into
-/// public [`CloudEvent`]s when reading from a persistent store (such as `MongoDB` Change Streams
-/// or historical catch-up queries).
-#[derive(Clone, Copy)]
-pub struct EventProjector {
-    aggregate_type: &'static str,
-    docs: &'static IntegrationEventGroupDoc,
-    project: fn(&str, usize, serde_json::Value, HashMap<String, String>) -> Option<CloudEvent>,
-}
-
-impl EventProjector {
-    #[must_use]
-    pub const fn for_aggregate<A>() -> Self
-    where
-        A: ProjectIntegrationEvent,
-        A::Event: DeserializeOwned,
-    {
-        Self {
-            aggregate_type: A::TYPE,
-            docs: &<A::IntegrationEvent as IntegrationEvent>::DOCS,
-            project: project_stored_event::<A>,
-        }
-    }
-
-    /// A projector of the integration events `E` of an aggregate that no event store of `cqrs-es` holds events of,
-    /// such as one of a bounded context on `EventSourcingDB`: it documents the events and makes their types known, and
-    /// projects no stored event. Its events reach the event bus another way.
-    #[must_use]
-    pub const fn documented<E: IntegrationEvent>(aggregate_type: &'static str) -> Self {
-        Self {
-            aggregate_type,
-            docs: &E::DOCS,
-            project: project_nothing,
-        }
-    }
-
-    #[must_use]
-    pub const fn aggregate_type(&self) -> &'static str {
-        self.aggregate_type
-    }
-
-    #[must_use]
-    pub const fn source(&self) -> &'static str {
-        self.docs.source
-    }
-
-    #[must_use]
-    pub const fn docs(&self) -> &'static IntegrationEventGroupDoc {
-        self.docs
-    }
-
-    #[must_use]
-    pub fn project(
-        &self,
-        aggregate_id: &str,
-        sequence: usize,
-        payload: serde_json::Value,
-        metadata: HashMap<String, String>,
-    ) -> Option<CloudEvent> {
-        (self.project)(aggregate_id, sequence, payload, metadata)
-    }
-}
-
-fn project_nothing(
-    _aggregate_id: &str,
-    _sequence: usize,
-    _payload: serde_json::Value,
-    _metadata: HashMap<String, String>,
-) -> Option<CloudEvent> {
-    None
-}
-
-/// Collects the deduplicated [`IntegrationEventGroupDoc`] metadata from a slice of [`EventProjector`]s,
-/// preserving the registration order of the first aggregate for each integration event group.
-#[must_use]
-pub fn collect_projector_docs(projectors: &[EventProjector]) -> Vec<IntegrationEventGroupDoc> {
-    let mut groups: Vec<IntegrationEventGroupDoc> = Vec::new();
-    for projector in projectors {
-        let doc = *projector.docs();
-        if !groups.iter().any(|existing| existing.name == doc.name) {
-            groups.push(doc);
-        }
-    }
-    groups
-}
-
-fn project_stored_event<A>(
-    aggregate_id: &str,
-    sequence: usize,
-    payload: serde_json::Value,
-    metadata: HashMap<String, String>,
-) -> Option<CloudEvent>
-where
-    A: ProjectIntegrationEvent,
-    A::Event: DeserializeOwned,
-{
-    let payload: A::Event = serde_json::from_value(payload).ok()?;
-    let envelope = EventEnvelope {
-        aggregate_id: aggregate_id.to_string(),
-        sequence,
-        payload,
-        metadata,
-    };
-    A::project_integration_event(&envelope)
 }
 
 #[cfg(test)]

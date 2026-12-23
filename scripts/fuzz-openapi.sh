@@ -2,7 +2,7 @@
 #
 # Fuzz the HTTP API against its own generated OpenAPI specification.
 #
-# Boots a disposable UniCore instance (agent + Postgres) with Docker Compose on a network without a
+# Boots a disposable UniCore instance (agent + EventSourcingDB) with Docker Compose on a network without a
 # route to the outside, seeds it with resources, points Schemathesis at `agent_api_http/openapi.yaml`
 # (or `openapi-full.yaml` with `FUZZ_SPEC=full`), and tears everything down again. The specification
 # is the one committed in this repository; CI already guarantees it is in sync with the

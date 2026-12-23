@@ -10,8 +10,6 @@ publish.workspace = true
 
 [dependencies]
 agent_macros = { path = "../agent_macros" }
-# `test_utils` dependencies
-model-conformance = { path = "../model-conformance", optional = true }
 shared-kernel.workspace = true
 
 anyhow.workspace = true
@@ -19,11 +17,9 @@ async-trait.workspace = true
 base64.workspace = true
 chrono.workspace = true
 config = { version = "0.14" }
-cqrs-es.workspace = true
 dotenvy = { version = "0.15" }
 flate2.workspace = true
 identity-kit.workspace = true
-indexmap.workspace = true
 jsonwebtoken.workspace = true
 oid4vc-core.workspace = true
 oid4vci.workspace = true
@@ -37,14 +33,12 @@ serde_with.workspace = true
 strum = { version = "0.26", features = ["derive"] }
 temp-env = "0.3"
 thiserror.workspace = true
-time = { version = "0.3", features = ["formatting"] }
 tracing.workspace = true
 url.workspace = true
 utoipa.workspace = true
 
 [dev-dependencies]
 agent_shared = { path = ".", features = ["test_utils"] }
-shared-kernel = { workspace = true, features = ["test-utils"] }
 
 oid4vc-core = { workspace = true, features = ["test-utils"] }
 serial_test = "3.0"
@@ -53,4 +47,4 @@ wiremock.workspace = true
 
 [features]
 local_development = []
-test_utils = ["dep:model-conformance"]
+test_utils = []

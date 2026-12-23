@@ -344,7 +344,7 @@ impl Library {
         }
     }
 
-    /// Executes `command` with `decider`, logged as the command handler of `cqrs-es` logs it.
+    /// Executes `command` with `decider`, logged as the command handler of `cqrs-es` logged it.
     pub(crate) async fn execute<C, S, D>(
         &self,
         decider: &architecturekit::Decider<C, S, D>,

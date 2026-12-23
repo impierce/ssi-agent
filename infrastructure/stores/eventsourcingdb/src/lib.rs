@@ -1,6 +1,6 @@
 //! What every bounded context that runs on `ArchitectureKit` and `EventSourcingDB` needs alike: connecting from the
 //! `eventsourcingdb` section of the configuration ([`connection`]), the IDs of subjects ([`id`]), segments of subjects for IDs of any form ([`segment`]), the size limit of an
-//! event ([`size`]), executing a command with the log lines of the command handler of `cqrs-es` and telling the
+//! event ([`size`]), executing a command with the log lines the command handler of `cqrs-es` wrote and telling the
 //! failures of the store apart ([`execute`]), reading one's own writes ([`read_your_writes`]), watching the projections ([`supervision`]), the progress of a consumer of events ([`progress`]), and a real database
 //! for tests (`test_database`, feature `test_utils`).
 

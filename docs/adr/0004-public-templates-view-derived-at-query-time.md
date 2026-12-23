@@ -1,6 +1,6 @@
 # ADR 0004: Derive the Public Templates View at Query Time
 
-**Status**: Accepted
+**Status**: Accepted; the options are described in terms of the foundation before [ADR 0013](./0013-architecturekit-and-eventsourcingdb-as-foundation.md), whose read models are in memory and built by replay. The decision holds: `public_templates` of `bc-library` derives the list at query time from its read model of all templates
 **Date**: 2026-08-21
 **Context**: Read model backing the `GET /public/templates` endpoint
 
