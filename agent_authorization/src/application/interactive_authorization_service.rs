@@ -93,6 +93,12 @@ impl InteractiveAuthorizationService {
                     return Err(InteractiveAuthorizationError::MissingCodeChallengeError);
                 }
 
+                // A method alone does not bind the code: without a `code_challenge`, the code is redeemable with no
+                // `code_verifier`, dropping the PKCE protection the client requires.
+                if authorization_request.code_challenge.is_none() {
+                    return Err(InteractiveAuthorizationError::MissingCodeChallengeError);
+                }
+
                 // todo: add code_challenge validation
             }
         }
