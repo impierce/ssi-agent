@@ -1,6 +1,7 @@
 use crate::state::IssuanceState;
-use agent_shared::config::config;
+use agent_shared::config::{config, get_preferred_did_method, get_preferred_signing_algorithm};
 use jsonwebtoken::{decode, Validation};
+use oid4vc_core::Sign;
 use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
 use thiserror::Error;
@@ -44,8 +45,21 @@ impl AccessTokenValidationService {
         let algorithm = jwt.alg;
         let kid = jwt.kid.as_ref().ok_or(AccessTokenValidationError::InvalidToken)?;
 
-        // In a real system, you would resolve the key based on the JWT's `kid` header.
-        // For now, we assume a default key known to the issuer.
+        // The access token is minted by this instance (see `TokenIssuanceService::issue_token`), so its `kid` must
+        // name this instance's own issuer verification method. Without this check, a token signed by any resolvable
+        // key (`did:key`, `did:jwk`, `did:web`) is accepted, letting anyone mint a token for an offer they know.
+        let expected_kid = state
+            .subject
+            .key_id(
+                &get_preferred_did_method().to_string(),
+                get_preferred_signing_algorithm(),
+            )
+            .await
+            .ok_or(AccessTokenValidationError::KidResolutionError)?;
+        if *kid != expected_kid {
+            return Err(AccessTokenValidationError::InvalidToken);
+        }
+
         let public_key_jwk = state
             .subject
             .resolve_public_key(kid)
