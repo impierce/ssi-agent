@@ -116,7 +116,10 @@ impl ReadModelAdapter for HttpAdapter {
                 get(document_keys_router((Arc::clone(&state), keys)), "/v0/get-signing-keys").await
             }
             "get-verification-method-of-key" => {
-                let method = identity.verification_method_of_key(&parameter(&query, "key_id")?).await;
+                let method = identity
+                    .verification_method_of_key(&parameter(&query, "key_id")?)
+                    .await
+                    .map_err(|error| error.to_string())?;
                 serde_json::to_value(method).map_err(|error| error.to_string())
             }
             "get-all-connections" => {
