@@ -9,6 +9,7 @@ use crate::facade::{Failure, Issuance, Settings};
 use crate::services::Services;
 use crate::test_database::Database;
 use crate::test_utils::{fixed_services, ManualClock, PlainSigner};
+use architecturekit::eventsourcingdb::event::EventCandidate;
 use architecturekit::eventsourcingdb::request_options::ReadEventsOptions;
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use futures::TryStreamExt as _;
@@ -94,6 +95,17 @@ pub(crate) async fn stored(database: &Database) -> Vec<StoredEvent> {
         .try_collect()
         .await
         .unwrap()
+}
+
+/// Writes an event no state has a rule for on `subject`: from then on, reading the whole subject into a state fails.
+pub(crate) async fn write_unreadable(database: &Database, subject: &str) {
+    let event = EventCandidate::builder()
+        .source(SOURCE.to_string())
+        .subject(subject.to_string())
+        .ty("com.example.unreadable".to_string())
+        .data(serde_json::json!({}))
+        .build();
+    database.client().write_events(vec![event], vec![]).await.unwrap();
 }
 
 /// The types of the events stored, without the prefix of the context.
@@ -441,8 +453,7 @@ mod status_lists {
     use super::*;
     use crate::error::StatusListError;
     use crate::facade::StatusListEntry;
-    use crate::status_list::{empty_list, IndexAdded, StatusListCreated, LIMIT};
-    use architecturekit::eventsourcingdb::event::EventCandidate;
+    use crate::status_list::{empty_list, IndexAdded, IndexUpdated, StatusListCreated, LIMIT};
     use identity_kit::status_list::{StatusListToken, StatusType};
 
     /// Writes the list `id` with `used` indices in use, as the deciders would have, but without them.
@@ -644,6 +655,32 @@ mod status_lists {
         ));
         assert_eq!(issuance.status_list_token("unknown").await.unwrap(), None);
         assert_eq!(issuance.status_list_token("no/list").await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn the_token_is_made_from_the_last_event_of_the_list_alone() {
+        let database = Database::start().await;
+        let subject = "/issuance/status-list/list-1";
+        list_with_indices_in_use(&database, "list-1", vec![7]).await;
+        write_unreadable(&database, subject).await;
+        let updated = EventCandidate::builder()
+            .source(SOURCE.to_string())
+            .subject(subject.to_string())
+            .ty("com.impierce.unicore.issuance.status-list.index-updated".to_string())
+            .data(
+                serde_json::to_value(IndexUpdated {
+                    id: "list-1".to_string(),
+                    status_list: empty_list(),
+                    index: 7,
+                    status: StatusType::INVALID,
+                })
+                .unwrap(),
+            )
+            .build();
+        database.client().write_events(vec![updated], vec![]).await.unwrap();
+        let issuance = start(&database).await;
+
+        assert!(issuance.status_list_token("list-1").await.unwrap().is_some());
     }
 
     #[tokio::test]

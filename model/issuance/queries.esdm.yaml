@@ -76,7 +76,8 @@ scope:
 description: >-
   Serves a status list as a Status List Token: `GET /ietf-oauth-token-status-list/<status_list_id>`, as
   `application/statuslist+jwt`, gzip-encoded if the request allows it. Public and not authorized. Answered from the
-  state of the list's subject; an ID that is no segment of a subject names no list.
+  last event of the list's subject, which carries the whole list, since a public route must not read the history of a
+  list on every request; an ID that is no segment of a subject names no list.
 readModel: status-lists
 parameters:
   type: object
@@ -404,8 +405,9 @@ scope:
   domain: unicore
   boundedContext: issuance
 description: >-
-  Serves a credential offer by reference: `GET /openid4vci/credential-offer/<offer_id>`. Public. It reads the states
-  of the public offer and of the offer (`agent_issuance` read the views of both).
+  Serves a credential offer by reference: `GET /openid4vci/credential-offer/<offer_id>`. Public. It reads the state
+  of the public offer from its events, and the offer from the `offers` read model, since a public route must not read
+  every issuance of an offer on every request; an offer the read model does not show is read from its events.
 readModel: offers
 parameters:
   type: object

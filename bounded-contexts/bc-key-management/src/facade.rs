@@ -503,14 +503,13 @@ pub(crate) enum RecordFailure {
     Written(KeyManagementError),
 }
 
-/// Whether a key whose record failed with `cause` may be recorded nonetheless: the store cannot tell whether it wrote,
-/// or the key's subject changed or was found recorded, as when another request adopted the key by its label while it
-/// was being created.
+/// Whether a key whose record failed with `cause` may be recorded nonetheless: the store failed in any way, so it may
+/// have written the event or not have shown one written before, or the key was found recorded. Another request may have
+/// adopted the key by its label while it was being created.
 fn may_be_recorded(cause: &KeyManagementError) -> bool {
     matches!(
         cause,
-        KeyManagementError::Store(StoreFailure::OutcomeUnknown(_) | StoreFailure::Conflict)
-            | KeyManagementError::Key(KeyError::AlreadyRecorded)
+        KeyManagementError::Store(_) | KeyManagementError::Key(KeyError::AlreadyRecorded)
     )
 }
 

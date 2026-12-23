@@ -50,6 +50,11 @@ provider was being removed. Such a key, recorded with other STACKIT settings, is
 with those settings, and a provider that has keys cannot be removed to change them: the keys of one key ring at a time
 can be recorded. Decide which key ring the provider uses before adopting any key.
 
+A STACKIT KMS key that was rotated needs care. The earlier release signs with the version it recorded (the number at the
+end of `providerKeyId`), but adopting takes the newest enabled version, which has another public key. Compare that number
+with the newest enabled version before adopting. If they differ, disable the newer versions in STACKIT KMS until the key
+is adopted. Do not undo a wrong adoption with `delete-key`: it schedules the key for deletion in STACKIT KMS.
+
 Every key an earlier release recorded is of an algorithm adopting takes: STACKIT KMS keys sign with ES256 only, and AWS
 KMS refused Ed25519 keys from the first release that recorded keys on.
 
@@ -74,7 +79,8 @@ them. After the update, no key has such an `id`:
 - `delete-key` does not see that a newly adopted key backs a verification method until the method is re-added below:
   deleting the key before that is not refused, and would delete the key the method stands for in its provider.
 
-For every verification method in `added_keys`, once its key is adopted again (section 3):
+For every verification method in `added_keys`, once its key is adopted again (section 3), and only if the adopted
+`publicKey` is that of the verification method, since signatures made with a removed method no longer verify:
 
 1. If it is selected in `signing_methods`, deselect it with `POST /v0/deselect-signing-key` for its algorithm; the
    configured issuer key signs meanwhile.
@@ -100,7 +106,7 @@ every method has its key.
 | --- | --- | --- |
 | a provider or key whose record would be an event of more than 64 KiB (a very long name or label) | `201` | `413` `kms#key-provider-too-large` or `kms#key-too-large`; a key created in the provider is deleted again |
 | `POST /v0/create-key` or `POST /v0/adopt-key` while a provider is added or removed | the key is recorded | `503` `persistence#aggregate-conflict`; a created key is deleted from the provider again |
-| `POST /v0/create-key` when EventSourcingDB cannot tell whether it recorded the key | the key is deleted from the provider again; `500` | the key's record is read: `201` if it is recorded, else the key is deleted again and `500` `persistence#outcome-unknown`; if the record cannot be read either, the key is kept in the provider and `500` `persistence#outcome-unknown` names it |
+| `POST /v0/create-key` when EventSourcingDB fails, or cannot tell whether it recorded the key | the key is deleted from the provider again; `500` | the key's record is read: `201` if it is recorded, else the key is deleted again and `500` `persistence#outcome-unknown`; if the record cannot be read either, the key is kept in the provider and `500` `persistence#outcome-unknown` names it |
 | `POST /v0/adopt-key` for a key while `POST /v0/create-key` creates it under that label | the adoption records it, the creation deletes it from the provider | the adoption records it, the creation answers `201` with that key and keeps it |
 | two `POST /v0/adopt-key` for one key at the same time | both record it, under two IDs | one records it, the other answers `503` `persistence#aggregate-conflict` or `409` `kms#key-already-recorded` |
 | `POST /v0/create-key` in the in-memory provider under the label of a recorded key the provider lost on a restart | `201`, a second record | `409` `kms#key-already-recorded`; delete the recorded key first |
