@@ -69,6 +69,9 @@ jobs:
         with:
           save-if: ${{ github.event_name == 'push' }}
 
+      - name: Install EventSourcingDB
+        uses: ./.github/actions/install-eventsourcingdb
+
       - name: Test (allow-localhost)
         run: cargo test -p agent_api_http -p bc-identity -p agent_secret_manager -p bc-event-publishing --features allow-localhost allow_localhost_tests
 

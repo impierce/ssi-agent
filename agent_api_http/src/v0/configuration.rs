@@ -18,7 +18,8 @@ pub struct ConfigurationQuery {
 /// Get application configuration
 ///
 /// Returns the current application configuration. Set `provisioned=true` to return only values
-/// explicitly configured at startup; defaults are omitted from that response.
+/// explicitly configured at startup; defaults are omitted from that response. Secrets are shown as
+/// `<REDACTED>`, and the username, the password and the query values of a URL as `REDACTED`.
 // TODO: Replace the generic object schema with a public schema for the application configuration.
 #[utoipa::path(
     get,
@@ -37,9 +38,9 @@ pub async fn configuration(
     debug!(provisioned, "Configuration query");
 
     if provisioned.unwrap_or(false) {
-        Json(config().get_provisioned_config()).into_response()
+        Json(config().redacted_provisioned()).into_response()
     } else {
-        Json(serde_json::json!(config().clone())).into_response()
+        Json(config().redacted()).into_response()
     }
 }
 

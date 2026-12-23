@@ -350,7 +350,7 @@ differently is in `BEHAVIOUR-CHANGES.md`, section "Cut-over".
 | Where do the code that reaches outside and the protocol types go? | Into `bc-verification`, with `git mv`: `services.rs` (`VerificationServices`), `generic_oid4vc.rs`; changed where the lints of the workspace asked (`#[must_use]`, no wildcard arms, backticks). | A crate of their own | One crate per bounded context. |
 | How do the integration events reach the event bus? | `VerificationBridge`, a projection of ArchitectureKit on the request events (`Verification::start_request_projection`) in the application, as `ConnectionBridge` and `TemplateBridge`: it numbers every event of a request from the first and learns the request's ID from its `created` (`IntegrationEvents`), and publishes those after the revision of the read model at start. The event projector of `authorization_request` only documents them (`EventProjector::documented`). The cut-over of event publishing removed the bridge (`model/event-publishing/FINDINGS.md`, section 10); `Verification::start_request_projection` and `Verification::revision`, which only it used, were removed after the removal of the previous foundation (`model/FINDINGS.md`, section 8). | A projection inside the facade | One bridge per context, in the application, which owns the event bus. |
 | When does the context start? | After the holder context, before the authorization context, which asks it for OpenID4VP requests; the bridge starts right after it. | With the contexts on the event store | It needs no event store any more. |
-| What becomes of the stored events of `agent_verification`? | They stay in the event store, unread; the verification of persisted events accepts `authorization_request` unread (`retired`). | Carry them over | By decision of the team for every context; requests are answered within minutes (V-B-15). |
+| What becomes of the stored events of `agent_verification`? | They stay in the event store, unread; the verification of persisted events accepts `authorization_request` unread (`retired`); since the removal of the event store UniCore neither opens nor checks it (`model/BEHAVIOUR-CHANGES.md`, B-36). | Carry them over | By decision of the team for every context; requests are answered within minutes (V-B-15). |
 | What do the model's annotations name? | `unicore.rust-type`, `unicore.rust-views`, `unicore.rust-fn` and `unicore.crate` name `bc-verification` and the bridge of the application; `unicore.event-type` and `unicore.event-version` are removed; `unicore.aggregate-type` stays, as the retired aggregate type. | Keep the names of `agent_verification` | As for the other contexts. |
 | Which tests need a database? | All database tests of `bc-verification`, the routes in `agent_api_http` (one database per test; the interactive authorization tests run the verification and authorization contexts on one database), the read-model scenarios through HTTP (`agent_api_http/tests/verification.rs`) and the application tests run in every test run; `docker-tests` of `bc-verification` keeps `runs_on_a_database_in_a_container`. | Behind `docker-tests` | As decided for the other contexts. |
 
@@ -382,8 +382,8 @@ applicable.
 | `agent_api_http` `v0/verification/relying_party/redirect.rs` | 2 (4 cases) | 0 | 2 | 0 | `invalid_authorization_responses_are_client_errors` unchanged on the facade; `test_redirect_endpoint` with a SIOPv2 request (see above), its event delivery in `the_application_bridges_the_verification_events_after_its_start` |
 | `agent_api_http` `v0/verification/error.rs` | 2 | 0 | 2 | 0 | the same mappings, on the errors of `bc-verification`, with `TooLarge`; one test added for `VerificationError` |
 | `agent_api_http` `v0/authorization/authorization_server/par.rs` | 5 | 0 | 5 | 0 | the interactive tests with the adapter over the facade, the verification and authorization contexts on one database; `test_interactive_authorization_request_flow` stays ignored, as before |
-| `agent_application` `integration_projector.rs` | 1 | 0 | 1 | 0 | `projects_verification_events` became `verification_events_are_documented_and_not_projected_from_the_event_store` |
-| `agent_application` `event_verification.rs` | 0 | | | | `retired_verification_events_are_accepted_unread`, new |
+| `agent_application` `integration_projector.rs` | 1 | 0 | 1 | 0 | `projects_verification_events` became `verification_events_are_documented_and_not_projected_from_the_event_store`, which went with the event projectors at the cut-over of event publishing; `the_contexts_with_integration_events_are_listed_with_their_types` (`integration_events.rs`) checks the listing since |
+| `agent_application` `event_verification.rs` | 0 | | | | `retired_verification_events_are_accepted_unread`, new; no test since the removal of the event store, with which the check went (`model/BEHAVIOUR-CHANGES.md`, B-36) |
 
 The `README.md` of the aggregate of `agent_verification`, which listed its fields, is not moved: the model describes
 them.
@@ -393,7 +393,10 @@ Unrecorded differences found by the ported tests: none.
 New tests at the cut-over: `the_protocol_routes_answer_as_before` and `the_protocol_routes_answer_the_recorded_bug_fixes`
 (written against `agent_verification` first), `the_bridge_publishes_the_events_after_its_start_numbered_per_request`,
 `the_application_bridges_the_verification_events_after_its_start`, `retired_verification_events_are_accepted_unread`,
-`every_verification_error_maps_to_a_problem_type`, the read-model scenarios through HTTP.
+`every_verification_error_maps_to_a_problem_type`, the read-model scenarios through HTTP. Two of them are gone:
+`the_bridge_publishes_the_events_after_its_start_numbered_per_request` with the bridge, at the cut-over of event
+publishing (`model/event-publishing/BEHAVIOUR-CHANGES.md`, P-B-12), and
+`retired_verification_events_are_accepted_unread` with the check of the event store (`model/BEHAVIOUR-CHANGES.md`, B-36).
 
 Verified: `cargo test --workspace` with the binary of EventSourcingDB 1.3.0; clippy of the workspace; the OpenAPI
 documents regenerated (one change: the description of the `413` of `POST /v0/authorization_requests` names a request or

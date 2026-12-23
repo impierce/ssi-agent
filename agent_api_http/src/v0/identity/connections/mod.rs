@@ -45,6 +45,7 @@ pub struct AddConnectionEndpointRequest {
         (status = 400, description = "Malformed JSON request body"),
         (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the connection is too large to be kept, with what the issuer's DIDs link: an event of it would exceed 64 KiB"),
         (status = 502, description = "The credential issuer metadata of the URL could not be fetched"),
+        (status = 503, description = crate::error::AGGREGATE_CONFLICT_RESPONSE),
     )
 )]
 #[axum_macros::debug_handler]
@@ -168,6 +169,7 @@ pub struct SyncConnectionRequest {
         (status = 404, description = "Connection not found"),
         (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the connection is too large to be kept, with what the issuer's DIDs link: an event of it would exceed 64 KiB"),
         (status = 502, description = "The credential issuer metadata of the connection could not be fetched"),
+        (status = 503, description = crate::error::AGGREGATE_CONFLICT_RESPONSE),
     )
 )]
 #[axum_macros::debug_handler]
@@ -204,6 +206,7 @@ pub struct AcceptConnectionChangesRequest {
         (status = 400, description = "Malformed JSON request body"),
         (status = 404, description = "Connection not found"),
         (status = 422, description = "Request body does not match the expected schema"),
+        (status = 503, description = crate::error::AGGREGATE_CONFLICT_RESPONSE),
     )
 )]
 pub(crate) async fn accept_connection_changes(
@@ -239,6 +242,7 @@ pub struct RemoveConnectionRequest {
         (status = 400, description = "Malformed JSON request body"),
         (status = 404, description = "Connection not found"),
         (status = 422, description = "Request body does not match the expected schema"),
+        (status = 503, description = crate::error::AGGREGATE_CONFLICT_RESPONSE),
     )
 )]
 pub(crate) async fn remove_connection(

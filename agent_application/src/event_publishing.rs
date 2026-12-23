@@ -14,6 +14,8 @@ use tracing::info;
 /// The event publishing context, running: the stream, the context and the workers of its publishers.
 pub(crate) struct Running {
     pub(crate) stream: Arc<IntegrationEventStream>,
+    /// The token the stream was started with: cancelling it stops the stream.
+    pub(crate) stream_token: architecturekit::CancellationToken,
     pub(crate) context: Arc<EventPublishing>,
     pub(crate) workers: PublisherWorkers,
 }
@@ -41,15 +43,12 @@ pub(crate) async fn start_event_publishing(contexts: Vec<ContextIntegrationEvent
     let connection = || Connection::from_config(&eventsourcingdb, &public_url);
     let start_timeout = connection().start_timeout;
     let (for_stream, for_context) = (connection(), connection());
+    let stream_token = architecturekit::CancellationToken::new();
     let started = tokio::time::timeout(start_timeout, async move {
-        let stream = IntegrationEventStream::start(
-            for_stream.client,
-            for_stream.source,
-            contexts,
-            architecturekit::CancellationToken::new(),
-        )
-        .await
-        .map_err(|error| error_chain(&error))?;
+        let stream =
+            IntegrationEventStream::start(for_stream.client, for_stream.source, contexts, stream_token.clone())
+                .await
+                .map_err(|error| error_chain(&error))?;
         let settings = Settings::system(stream.known_event_types());
         let allow_local_network_targets = settings.allow_local_network_targets;
         let context = EventPublishing::start(for_context.client, for_context.source, settings)
@@ -68,6 +67,7 @@ pub(crate) async fn start_event_publishing(contexts: Vec<ContextIntegrationEvent
         context.wait_for_workers(&workers);
         Ok::<_, String>(Running {
             stream,
+            stream_token,
             context: Arc::new(context),
             workers,
         })

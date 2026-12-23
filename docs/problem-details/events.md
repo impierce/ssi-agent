@@ -20,13 +20,13 @@ Verify that EventSourcingDB is healthy and reachable from UniCore. Check the app
 
 ## Catch-Up Truncated
 
-This is not an error response but an SSE `truncated` event frame, emitted when historical catch-up stopped early because more events matched than could be sent. The connection continues into the live stream, so events between the last one replayed and the moment the subscription opened were not delivered.
+This is not an error response but an SSE `truncated` event frame, emitted when historical catch-up stopped early because more events matched than could be sent, so events between the last one replayed and the moment the subscription opened were not delivered.
 
-The frame carries a `resume_after` cursor, both in its payload and as the frame's own `id`. A catch-up without `Last-Event-ID` that stopped on the number of stored events it reads has no cursor: `resume_after` is `null` and the frame has no `id`.
+The frame carries a `resume_after` cursor, both in its payload and as the frame's own `id`, and the response ends after it: the cursor is then the last `id` the client received, and no live event is sent ahead of the events that were cut. A catch-up without `Last-Event-ID` that stopped on the number of stored events it reads has no cursor: `resume_after` is `null`, the frame has no `id`, and the connection continues into the live stream.
 
 ### Resolution
 
-Reconnect using `resume_after` as the `Last-Event-ID` to continue from that point, repeating until no `truncated` frame is emitted. A browser `EventSource` does this automatically, since the cursor is the frame's `id`. Clients maintaining cached projections should instead refresh state against the primary REST API endpoints.
+Reconnect using `resume_after` as the `Last-Event-ID` to continue from that point, repeating until no `truncated` frame is emitted. A browser `EventSource` does this automatically: when the response ends, it reconnects with the last `id` it received, which is the cursor. Clients maintaining cached projections should instead refresh state against the primary REST API endpoints.
 
 ## Delivery guarantees
 

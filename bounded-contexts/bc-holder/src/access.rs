@@ -5,6 +5,7 @@
 //! the same operation names, including the internal steps of the accept flow, which run as [`Caller::Internal`].
 
 use crate::error::{CredentialError, OfferError, PresentationError};
+use eventsourcingdb::WriteRefusal;
 use shared_kernel::authorization::{
     AllowAllAuthorizationChecker, AuthorizationChecker, AuthorizationError, Caller, QueryOperation,
 };
@@ -158,6 +159,9 @@ pub enum StoreError {
     /// The store could not be reached.
     #[error("Database connection error: {0}")]
     Unavailable(BoxError),
+    /// The database refused the write because it accepts no further events. Nothing was written.
+    #[error("Database accepts no further events: {0}")]
+    WritesRefused(WriteRefusal),
     #[error("Unexpected error: {0}")]
     Unexpected(BoxError),
     /// An event read failed its verification.

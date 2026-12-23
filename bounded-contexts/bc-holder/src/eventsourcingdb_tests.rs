@@ -792,8 +792,9 @@ impl architecturekit::State for Nothing {
 }
 
 /// The failures of the store a command can meet are mapped to the errors of the use cases the HTTP API answers with: a
-/// database that cannot be reached to `Unavailable`, data the database refuses to `Unexpected`. A conflict is checked
-/// in `a_decision_on_a_state_that_has_moved_on_fails_with_a_conflict`.
+/// database that cannot be reached to `Unavailable`, data the database refuses to `Unexpected`, a database filled to
+/// its capacity to `WritesRefused`. A conflict is checked in
+/// `a_decision_on_a_state_that_has_moved_on_fails_with_a_conflict`.
 #[tokio::test]
 async fn failures_of_the_store_map_to_holder_errors() {
     let database = Database::start().await;
@@ -826,6 +827,25 @@ async fn failures_of_the_store_map_to_holder_errors() {
         crate::api::store_error(refused, crate::api::offer_error),
         HolderError::Store(StoreError::Unexpected(_))
     ));
+
+    // A database filled to its capacity: only one that runs as a process and reports the capacity of a database
+    // without a licence.
+    let capacity = database.event_capacity().await;
+    if let Some(capacity) = capacity.filter(|capacity| database.is_process() && capacity.capacity == 25_000) {
+        let issuer_url = issuer(&credential_jwt(&services.holder, None).await).await;
+        database.fill(capacity.room()).await;
+        let full = holder
+            .execute_receive_credential_offer(receive(&id(), &issuer_url))
+            .await
+            .unwrap_err();
+        assert!(matches!(full, ExecuteError::Transient(Transient::Other(_))), "{full:?}");
+        assert!(matches!(
+            crate::api::store_error(full, crate::api::offer_error),
+            HolderError::Store(StoreError::WritesRefused(
+                eventsourcingdb::WriteRefusal::CapacityExceeded
+            ))
+        ));
+    }
 
     // A database that has stopped.
     drop(database);

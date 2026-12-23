@@ -141,3 +141,114 @@ async fn the_application_is_not_ready_while_the_projections_of_the_identity_cont
     let (status, _) = get(&app, "/readyz").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
 }
+
+/// The supervisions of what `Contexts::stop` stops: the projections of every context, the reaction of issuance, the
+/// integration event stream and the workers of the event publishers.
+fn supervisions(state: &ApplicationState) -> Vec<eventsourcingdb::Supervision> {
+    let api = &state.api;
+    vec![
+        api.holder_state.as_ref().unwrap().holder.supervision().clone(),
+        api.verification_state
+            .as_ref()
+            .unwrap()
+            .verification
+            .supervision()
+            .clone(),
+        api.authorization_state
+            .as_ref()
+            .unwrap()
+            .authorization
+            .supervision()
+            .clone(),
+        api.identity_state.as_ref().unwrap().identity.supervision().clone(),
+        api.library_state.as_ref().unwrap().library.supervision().clone(),
+        api.issuance_state.as_ref().unwrap().issuance.supervision().clone(),
+        api.events_state
+            .as_ref()
+            .unwrap()
+            .event_publishing
+            .as_ref()
+            .unwrap()
+            .supervision()
+            .clone(),
+        state.library_tasks.supervision().clone(),
+        state.integration_events.supervision().clone(),
+        state.publisher_workers.supervision().clone(),
+    ]
+}
+
+/// What `run` stops once its server has shut down: the projections of every context, the reaction of issuance, the
+/// integration event stream and the workers of the event publishers. They end without a failure.
+#[tokio::test]
+#[serial]
+async fn stopping_the_contexts_stops_every_projection() {
+    let (state, _database) = application_state().await;
+    state.mark_ready();
+    let contexts = state.contexts();
+    let supervisions = supervisions(&state);
+    let app = router(state);
+    let (status, _) = get(&app, "/readyz").await;
+    assert_eq!(status, StatusCode::OK);
+
+    tokio::time::timeout(std::time::Duration::from_secs(10), contexts.stop())
+        .await
+        .expect("the contexts stop");
+
+    for supervision in &supervisions {
+        assert!(!supervision.runs().is_empty(), "{}", supervision.context());
+        for run in supervision.runs() {
+            assert_eq!(
+                run.status().phase,
+                architecturekit::Phase::Stopped,
+                "{} {:?}",
+                supervision.context(),
+                run.name()
+            );
+            assert!(run.error().is_none(), "{} {:?}", supervision.context(), run.name());
+        }
+    }
+    let (status, _) = get(&app, "/readyz").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+/// Every context is told to stop before any of them is waited for: after the first poll of the stop, which waits for
+/// none, the projections of every context stop, so that one that takes long to stop keeps none of the others running.
+#[tokio::test]
+#[serial]
+async fn stopping_the_contexts_tells_every_context_to_stop_before_it_waits_for_one() {
+    let (state, _database) = application_state().await;
+    let contexts = state.contexts();
+    let supervisions = supervisions(&state);
+
+    let mut stop = Box::pin(contexts.stop());
+    assert!(futures::poll!(&mut stop).is_pending(), "nothing has stopped yet");
+
+    let every_run_stopped = || {
+        supervisions.iter().all(|supervision| {
+            supervision
+                .runs()
+                .iter()
+                .all(|run| run.status().phase == architecturekit::Phase::Stopped)
+        })
+    };
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !every_run_stopped() {
+        let running: Vec<_> = supervisions
+            .iter()
+            .filter(|supervision| {
+                supervision
+                    .runs()
+                    .iter()
+                    .any(|run| run.status().phase != architecturekit::Phase::Stopped)
+            })
+            .map(|supervision| supervision.context())
+            .collect();
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "not told to stop by the first poll: {running:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    drop(stop);
+    drop(state);
+}

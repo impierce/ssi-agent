@@ -360,6 +360,12 @@ impl fmt::Debug for Issuance {
     }
 }
 
+impl Drop for Issuance {
+    fn drop(&mut self) {
+        self.token.cancel();
+    }
+}
+
 impl Issuance {
     /// Starts the issuance context on the database of `client`: registers the schemas of the events, starts the
     /// projections, which rebuild the read models from the first event on, and returns once they have caught up.

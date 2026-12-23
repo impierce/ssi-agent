@@ -28,6 +28,7 @@ use std::sync::Arc;
         (status = 422, description = "The credential offer cannot be processed, e.g. it carries no pre-authorized code"),
         (status = 501, description = "The credential issuer requires a flow UniCore does not support yet, or sent a credential format other than a credential JWT or `vc+sd-jwt`"),
         (status = 502, description = "The credential issuer or its authorization server could not be reached, the `vc+sd-jwt` credential it sent does not verify, or, with the holder on EventSourcingDB, the credential it sent is too large to be kept"),
+        (status = 503, description = crate::error::AGGREGATE_CONFLICT_RESPONSE),
     )
 )]
 #[axum_macros::debug_handler]

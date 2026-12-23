@@ -140,7 +140,7 @@ impl From<ConsentError> for PublicError {
 mod tests {
     use super::*;
     use crate::v0::issuance::error::tests::assert_public_errors;
-    use eventsourcingdb::StoreFailure;
+    use eventsourcingdb::{StoreFailure, WriteRefusal};
     use http::StatusCode;
 
     const INVALID_REQUEST: Option<&str> = Some("invalid_request");
@@ -166,6 +166,22 @@ mod tests {
             (UnrequestedTxCodeError, StatusCode::BAD_REQUEST, INVALID_REQUEST),
             (Internal("error".to_string()), StatusCode::INTERNAL_SERVER_ERROR, None),
             (Store(StoreFailure::Conflict), StatusCode::INTERNAL_SERVER_ERROR, None),
+            (
+                Store(StoreFailure::WritesRefused {
+                    cause: WriteRefusal::CapacityExceeded,
+                    source: "refused".into(),
+                }),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                None,
+            ),
+            (
+                Store(StoreFailure::WritesRefused {
+                    cause: WriteRefusal::LicenseInvalid,
+                    source: "refused".into(),
+                }),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                None,
+            ),
         ])
         .await;
     }

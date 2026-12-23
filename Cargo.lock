@@ -2410,6 +2410,8 @@ dependencies = [
  "agent_shared",
  "architecturekit",
  "eventsourcingdb 0.1.0",
+ "futures",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -2421,6 +2423,7 @@ dependencies = [
  "tracing-test",
  "url",
  "uuid",
+ "wiremock",
 ]
 
 [[package]]

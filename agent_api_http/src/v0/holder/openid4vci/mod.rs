@@ -37,6 +37,7 @@ pub(crate) struct CredentialOfferQuery {
     responses(
         (status = 200, description = "Credential offer received"),
         (status = 400, description = "Neither parameter is present, or the credential offer is invalid"),
+        (status = 503, description = crate::error::AGGREGATE_CONFLICT_RESPONSE),
     )
 )]
 #[axum_macros::debug_handler]

@@ -182,24 +182,41 @@ event publishing shares.
   registered (ArchitectureKit asks for a new event type and an upcaster instead). The review of the verification
   context's cut-over added the member `presentation_request_state` to the authorization context's `created`
   (`model/authorization/BEHAVIOUR-CHANGES.md`, A-B-31) without a new type, since no release wrote the earlier one: a
-  database written by an earlier commit of these branches refuses the start and is set up again. Once a release has
-  written events, such a change needs a new event type.
+  database written by an earlier commit of these branches refuses the start and is set up again.
+  [`released-schemas.json`](released-schemas.json) holds the schema of every event type as released, for all contexts,
+  and the test `released_event_schemas_are_unchanged` of `agent_application` fails when a schema in it differs from the
+  one a context registers or its event type is gone; an event type it does not hold passes. UniCore is before 1.0 and
+  breaks between releases by decision, with databases set up anew, so a released schema may change, but only
+  deliberately: either the change comes as a new event type and the released one stays as it is, or the snapshot is
+  written again (`cargo test -p agent_application write_released_schemas -- --ignored`) and the migration guide of the
+  release states that databases have to be set up anew. Writing the snapshot for a release adds the event types new in
+  that release.
 - A state a single event type resets completely is read from its latest event of that type on (`State::from_latest`):
-  so far the verification context's request (`created`) and the issuance context's status list (`index-added`, which carries the whole list and every index in use; `model/issuance/FINDINGS.md`, section 8). In the other contexts, the events that set a state
-  completely are the first or only events of their subjects (a client's registration, a token's issue), or, as every
-  event of a key in key management, of subjects with a few events at most, so reading from the first event costs
-  little more.
+  so far the verification context's request (`created`) and the issuance context's status list (`index-added`, which carries the whole list and every index in use; `model/issuance/FINDINGS.md`, section 8). No other state is read that way, and no context keeps a
+  state cache or snapshots: a command reads its subject from the first event. In the authorization and key management
+  contexts that costs little more, since the events that set a state completely are the first or only events of their
+  subjects (a client's registration, a token's issue), or, as every event of a key in key management, of subjects
+  with a few events at most. These subjects take an event at every call of a command, also at one that changes
+  nothing, and so grow for as long as they are used; each of their commands reads all of their events:
+  - the identity context's profile (`/identity/profile`): one event per field of every `PATCH /v0/profile`;
+  - a connection (`/identity/connection/<id>`): one `synced` per sync, with every validation;
+  - the service of the linked domains (`/identity/service/linked-domains-service`): one event per addition, removal
+    and renewal of its credentials, each with the whole DID configuration resource;
+  - a document (`/identity/document/<id>`): every event carries the whole DID document, and adding a service or
+    setting the status writes one also without a change;
+  - a catalog of the library context: making it public or private and changing its appearance write one at every
+    call.
 - Checks that span two subjects stay races: deleting a key asks the identity context's `documents` read model whether
   a verification method uses it, and no precondition spans the key and the document
   (`model/key-management/FINDINGS.md`, section 8).
-- `/readyz` shows the projections of the holder, verification, authorization, library, identity, issuance, event
-  publishing and (with the `kms` feature flag) key management contexts, the reaction of issuance to templates, the
-  integration event stream and the workers of the publishers, through `eventsourcingdb::Supervision`
+- `/readyz` answers `503`, with an empty body, while a projection of the holder, verification, authorization,
+  library, identity, issuance, event publishing or (with the `kms` feature flag) key management context, the reaction
+  of issuance to templates, the integration event stream or the workers of the publishers has not caught up or has
+  stopped, through `eventsourcingdb::Supervision`
   (`model/BEHAVIOUR-CHANGES.md`, B-34; `model/library/BEHAVIOUR-CHANGES.md`; `model/key-management/BEHAVIOUR-CHANGES.md`,
   K-B-17; `model/identity/BEHAVIOUR-CHANGES.md`, I-B-25; `model/verification/BEHAVIOUR-CHANGES.md`, V-B-16; `model/issuance/BEHAVIOUR-CHANGES.md`, S-B-31; `model/event-publishing/BEHAVIOUR-CHANGES.md`, P-B-12); every context on EventSourcingDB adds its own to
-  `ReadinessState`. The application does not stop the projections on shutdown, since it has no graceful shutdown
-  (`model/FINDINGS.md`, section 7); `LibraryTasks::stop`, `IdentityTasks::stop` and `EventPublishing::stop` exist, but
-  nothing calls them.
+  `ReadinessState`. On `SIGTERM` and `SIGINT` the application shuts its server down and then stops the tasks and the
+  projections of every context (`Contexts::stop`; `model/BEHAVIOUR-CHANGES.md`, B-39).
 - The open question of the identity context: how the start should treat a provisioned profile
   (`model/identity/FINDINGS.md`, section 9). Whether a `did:key` or `did:jwk` document gets a new DID when the
   configured issuer key changes is decided: it does (`model/identity/BEHAVIOUR-CHANGES.md`, I-B-17).

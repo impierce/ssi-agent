@@ -24,6 +24,7 @@ use std::sync::Arc;
         (status = 400, description = "Invalid path parameter"),
         (status = 404, description = "Credential offer not found"),
         (status = 409, description = "The credential offer has already been accepted or rejected"),
+        (status = 503, description = crate::error::AGGREGATE_CONFLICT_RESPONSE),
     )
 )]
 #[axum_macros::debug_handler]

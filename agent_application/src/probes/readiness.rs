@@ -29,6 +29,12 @@ impl ReadinessState {
     fn is_ready(&self) -> bool {
         self.ready.load(Ordering::Acquire) && self.projections.iter().all(Supervision::is_ready)
     }
+
+    /// The supervisions whose projections have to run, in the order they were added.
+    #[cfg(test)]
+    pub(crate) fn projections(&self) -> &[Supervision] {
+        &self.projections
+    }
 }
 
 /// A readiness probe that reports whether the application was marked ready and its projections run.

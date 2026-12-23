@@ -665,6 +665,97 @@ async fn commands_answer_without_waiting_for_a_read_model_that_lags() {
         .is_none());
 }
 
+/// How long the read models may take to show an event written after the database answers again: the longest delay
+/// after which `ArchitectureKit` reads again, one minute, and a margin. The delay doubles from one second with every
+/// failed attempt; the outage of the test is shorter than the first one.
+const CATCH_UP_AFTER_OUTAGE: Duration = Duration::from_secs(75);
+
+/// Runs only with `EVENTSOURCINGDB_BINARY`: a database in a container cannot be started again on its data. While the
+/// database is stopped, a command fails as unavailable and the queries answer from the read models as they were; once
+/// it runs again, on the same data, a command succeeds and the read models follow again, without a new start of the
+/// context.
+#[tokio::test]
+async fn the_read_models_follow_again_after_the_database_was_stopped_and_started_again() {
+    let mut database = Database::start().await;
+    if !database.is_process() {
+        return;
+    }
+    let library = start(&database).await;
+    let access = public();
+    let before = library
+        .create_template(&access, new_template("Before"))
+        .await
+        .unwrap()
+        .into_answer();
+    let catalog = library
+        .create_catalog(&access, display("Before"), CatalogVisibility::Private)
+        .await
+        .unwrap();
+    assert_eq!(library.templates(&access).await.unwrap().len(), 1);
+
+    database.stop();
+    let refused = library.create_template(&access, new_template("During")).await;
+    assert!(
+        matches!(refused, Err(LibraryError::Store(StoreFailure::Unavailable(_)))),
+        "{refused:?}"
+    );
+    let titles = |templates: Vec<crate::views::Template>| -> Vec<String> {
+        let mut titles: Vec<String> = templates.into_iter().map(|template| template.title).collect();
+        titles.sort();
+        titles
+    };
+    assert_eq!(titles(library.templates(&access).await.unwrap()), ["Before"]);
+    assert_eq!(
+        library
+            .template(&access, &before.template_id)
+            .await
+            .unwrap()
+            .map(|template| template.title),
+        Some("Before".to_string())
+    );
+    let catalog_ids = |catalogs: Vec<crate::views::CatalogView>| -> Vec<String> {
+        let mut ids: Vec<String> = catalogs.into_iter().map(|catalog| catalog.catalog_id).collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(
+        catalog_ids(library.catalogs(&access).await.unwrap()),
+        std::slice::from_ref(&catalog.catalog_id)
+    );
+
+    database.start_again().await;
+    let after = library
+        .create_template(&access, new_template("After"))
+        .await
+        .unwrap()
+        .into_answer();
+    let later = library
+        .create_catalog(&access, display("After"), CatalogVisibility::Private)
+        .await
+        .unwrap();
+    let shown = async {
+        loop {
+            let template = library.template(&access, &after.template_id).await.unwrap();
+            let catalogs = library.catalogs(&access).await.unwrap();
+            if template.is_some() && catalogs.len() == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(CATCH_UP_AFTER_OUTAGE, shown)
+        .await
+        .expect("the read models show what was written after the database answers again");
+
+    assert_eq!(titles(library.templates(&access).await.unwrap()), ["After", "Before"]);
+    let mut expected = vec![catalog.catalog_id, later.catalog_id];
+    expected.sort();
+    assert_eq!(catalog_ids(library.catalogs(&access).await.unwrap()), expected);
+    for run in library.supervision().runs() {
+        assert_ne!(run.status().phase, architecturekit::Phase::Stopped, "{:?}", run.name());
+    }
+}
+
 /// Records every request it is asked, and allows it.
 struct Capturing(Arc<Mutex<Vec<AuthorizationRequest>>>);
 
@@ -1008,5 +1099,24 @@ async fn adding_more_template_ids_than_an_event_holds_is_refused_before_reading_
     assert!(
         matches!(refused, Err(LibraryError::Catalog(CatalogError::CatalogTooLarge))),
         "{refused:?}"
+    );
+}
+
+/// A database that accepts no further events may pass, as `ArchitectureKit` sorts it, like a conflict.
+#[test]
+fn a_database_that_accepts_no_further_events_is_a_failure_that_may_pass() {
+    use architecturekit::{Categorized as _, Category};
+    use eventsourcingdb::WriteRefusal;
+
+    for cause in [WriteRefusal::CapacityExceeded, WriteRefusal::LicenseInvalid] {
+        let refused = LibraryError::Store(StoreFailure::WritesRefused {
+            cause,
+            source: "the database refused the write".into(),
+        });
+        assert_eq!(refused.category(), Some(Category::Transient));
+    }
+    assert_eq!(
+        LibraryError::Store(StoreFailure::Conflict).category(),
+        Some(Category::Transient)
     );
 }

@@ -104,8 +104,8 @@ pub const SD_JWT: &str = concat!(
     "c2lnbmF0dXJl~"
 );
 
-/// A `vc+sd-jwt` credential issued by the `did:key` of `holder` about itself, valid until `valid_until`, with its
-/// `name` selectively disclosable and disclosed.
+/// A `vc+sd-jwt` credential issued by the `did:key` of `holder` about itself, valid from 1 January 2024 until
+/// `valid_until`, with its `name` selectively disclosable and disclosed.
 #[cfg(any(test, feature = "test_utils"))]
 #[allow(clippy::missing_panics_doc, reason = "a test helper")]
 pub async fn issue_vc_sd_jwt(
@@ -113,6 +113,19 @@ pub async fn issue_vc_sd_jwt(
     valid_until: chrono::DateTime<chrono::Utc>,
 ) -> SdJwt {
     use chrono::TimeZone as _;
+
+    let valid_from = chrono::Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap();
+    issue_vc_sd_jwt_valid_from(holder, valid_from, valid_until).await
+}
+
+/// [`issue_vc_sd_jwt`], valid from `valid_from`.
+#[cfg(any(test, feature = "test_utils"))]
+#[allow(clippy::missing_panics_doc, reason = "a test helper")]
+pub async fn issue_vc_sd_jwt_valid_from(
+    holder: &agent_secret_manager::subject::Subject,
+    valid_from: chrono::DateTime<chrono::Utc>,
+    valid_until: chrono::DateTime<chrono::Utc>,
+) -> SdJwt {
     use identity_kit::{
         did::Did,
         sd_jwt_vc::SdJwtCredentialV2Builder,
@@ -125,7 +138,7 @@ pub async fn issue_vc_sd_jwt(
     let kid = holder.key_id("did:key", algorithm).await.unwrap();
     let credential = CredentialV2::new(did.clone(), Subject::new(did).with_property("name", "Example LLC"))
         .with_type("OrganizationCredential")
-        .with_valid_from(chrono::Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap())
+        .with_valid_from(valid_from)
         .with_valid_until(valid_until);
     SdJwtCredentialV2Builder::new(credential)
         .with_kid(kid)

@@ -1,4 +1,6 @@
-use crate::error::{aggregate_conflict, database_connection_error, type_url, unexpected_error, IntoApiErrorExt};
+use crate::error::{
+    aggregate_conflict, database_connection_error, type_url, unexpected_error, writes_refused, IntoApiErrorExt,
+};
 use bc_library::error::{CatalogError, TemplateError};
 use bc_library::facade::LibraryError;
 use eventsourcingdb::StoreFailure;
@@ -23,6 +25,7 @@ impl IntoApiErrorExt for StoreFailure {
         match self {
             StoreFailure::Conflict => aggregate_conflict(),
             StoreFailure::Unavailable(error) => database_connection_error(Box::new(error)),
+            StoreFailure::WritesRefused { cause, .. } => writes_refused(cause),
             StoreFailure::Unexpected(error) => unexpected_error(error),
             StoreFailure::Unverified(error) => ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
                 .title("Event Verification Failed")
@@ -218,6 +221,7 @@ impl IntoApiErrorExt for CatalogError {
 mod tests {
     use super::*;
     use crate::error::tests::{assert_problems, into_json_value};
+    use eventsourcingdb::WriteRefusal;
     use serde_json::json;
 
     macro_rules! assert_problem_details {
@@ -612,6 +616,22 @@ mod tests {
                 LibraryError::Store(StoreFailure::OutcomeUnknown("failed".to_string())),
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Some("persistence#outcome-unknown"),
+            ),
+            (
+                LibraryError::Store(StoreFailure::WritesRefused {
+                    cause: WriteRefusal::CapacityExceeded,
+                    source: "refused".into(),
+                }),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Some("persistence#capacity-exceeded"),
+            ),
+            (
+                LibraryError::Store(StoreFailure::WritesRefused {
+                    cause: WriteRefusal::LicenseInvalid,
+                    source: "refused".into(),
+                }),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Some("persistence#license-invalid"),
             ),
         ]);
     }

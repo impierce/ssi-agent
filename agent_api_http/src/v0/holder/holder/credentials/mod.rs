@@ -61,6 +61,7 @@ pub struct HolderCredentialsEndpointRequest {
         (status = 400, description = "Malformed JSON request body"),
         (status = 422, description = "Request body does not match the expected schema, the credential could not be decoded, the issuer signature or validity period of a `vc+sd-jwt` credential does not hold, or the credential's status is not valid"),
         (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or, with the holder on EventSourcingDB, the credential is too large to be kept"),
+        (status = 503, description = crate::error::AGGREGATE_CONFLICT_RESPONSE),
     )
 )]
 #[axum_macros::debug_handler]

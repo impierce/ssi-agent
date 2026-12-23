@@ -34,19 +34,19 @@ Find where domain concepts live in code:
 
 Events represent domain facts (e.g., `CredentialIssued`, `PresentationVerified`). Named in past tense. Each event is immutable and belongs to an aggregate.
 
-**Location**: `src/domain/*/events.rs` or inline in aggregate files.
+**Location**: the file of their aggregate in the crate of its context, with the state and the deciders (e.g., `bounded-contexts/bc-issuance/src/offer.rs`).
 
 ### Commands
 
-Commands request a state change (e.g., `IssueCredential`, `VerifyPresentation`). Handled by an aggregate which either succeeds or fails atomically.
+Commands request a state change (e.g., `IssueCredential`, `VerifyPresentation`). Each is decided by a decider of its aggregate: a function of the command and the state read from the events of the subject, which answers the events to write or a refusal.
 
-**Pattern**: Agent receives command → applies to aggregate → emits events → persists.
+**Pattern**: Facade (`src/facade.rs`) receives command → reads the state of the subject → decider answers events → ArchitectureKit writes them in one request, on the condition that the subject is as read.
 
 ### Queries
 
 Queries read state via projections (read models). CQRS separates reads from writes for independent optimization.
 
-**Location**: Usually in `src/queries/` or service layer files.
+**Location**: `src/queries.rs` of a context, over the read models that `src/projections.rs` builds; `bc-event-publishing` has both in `src/read_model.rs`.
 
 ### Aggregate Pattern
 
@@ -142,4 +142,4 @@ Update when:
 
 ---
 
-**Last updated**: 2026-06-17
+**Last updated**: 2026-12-10

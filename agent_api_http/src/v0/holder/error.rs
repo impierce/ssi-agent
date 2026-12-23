@@ -1,4 +1,6 @@
-use crate::error::{aggregate_conflict, database_connection_error, type_url, unexpected_error, IntoApiErrorExt};
+use crate::error::{
+    aggregate_conflict, database_connection_error, type_url, unexpected_error, writes_refused, IntoApiErrorExt,
+};
 use bc_holder::{
     access::{HolderError, StoreError},
     error::{CredentialError, OfferError, PresentationError},
@@ -250,6 +252,7 @@ impl IntoApiErrorExt for StoreError {
         match self {
             StoreError::Conflict => aggregate_conflict(),
             StoreError::Unavailable(error) => database_connection_error(error),
+            StoreError::WritesRefused(cause) => writes_refused(cause),
             StoreError::Unexpected(error) => unexpected_error(error),
             StoreError::Unverified(error) => ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
                 .title("Event Verification Failed")
@@ -570,6 +573,7 @@ mod tests {
     #[test]
     fn every_holder_error_maps_to_a_problem_type() {
         use bc_holder::access::{HolderError::*, StoreError::*};
+        use eventsourcingdb::WriteRefusal;
         use shared_kernel::authorization::AuthorizationError;
 
         let boxed = || -> Box<dyn std::error::Error + Send + Sync> { "cause".into() };
@@ -640,6 +644,16 @@ mod tests {
                 Store(Unavailable(boxed())),
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Some("persistence#database-connection-error"),
+            ),
+            (
+                Store(WritesRefused(WriteRefusal::CapacityExceeded)),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Some("persistence#capacity-exceeded"),
+            ),
+            (
+                Store(WritesRefused(WriteRefusal::LicenseInvalid)),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Some("persistence#license-invalid"),
             ),
             (
                 Store(Unexpected(boxed())),

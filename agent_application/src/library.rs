@@ -104,13 +104,16 @@ impl LibraryTasks {
         &self.supervision
     }
 
-    /// Stops the reaction and the projections of the library context, and waits until they have stopped.
+    /// Stops the reaction and the projections of the library context, and waits until they have stopped. Both are told
+    /// to stop before either is waited for.
     pub async fn stop(&self) {
         self.token.cancel();
-        for run in self.supervision.runs() {
-            run.done().await;
-        }
-        self.library.stop().await;
+        let reaction_stopped = async {
+            for run in self.supervision.runs() {
+                run.done().await;
+            }
+        };
+        futures::future::join(reaction_stopped, self.library.stop()).await;
     }
 }
 

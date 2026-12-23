@@ -144,6 +144,7 @@ pub async fn serve_fake_issuer(
         credential_response,
         None,
         IssuerFailures::default(),
+        None,
     )
     .await
 }
@@ -161,6 +162,7 @@ pub async fn serve_failing_issuer(
         credential_response,
         None,
         failures,
+        None,
     )
     .await
 }
@@ -207,6 +209,26 @@ pub async fn serve_fake_issuer_with_token_gate(
         credential_response,
         Some(gate),
         IssuerFailures::default(),
+        None,
+    )
+    .await
+}
+
+/// [`serve_fake_issuer`], calling `on_credential_request` when a credential request has arrived, before it is
+/// answered, so that a test can act while a credential request is under way.
+pub async fn serve_fake_issuer_telling_of_credential_requests(
+    credential_configurations_supported: Value,
+    token_response: Value,
+    credential_response: Value,
+    on_credential_request: impl Fn() + Send + Sync + 'static,
+) -> Url {
+    serve_issuer(
+        credential_configurations_supported,
+        token_response,
+        credential_response,
+        None,
+        IssuerFailures::default(),
+        Some(Arc::new(on_credential_request)),
     )
     .await
 }
@@ -217,6 +239,7 @@ async fn serve_issuer(
     credential_response: Value,
     gate: Option<Arc<TokenGate>>,
     failures: IssuerFailures,
+    on_credential_request: Option<Arc<dyn Fn() + Send + Sync>>,
 ) -> Url {
     use axum::http::StatusCode;
     use axum::response::{IntoResponse as _, Response};
@@ -295,6 +318,9 @@ async fn serve_issuer(
                 let configuration_id = request["credential_configuration_id"].as_str().unwrap_or_default();
                 if !configuration_ids.iter().any(|supported| supported == configuration_id) {
                     return refused(format!("not a supported credential configuration: {body}"));
+                }
+                if let Some(on_credential_request) = on_credential_request {
+                    on_credential_request();
                 }
                 answer(failures.credential_request, credential_response)
             }),

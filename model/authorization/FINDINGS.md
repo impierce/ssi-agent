@@ -375,7 +375,7 @@ longer applicable.
 | `agent_api_http` `v0/authorization/error.rs` | 4 | 0 | 4 | 0 | the same mappings, on the error enums of `bc-authorization`, with `TooLarge` and `Store`; `MissingAccessTokenError` is gone (A-B-14) |
 | `agent_api_http` `par.rs`, `authorize.rs`, `token.rs` | 6 + 4 + 3 | 0 | 13 | 0 | the same requests and assertions, on the facade with a database per test; the interactive tests with the adapter of the verification context; `test_interactive_authorization_request_flow` stays ignored, as before |
 | `agent_api_http` issuance tests that get a token (`credential.rs`, `notification.rs`, `token_status_list.rs`, `reissuance.rs`) | 6 | 0 | 6 | 0 | their tokens from the routes on `bc-authorization` (`authorization_app`) |
-| `agent_application` `event_verification.rs` | 1 | 0 | 1 | 0 | the authorization types retired (`retired_authorization_events_are_accepted_unread`, new) |
+| `agent_application` `event_verification.rs` | 1 | 0 | 1 | 0 | the authorization types retired (`retired_authorization_events_are_accepted_unread`, new; no test since the removal of the event store, with which the check went, `model/BEHAVIOUR-CHANGES.md`, B-36) |
 
 The four `README.md` files of the aggregates of `agent_authorization`, which listed the fields of each, are not moved:
 the model describes them.
@@ -384,7 +384,8 @@ Unrecorded differences found by the ported tests: none.
 
 New tests at the cut-over: `the_protocol_routes_answer_their_errors_as_before` (written against `agent_authorization`
 first), `retired_authorization_events_are_accepted_unread`, the read-model scenarios through the context behind the
-routes.
+routes. `retired_authorization_events_are_accepted_unread` is gone, with the check of the event store
+(`model/BEHAVIOUR-CHANGES.md`, B-36).
 
 Verified: `cargo test --workspace` with the binary of EventSourcingDB 1.3.0; clippy of the workspace; the OpenAPI
 documents regenerated (one change: the description of the `400` of `POST /auth/par` names a request too large to be

@@ -91,6 +91,7 @@ pub struct PresentationsEndpointRequest {
         (status = 400, description = "Malformed JSON request body"),
         (status = 404, description = "Credential not found"),
         (status = 422, description = "Request body does not match the expected schema, the credentials mix credential JWTs and `vc+sd-jwt` credentials, or, with the holder on EventSourcingDB, the credentials are too large together to be kept"),
+        (status = 503, description = crate::error::AGGREGATE_CONFLICT_RESPONSE),
     )
 )]
 #[axum_macros::debug_handler]

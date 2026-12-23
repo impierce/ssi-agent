@@ -6,6 +6,9 @@ mod library;
 mod metadata;
 pub mod openapi;
 mod probes;
+#[cfg(test)]
+mod released_schemas;
+mod shutdown;
 pub mod telemetry;
 mod verification;
 
@@ -34,6 +37,7 @@ use probes::{
     readiness::{readyz, ReadinessState},
 };
 use shared_kernel::authorization::{ActorExtractor, NoActorExtractor};
+use std::future::Future;
 use std::sync::Arc;
 use tokio::io;
 use tower_http::cors::CorsLayer;
@@ -57,6 +61,7 @@ pub use integration_events::{
     IntegrationEventGroupDoc,
 };
 pub use library::LibraryTasks;
+pub use shutdown::{Contexts, SHUTDOWN_GRACE_PERIOD};
 
 pub struct ApplicationState {
     pub api: ApiState,
@@ -71,6 +76,7 @@ pub struct ApplicationState {
     /// The tasks that run on the identity context: its maintenance and the retry of signing keys. The router keeps
     /// them running; they stop when it is dropped, or with [`IdentityTasks::stop`].
     pub identity_tasks: Arc<IdentityTasks>,
+    contexts: Contexts,
 }
 
 /// Publishes the holder's own signed presentations as Linked Verifiable Presentations.
@@ -99,21 +105,48 @@ impl ApplicationState {
     pub fn mark_ready(&self) {
         self.readiness.mark_ready();
     }
+
+    /// What the application runs besides its server, to stop it once the server has shut down. [`run`] does so; an
+    /// application built on this crate that serves the router itself takes it before it builds the router.
+    #[must_use]
+    pub fn contexts(&self) -> Contexts {
+        self.contexts.clone()
+    }
 }
 
 pub async fn run() -> io::Result<()> {
-    // Initialize the tracing subscriber before anything else so that all subsequent log output is captured.
-    // Reading the log format triggers the configuration to be loaded first.
+    // Listens for `SIGTERM` and `SIGINT` before anything else, so that a signal ends the start too.
+    let shutdown = shutdown::listen_for_shutdown();
+
+    // Initialize the tracing subscriber before anything else that logs, so that all subsequent log output is
+    // captured. Reading the log format triggers the configuration to be loaded first.
     let log_format = config().log_format.clone();
     let _telemetry_guard = telemetry::init_telemetry(&log_format);
 
     info!("Configuration loaded successfully");
 
-    let subject = Arc::new(Subject::new().await);
-    let state = state(subject).await?;
+    let mut start = Box::pin(async { state(Arc::new(Subject::new().await)).await });
+    let state = tokio::select! {
+        biased;
+        () = shutdown.cancelled() => {
+            // What has started so far stops with the start: each context cancels its projections and tasks when it is
+            // dropped. They are not waited for; they end with the runtime, as `main` returns.
+            drop(start);
+            info!("Shutdown complete");
+            return Ok(());
+        }
+        state = &mut start => state?,
+    };
     state.mark_ready();
+    let contexts = state.contexts();
 
-    serve(router(state)).await
+    // Returns once the server has shut down, on `SIGTERM` or `SIGINT`.
+    serve(router(state), shutdown.cancelled_owned()).await?;
+
+    contexts.stop().await;
+    info!("Shutdown complete");
+
+    Ok(())
 }
 
 pub async fn state(subject: Arc<Subject>) -> io::Result<ApplicationState> {
@@ -221,6 +254,22 @@ async fn build_state(
     let mut library_state = LibraryState::new(library);
     library_state.template_reactions.push(template_reaction);
     let library_state = Arc::new(library_state);
+    let library_tasks = Arc::new(library_tasks);
+    let identity_tasks = Arc::new(identity_tasks);
+    let publisher_workers = Arc::new(event_publishing.workers);
+    let contexts = Contexts {
+        library_tasks: Arc::clone(&library_tasks),
+        identity_tasks: Arc::clone(&identity_tasks),
+        event_publishing: Arc::clone(&event_publishing.context),
+        publisher_workers: Arc::clone(&publisher_workers),
+        integration_events: Arc::clone(&event_publishing.stream),
+        integration_events_token: event_publishing.stream_token,
+        issuance: Arc::clone(&issuance),
+        authorization: Arc::clone(&authorization),
+        verification: Arc::clone(&verification),
+        key_management: key_management.clone(),
+        holder: Arc::clone(&holder_state.holder),
+    };
 
     Ok(ApplicationState {
         api: ApiState {
@@ -238,10 +287,11 @@ async fn build_state(
             key_source: kms_keys,
         },
         integration_events: event_publishing.stream,
-        publisher_workers: Arc::new(event_publishing.workers),
+        publisher_workers,
         readiness,
-        library_tasks: Arc::new(library_tasks),
-        identity_tasks: Arc::new(identity_tasks),
+        library_tasks,
+        identity_tasks,
+        contexts,
     })
 }
 
@@ -387,6 +437,7 @@ where
         readiness,
         library_tasks,
         identity_tasks,
+        contexts: _,
     } = application_state;
     let actor_extractor = Arc::new(actor_extractor);
     let app = app(api, actor_extractor);
@@ -431,16 +482,30 @@ pub fn configuration_router() -> axum::Router {
     )
 }
 
-async fn serve(app: axum::Router) -> io::Result<()> {
+async fn serve(app: axum::Router, shutdown: impl Future<Output = ()> + Send + 'static) -> io::Result<()> {
     let port = config().application_url.port().unwrap_or(3033);
 
-    start_server("HTTP API".to_string(), app, port).await;
+    serve_until("HTTP API", app, port, shutdown).await;
 
     Ok(())
 }
 
-/// Start a server for a given `Router` on a given port.
+/// Start a server for a given `Router` on a given port. It serves until the process receives `SIGTERM` or `SIGINT`:
+/// it then accepts no further connection, waits up to [`SHUTDOWN_GRACE_PERIOD`] for the requests in flight to be
+/// answered, and returns.
 pub async fn start_server(alias: String, router: axum::Router, port: u16) {
+    // Listens for the signals before the first request is served.
+    let shutdown = shutdown::listen_for_shutdown();
+    serve_until(&alias, router, port, shutdown.cancelled_owned()).await;
+}
+
+/// [`start_server`], which serves until `shutdown` completes.
+async fn serve_until(
+    alias: &str,
+    router: axum::Router,
+    port: u16,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) {
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}")).await.unwrap();
     // Log the URL defined in the config for the HTTP API
     if alias == "HTTP API" {
@@ -457,7 +522,9 @@ pub async fn start_server(alias: String, router: axum::Router, port: u16) {
         router
     };
 
-    axum::serve(listener, router).await.unwrap();
+    shutdown::serve_until_shutdown(listener, router, shutdown, SHUTDOWN_GRACE_PERIOD)
+        .await
+        .unwrap();
 }
 
 #[cfg(test)]
@@ -506,6 +573,150 @@ mod tests {
             _: &shared_kernel::authorization::AuthorizationRequest,
         ) -> Result<(), shared_kernel::authorization::AuthorizationError> {
             Err(shared_kernel::authorization::AuthorizationError::Forbidden)
+        }
+    }
+
+    /// The supervisions of a started application, as its contexts, tasks, stream and workers give them: those of the
+    /// eight contexts, of the reaction of issuance (`library-consumers`), of the integration event stream and of the
+    /// workers of the event publishers.
+    fn supervisions(state: &ApplicationState) -> Vec<eventsourcingdb::Supervision> {
+        let contexts = &state.contexts;
+        let api = &state.api;
+        vec![
+            contexts.holder.supervision().clone(),
+            contexts.verification.supervision().clone(),
+            contexts.authorization.supervision().clone(),
+            api.identity_state.as_ref().unwrap().identity.supervision().clone(),
+            api.library_state.as_ref().unwrap().library.supervision().clone(),
+            contexts.library_tasks.supervision().clone(),
+            contexts.issuance.supervision().clone(),
+            contexts.integration_events.supervision().clone(),
+            contexts.event_publishing.supervision().clone(),
+            contexts.publisher_workers.supervision().clone(),
+            contexts.key_management.as_ref().unwrap().supervision().clone(),
+        ]
+    }
+
+    /// Every supervision of the application, by the name of its context, with the supervisions whose runs stop when
+    /// its runs are stopped the way the application stops them.
+    const SUPERVISIONS: [(&str, &[&str]); 11] = [
+        ("holder", &["holder"]),
+        ("verification", &["verification"]),
+        ("authorization", &["authorization"]),
+        ("identity", &["identity"]),
+        // The reaction of issuance runs on a child of the token of the library context, and
+        // `LibraryTasks::stop` stops both.
+        ("library", &["library", "library-consumers"]),
+        ("library-consumers", &["library", "library-consumers"]),
+        ("issuance", &["issuance"]),
+        ("integration-event-stream", &["integration-event-stream"]),
+        // The workers run on a child of the token of the event publishing context.
+        ("event-publishing", &["event-publishing", "event-publishing-workers"]),
+        (
+            "event-publishing-workers",
+            &["event-publishing", "event-publishing-workers"],
+        ),
+        ("key-management", &["key-management"]),
+    ];
+
+    /// Stops the runs of the supervision `context`, and waits until they have stopped.
+    async fn stop(
+        context: &str,
+        contexts: &Contexts,
+        identity: &bc_identity::facade::Identity,
+        library: &bc_library::facade::Library,
+    ) {
+        match context {
+            "holder" => contexts.holder.stop().await,
+            "verification" => contexts.verification.stop().await,
+            "authorization" => contexts.authorization.stop().await,
+            "identity" => identity.stop().await,
+            "library" => library.stop().await,
+            "library-consumers" => contexts.library_tasks.stop().await,
+            "issuance" => contexts.issuance.stop().await,
+            "integration-event-stream" => contexts.integration_events_token.cancel(),
+            "event-publishing" | "event-publishing-workers" => contexts.event_publishing.stop().await,
+            "key-management" => contexts.key_management.as_ref().unwrap().stop().await,
+            other => panic!("no supervision `{other}`"),
+        }
+    }
+
+    async fn status_of(app: &axum::Router, uri: &str) -> axum::http::StatusCode {
+        use tower::ServiceExt as _;
+
+        let request = axum::http::Request::get(uri).body(axum::body::Body::empty()).unwrap();
+        app.clone().oneshot(request).await.unwrap().status()
+    }
+
+    /// `/readyz` watches every supervision of the application, the key management context included when its feature
+    /// flag is enabled: it answers `200` while all their runs have caught up and run, and `503` once the runs of any
+    /// one of them have stopped. `/healthz` answers `200` all the same.
+    #[tokio::test]
+    #[serial]
+    async fn the_application_is_not_ready_while_the_runs_of_any_supervision_have_stopped() {
+        use axum::http::StatusCode;
+
+        let names = |supervisions: &[eventsourcingdb::Supervision]| -> Vec<(&'static str, Vec<Option<String>>)> {
+            supervisions
+                .iter()
+                .map(|supervision| {
+                    let runs = supervision.runs().iter().map(|run| run.name().map(str::to_string));
+                    (supervision.context(), runs.collect())
+                })
+                .collect()
+        };
+
+        for (context, stopped_with_it) in SUPERVISIONS {
+            let _database = bc_holder::test_utils::configure_test_database().await;
+            set_config().feature.kms = true;
+            let state = state(Arc::new(Subject::test_subject().await)).await;
+            set_config().feature.kms = false;
+            let state = state.unwrap();
+            state.mark_ready();
+
+            let supervisions = supervisions(&state);
+            assert_eq!(
+                supervisions
+                    .iter()
+                    .map(eventsourcingdb::Supervision::context)
+                    .collect::<Vec<_>>(),
+                SUPERVISIONS.map(|(context, _)| context)
+            );
+            assert!(supervisions.iter().all(|supervision| !supervision.runs().is_empty()));
+            assert_eq!(
+                names(state.readiness.projections()),
+                names(&supervisions),
+                "`/readyz` watches the runs of every supervision"
+            );
+            let contexts = state.contexts();
+            let identity = Arc::clone(&state.api.identity_state.as_ref().unwrap().identity);
+            let library = Arc::clone(&state.api.library_state.as_ref().unwrap().library);
+            let app = router(state);
+            assert_eq!(status_of(&app, "/readyz").await, StatusCode::OK, "{context}");
+
+            stop(context, &contexts, &identity, &library).await;
+            for supervision in &supervisions {
+                if stopped_with_it.contains(&supervision.context()) {
+                    for run in supervision.runs() {
+                        tokio::time::timeout(std::time::Duration::from_secs(10), run.done())
+                            .await
+                            .unwrap_or_else(|_| panic!("{:?} of {context} stops", run.name()));
+                    }
+                }
+                assert_eq!(
+                    supervision.is_ready(),
+                    !stopped_with_it.contains(&supervision.context()),
+                    "{} after the runs of {context} were stopped",
+                    supervision.context()
+                );
+            }
+
+            assert_eq!(
+                status_of(&app, "/readyz").await,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "{context}"
+            );
+            assert_eq!(status_of(&app, "/healthz").await, StatusCode::OK, "{context}");
         }
     }
 

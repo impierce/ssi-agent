@@ -40,6 +40,7 @@ pub struct LinkedVerifiablePresentationsRequest {
         (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the published presentations, or a DID document with their service entry, are too large to be kept: an event of them would exceed 64 KiB"),
         (status = 422, description = "Empty list, missing presentation, or invalid presentation"),
         (status = 500, description = "The presentations were published, but the DID documents could not be brought in line with them"),
+        (status = 503, description = crate::error::AGGREGATE_CONFLICT_RESPONSE),
     )
 )]
 pub(crate) async fn add_linked_verifiable_presentations(
@@ -72,6 +73,7 @@ pub(crate) async fn add_linked_verifiable_presentations(
         (status = 403, description = "Operation forbidden"),
         (status = 422, description = "Empty presentation ID list"),
         (status = 500, description = "The presentations were withdrawn, but the DID documents could not be brought in line with them"),
+        (status = 503, description = crate::error::AGGREGATE_CONFLICT_RESPONSE),
     )
 )]
 pub(crate) async fn remove_linked_verifiable_presentations(

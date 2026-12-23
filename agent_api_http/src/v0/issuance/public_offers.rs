@@ -108,6 +108,7 @@ pub(crate) async fn all_public_offers(
         (status = 409, description = "A public offer with this ID already exists"),
         (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the public offer is too large to be kept: an event of it would exceed 64 KiB (`issuance#public-offer-too-large`)"),
         (status = 422, description = "Request body does not match the expected schema"),
+        (status = 503, description = crate::error::AGGREGATE_CONFLICT_RESPONSE),
     )
 )]
 #[axum_macros::debug_handler]
@@ -136,6 +137,7 @@ pub(crate) async fn create_public_offer(
         (status = 400, description = "Malformed JSON request body"),
         (status = 404, description = "Public offer not found"),
         (status = 422, description = "Request body does not match the expected schema"),
+        (status = 503, description = crate::error::AGGREGATE_CONFLICT_RESPONSE),
     )
 )]
 #[axum_macros::debug_handler]
@@ -164,6 +166,7 @@ pub(crate) async fn take_public_offer_offline(
         (status = 400, description = "Malformed JSON request body"),
         (status = 404, description = "Public offer not found"),
         (status = 422, description = "Request body does not match the expected schema"),
+        (status = 503, description = crate::error::AGGREGATE_CONFLICT_RESPONSE),
     )
 )]
 #[axum_macros::debug_handler]
@@ -192,6 +195,7 @@ pub(crate) async fn take_public_offer_online(
         (status = 400, description = "Malformed JSON request body"),
         (status = 404, description = "Public offer not found"),
         (status = 422, description = "Request body does not match the expected schema"),
+        (status = 503, description = crate::error::AGGREGATE_CONFLICT_RESPONSE),
     )
 )]
 #[axum_macros::debug_handler]

@@ -52,6 +52,7 @@ pub struct CreateCredentialReissuanceResponse {
         (status = 409, description = "A reissuance of the original credential already exists"),
         (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the reissuance, the new credential or its offer is too large to be kept: an event of it would exceed 64 KiB (`issuance#reissuance-too-large`, `issuance#credential-too-large`, `issuance#offer-too-large`)"),
         (status = 422, description = "Request body does not match the expected schema"),
+        (status = 503, description = crate::error::AGGREGATE_CONFLICT_RESPONSE),
     )
 )]
 #[axum_macros::debug_handler]

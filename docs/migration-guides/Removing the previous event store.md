@@ -44,11 +44,22 @@ written since each context moved is in EventSourcingDB only.
 For developers of an application that embeds `agent_application`: `verify_persisted_events` and
 `verify_persisted_events_with` are removed. Call `ApplicationState::mark_ready` once everything of the application has
 started; `/readyz` answers `200` from then on, as soon as the projections of every context have caught up. `run` calls it
-right after the start. If `mark_ready` is never called, `/readyz` answers `503` for as long as the process runs. The
-module `integration_projector` is now `integration_events`, with the same items.
+right after the start. If `mark_ready` is never called, `/readyz` answers `503` for as long as the process runs.
+
+The module `integration_projector` of `agent_application` is now `integration_events`. It has the items of the release
+before: `core_integration_events`, `core_integration_event_docs` and `integration_event_docs`, and the re-exports
+`ContextIntegrationEvents` and `IntegrationEventGroupDoc` of `shared-kernel`. `core_event_projectors` and the re-export
+`EventProjector` are not among them: they went with the release that moved event publishing
+([Migrating event publishing to EventSourcingDB](./Migrating%20event%20publishing%20to%20EventSourcingDB.md), section 6).
 
 The key `event_store` of the configuration is refused whoever would read it. An application built on UniCore that read
 it for a store of its own has to move that setting to another key.
+
+The crates of the contexts went with the releases that moved them, and the guide of each context says where their
+items are now: `agent_holder`, `agent_library`, `agent_kms`, `agent_identity`, `agent_authorization`,
+`agent_verification` and `agent_issuance`. Each is replaced by a crate under `bounded-contexts/`. The state types of
+the routes (`LibraryState`, `KmsState`, `IdentityState`, `AuthorizationState`, `VerificationState` and `IssuanceState`)
+are in `agent_api_http`; `HolderState` is in `bc_holder::state`.
 
 These public crates, modules and items are removed as well, with nothing in their place; each was built on `cqrs-es` or
 the previous event store:
@@ -60,10 +71,11 @@ the previous event store:
   `IntegrationEvent::into_projected_cloud_event`; in `event_bus`, `EventBusHandle`, `HistoryAscendingResult`,
   `EventSource`, `EventSourceStream`, `EventHistoryReader`, `SourceEvent`, `Position`, `SubscribePosition`, and
   `EventBusError::Source` and `EventBusError::UnsupportedPosition`.
-- From `agent_shared`: the modules `application_state`, `conformance`, `custom_queries` and `generic_query`; in
-  `handlers`, the command and query handlers and `CommandHandlerError` (the authorization helpers `authorize_query`,
-  `authorize_command` and `authorize_command_operation` stay). `QueryHandlerError::Persistence(PersistenceError)` is
-  now `QueryHandlerError::Unexpected(Box<dyn Error + Send + Sync>)`.
+- From `agent_shared`: the modules `application_state`, `conformance` (added while the contexts moved; no release
+  before that has it), `custom_queries` and `generic_query`; in `handlers`, the command and query handlers and
+  `CommandHandlerError` (the authorization helpers `authorize_query`, `authorize_command` and
+  `authorize_command_operation` stay). `QueryHandlerError::Persistence(PersistenceError)` is now
+  `QueryHandlerError::Unexpected(Box<dyn Error + Send + Sync>)`.
 - From `agent_api_http`: in `handlers`, everything but `caller`; in `error`, `ErrorWrapper` and the problem mappings
   of the `cqrs_es` errors, `CommandHandlerError` and `EventBusError`.
 - From `agent_application`: the module `event_verification` and its re-exports `core_event_verifiers`,
