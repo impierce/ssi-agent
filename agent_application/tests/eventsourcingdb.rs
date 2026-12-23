@@ -552,3 +552,345 @@ async fn the_application_bridges_the_verification_events_after_its_start() {
     let (status, _) = get(&app, "/readyz").await;
     assert_eq!(status, StatusCode::OK);
 }
+
+/// A key proof of the test holder's EdDSA key of `did:key` for `nonce`.
+async fn key_proof(nonce: &str) -> String {
+    use oid4vc_core::Subject as _;
+
+    let audience = agent_shared::config::config().public_url.to_string();
+    let holder = Arc::new(Subject::test_subject().await);
+    let iss = holder
+        .identifier("did:key", jsonwebtoken::Algorithm::EdDSA)
+        .await
+        .unwrap();
+    let oid4vci::Proof::Jwt { jwt } = oid4vci::Proof::builder()
+        .proof_type(oid4vci::proof::ProofType::Jwt)
+        .algorithm(jsonwebtoken::Algorithm::EdDSA)
+        .signer(holder)
+        .aud(audience)
+        .iat(chrono::Utc::now().timestamp())
+        .nonce(nonce.to_string())
+        .subject_syntax_type("did:key")
+        .iss(iss)
+        .build()
+        .await
+        .unwrap();
+    jwt
+}
+
+/// The integration events of the issuance context, as a subscriber of the event bus sees them: the types, the IDs,
+/// the subjects and the payloads of an offer created with a credential and emailed, the credential issued to the
+/// holder and revoked, and a reissuance of it with its new offer, published by the bridge of the application. Random
+/// values (codes, the IDs the instance generates) are replaced by placeholders.
+#[tokio::test]
+#[serial]
+async fn the_application_publishes_the_issuance_integration_events() {
+    use futures::StreamExt as _;
+    use shared_kernel::event_bus::{EventBus as _, EventFilter};
+
+    let database = Database::start().await;
+    config_mut().event_store = EventStoreConfig {
+        type_: EventStoreType::InMemory,
+        connection_string: None,
+    };
+    config_mut().eventsourcingdb = Some(EventSourcingDbConfig {
+        url: database.url().clone(),
+        api_token: database.api_token().to_string(),
+        source: Some(SOURCE.to_string()),
+        start_timeout_ms: None,
+    });
+    let state = state_with_holder_services(Arc::new(Subject::test_subject().await), HolderServices::default().await)
+        .await
+        .unwrap();
+    let mut events = state.event_bus().subscribe(EventFilter {
+        sources: vec!["/services/issuance".to_string()],
+        ..EventFilter::default()
+    });
+    state.verify_persisted_events().await;
+    let issuance = &state.api.issuance_state.as_ref().unwrap().issuance;
+    let watched: Vec<&str> = issuance
+        .supervision()
+        .runs()
+        .iter()
+        .chain(state.issuance_tasks.supervision().runs())
+        .chain(state.library_tasks.supervision().runs())
+        .filter_map(|run| run.name())
+        .collect();
+    for name in [
+        "issuance-public-offers",
+        "issuance-reissuances",
+        "issuance-status-lists",
+        "issuance-credentials",
+        "issuance-offers",
+        "issuance-server-configs",
+        "issuance-template-reaction",
+        "event-bus-issuance-offer-bridge",
+        "event-bus-issuance-credential-bridge",
+        "event-bus-issuance-reissuance-bridge",
+    ] {
+        assert!(watched.contains(&name), "`/readyz` watches {name}: {watched:?}");
+    }
+    let app = router(state);
+
+    let (status, template) = post(
+        &app,
+        "/v0/create-new-template",
+        json!({
+            "title": "SD-JWT Template",
+            "display": { "name": "SD-JWT Credential" },
+            "dataModel": "w3c_vc_data_model_v2-0",
+            "holderType": "individual",
+            "status": "published",
+            "visibility": "private",
+            "type": ["VerifiableCredential"],
+            "schema": {
+                "type": "object",
+                "properties": { "first_name": { "type": "string" } },
+                "required": ["first_name"]
+            },
+            "holderAuthorization": { "pre_authorized": true }
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{template}");
+    let template_id = template["id"].as_str().unwrap().to_string();
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::post("/v0/credentials")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "templateId": template_id,
+                        "offerId": "offer-1",
+                        "credential": { "credentialSubject": { "first_name": "Ferris" } }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    if response.status() != StatusCode::CREATED {
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        panic!("{}", String::from_utf8_lossy(&body));
+    }
+    let credential_id = response.headers()["location"]
+        .to_str()
+        .unwrap()
+        .rsplit('/')
+        .next()
+        .unwrap()
+        .to_string();
+    let response = app
+        .clone()
+        .oneshot(
+            Request::post("/v0/offers")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "offerId": "offer-1", "templateIds": [template_id] }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let credential_offer = String::from_utf8(
+        axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    let oid4vci::credential_offer::CredentialOffer::CredentialOffer(parameters) =
+        <oid4vci::credential_offer::CredentialOffer as std::str::FromStr>::from_str(&credential_offer).unwrap()
+    else {
+        panic!("an offer by value");
+    };
+    let code = parameters
+        .grants
+        .unwrap()
+        .pre_authorized_code
+        .unwrap()
+        .pre_authorized_code;
+    let (status, _) = post(
+        &app,
+        "/v0/offers/send-offer-to-individual",
+        json!({ "offerId": "offer-1", "recipientEmail": "holder@example.org" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, token) = send(
+        &app,
+        Request::post("/auth/token")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(format!(
+                "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Apre-authorized_code&pre-authorized_code={}",
+                url::form_urlencoded::byte_serialize(code.as_bytes()).collect::<String>()
+            )))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{token}");
+    let (_, nonce) = post(&app, "/openid4vci/nonce", json!({})).await;
+    let proof = key_proof(nonce["c_nonce"].as_str().unwrap()).await;
+    let (status, issued) = send(
+        &app,
+        Request::post("/openid4vci/credential")
+            .header("content-type", "application/json")
+            .header(
+                "authorization",
+                format!("Bearer {}", token["access_token"].as_str().unwrap()),
+            )
+            .body(Body::from(
+                json!({ "credential_configuration_id": template_id, "proofs": { "jwt": [proof] } }).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{issued}");
+
+    let (status, _) = send(
+        &app,
+        Request::patch(format!("/v0/credentials/{credential_id}"))
+            .header("content-type", "application/json")
+            .body(Body::from(json!({ "credentialStatus": 1 }).to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, reissued) = post(
+        &app,
+        "/v0/reissue-credential",
+        json!({
+            "originalCredentialId": credential_id,
+            "credentialConfigurationId": template_id,
+            "credential": { "credentialSubject": { "first_name": "Ferris" } },
+            "reason": "Name changed",
+            "triggerType": "manual",
+            "triggeredBy": "example-operator"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{reissued}");
+    let reissuance_id = reissued["id"].as_str().unwrap().to_string();
+    let new_credential_id = reissued["newCredentialId"].as_str().unwrap().to_string();
+    let new_offer_id = reissued["offerId"].as_str().unwrap().to_string();
+
+    let mut published = Vec::new();
+    for _ in 0..7 {
+        let event = tokio::time::timeout(Duration::from_secs(10), events.next())
+            .await
+            .expect("the integration event reaches the event bus")
+            .unwrap()
+            .unwrap();
+        let shown = serde_json::to_string(&event)
+            .unwrap()
+            .replace(&credential_id, "<credential ID>")
+            .replace(&new_credential_id, "<new credential ID>")
+            .replace(&new_offer_id, "<new offer ID>")
+            .replace(&reissuance_id, "<reissuance ID>")
+            .replace(&template_id, "<template ID>");
+        let mut shown: Value = serde_json::from_str(&shown).unwrap();
+        let object = shown.as_object_mut().unwrap();
+        assert!(object.remove("time").is_some_and(|time| time.is_string()), "{event:?}");
+        if let Some(data) = object.get_mut("data").and_then(Value::as_object_mut) {
+            for (member, placeholder) in [
+                ("pre_authorized_code", "<pre-authorized code>"),
+                ("form_url_encoded_credential_offer", "<credential offer>"),
+            ] {
+                if let Some(value) = data.get_mut(member) {
+                    assert!(value.is_string(), "{member}");
+                    *value = json!(placeholder);
+                }
+            }
+        }
+        published.push(shown);
+    }
+    published.sort_by_key(|event| event["id"].as_str().unwrap().to_string());
+    let (status, _) = get(&app, "/readyz").await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the projections and the bridge of issuance are ready"
+    );
+    let event = |id: &str, ty: &str, subject: &str, data: Value| {
+        json!({
+            "specversion": "1.0",
+            "id": id,
+            "type": ty,
+            "source": "/services/issuance",
+            "subject": subject,
+            "datacontenttype": "application/json",
+            // `agent_issuance` added the caller, `callertype` `anonymous`; the bridge publishes none
+            // (`model/issuance/BEHAVIOUR-CHANGES.md`, S-B-26).
+            "data": data
+        })
+    };
+    assert_eq!(
+        published,
+        [
+            event(
+                "credential:<credential ID>:2",
+                "com.impierce.unicore.issuance.credential.issued",
+                "<credential ID>",
+                json!({ "credential_id": "<credential ID>", "status": "issued" })
+            ),
+            event(
+                "credential:<credential ID>:3",
+                "com.impierce.unicore.issuance.credential.revoked",
+                "<credential ID>",
+                json!({ "credential_id": "<credential ID>" })
+            ),
+            event(
+                "offer:<new offer ID>:1",
+                "com.impierce.unicore.issuance.credential.offered",
+                "<new offer ID>",
+                json!({
+                    "offer_id": "<new offer ID>",
+                    "credential_configuration_ids": ["<template ID>"],
+                    "pre_authorized_code": "<pre-authorized code>"
+                })
+            ),
+            event(
+                "offer:offer-1:1",
+                "com.impierce.unicore.issuance.credential.offered",
+                "offer-1",
+                json!({
+                    "offer_id": "offer-1",
+                    "credential_configuration_ids": ["<template ID>"],
+                    "pre_authorized_code": "<pre-authorized code>"
+                })
+            ),
+            event(
+                "offer:offer-1:5",
+                "com.impierce.unicore.issuance.offer.email_sent",
+                "offer-1",
+                json!({
+                    "offer_id": "offer-1",
+                    "recipient_email": "holder@example.org",
+                    "form_url_encoded_credential_offer": "<credential offer>",
+                    "offer_link": "https://my-domain.example.org/public/offers/offer-1"
+                })
+            ),
+            event(
+                "offer:offer-1:6",
+                "com.impierce.unicore.issuance.credential.request_verified",
+                "offer-1",
+                json!({ "offer_id": "offer-1", "subject_id": "did:key:z6MkgE84NCMpMeAx9jK9cf5W4G8gcZ9xuwJvG1e7wNk8KCgt" })
+            ),
+            event(
+                "reissuance:<reissuance ID>:1",
+                "com.impierce.unicore.issuance.credential.reissued",
+                "<reissuance ID>",
+                json!({
+                    "reissuance_id": "<reissuance ID>",
+                    "original_credential_id": "<credential ID>",
+                    "new_credential_id": "<new credential ID>",
+                    "offer_id": "<new offer ID>"
+                })
+            ),
+        ]
+    );
+}

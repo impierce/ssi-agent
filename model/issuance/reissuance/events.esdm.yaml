@@ -20,8 +20,8 @@ data:
     created_at:
       type: string
       description: >-
-        RFC 3339, the time of the command; `2010-01-01T00:00:00Z` under the feature `test_utils`. A placeholder in
-        scenarios.
+        RFC 3339, the time of the command, by the clock of the context (`agent_issuance` records
+        `2010-01-01T00:00:00Z` under its feature `test_utils`). A placeholder in scenarios.
   required:
     - reissuance_id
     - original_credential_id
@@ -35,6 +35,5 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::reissuance::event::ReissuanceEvent::ReissuanceCreated
-    unicore.event-type: ReissuanceCreated
-    unicore.event-version: "1"
+    unicore.rust-type: bc_issuance::reissuance::ReissuanceCreated
+    cloudevents.type: com.impierce.unicore.issuance.reissuance.created

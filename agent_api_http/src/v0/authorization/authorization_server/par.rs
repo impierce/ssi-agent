@@ -116,6 +116,7 @@ pub mod tests {
     use crate::tests::TEMPLATE_ID;
     use crate::v0::authorization::tests::{authorization_app, code_challenge};
     use crate::v0::issuance::router;
+    use crate::v0::issuance::test_utils::{initialize, issuance_state};
     use crate::v0::{
         authorization,
         issuance::{
@@ -123,10 +124,6 @@ pub mod tests {
             offers::tests::offers,
         },
     };
-    use agent_issuance::issuance_state;
-    use agent_issuance::services::IssuanceServices;
-    use agent_secret_manager::service::Service;
-    use agent_store::in_memory::InMemory;
     use axum::{
         body::Body,
         http::{self, Request},
@@ -277,15 +274,14 @@ pub mod tests {
     #[serial_test::serial]
     #[tokio::test]
     async fn test_pushed_authorization_request_endpoint() {
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
+        let issuance_state = issuance_state().await;
 
-        agent_issuance::state::initialize(&issuance_state).await.unwrap();
+        initialize(&issuance_state).await;
 
         let library_state = setup_library_state(&issuance_state).await;
         create_test_template_with_auth(&library_state, false).await;
 
-        let mut app = router((issuance_state.clone(), library_state.state()));
+        let mut app = router(issuance_state.clone());
 
         credentials(&mut app).await;
         let (authorization_code, _pre_authorized_code) = offers(&mut app, TEMPLATE_ID).await.unwrap();
@@ -304,14 +300,13 @@ pub mod tests {
     #[serial_test::serial]
     #[tokio::test]
     async fn test_interactive_authorization_request_flow() {
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
+        let issuance_state = issuance_state().await;
 
-        agent_issuance::state::initialize(&issuance_state).await.unwrap();
+        initialize(&issuance_state).await;
         let library_state = setup_library_state(&issuance_state).await;
         create_test_template_with_auth(&library_state, false).await;
 
-        let mut app = router((issuance_state.clone(), library_state.state()));
+        let mut app = router(issuance_state.clone());
 
         credentials(&mut app).await;
         let (authorization_code, _pre_authorized_code) = offers(&mut app, TEMPLATE_ID).await.unwrap();
@@ -355,8 +350,7 @@ pub mod tests {
         async fn app_with(
             presentation_service: impl FnOnce(Arc<Verification>) -> Arc<dyn OpenId4VpPresentationService>,
         ) -> (Router, Database) {
-            let issuance_state =
-                Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
+            let issuance_state = issuance_state().await;
             let database = Database::start().await;
             let verification = crate::v0::verification::authorization_requests::tests::verification(&database).await;
             let authorization_state = crate::v0::authorization::tests::authorization_state_on(

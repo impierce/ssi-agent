@@ -28,11 +28,8 @@ pub fn router(authorization_state: Arc<AuthorizationState>) -> Router {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use agent_issuance::issuance_state;
-    use agent_issuance::services::IssuanceServices;
-    use agent_issuance::state::IssuanceState;
-    use agent_secret_manager::service::Service as _;
-    use agent_store::in_memory::InMemory;
+    use crate::v0::issuance::test_utils::issuance_state;
+    use crate::v0::issuance::IssuanceState;
     use axum::{
         body::Body,
         http::{self, Request, StatusCode},
@@ -72,7 +69,7 @@ pub(crate) mod tests {
             "https://unicore.test",
             Settings {
                 presentations,
-                offers: Arc::new(IssuanceOffers(Arc::clone(issuance_state))),
+                offers: Arc::new(IssuanceOffers(Arc::clone(&issuance_state.issuance))),
                 signer: Arc::new(ConfiguredSigner(Arc::new(
                     agent_secret_manager::subject::Subject::test_subject().await,
                 ))),
@@ -125,8 +122,7 @@ pub(crate) mod tests {
         #[case] uri: &str,
         #[case] form: Option<&str>,
     ) {
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
+        let issuance_state = issuance_state().await;
         let (mut app, _database) = authorization_app(&issuance_state).await;
 
         let request = Request::builder().method(method).uri(uri);

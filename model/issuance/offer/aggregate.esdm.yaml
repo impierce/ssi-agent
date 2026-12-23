@@ -8,7 +8,9 @@ description: >-
   A credential offer, from its creation for one or more templates through its delivery and the verified credential
   request of a holder to the credential response. Its ID is chosen by the API client (`POST /v0/offers`,
   `POST /v0/credentials`) or a UUID v4 the route generates (batch, reissuance); it is the issuer state of the
-  authorization code flow and the last path segment of the `credential_offer_uri`.
+  authorization code flow and the last path segment of the `credential_offer_uri`. Its subject is named by a segment
+  derived from the ID. Every command is refused with `OfferError::TooLarge` if its event would exceed the size limit of
+  an event of 64 KiB, as an offer ID of the API client or a signed credential in the response may.
 identifiedBy:
   source: generated
   generator: uuid-or-chosen-by-the-api-client
@@ -17,9 +19,8 @@ state:
   description: >-
     What the decisions need: the credential offer, the credential offer string, and the holder of the first verified
     credential request. The aggregate keeps the grant types, the pre-authorized code, the transaction code, the
-    credentials, the credential response and the count of responses besides. `credential-offer-created` replaces the
-    offer and keeps the credentials and the holder; the aggregate sets the delivery options to none, the read model
-    keeps them.
+    credentials, the credential response, the count of responses and the delivery options besides, as the read model
+    does. `credential-offer-created` replaces the offer and keeps the credentials and the holder.
   properties:
     credential_offer: { type: [object, "null"], default: null }
     form_url_encoded_credential_offer: { type: [string, "null"], default: null }
@@ -57,7 +58,8 @@ invariants:
       A credential request is verified only if each key proof is of type `openid4vci-proof+jwt`, is signed with an
       algorithm the configuration takes, names its key by `kid` (the configurations bind to DIDs), verifies with that
       key, has an `iat` and has the credential issuer as `aud`, and the metadata hold the configuration
-      (`OfferError::InvalidProofError`).
+      (`OfferError::InvalidProofError`). The proofs are verified by the OpenID4VCI library inside the decision, the
+      keys resolved through the secret manager.
   - name: holder-unchanged
     rule: >-
       A credential request is verified for an offer that is no public offer only if its proof is signed by a key of
@@ -66,5 +68,5 @@ invariants:
     rule: A credential response is created only with a credential (`OfferError::MissingCredentialError`).
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::offer::aggregate::Offer
+    unicore.rust-type: bc_issuance::offer::Offer
     unicore.aggregate-type: offer

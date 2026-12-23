@@ -24,9 +24,8 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::status_list::event::StatusListEvent::StatusListCreated
-    unicore.event-type: StatusListCreated
-    unicore.event-version: "1"
+    unicore.rust-type: bc_issuance::status_list::StatusListCreated
+    cloudevents.type: com.impierce.unicore.issuance.status-list.created
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -45,9 +44,9 @@ data:
       description: The whole list after the change; a placeholder in scenarios.
       type: [object, string]
     used_indices:
-      type: array
+      type: [array, string]
       items: { type: integer }
-      description: Every index in use, in the order they were added, this one last.
+      description: Every index in use, in the order they were added, this one last; a placeholder in scenarios.
     index: { type: integer }
     status:
       description: "`VALID`, `INVALID` or `SUSPENDED`, or the number of the status otherwise."
@@ -56,9 +55,8 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::status_list::event::StatusListEvent::IndexAdded
-    unicore.event-type: IndexAdded
-    unicore.event-version: "1"
+    unicore.rust-type: bc_issuance::status_list::IndexAdded
+    cloudevents.type: com.impierce.unicore.issuance.status-list.index-added
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -68,8 +66,7 @@ scope:
   boundedContext: issuance
   aggregate: status-list
 description: >-
-  The status of an index was changed; every entry not in use was given a random value again, the index included if it
-  is not in use.
+  The status of an index in use was changed; every entry not in use was given a random value again.
 data:
   type: object
   properties:
@@ -85,6 +82,5 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::status_list::event::StatusListEvent::IndexUpdated
-    unicore.event-type: IndexUpdated
-    unicore.event-version: "1"
+    unicore.rust-type: bc_issuance::status_list::IndexUpdated
+    cloudevents.type: com.impierce.unicore.issuance.status-list.index-updated

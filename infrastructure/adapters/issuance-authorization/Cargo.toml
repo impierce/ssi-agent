@@ -9,19 +9,17 @@ authors.workspace = true
 publish.workspace = true
 
 [dependencies]
-agent_issuance = { path = "../../../agent_issuance" }
-agent_shared = { path = "../../../agent_shared" }
 bc-authorization = { path = "../../../bounded-contexts/bc-authorization" }
+bc-issuance = { path = "../../../bounded-contexts/bc-issuance" }
 
 anyhow.workspace = true
 async-trait.workspace = true
 
 [dev-dependencies]
-agent_issuance = { path = "../../../agent_issuance", features = ["test_utils"] }
 agent_secret_manager = { path = "../../../agent_secret_manager", features = ["test_utils"] }
 agent_shared = { path = "../../../agent_shared", features = ["test_utils"] }
-agent_store = { path = "../../../agent_store" }
-shared-kernel.workspace = true
+bc-issuance = { path = "../../../bounded-contexts/bc-issuance", features = ["test_utils"] }
+bc-library = { path = "../../../bounded-contexts/bc-library", features = ["test_utils"] }
 
 oid4vci.workspace = true
 

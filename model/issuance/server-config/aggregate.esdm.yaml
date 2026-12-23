@@ -6,31 +6,40 @@ scope:
   boundedContext: issuance
 description: >-
   The credential issuer metadata, the authorization server metadata and the credential configurations of the
-  instance, in one record. Its ID is the constant `SERVER-CONFIG-001`.
+  instance, in one record. Its ID is the constant `SERVER-CONFIG-001`, which names its subject. Its events carry what
+  changed, not the whole metadata (`agent_issuance` writes the metadata and every configuration in most of them). Every
+  command is refused with `ServerConfigError::TooLarge` if its event would exceed the size limit of an event of 64 KiB,
+  which a single credential configuration of that size can cause, for example with a logo given as a `data:` URI. A
+  command that changes nothing writes nothing.
 identifiedBy:
   source: static
   value: SERVER-CONFIG-001
 state:
   type: object
   description: >-
-    The two metadata documents, the credential configurations by ID, each with whether it was provisioned, its
-    `credential_configurations_supported` object and its holder authorization, the cryptographic binding methods and
-    the signing algorithms. Every event but the initialization carries the whole credential issuer metadata, and those
-    that change configurations all configurations. The initialization replaces the metadata and keeps the
-    configurations.
+    Whether it was initialized, the two metadata documents, the credential configurations by ID, each with whether it
+    was provisioned, its `credential_configurations_supported` object and its holder authorization, the cryptographic
+    binding methods and the signing algorithms. The credential issuer metadata advertise every configuration
+    (`credential_configurations_supported`), derived from the configurations.
   properties:
+    initialized: { type: boolean, default: false }
     authorization_server_metadata: { type: object }
     credential_issuer_metadata: { type: object }
     credential_configurations: { type: object, default: {} }
     cryptographic_binding_methods_supported: { type: array, items: { type: string }, default: [] }
     signing_algorithms_supported: { type: array, items: { type: string }, default: [] }
   required:
+    - initialized
     - authorization_server_metadata
     - credential_issuer_metadata
     - credential_configurations
     - cryptographic_binding_methods_supported
     - signing_algorithms_supported
 invariants:
+  - name: initialized-once
+    rule: >-
+      The metadata are initialized only once (`ServerConfigError::AlreadyInitialized`); the start updates the issuer
+      URL and the display of initialized metadata instead.
   - name: known-credential-format
     rule: >-
       A credential configuration is added or replaced only with the format `jwt_vc_json`, `dc+sd-jwt` or `vc+sd-jwt`
@@ -45,5 +54,5 @@ invariants:
       (`ServerConfigError::RemoveProvisionedCredentialConfigurationError`).
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::server_config::aggregate::ServerConfig
+    unicore.rust-type: bc_issuance::server_config::ServerConfig
     unicore.aggregate-type: server_config

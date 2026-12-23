@@ -8,7 +8,8 @@ scope:
 description: >-
   Behaviour of a status list. `<empty status list>` is a list of 8192 `VALID` entries; a placeholder of the form
   `<list: ...; random elsewhere>` stands for a list with the entries it names and every other entry `VALID` or
-  `INVALID`.
+  `INVALID`. `<5733 indices in use>` are the indices 1000 to 6732, `<5734 indices in use>` 1000 to 6733, and
+  `<5733 indices in use, then 123>` the first with 123 after them.
 scenarios:
   - name: create-status-list
     given: []
@@ -25,7 +26,8 @@ scenarios:
             used_indices: []
 
   - name: create-status-list-again
-    description: A list created again is empty, with no index in use.
+    description: >-
+      A status list is created once; created again it would empty the list and give its indices out again.
     given:
       - event: created
         data: { id: status-list-1, status_list: <empty status list>, used_indices: [] }
@@ -36,12 +38,8 @@ scenarios:
       actor: instance
       data: { id: status-list-1 }
     then:
-      events:
-        - event: created
-          data:
-            id: status-list-1
-            status_list: <empty status list>
-            used_indices: []
+      rejection:
+        invariant: created-once
 
   - name: add-index
     given:
@@ -81,6 +79,53 @@ scenarios:
             used_indices: [123, 8191]
             index: 8191
             status: SUSPENDED
+
+  - name: add-index-up-to-the-limit
+    description: The index that takes the list to 70% of its entries in use is added.
+    given:
+      - event: created
+        data: { id: status-list-1, status_list: <empty status list>, used_indices: [] }
+      - event: index-added
+        data:
+          id: status-list-1
+          status_list: <empty status list>
+          used_indices: <5733 indices in use>
+          index: 6732
+          status: VALID
+    when:
+      command: add-index
+      actor: instance
+      data: { index: 123, status: VALID }
+    then:
+      events:
+        - event: index-added
+          data:
+            id: status-list-1
+            status_list: "<list: 123 VALID; random elsewhere>"
+            used_indices: <5733 indices in use, then 123>
+            index: 123
+            status: VALID
+
+  - name: add-index-beyond-the-limit
+    description: >-
+      With 70% of the entries in use, no further index is added; the index allocation takes another list.
+    given:
+      - event: created
+        data: { id: status-list-1, status_list: <empty status list>, used_indices: [] }
+      - event: index-added
+        data:
+          id: status-list-1
+          status_list: <empty status list>
+          used_indices: <5734 indices in use>
+          index: 6733
+          status: VALID
+    when:
+      command: add-index
+      actor: instance
+      data: { index: 123, status: VALID }
+    then:
+      rejection:
+        invariant: room-left
 
   - name: add-used-index
     given:
@@ -171,8 +216,7 @@ scenarios:
 
   - name: update-unused-index
     description: >-
-      An index not in use is updated, and its status is overwritten by a random value in the same event, as every
-      entry not in use.
+      An index not in use keeps its random value; its status is not set.
     given:
       - event: created
         data: { id: status-list-1, status_list: <empty status list>, used_indices: [] }
@@ -181,13 +225,8 @@ scenarios:
       actor: instance
       data: { index: 200, status: SUSPENDED }
     then:
-      events:
-        - event: index-updated
-          data:
-            id: status-list-1
-            status_list: "<list: random everywhere>"
-            index: 200
-            status: SUSPENDED
+      rejection:
+        invariant: index-in-use
 
   - name: update-index-beyond-the-list
     given:

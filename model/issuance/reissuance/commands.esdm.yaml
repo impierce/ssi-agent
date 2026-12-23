@@ -56,6 +56,6 @@ constraints:
       The template of the new credential is not compared with the original's; only the format of the configurations is.
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::reissuance::command::ReissuanceCommand::CreateReissuance
+    unicore.rust-type: bc_issuance::reissuance::CreateReissuance
     unicore.operation: issuance.credential_reissuances.create
     unicore.openapi-operation-id: reissue_credential

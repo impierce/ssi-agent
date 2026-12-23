@@ -54,4 +54,4 @@ ubiquitousLanguage:
         reason: Names the landing page URL of an email request.
 metadata:
   annotations:
-    unicore.crate: agent_issuance
+    unicore.crate: bc-issuance

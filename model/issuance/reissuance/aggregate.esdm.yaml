@@ -5,8 +5,10 @@ scope:
   domain: unicore
   boundedContext: issuance
 description: >-
-  The record that a new credential and a new offer replace an issued credential. Its ID is a UUID v4 the route
-  generates, as are the IDs of the new credential and offer.
+  The record that a new credential and a new offer replace an issued credential. Its ID is a UUID v4 of the ID source
+  of the context, as are the IDs of the new credential and offer; its subject is named by it. The command is refused
+  with `ReissuanceError::TooLarge` if its event would exceed the size limit of an event of 64 KiB, which a reason,
+  trigger type or name of the API client of that size can cause.
 identifiedBy:
   source: generated
   generator: uuid
@@ -21,5 +23,5 @@ invariants:
     rule: A reissuance is created only once (`ReissuanceError::AlreadyExists`).
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::reissuance::aggregate::Reissuance
+    unicore.rust-type: bc_issuance::reissuance::Reissuance
     unicore.aggregate-type: reissuance

@@ -67,7 +67,7 @@ constraints:
       progress on.
 metadata:
   annotations:
-    unicore.rust-fn: agent_issuance::application::template_reaction::TemplateReaction, agent_issuance::application::credential_configuration_projection::CredentialConfigurationProjection::react, agent_issuance::application::credential_configuration_projection::CredentialConfigurationProjection::resync
+    unicore.rust-fn: bc_issuance::template_reaction::TemplateReaction, bc_issuance::credential_configurations::CredentialConfigurationProjection::react, bc_issuance::credential_configurations::CredentialConfigurationProjection::resync
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: policy
@@ -96,7 +96,7 @@ constraints:
       in use.
 metadata:
   annotations:
-    unicore.rust-fn: agent_issuance::application::signing_at_creation::sign_at_creation
+    unicore.rust-fn: bc_issuance::facade::Issuance::create_credential
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: policy
@@ -128,7 +128,7 @@ constraints:
       request; the batch reports per row what was created.
 metadata:
   annotations:
-    unicore.rust-fn: agent_api_http::v0::issuance::credentials::execute, agent_issuance::application::credential_offer::ensure_offer_contains_credential
+    unicore.rust-fn: bc_issuance::facade::Issuance::create_credential, bc_issuance::facade::Issuance::create_credentials_batch
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: policy
@@ -151,7 +151,7 @@ constraints:
     rule: A failure leaves the reissuance recorded without its credential or offer; the request answers the error.
 metadata:
   annotations:
-    unicore.rust-fn: agent_issuance::reissuance::service::ReissuanceService::create
+    unicore.rust-fn: bc_issuance::facade::Issuance::reissue_credential
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: policy
@@ -191,7 +191,7 @@ constraints:
       A failure leaves what was done: the nonce redeemed, the holder recorded, credentials signed and indices in use.
 metadata:
   annotations:
-    unicore.rust-fn: agent_api_http::v0::issuance::credential_issuer::credential::credential
+    unicore.rust-fn: bc_issuance::facade::Issuance::issue_credentials
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: policy
@@ -213,4 +213,4 @@ constraints:
     rule: A failure answers the error of the status list; the credential's status stays changed.
 metadata:
   annotations:
-    unicore.rust-fn: agent_api_http::v0::issuance::credentials::patch_credential
+    unicore.rust-fn: bc_issuance::facade::Issuance::update_credential_status

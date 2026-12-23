@@ -6,7 +6,7 @@ This guide helps AI agents and developers navigate the ssi-agent codebase by map
 
 UniCore uses **domain-driven design (DDD)** with the **CQRS-ES pattern** (Command Query Responsibility Segregation + Event Sourcing):
 
-- **Bounded Contexts**: Organized as separate crates (e.g., `agent_issuance`, `bounded-contexts/bc-holder`). Each context owns its domain model, commands, queries, and events.
+- **Bounded Contexts**: Organized as separate crates (e.g., `bounded-contexts/bc-issuance`, `bounded-contexts/bc-holder`). Each context owns its domain model, commands, queries, and events.
 - **CQRS**: Commands modify state, queries read state. Separated for clarity and independent optimization.
 - **Event Sourcing**: All state changes are captured as immutable events. State is reconstructed by replaying events. Enables audit trails, temporal queries, and event-driven integration.
 - **Aggregates**: Domain-driven design root entities that group related data and enforce business invariants.
@@ -17,7 +17,7 @@ Find where domain concepts live in code:
 
 | Context               | Domain Focus                        | Primary Aggregates                    | Key Files                                               |
 | --------------------- | ----------------------------------- | ------------------------------------- | ------------------------------------------------------- |
-| `agent_issuance`      | Issuance Flow, Credential Offer     | `Offer`, `Credential`                 | `src/offer/aggregate.rs`, `src/credential/aggregate.rs` |
+| `bc-issuance`         | Issuance Flow, Credential Offer     | `Offer`, `Credential`, `PublicOffer`, `Reissuance`, `Nonce`, `StatusList`, `ServerConfig` | `src/offer.rs`, `src/credential.rs`, `src/flows.rs`, `src/facade.rs` (on ArchitectureKit and EventSourcingDB) |
 | `bc-holder`           | Holder, Wallet, Credential Storage  | `ReceivedOffer`, `HolderCredential`, `Presentation` | `src/received_offer.rs`, `src/facade.rs` (on ArchitectureKit and EventSourcingDB) |
 | `bc-verification`     | Verification, relying party         | `AuthorizationRequest`                | `src/request.rs`, `src/facade.rs` (on ArchitectureKit and EventSourcingDB) |
 | `bc-authorization`    | OAuth 2.0 authorization server      | `Client`, `OAuth2AuthorizationRequest`, `AuthorizationCode`, `AccessToken` | `src/request.rs`, `src/code.rs`, `src/facade.rs` (on ArchitectureKit and EventSourcingDB) |
@@ -49,7 +49,7 @@ Queries read state via projections (read models). CQRS separates reads from writ
 
 Aggregates group related entities under a root entity. The root enforces business rules and only the root is directly mutable from outside.
 
-**Example**: `Offer` aggregate (in `agent_issuance`) contains offer metadata, credential templates, and issue state.
+**Example**: `Offer` aggregate (in `bc-issuance`) contains offer metadata, the IDs of its templates and credentials, and issue state.
 
 ## Persistence Layer
 
@@ -106,8 +106,8 @@ _Avoid_: dry run, preview, validation-only mode
 **Signing at Creation**:
 Signing a credential, without holder binding, and giving it its status-list index when it is created,
 so it is Issued without a wallet redeeming its offer. A wallet that redeems the offer gets it signed again,
-bound to its key, on the same status-list entry. `IssuanceState::signing_at_creation` decides per template;
-by default no template's credentials are (`agent_issuance/src/application/signing_at_creation.rs`).
+bound to its key, on the same status-list entry. The `SigningAtCreationPolicy` of the issuance context decides per
+template; by default no template's credentials are (`bounded-contexts/bc-issuance/src/templates.rs`).
 _Avoid_: pre-signing, eager issuance
 
 **Credential Offer String**:

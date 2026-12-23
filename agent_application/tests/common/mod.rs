@@ -62,26 +62,27 @@ pub async fn assert_state_survives_a_restart(type_: EventStoreType, connection_s
     let state = application_state().await;
     state.verify_persisted_events().await;
     let issuance = state.api.issuance_state.as_ref().expect("issuance is enabled");
-    agent_shared::handlers::public_command_handler(
-        "persisted-reissuance",
-        &issuance.command.reissuance,
-        agent_issuance::reissuance::command::ReissuanceCommand::CreateReissuance {
-            reissuance_id: "persisted-reissuance".to_owned(),
-            original_credential_id: "original".to_owned(),
-            new_credential_id: "replacement".to_owned(),
-            offer_id: "replacement-offer".to_owned(),
-            credential_configuration_id: "configuration".to_owned(),
-            reason: None,
-            trigger_type: None,
-            triggered_by: None,
-        },
-    )
-    .await
-    .unwrap();
+    let reissuance_id = issuance
+        .issuance
+        .create_reissuance(
+            &bc_issuance::access::Access::internal(),
+            bc_issuance::reissuance::NewReissuance {
+                original_credential_id: "original".to_owned(),
+                new_credential_id: "replacement".to_owned(),
+                offer_id: "replacement-offer".to_owned(),
+                credential_configuration_id: "configuration".to_owned(),
+                reason: None,
+                trigger_type: None,
+                triggered_by: None,
+            },
+        )
+        .await
+        .unwrap()
+        .id;
     let kms = state.api.kms_state.clone().expect("the KMS is enabled");
     let identity = state.api.identity_state.clone().expect("identity is enabled");
     let app = router(state);
-    assert_reissuance_views(&app).await;
+    assert_reissuance_views(&app, &reissuance_id).await;
 
     let (status, _) = send(&app, Request::get("/readyz").body(Body::empty()).unwrap()).await;
     assert_eq!(status, StatusCode::OK);
@@ -181,7 +182,7 @@ pub async fn assert_state_survives_a_restart(type_: EventStoreType, connection_s
 
     state.verify_persisted_events().await;
     let app = router(state);
-    assert_reissuance_views(&app).await;
+    assert_reissuance_views(&app, &reissuance_id).await;
 
     let (status, _) = send(&app, Request::get("/readyz").body(Body::empty()).unwrap()).await;
     assert_eq!(status, StatusCode::OK);
@@ -255,10 +256,11 @@ pub async fn assert_state_survives_a_restart(type_: EventStoreType, connection_s
     assert_ne!(es256["verificationMethodId"], json!(&method));
 }
 
-async fn assert_reissuance_views(app: &Router) {
+/// The reissuance `reissuance_id`, which the issuance context keeps in EventSourcingDB, is served by ID and listed.
+async fn assert_reissuance_views(app: &Router, reissuance_id: &str) {
     let (status, relation) = send(
         app,
-        Request::get("/v0/get-credential-reissuance/persisted-reissuance")
+        Request::get(format!("/v0/get-credential-reissuance/{reissuance_id}"))
             .body(Body::empty())
             .unwrap(),
     )
@@ -277,5 +279,5 @@ async fn assert_reissuance_views(app: &Router) {
         .as_array()
         .unwrap()
         .iter()
-        .any(|relation| relation["id"] == "persisted-reissuance"));
+        .any(|relation| relation["id"] == reissuance_id));
 }

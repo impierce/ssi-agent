@@ -10,7 +10,6 @@ publish.workspace = true
 
 [dependencies]
 agent_api_http = { path = "../agent_api_http" }
-agent_issuance = { path = "../agent_issuance" }
 agent_secret_manager = { path = "../agent_secret_manager" }
 agent_shared = { path = "../agent_shared" }
 agent_store = { path = "../agent_store" }
@@ -18,6 +17,7 @@ bc-authorization = { path = "../bounded-contexts/bc-authorization" }
 bc-event-publishing.workspace = true
 bc-holder = { path = "../bounded-contexts/bc-holder" }
 bc-identity = { path = "../bounded-contexts/bc-identity" }
+bc-issuance = { path = "../bounded-contexts/bc-issuance" }
 bc-key-management = { path = "../bounded-contexts/bc-key-management" }
 bc-library = { path = "../bounded-contexts/bc-library" }
 bc-verification = { path = "../bounded-contexts/bc-verification" }
@@ -67,6 +67,9 @@ bc-identity = { path = "../bounded-contexts/bc-identity", features = ["test_util
 bc-key-management = { path = "../bounded-contexts/bc-key-management", features = ["test_utils"] }
 bc-verification = { path = "../bounded-contexts/bc-verification", features = ["test_utils"] }
 
+oid4vc-core.workspace = true
+oid4vci.workspace = true
+
 architecturekit = { version = "1.0.2", features = ["testing"] }
 jsonwebtoken.workspace = true
 reqwest.workspace = true
@@ -75,6 +78,7 @@ serial_test = "3.0"
 testcontainers-modules = { version = "0.15", features = ["postgres"] }
 tower.workspace = true
 tracing-test.workspace = true
+url.workspace = true
 
 [features]
 # Enables the integration tests that start their dependencies (databases, collectors) in Docker containers.

@@ -48,7 +48,7 @@ scenarios:
       result: null
 
   - name: list-reissuances
-    description: One reissuance, since the order of several is not defined.
+    description: One reissuance, since `agent_issuance` lists several in no defined order.
     given:
       - boundedContext: issuance
         aggregate: reissuance

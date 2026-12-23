@@ -1,8 +1,3 @@
-use agent_issuance::{
-    server_config::views::ServerConfigView,
-    state::{IssuanceState, SERVER_CONFIG_ID},
-};
-use agent_shared::config::config;
 use axum::{
     extract::{Json, State},
     http::StatusCode,
@@ -10,10 +5,10 @@ use axum::{
 };
 use http_api_problem::ApiError;
 use oid4vci::credential_issuer::credential_issuer_metadata::CredentialIssuerMetadata;
-use serde_json::json;
 use std::sync::Arc;
 
-use crate::handlers::public_query_handler;
+use crate::error::IntoApiErrorExt;
+use crate::v0::issuance::state::IssuanceState;
 use crate::v0::openapi::PROTOCOL_TAG;
 
 /// Get the Credential Issuer Metadata
@@ -32,24 +27,21 @@ use crate::v0::openapi::PROTOCOL_TAG;
 )]
 #[axum_macros::debug_handler]
 pub(crate) async fn openid_credential_issuer(State(state): State<Arc<IssuanceState>>) -> Result<Response, ApiError> {
-    match public_query_handler(SERVER_CONFIG_ID, &state.query.server_config).await? {
-        Some(ServerConfigView {
-            mut credential_issuer_metadata,
-            ..
-        }) => {
-            // TODO: remove this once the Identity Bounded Context is the single source of truth for display data.
-            // This is a temporary workaround to ensure the credential issuer metadata has the correct display information.
-            credential_issuer_metadata.display = Some(config().display.clone().into_iter().map(|x| json!(x)).collect());
-
-            Ok((StatusCode::OK, Json(credential_issuer_metadata)).into_response())
-        }
-        _ => Err(ApiError::new(StatusCode::NOT_FOUND)),
+    match state
+        .issuance
+        .credential_issuer_metadata()
+        .await
+        .map_err(IntoApiErrorExt::into_api_error)?
+    {
+        Some(credential_issuer_metadata) => Ok((StatusCode::OK, Json(credential_issuer_metadata)).into_response()),
+        None => Err(ApiError::new(StatusCode::NOT_FOUND)),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::v0::issuance::test_utils::{initialize, issuance_state};
     use crate::{
         tests::CREDENTIAL_ISSUER_METADATA,
         v0::issuance::{
@@ -57,10 +49,7 @@ mod tests {
             credentials::tests::{create_test_template, setup_library_state},
         },
     };
-    use agent_issuance::issuance_state;
-    use agent_issuance::{services::IssuanceServices, state::initialize};
-    use agent_secret_manager::service::Service;
-    use agent_store::in_memory::InMemory;
+
     use axum::{
         body::Body,
         http::{self, Request},
@@ -91,14 +80,13 @@ mod tests {
 
     #[tokio::test]
     async fn test_openid_credential_issuer_endpoint() {
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
-        initialize(&issuance_state).await.unwrap();
+        let issuance_state = issuance_state().await;
+        initialize(&issuance_state).await;
 
         let library_state = setup_library_state(&issuance_state).await;
         let template_id = create_test_template(&library_state).await;
 
-        let mut app = issuance::router((issuance_state.clone(), library_state.state()));
+        let mut app = issuance::router(issuance_state.clone());
 
         let credential_issuer_metadata = openid_credential_issuer(&mut app).await;
 

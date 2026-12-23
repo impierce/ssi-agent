@@ -9,16 +9,15 @@ description: A credential offer was made a public offer, online.
 data:
   type: object
   properties:
-    offer_id: { type: string, description: "The ID of the offer, without the prefix of the aggregate's ID." }
+    offer_id: { type: string, description: "The ID of the offer, which names the subject." }
     template_id: { type: string }
     created_at: { type: string, description: "RFC 3339, the time of the command; a placeholder in scenarios." }
   required: [offer_id, template_id, created_at]
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::public_offer::event::PublicOfferEvent::Created
-    unicore.event-type: Created
-    unicore.event-version: "1"
+    unicore.rust-type: bc_issuance::public_offer::PublicOfferCreated
+    cloudevents.type: com.impierce.unicore.issuance.public-offer.created
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -36,9 +35,8 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::public_offer::event::PublicOfferEvent::TakenOffline
-    unicore.event-type: TakenOffline
-    unicore.event-version: "1"
+    unicore.rust-type: bc_issuance::public_offer::PublicOfferTakenOffline
+    cloudevents.type: com.impierce.unicore.issuance.public-offer.taken-offline
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -56,9 +54,8 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::public_offer::event::PublicOfferEvent::TakenOnline
-    unicore.event-type: TakenOnline
-    unicore.event-version: "1"
+    unicore.rust-type: bc_issuance::public_offer::PublicOfferTakenOnline
+    cloudevents.type: com.impierce.unicore.issuance.public-offer.taken-online
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -76,6 +73,5 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_issuance::public_offer::event::PublicOfferEvent::Deleted
-    unicore.event-type: Deleted
-    unicore.event-version: "1"
+    unicore.rust-type: bc_issuance::public_offer::PublicOfferDeleted
+    cloudevents.type: com.impierce.unicore.issuance.public-offer.deleted

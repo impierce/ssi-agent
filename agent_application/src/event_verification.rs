@@ -1,8 +1,3 @@
-use agent_issuance::{
-    credential::aggregate::Credential as IssuanceCredential, nonce::aggregate::Nonce,
-    offer::aggregate::Offer as IssuanceOffer, public_offer::aggregate::PublicOffer, reissuance::aggregate::Reissuance,
-    server_config::aggregate::ServerConfig, status_list::aggregate::StatusListAggregate,
-};
 use agent_store::event_verification::RawStoredEvent;
 pub use agent_store::event_verification::{EventVerificationError, EventVerificationReport, EventVerifier};
 use bc_event_publishing::domain::event_publisher::aggregate::EventPublisher;
@@ -25,13 +20,13 @@ static CORE_EVENT_VERIFIERS: LazyLock<[EventVerifier; 24]> = LazyLock::new(|| {
         EventVerifier::new("service", retired),
         EventVerifier::new("template", retired),
         EventVerifier::new("catalog", retired),
-        EventVerifier::for_aggregate::<ServerConfig>(),
-        EventVerifier::for_aggregate::<IssuanceCredential>(),
-        EventVerifier::for_aggregate::<Reissuance>(),
-        EventVerifier::for_aggregate::<IssuanceOffer>(),
-        EventVerifier::for_aggregate::<PublicOffer>(),
-        EventVerifier::for_aggregate::<Nonce>(),
-        EventVerifier::for_aggregate::<StatusListAggregate>(),
+        EventVerifier::new("server_config", retired),
+        EventVerifier::new("credential", retired),
+        EventVerifier::new("reissuance", retired),
+        EventVerifier::new("offer", retired),
+        EventVerifier::new("public_offer", retired),
+        EventVerifier::new("nonce", retired),
+        EventVerifier::new("status_list", retired),
         EventVerifier::new("holder_credential", retired),
         EventVerifier::new("presentation", retired),
         EventVerifier::new("received_offer", retired),
@@ -46,7 +41,8 @@ static CORE_EVENT_VERIFIERS: LazyLock<[EventVerifier; 24]> = LazyLock::new(|| {
 /// holder context (`holder_credential`, `presentation`, `received_offer`), of the library context (`template`,
 /// `catalog`), of the key management context (`key_providers`, `key`), of the identity context (`connection`,
 /// `document`, `profile`, `service`), of the authorization context (`access_token`, `authorization_code`, `client`,
-/// `oauth2_authorization_request`) and of the verification context (`authorization_request`), which stay in an event
+/// `oauth2_authorization_request`), of the verification context (`authorization_request`) and of the issuance context
+/// (`server_config`, `credential`, `reissuance`, `offer`, `public_offer`, `nonce`, `status_list`), which stay in an event
 /// store written before the context moved to EventSourcingDB. They are neither read nor carried over, so they cannot be
 /// incompatible, and an event store that holds them still becomes ready.
 fn retired(_: &RawStoredEvent) -> Result<(), String> {
@@ -61,37 +57,33 @@ pub fn core_event_verifiers() -> &'static [EventVerifier] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_issuance::reissuance::event::ReissuanceEvent;
     use agent_store::event_verification::verify_events_with;
 
+    /// The events of `agent_issuance`, left in an event store, are accepted unread, whatever their payload.
     #[test]
-    fn persisted_reissuance_events_are_recognized_by_core_verification() {
-        let event = ReissuanceEvent::ReissuanceCreated {
-            reissuance_id: "reissuance-id".to_string(),
-            original_credential_id: "original-id".to_string(),
-            new_credential_id: "new-id".to_string(),
-            offer_id: "offer-id".to_string(),
-            credential_configuration_id: "configuration-id".to_string(),
-            reason: None,
-            trigger_type: None,
-            triggered_by: None,
-            created_at: "2026-10-09T00:00:00Z".parse().unwrap(),
-        };
-        let mut payload = serde_json::to_value(event).unwrap();
-        payload["ReissuanceCreated"]["status_action"] = serde_json::json!("replaced");
+    fn retired_issuance_events_are_accepted_unread() {
         let report = verify_events_with(
-            [RawStoredEvent {
-                aggregate_type: "reissuance".to_string(),
-                aggregate_id: "reissuance-id".to_string(),
+            [
+                ("server_config", "ServerMetadataInitialized"),
+                ("credential", "UnsignedCredentialCreated"),
+                ("reissuance", "ReissuanceCreated"),
+                ("offer", "CredentialOfferCreated"),
+                ("public_offer", "PublicOfferCreated"),
+                ("nonce", "NonceGenerated"),
+                ("status_list", "StatusListCreated"),
+            ]
+            .map(|(aggregate_type, event_type)| RawStoredEvent {
+                aggregate_type: aggregate_type.to_string(),
+                aggregate_id: "example-id".to_string(),
                 sequence: 1,
-                event_type: "ReissuanceCreated".to_string(),
+                event_type: event_type.to_string(),
                 event_version: "1".to_string(),
-                payload,
-            }],
+                payload: serde_json::json!({ event_type: { "unknown": true } }),
+            }),
             core_event_verifiers(),
         );
 
-        assert_eq!(report.checked, 1);
+        assert_eq!(report.checked, 7);
         assert!(report.is_compatible(), "{:?}", report.incompatible);
     }
 

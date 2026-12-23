@@ -61,10 +61,8 @@ pub mod tests {
     use crate::v0::issuance::credentials::tests::{create_test_template_with_auth, credentials, setup_library_state};
     use crate::v0::issuance::offers::tests::offers;
     use crate::v0::issuance::router;
-    use agent_issuance::issuance_state;
-    use agent_issuance::services::IssuanceServices;
-    use agent_secret_manager::service::Service;
-    use agent_store::in_memory::InMemory;
+    use crate::v0::issuance::test_utils::{initialize, issuance_state};
+
     use axum::{
         body::Body,
         http::{self, Request},
@@ -134,15 +132,14 @@ pub mod tests {
     #[serial_test::serial]
     #[tokio::test]
     async fn test_authorization_endpoint() {
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
+        let issuance_state = issuance_state().await;
 
-        agent_issuance::state::initialize(&issuance_state).await.unwrap();
+        initialize(&issuance_state).await;
 
         let library_state = setup_library_state(&issuance_state).await;
         create_test_template_with_auth(&library_state, false).await;
 
-        let mut app = router((issuance_state.clone(), library_state.state()));
+        let mut app = router(issuance_state.clone());
 
         credentials(&mut app).await;
         let (authorization_code, _pre_authorized_code) = offers(&mut app, TEMPLATE_ID).await.unwrap();
@@ -166,9 +163,8 @@ pub mod tests {
     #[serial_test::serial]
     #[tokio::test]
     async fn denied_consent_redirects_to_the_client_with_access_denied() {
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
-        agent_issuance::state::initialize(&issuance_state).await.unwrap();
+        let issuance_state = issuance_state().await;
+        initialize(&issuance_state).await;
 
         let (mut app, _database) = authorization_app(&issuance_state).await;
 
@@ -188,9 +184,8 @@ pub mod tests {
     }
 
     async fn app() -> (Router, Database) {
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
-        agent_issuance::state::initialize(&issuance_state).await.unwrap();
+        let issuance_state = issuance_state().await;
+        initialize(&issuance_state).await;
 
         authorization_app(&issuance_state).await
     }

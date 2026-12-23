@@ -65,13 +65,11 @@ cargo clippy --all-targets --all-features -- -D warnings
 cargo test --workspace
 
 # Run tests for single crate
-cargo test -p agent_issuance
+cargo test -p bc-issuance
 
 # Run specific test with output
-cargo test -p agent_issuance test_verify_credential_response -- --nocapture
+cargo test -p bc-issuance the_credential_endpoint_signs_and_answers -- --nocapture
 ```
-
-**Critical constraint**: Test `test_verify_credential_response` in `agent_issuance` requires 32 MiB stack. It's already wrapped with `run_with_large_stack` helper; do NOT remove or modify this wrapper. The test cannot use `#[future(awt)]` rstest fixtures because rstest evaluates fixtures on the normal stack before the large-stack wrapper executes.
 
 ### Dependency & Security Checks
 
@@ -127,7 +125,7 @@ cargo llvm-cov --all-features --workspace --lcov --output-path lcov.info
 
 ### Domain-Driven Design Bounded Contexts
 
-- **agent_issuance**: OpenID4VCI credential issuance flows
+- **bc-issuance** (`bounded-contexts/bc-issuance`): OpenID4VCI credential issuance flows, on ArchitectureKit and EventSourcingDB
 - **bc-holder** (`bounded-contexts/bc-holder`): Credential storage and management, on ArchitectureKit and EventSourcingDB
 - **bc-verification** (`bounded-contexts/bc-verification`): Credential verification via OpenID4VP and SIOPv2, on ArchitectureKit and EventSourcingDB
 - **bc-authorization** (`bounded-contexts/bc-authorization`): OAuth 2.0 authorization flows, on ArchitectureKit and EventSourcingDB

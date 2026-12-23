@@ -1,26 +1,17 @@
 pub mod send;
 
+use crate::error::IntoApiErrorExt;
 use crate::extractors::{JsonBody, PathParams, RequestActor};
-use crate::v0::library::state::LibraryState;
-use crate::{
-    error::{type_url, IntoApiErrorExt},
-    handlers::{caller, command_handler, query_handler},
-};
-use agent_issuance::application::templates::Templates as _;
-use agent_issuance::{
-    offer::{aggregate::DeliveryOptions, command::OfferCommand, views::OfferView},
-    state::IssuanceState,
-};
+use crate::v0::issuance::state::IssuanceState;
 use axum::{
     extract::{Json, State},
     http::StatusCode,
     response::{IntoResponse, Response},
-    Extension,
 };
-use bc_library::{values::Status as TemplateStatus, views::Template};
+use bc_issuance::flows::IssueError;
+use bc_issuance::offer::{DeliveryOptions, Offer};
 use http_api_problem::ApiError;
 use hyper::header;
-use oid4vci::credential_offer::GrantType;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -71,6 +62,7 @@ pub struct OffersEndpointRequest {
             content_type = "application/x-www-form-urlencoded"
         ),
         (status = 400, description = "Template IDs are missing or invalid"),
+        (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the offer is too large to be kept: an event of it would exceed 64 KiB (`issuance#offer-too-large`)"),
         (status = 422, description = "A template was not found or is not published"),
     )
 )]
@@ -78,115 +70,24 @@ pub struct OffersEndpointRequest {
 pub(crate) async fn offers(
     State(state): State<Arc<IssuanceState>>,
     RequestActor(actor): RequestActor,
-    Extension(library_state): Extension<Arc<LibraryState>>,
     JsonBody(OffersEndpointRequest {
         offer_id,
         template_ids,
         delivery_options,
     }): JsonBody<OffersEndpointRequest>,
 ) -> Result<Response, ApiError> {
-    if template_ids.is_empty() || template_ids.iter().any(|id| id.is_empty()) {
-        return Err(ApiError::builder(StatusCode::BAD_REQUEST)
-            .title("Missing Template IDs")
-            .type_url(type_url("issuance#missing-template-ids"))
-            .message("The `templateIds` field is required and all IDs must not be empty.")
-            .finish());
-    }
+    let form_url_encoded_credential_offer = state
+        .issuance
+        .create_offer(&state.access(actor), &offer_id, template_ids, delivery_options)
+        .await
+        .map_err(IntoApiErrorExt::into_api_error)?;
 
-    // Validate and load all templates.
-    let mut templates = Vec::with_capacity(template_ids.len());
-
-    for template_id in &template_ids {
-        let template: Template = library_state
-            .template(caller(actor.clone()), template_id)
-            .await
-            .map_err(IntoApiErrorExt::into_api_error)?
-            .ok_or_else(|| {
-                ApiError::builder(StatusCode::UNPROCESSABLE_ENTITY)
-                    .title("Template Not Found")
-                    .type_url(type_url("issuance#template-not-found"))
-                    .message(format!("No template found with id: `{template_id}`"))
-                    .finish()
-            })?;
-
-        // Template must be in "Published" status
-        if template.status != TemplateStatus::Published {
-            return Err(ApiError::builder(StatusCode::UNPROCESSABLE_ENTITY)
-                .title("Template Not Published")
-                .type_url(type_url("issuance#template-not-published"))
-                .message(format!(
-                    "Template `{template_id}` must be Published to be used in an offer."
-                ))
-                .finish());
-        }
-
-        templates.push(template);
-    }
-
-    // Use first template for authorization/grant determination.
-    let first_template = templates.first().expect("template_ids can not be empty");
-
-    let authorization = first_template.holder_authorization.clone();
-
-    let tx_code_constraints = authorization
-        .pre_authorized
-        .then_some(authorization.tx_code_constraints)
-        .flatten();
-
-    let grant_types = vec![if authorization.pre_authorized {
-        GrantType::PreAuthorizedCode
-    } else {
-        GrantType::AuthorizationCode
-    }];
-
-    // Create an offer if it does not exist yet.
-    if query_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        &offer_id,
-        Some(&offer_id),
-        &state.query.offer,
+    Ok((
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/x-www-form-urlencoded")],
+        form_url_encoded_credential_offer,
     )
-    .await?
-    .is_none()
-    {
-        let command = OfferCommand::CreateCredentialOffer {
-            offer_id: offer_id.clone(),
-            template_ids,
-            grant_types,
-            tx_code_constraints,
-            delivery_options,
-        };
-
-        command_handler(
-            state.authorization_checker.clone(),
-            actor.clone(),
-            &offer_id,
-            &state.command.offer,
-            command,
-        )
-        .await?;
-    }
-
-    query_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        &offer_id,
-        Some(&offer_id),
-        &state.query.offer,
-    )
-    .await?
-    .and_then(|offer_view| offer_view.form_url_encoded_credential_offer)
-    .map(|form_url_encoded_credential_offer| {
-        (
-            StatusCode::OK,
-            [(header::CONTENT_TYPE, "application/x-www-form-urlencoded")],
-            form_url_encoded_credential_offer,
-        )
-            .into_response()
-    })
-    // Unreachable error
-    .ok_or_else(|| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR))
+        .into_response())
 }
 
 /// Get all offers
@@ -198,7 +99,7 @@ pub(crate) async fn offers(
     operation_id = "get_all_offers",
     tags = ["Issuance"],
     responses(
-        (status = 200, description = "All offers retrieved successfully", body = [OfferView])
+        (status = 200, description = "All offers retrieved successfully", body = [Offer])
     )
 )]
 #[axum_macros::debug_handler]
@@ -206,16 +107,11 @@ pub(crate) async fn all_offers(
     State(state): State<Arc<IssuanceState>>,
     RequestActor(actor): RequestActor,
 ) -> Result<Response, ApiError> {
-    let all_offers = query_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        "all_offers",
-        None,
-        &state.query.all_offers,
-    )
-    .await?
-    .map(|all_offers_view| crate::utils::newest_first(all_offers_view.offers).collect::<Vec<_>>())
-    .unwrap_or_default();
+    let all_offers = state
+        .issuance
+        .list_offers(&state.access(actor))
+        .await
+        .map_err(IntoApiErrorExt::into_api_error)?;
 
     Ok((StatusCode::OK, Json(all_offers)).into_response())
 }
@@ -230,7 +126,7 @@ pub(crate) async fn all_offers(
     params(("offer_id" = String, Path, description = "Offer ID")),
     tags = ["Issuance"],
     responses(
-        (status = 200, description = "Offer retrieved successfully", body = OfferView),
+        (status = 200, description = "Offer retrieved successfully", body = Offer),
         (status = 400, description = "Invalid path parameter"),
         (status = 404, description = "Offer not found"),
     )
@@ -241,22 +137,20 @@ pub(crate) async fn offer(
     RequestActor(actor): RequestActor,
     PathParams(offer_id): PathParams<String>,
 ) -> Result<Response, ApiError> {
-    query_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        &offer_id,
-        Some(&offer_id),
-        &state.query.offer,
-    )
-    .await?
-    .map(|offer_view| (StatusCode::OK, Json(offer_view)).into_response())
-    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND))
+    state
+        .issuance
+        .offer(&state.access(actor), &offer_id)
+        .await
+        .map_err(|failure| IssueError::from(failure).into_api_error())?
+        .map(|offer| (StatusCode::OK, Json(offer)).into_response())
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND))
 }
 
 #[cfg(test)]
 pub mod tests {
     use super::*;
     use crate::tests::OFFER_ID;
+    use crate::v0::issuance::test_utils::{initialize, issuance_state};
     use crate::v0::issuance::{
         credentials::tests::{
             create_new_template, create_test_template, create_test_template_with_status_and_format,
@@ -265,12 +159,7 @@ pub mod tests {
         router,
     };
     use crate::API_VERSION;
-    use agent_issuance::issuance_state;
-    use agent_issuance::services::IssuanceServices;
-    use agent_issuance::state::initialize;
-    use agent_secret_manager::service::Service;
     use agent_shared::config::set_config;
-    use agent_store::in_memory::InMemory;
     use axum::{
         body::Body,
         http::{self, Request, StatusCode},
@@ -356,12 +245,11 @@ pub mod tests {
     #[serial_test::serial]
     #[tokio::test]
     async fn test_offers_endpoint_requires_existing_template() {
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
-        initialize(&issuance_state).await.unwrap();
+        let issuance_state = issuance_state().await;
+        initialize(&issuance_state).await;
 
-        let library_state = crate::tests::TestLibrary::start().await;
-        let mut app = router((issuance_state, library_state.state()));
+        let _library_state = crate::tests::TestLibrary::serving(&issuance_state).await;
+        let mut app = router(issuance_state.clone());
 
         let response = post_offer_request(&mut app, "missing-template").await;
 
@@ -374,12 +262,11 @@ pub mod tests {
     #[serial_test::serial]
     #[tokio::test]
     async fn test_offers_endpoint_requires_template_id() {
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
-        initialize(&issuance_state).await.unwrap();
+        let issuance_state = issuance_state().await;
+        initialize(&issuance_state).await;
 
-        let library_state = crate::tests::TestLibrary::start().await;
-        let mut app = router((issuance_state, library_state.state()));
+        let _library_state = crate::tests::TestLibrary::serving(&issuance_state).await;
+        let mut app = router(issuance_state.clone());
 
         let response = post_offer_request(&mut app, "").await;
 
@@ -392,11 +279,10 @@ pub mod tests {
     #[serial_test::serial]
     #[tokio::test]
     async fn test_offers_endpoint_requires_published_template() {
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
-        initialize(&issuance_state).await.unwrap();
+        let issuance_state = issuance_state().await;
+        initialize(&issuance_state).await;
 
-        let library_state = crate::tests::TestLibrary::start().await;
+        let library_state = crate::tests::TestLibrary::serving(&issuance_state).await;
         let template_id = create_test_template_with_status_and_format(
             &library_state,
             Status::Draft,
@@ -405,7 +291,7 @@ pub mod tests {
         )
         .await;
 
-        let mut app = router((issuance_state, library_state.state()));
+        let mut app = router(issuance_state.clone());
         let response = post_offer_request(&mut app, &template_id).await;
 
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
@@ -417,11 +303,10 @@ pub mod tests {
     #[serial_test::serial]
     #[tokio::test]
     async fn test_offers_endpoint_accepts_published_template_without_pre_synced_configuration() {
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
-        initialize(&issuance_state).await.unwrap();
+        let issuance_state = issuance_state().await;
+        initialize(&issuance_state).await;
 
-        let library_state = crate::tests::TestLibrary::start().await;
+        let library_state = crate::tests::TestLibrary::serving(&issuance_state).await;
         let template_id = create_new_template(
             &library_state,
             Status::Published,
@@ -431,7 +316,7 @@ pub mod tests {
         )
         .await;
 
-        let mut app = router((issuance_state, library_state.state()));
+        let mut app = router(issuance_state.clone());
         let response = post_offer_request(&mut app, &template_id).await;
 
         assert_eq!(response.status(), StatusCode::OK);
@@ -445,14 +330,13 @@ pub mod tests {
     #[tokio::test]
     #[tracing_test::traced_test]
     async fn test_offers_endpoint() {
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
-        initialize(&issuance_state).await.unwrap();
+        let issuance_state = issuance_state().await;
+        initialize(&issuance_state).await;
 
         let library_state = setup_library_state(&issuance_state).await;
         let template_id = create_test_template(&library_state).await;
 
-        let mut app = router((issuance_state, library_state.state()));
+        let mut app = router(issuance_state.clone());
 
         credentials_with_template(&mut app, &template_id).await;
         let (_authorization_code, _pre_authorized_code) = offers(&mut app, &template_id).await.unwrap();
@@ -463,14 +347,13 @@ pub mod tests {
     #[tracing_test::traced_test]
     async fn test_offers_endpoint_by_reference() {
         set_config().credential_offer_by_value_enabled = false;
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
-        initialize(&issuance_state).await.unwrap();
+        let issuance_state = issuance_state().await;
+        initialize(&issuance_state).await;
 
         let library_state = setup_library_state(&issuance_state).await;
         let template_id = create_test_template(&library_state).await;
 
-        let mut app = router((issuance_state, library_state.state()));
+        let mut app = router(issuance_state.clone());
 
         credentials_with_template(&mut app, &template_id).await;
         let none = offers(&mut app, &template_id).await;

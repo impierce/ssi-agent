@@ -26,17 +26,15 @@ pub(crate) fn protocol_request<T>(
 
 #[cfg(test)]
 mod tests {
+    use crate::v0::issuance::test_utils::issuance_state;
     use crate::v0::issuance::{credentials::tests::setup_library_state, router};
-    use agent_issuance::{issuance_state, services::IssuanceServices};
-    use agent_secret_manager::service::Service;
-    use agent_store::in_memory::InMemory;
     use axum::{
         body::Body,
         http::{header, Method, Request, StatusCode},
     };
     use rstest::rstest;
     use serde_json::{json, Value};
-    use std::sync::Arc;
+
     use tower::ServiceExt;
 
     const VALID_BODY: &str =
@@ -116,10 +114,9 @@ mod tests {
         content_type: &str,
         body: &'static str,
     ) -> axum::response::Response {
-        let issuance_state =
-            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
-        let library_state = setup_library_state(&issuance_state).await;
-        let app = router((issuance_state, library_state.state()));
+        let issuance_state = issuance_state().await;
+        let _library_state = setup_library_state(&issuance_state).await;
+        let app = router(issuance_state.clone());
 
         let mut request = Request::builder()
             .method(Method::POST)

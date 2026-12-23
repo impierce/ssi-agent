@@ -3,7 +3,6 @@ resolver = "2"
 members = [
     "agent_api_http",
     "agent_application",
-    "agent_issuance",
     "agent_macros",
     "agent_secret_manager",
     "agent_shared",
@@ -17,6 +16,7 @@ members = [
     "bounded-contexts/bc-event-publishing",
     "bounded-contexts/bc-holder",
     "bounded-contexts/bc-identity",
+    "bounded-contexts/bc-issuance",
     "bounded-contexts/bc-key-management",
     "bounded-contexts/bc-library",
     "bounded-contexts/bc-verification",

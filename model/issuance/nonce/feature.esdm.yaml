@@ -5,7 +5,7 @@ scope:
   domain: unicore
   boundedContext: issuance
   aggregate: nonce
-description: Behaviour of a nonce. Nothing refuses a command.
+description: Behaviour of a nonce.
 scenarios:
   - name: generate-nonce
     given: []
@@ -22,7 +22,7 @@ scenarios:
             is_redeemed: false
 
   - name: generate-redeemed-nonce-again
-    description: A redeemed nonce generated again is recorded as not redeemed.
+    description: A nonce is generated once; a redeemed one is not made redeemable again.
     given:
       - event: generated
         data:
@@ -38,11 +38,8 @@ scenarios:
       data:
         c_nonce: example-nonce
     then:
-      events:
-        - event: generated
-          data:
-            c_nonce: example-nonce
-            is_redeemed: false
+      rejection:
+        invariant: generated-once
 
   - name: redeem-nonce
     given:
@@ -63,7 +60,7 @@ scenarios:
             is_redeemed: true
 
   - name: redeem-nonce-again
-    description: The aggregate redeems a redeemed nonce again; the credential endpoint reads the read model first.
+    description: A redeemed nonce is not redeemed again.
     given:
       - event: generated
         data:
@@ -79,14 +76,11 @@ scenarios:
       data:
         c_nonce: example-nonce
     then:
-      events:
-        - event: redeemed
-          data:
-            c_nonce: example-nonce
-            is_redeemed: true
+      rejection:
+        invariant: redeemed-once
 
   - name: redeem-unknown-nonce
-    description: The aggregate redeems a nonce never generated; the credential endpoint refuses it first.
+    description: A nonce never generated is not redeemed.
     given: []
     when:
       command: redeem-nonce
@@ -94,14 +88,11 @@ scenarios:
       data:
         c_nonce: example-nonce
     then:
-      events:
-        - event: redeemed
-          data:
-            c_nonce: example-nonce
-            is_redeemed: true
+      rejection:
+        invariant: nonce-generated
 
   - name: redeem-other-nonce
-    description: The event records the nonce of the command, which is not checked against the aggregate's.
+    description: The nonce of the command must be the one generated; the subject of a nonce is derived from it, so in production another nonce names another subject.
     given:
       - event: generated
         data:
@@ -113,8 +104,5 @@ scenarios:
       data:
         c_nonce: example-other-nonce
     then:
-      events:
-        - event: redeemed
-          data:
-            c_nonce: example-other-nonce
-            is_redeemed: true
+      rejection:
+        invariant: nonce-generated
