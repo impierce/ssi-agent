@@ -1,8 +1,8 @@
-use crate::error::IntoApiErrorExt;
+use crate::error::{created_resource, IntoApiErrorExt};
 use crate::extractors::{JsonBody, PathParams, RequestActor};
-use crate::handlers::{caller, command_handler, query_handler};
+use crate::handlers::{caller, command_handler};
 use crate::API_VERSION;
-use agent_library::queries;
+use agent_library::queries::{self, Viewed};
 use agent_library::state::LibraryState;
 use agent_library::template::aggregate::{
     DataModel, Display, Expiration, HolderType, PropertyAttribute, Status, Template, Visibility,
@@ -21,7 +21,7 @@ use http_api_problem::ApiError;
 use hyper::{header, StatusCode};
 use identity_kit::jose::JwsAlgorithm;
 use serde::{Deserialize, Serialize};
-use shared_kernel::authorization::Caller;
+use shared_kernel::authorization::CallerAccess;
 use std::{collections::HashMap, sync::Arc};
 use uuid::Uuid;
 
@@ -55,6 +55,18 @@ pub struct TemplateDto {
     pub holder_authorization: Authorization,
     /// Where the template was imported from, if it was.
     pub origin: Option<TemplateOrigin>,
+    /// What the caller may do with this template, when the authorization layer reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_access: Option<CallerAccess>,
+}
+
+impl From<Viewed<Template>> for TemplateDto {
+    fn from(Viewed { view, caller_access }: Viewed<Template>) -> Self {
+        Self {
+            caller_access,
+            ..Self::from(view)
+        }
+    }
 }
 
 impl From<Template> for TemplateDto {
@@ -83,6 +95,7 @@ impl From<Template> for TemplateDto {
             schema_properties_attributes: value.schema_properties_attributes,
             holder_authorization: value.holder_authorization,
             origin: value.origin,
+            caller_access: None,
         }
     }
 }
@@ -164,6 +177,7 @@ fn status_schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
         (status = 201, description = "New template created successfully", headers(("Location", description = "The path of the newly created template")), body = TemplateDto),
         (status = 400, description = "Malformed JSON request body, an empty `title`, or an invalid template definition"),
         (status = 422, description = "Request body does not match the expected schema"),
+        (status = 500, description = "`Created Resource Unavailable`, with its ID in `resourceId`: the template was created, but could not be read back. Don't retry. Any other `500` may or may not have created the template, for example when the store committed but its acknowledgement was lost: check the template list before retrying"),
     )
 )]
 #[axum_macros::debug_handler]
@@ -221,22 +235,20 @@ pub(crate) async fn create_template(
     .await?;
 
     // Return the template.
-    queries::get_template(&state, Caller::Internal, &template_id)
-        .await
-        .map_err(IntoApiErrorExt::into_api_error)?
-        .map(|template_view| {
-            (
-                StatusCode::CREATED,
-                [(
-                    header::LOCATION,
-                    &format!("{API_VERSION}/get-template-by-id/{template_id}"),
-                )],
-                Json(TemplateDto::from(template_view)),
-            )
-                .into_response()
-        })
-        // TODO: this *should* be an impossible error, what should we return here?
-        .ok_or_else(|| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR))
+    let template_view = created_resource(
+        &template_id,
+        queries::get_changed_template(&state, caller(actor), &template_id).await,
+    )
+    .map_err(IntoApiErrorExt::into_api_error)?;
+    Ok((
+        StatusCode::CREATED,
+        [(
+            header::LOCATION,
+            &format!("{API_VERSION}/get-template-by-id/{template_id}"),
+        )],
+        Json(TemplateDto::from(template_view)),
+    )
+        .into_response())
 }
 
 #[derive(Deserialize, Serialize, utoipa::ToSchema)]
@@ -261,6 +273,7 @@ pub struct DuplicateTemplateEndpointRequest {
         (status = 201, description = "Duplicate created successfully", headers(("Location", description = "The path of the newly created template")), body = TemplateDto),
         (status = 400, description = "Malformed JSON request body"),
         (status = 422, description = "Source template not found, or the request body does not match the expected schema"),
+        (status = 500, description = "`Created Resource Unavailable`, with its ID in `resourceId`: the duplicate was created, but could not be read back. Don't retry. Any other `500` may or may not have created the duplicate, for example when the store committed but its acknowledgement was lost: check the template list before retrying"),
     )
 )]
 #[axum_macros::debug_handler]
@@ -274,7 +287,8 @@ pub(crate) async fn duplicate_template(
     let original_template = queries::get_template(&state, caller(actor.clone()), &source_template_id)
         .await
         .map_err(IntoApiErrorExt::into_api_error)?
-        .ok_or_else(|| TemplateError::SourceTemplateNotFound(source_template_id.clone()).into_api_error())?;
+        .ok_or_else(|| TemplateError::SourceTemplateNotFound(source_template_id.clone()).into_api_error())?
+        .view;
 
     let command = TemplateCommand::CreateNewTemplate {
         template_id: new_template_id.clone(),
@@ -307,10 +321,11 @@ pub(crate) async fn duplicate_template(
     .await?;
 
     // Return the duplicated template.
-    let new_template = queries::get_template(&state, Caller::Internal, &new_template_id)
-        .await
-        .map_err(IntoApiErrorExt::into_api_error)?
-        .ok_or_else(|| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR))?;
+    let new_template = created_resource(
+        &new_template_id,
+        queries::get_changed_template(&state, caller(actor), &new_template_id).await,
+    )
+    .map_err(IntoApiErrorExt::into_api_error)?;
 
     Ok((
         StatusCode::CREATED,
@@ -637,34 +652,22 @@ pub(crate) async fn get_templates(
     State(state): State<Arc<LibraryState>>,
     RequestActor(actor): RequestActor,
 ) -> Result<Response, ApiError> {
-    let filtered_templates = query_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        "all_templates",
-        None,
-        &state.query.all_templates,
-    )
-    .await?
-    .map(|all_templates_view| {
-        let mut filtered_templates: Vec<TemplateDto> = all_templates_view
-            .templates
-            .into_values()
-            // TODO: Apply filtering logic based on request parameters
-            .map(TemplateDto::from)
-            .collect();
+    let mut filtered_templates: Vec<TemplateDto> = queries::list_templates(&state, caller(actor))
+        .await
+        .map_err(IntoApiErrorExt::into_api_error)?
+        .into_iter()
+        // TODO: Apply filtering logic based on request parameters
+        .map(TemplateDto::from)
+        .collect();
 
-        filtered_templates.sort_by(|left, right| {
-            crate::utils::compare_rfc3339_newest_first(
-                left.modified_at.as_deref(),
-                &left.template_id,
-                right.modified_at.as_deref(),
-                &right.template_id,
-            )
-        });
-
-        filtered_templates
-    })
-    .unwrap_or_default();
+    filtered_templates.sort_by(|left, right| {
+        crate::utils::compare_rfc3339_newest_first(
+            left.modified_at.as_deref(),
+            &left.template_id,
+            right.modified_at.as_deref(),
+            &right.template_id,
+        )
+    });
 
     Ok((StatusCode::OK, Json(filtered_templates)).into_response())
 }
@@ -760,6 +763,9 @@ mod tests {
     use agent_store::in_memory::InMemory;
     use axum::{body::to_bytes, response::IntoResponse};
     use serde_json::json;
+    use shared_kernel::authorization::{
+        AuthorizationChecker, AuthorizationError, AuthorizationRequest, Caller, FilteredRead,
+    };
     use std::sync::Arc;
 
     async fn create_source_template(state: &Arc<LibraryState>, template_id: &str, visibility: Visibility) {
@@ -1042,6 +1048,53 @@ mod tests {
         assert_eq!(body["title"], "Created Template");
         assert_eq!(body["description"], "Created description");
         assert_eq!(body["type"], json!(["VerifiableCredential", "EmployeeCredential"]));
+    }
+
+    /// Allows every request, but can't decide which reads to hide.
+    struct CannotFilterReads;
+
+    #[async_trait::async_trait]
+    impl AuthorizationChecker for CannotFilterReads {
+        async fn is_authorized(&self, _request: &AuthorizationRequest) -> Result<(), AuthorizationError> {
+            Ok(())
+        }
+
+        async fn filter_reads(
+            &self,
+            _caller: &Caller,
+            _reads: &mut [FilteredRead<'_>],
+        ) -> Result<(), AuthorizationError> {
+            Err(AuthorizationError::Unavailable)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_created_template_that_cannot_be_read_back_answers_with_its_id() {
+        let mut state = library_state(&InMemory, &Default::default(), vec![]).await;
+        state.authorization_checker = Arc::new(CannotFilterReads);
+        let state = Arc::new(state);
+
+        let error = create_template(
+            State(state.clone()),
+            RequestActor(None),
+            JsonBody(CreateNewTemplateRequestBody {
+                title: "Created Template".to_string(),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap_err();
+
+        let resource_id = error.fields()["resourceId"].as_str().unwrap();
+        let created = query_handler(resource_id, &state.query.template).await.unwrap();
+        assert_eq!(
+            (error.status(), error.title(), created.map(|template| template.title)),
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Some("Created Resource Unavailable"),
+                Some("Created Template".to_string())
+            )
+        );
     }
 
     #[tokio::test]
@@ -1635,6 +1688,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap()
+            .view
     }
 
     #[tokio::test]

@@ -108,7 +108,8 @@ pub(crate) async fn offers(
                     .type_url(type_url("issuance#template-not-found"))
                     .message(format!("No template found with id: `{template_id}`"))
                     .finish()
-            })?;
+            })?
+            .view;
 
         // Template must be in "Published" status
         if template.status != TemplateStatus::Published {

@@ -132,4 +132,42 @@ impl CommandOperation for TemplateCommand {
             Self::DeleteTemplate { .. } => "library.templates.delete",
         }
     }
+
+    /// The template a copy is created from.
+    fn source_id(&self) -> Option<&str> {
+        match self {
+            Self::CreateNewTemplate { source_template_id, .. } => source_template_id.as_deref(),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_copy_names_its_source_as_the_resource() {
+        let command = TemplateCommand::CreateNewTemplate {
+            template_id: "copy".to_string(),
+            source_template_id: Some("source".to_string()),
+            title: "Copy".to_string(),
+            display: Box::new(None),
+            data_model: DataModel::W3CVcDataModelV1_1,
+            holder_type: HolderType::Individual,
+            tags: None,
+            status: Status::Draft,
+            visibility: Visibility::Private,
+            credential_expiration: None,
+            signing_algorithm: None,
+            description: None,
+            r#type: Vec::new(),
+            schema: Box::new(None),
+            schema_properties_attributes: None,
+            holder_authorization: Authorization::default(),
+            origin: None,
+        };
+
+        assert_eq!(command.source_id(), Some("source"));
+    }
 }

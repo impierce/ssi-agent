@@ -2,6 +2,8 @@
 
 pub mod catalog;
 pub mod error;
+#[cfg(test)]
+mod extension_tests;
 
 use agent_library::state::LibraryState;
 use axum::{

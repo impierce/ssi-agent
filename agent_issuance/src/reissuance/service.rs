@@ -121,6 +121,10 @@ where
         .await?
         .ok_or_else(|| ReissuanceServiceError::OriginalCredentialNotFound(request.original_credential_id.clone()))?;
 
+        // Before the template's credential configuration is looked at, so a template hidden from the caller answers
+        // like a missing one.
+        let template = published_template(library_state, caller.clone(), &request.credential_configuration_id).await?;
+
         let (_, credential_configuration, authorization) = query_handler(
             state.authorization_checker.clone(),
             caller.clone(),
@@ -159,7 +163,6 @@ where
         {
             return Err(ReissuanceServiceError::CredentialConfigurationMismatch);
         }
-        let template = published_template(library_state, caller.clone(), &request.credential_configuration_id).await?;
         validate_credential_against_template(&request.credential, &template)?;
         let expires_at = template_credential_expiry(&template, request.expires_at)?;
 
@@ -256,6 +259,7 @@ where
 #[cfg(test)]
 mod tests {
     use agent_issuance::application::signing_at_creation::SigningAtCreationPolicy;
+    use agent_issuance::application::template_issuance::TemplateIssuanceError;
     use agent_issuance::credential::{
         aggregate::{CredentialExpiry, Status},
         command::CredentialCommand,
@@ -265,12 +269,16 @@ mod tests {
     use agent_issuance::server_config::command::ServerConfigCommand;
     use agent_issuance::services::IssuanceServices;
     use agent_issuance::state::{initialize, issuance_state, IssuanceState, SERVER_CONFIG_ID};
+    use agent_library::template::views::TemplateView;
     use agent_secret_manager::service::Service;
     use agent_shared::config::CredentialConfiguration;
     use agent_shared::handlers::{public_command_handler as command_handler, public_query_handler as query_handler};
     use agent_store::in_memory::InMemory;
     use serde_json::json;
-    use shared_kernel::authorization::Caller;
+    use shared_kernel::authorization::{
+        AuthorizationChecker, AuthorizationError, AuthorizationRequest, Caller, QueryOperation, ReadDecision,
+        ReadRequest,
+    };
     use std::sync::Arc;
 
     async fn test_state() -> Arc<IssuanceState> {
@@ -462,7 +470,7 @@ mod tests {
 
     async fn test_library_state() -> agent_library::state::LibraryState {
         let state = agent_library::state::library_state(&InMemory, &Default::default(), Default::default()).await;
-        for id in ["SD-JWT VC", "VCDM SD-JWT VC"] {
+        for id in ["001", "SD-JWT VC", "VCDM SD-JWT VC"] {
             command_handler(
                 id,
                 &state.command.template,
@@ -581,6 +589,50 @@ mod tests {
             .unwrap_err();
 
         assert!(matches!(error, ReissuanceServiceError::UnsupportedCredentialFormat(_)));
+    }
+
+    /// Allows everything and hides every template.
+    struct HidingTemplates;
+
+    #[async_trait::async_trait]
+    impl AuthorizationChecker for HidingTemplates {
+        async fn is_authorized(&self, _request: &AuthorizationRequest) -> Result<(), AuthorizationError> {
+            Ok(())
+        }
+
+        async fn authorize_read(
+            &self,
+            _caller: &Caller,
+            read: ReadRequest<'_>,
+        ) -> Result<ReadDecision, AuthorizationError> {
+            Ok(match read.operation_name {
+                TemplateView::OPERATION_NAME => ReadDecision::Hidden,
+                _ => ReadDecision::Allowed(None),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn create_reissuance_answers_a_hidden_template_before_its_configuration() {
+        let state = test_state().await;
+        create_original_credential(&state, "11111111-1111-4111-8111-111111111111", "001").await;
+        let mut library_state = test_library_state().await;
+        library_state.authorization_checker = Arc::new(HidingTemplates);
+
+        let error = ReissuanceService::default()
+            .create(
+                &state,
+                &library_state,
+                Caller::Anonymous,
+                reissuance_request("001", json!({ "credentialSubject": { "first_name": "Ferris" } })),
+            )
+            .await
+            .unwrap_err();
+
+        assert!(matches!(
+            error,
+            ReissuanceServiceError::Template(TemplateIssuanceError::TemplateNotFound(template_id)) if template_id == "001"
+        ));
     }
 
     #[tokio::test]

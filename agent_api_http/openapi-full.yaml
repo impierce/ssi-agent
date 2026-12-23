@@ -828,6 +828,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '500':
+          description: 'The catalog was changed, but could not be read back: `Changed Resource Unavailable`, with its ID in `resourceId`. Don''t retry'
   /v0/adopt-key:
     post:
       tags:
@@ -966,6 +968,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '500':
+          description: 'The catalog was changed, but could not be read back: `Changed Resource Unavailable`, with its ID in `resourceId`. Don''t retry'
   /v0/configuration:
     get:
       tags:
@@ -1325,6 +1329,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '500':
+          description: '`Created Resource Unavailable`, with its ID in `resourceId`: the catalog was created, but could not be read back. Don''t retry. Any other `500` may or may not have created the catalog, for example when the store committed but its acknowledgement was lost: check the catalog list before retrying'
   /v0/create-new-template:
     post:
       tags:
@@ -1387,6 +1393,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '500':
+          description: '`Created Resource Unavailable`, with its ID in `resourceId`: the template was created, but could not be read back. Don''t retry. Any other `500` may or may not have created the template, for example when the store committed but its acknowledgement was lost: check the template list before retrying'
   /v0/create-public-offer:
     post:
       tags:
@@ -1837,6 +1845,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Source template not found, or the request body does not match the expected schema
+        '500':
+          description: '`Created Resource Unavailable`, with its ID in `resourceId`: the duplicate was created, but could not be read back. Don''t retry. Any other `500` may or may not have created the duplicate, for example when the store committed but its acknowledgement was lost: check the template list before retrying'
   /v0/events:
     get:
       tags:
@@ -2490,6 +2500,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '500':
+          description: 'The catalog was changed, but could not be read back: `Changed Resource Unavailable`, with its ID in `resourceId`. Don''t retry'
   /v0/make-catalog-public:
     post:
       tags:
@@ -2521,6 +2533,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '500':
+          description: 'The catalog was changed, but could not be read back: `Changed Resource Unavailable`, with its ID in `resourceId`. Don''t retry'
   /v0/offers:
     get:
       tags:
@@ -2722,7 +2736,7 @@ paths:
         '403':
           description: The reissuance policy does not allow this reissuance
         '404':
-          description: Original credential or credential configuration not found
+          description: Original credential, template or credential configuration not found. A template hidden from the caller answers as a missing one
         '409':
           description: A reissuance of the original credential already exists
         '413':
@@ -2880,7 +2894,9 @@ paths:
       - Library
       - Catalog
       summary: Remove one or more templates from a catalog
-      description: Removes one or more templates from a catalog by their ID.
+      description: |-
+        Removes one or more templates from a catalog by their ID. Templates hidden from the caller are left in place, as
+        removing a template that isn't in the catalog changes nothing.
       operationId: remove_templates_from_catalog
       requestBody:
         content:
@@ -2905,6 +2921,8 @@ paths:
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
           description: Request body does not match the expected schema
+        '500':
+          description: 'The catalog was changed, but could not be read back: `Changed Resource Unavailable`, with its ID in `resourceId`. Don''t retry'
   /v0/select-signing-key:
     post:
       tags:
@@ -3782,6 +3800,20 @@ components:
       type: integer
       format: int32
       minimum: 2
+    CallerAccess:
+      type: object
+      description: |-
+        What the caller may do with one resource, as reported by the authorization layer.
+
+        It is carried to the caller without being interpreted.
+      required:
+      - attributes
+      properties:
+        attributes:
+          type: array
+          items:
+            type: string
+          description: The access attributes the caller holds on this resource, sorted.
     Catalog:
       type: object
       description: Data transfer object for Catalogs.
@@ -3792,6 +3824,11 @@ components:
       - visibility
       - modified_at
       properties:
+        callerAccess:
+          oneOf:
+          - $ref: '#/components/schemas/CallerAccess'
+            description: What the caller may do with this catalog, when the authorization layer reports it.
+          - type: 'null'
         display:
           $ref: '#/components/schemas/CatalogDisplay'
         id:
@@ -6936,6 +6973,11 @@ components:
       - type
       - holderAuthorization
       properties:
+        callerAccess:
+          oneOf:
+          - $ref: '#/components/schemas/CallerAccess'
+            description: What the caller may do with this template, when the authorization layer reports it.
+          - type: 'null'
         credentialExpiration:
           $ref: '#/components/schemas/Expiration'
         dataModel:

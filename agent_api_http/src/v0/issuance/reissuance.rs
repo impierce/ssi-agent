@@ -55,7 +55,7 @@ pub struct CreateCredentialReissuanceResponse {
         (status = 201, description = "Credential reissuance prepared successfully", body = CreateCredentialReissuanceResponse),
         (status = 400, description = "Malformed JSON request body, the original credential has not been issued, or the credential payload or configuration does not fit the original credential"),
         (status = 403, description = "The reissuance policy does not allow this reissuance"),
-        (status = 404, description = "Original credential or credential configuration not found"),
+        (status = 404, description = "Original credential, template or credential configuration not found. A template hidden from the caller answers as a missing one"),
         (status = 409, description = "A reissuance of the original credential already exists"),
         (status = 422, description = "Request body does not match the expected schema"),
     )
