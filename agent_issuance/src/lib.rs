@@ -13,6 +13,7 @@ pub mod utils;
 
 pub mod application;
 pub mod integration_events;
+pub mod ports;
 pub mod services;
 pub mod state;
 

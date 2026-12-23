@@ -1,7 +1,7 @@
 //! A template's ML-DSA signing algorithm is refused where no credential could be signed with it: on the template when
 //! its format can't be, and on creating a credential when the DID document has no key for it.
 
-use agent_application::{router, state};
+use agent_application::{router, state, IssuancePorts};
 use agent_secret_manager::subject::Subject;
 use agent_shared::config::{config_mut, SupportedDidMethod, ToggleOptions};
 use axum::{
@@ -50,7 +50,11 @@ async fn refuses_an_ml_dsa_template_algorithm_no_credential_can_be_signed_with()
         },
     )]
     .into();
-    let app = router(state(Arc::new(Subject::test_subject().await)).await.unwrap());
+    let app = router(
+        state(Arc::new(Subject::test_subject().await), IssuancePorts::default())
+            .await
+            .unwrap(),
+    );
 
     // A template for organizations issues `jwt_vc_json` credentials, which ML-DSA can't sign.
     let (status, problem) = post(&app, "/v0/create-new-template", template("organization")).await;

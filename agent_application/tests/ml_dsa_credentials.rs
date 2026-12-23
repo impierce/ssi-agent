@@ -1,6 +1,6 @@
 //! Credentials signed with ML-DSA by a key of the Key Management System, from a template that asks for it.
 
-use agent_application::{router, state};
+use agent_application::{router, state, IssuancePorts};
 use agent_issuance::application::signing_at_creation::sign_at_creation;
 use agent_secret_manager::subject::Subject;
 use agent_shared::config::{config_mut, SupportedDidMethod, ToggleOptions};
@@ -55,7 +55,9 @@ async fn issues_an_ml_dsa_credential_with_an_in_memory_kms_key() {
         },
     )]
     .into();
-    let application = state(Arc::new(Subject::test_subject().await)).await.unwrap();
+    let application = state(Arc::new(Subject::test_subject().await), IssuancePorts::default())
+        .await
+        .unwrap();
     let issuance = application.api.issuance_state.clone().unwrap();
     let app = router(application);
     post(
