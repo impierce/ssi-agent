@@ -950,7 +950,7 @@ pub struct ReplaceContent {
 template_command!(ReplaceContent, "library.templates.content.replace");
 
 /// Each field of the content is decided as its own command decides it; a field whose public content does not change
-/// publishes nothing, but for a display whose stored value changes. The origin is always published, last.
+/// publishes nothing, but for a display whose name is emptied. The origin is always published, last.
 #[must_use]
 pub fn replace_content(size: EventSize) -> TemplateDecider<ReplaceContent> {
     Decider::new(move |command: ReplaceContent, state: TemplateState| {
@@ -993,10 +993,12 @@ pub fn replace_content(size: EventSize) -> TemplateDecider<ReplaceContent> {
                 fields.push(Field::SchemaPropertiesAttributes(attributes));
             }
 
-            // A display whose stored value changes is kept even if it renders the same: an empty name shows the
-            // title, which may change later.
+            // A name equal to the title renders the same as an empty name, which shows the title. The event is kept
+            // when the name is emptied, so that later titles show; it is not when the name is only spelled out, as
+            // public content always does, since later titles would no longer show.
             let mut events = decide_fields(template, command.template_id.as_str(), fields, |before, after| {
-                before.public_content() != after.public_content() || before.display != after.display
+                before.public_content() != after.public_content()
+                    || (shows_title(after.display.as_ref()) && !shows_title(before.display.as_ref()))
             })?;
             if let Some(origin) = &command.origin {
                 origin.validate()?;
@@ -1008,6 +1010,11 @@ pub fn replace_content(size: EventSize) -> TemplateDecider<ReplaceContent> {
             fitting(&size, &command.template_id, events)
         }
     })
+}
+
+/// Whether the name shown for `display` is the title of its template.
+fn shows_title(display: Option<&Display>) -> bool {
+    display.is_none_or(|display| display.name.trim().is_empty())
 }
 
 /// Deletes a template. Its events are kept.

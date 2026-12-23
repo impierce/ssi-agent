@@ -718,7 +718,7 @@ async fn serves_the_use_cases_of_documents() {
         .await
         .unwrap();
     assert_eq!(
-        identity.verification_method_of_key(key.as_str()).await,
+        identity.verification_method_of_key(key.as_str()).await.unwrap(),
         Some(method.clone())
     );
     identity.select_signing_key(&access, &method).await.unwrap();
@@ -750,11 +750,47 @@ async fn serves_the_use_cases_of_documents() {
         "the configured key signs again"
     );
     identity.remove_key_from_document(&access, &method).await.unwrap();
-    assert_eq!(identity.verification_method_of_key(key.as_str()).await, None);
+    assert_eq!(identity.verification_method_of_key(key.as_str()).await.unwrap(), None);
     assert!(stored(&database)
         .await
         .iter()
         .all(|event| event.subject().starts_with("/identity/document/")));
+}
+
+/// Two instances that start at the same time on an empty database create each document once.
+#[tokio::test]
+#[serial_test::serial]
+async fn two_instances_starting_together_create_each_document_once() {
+    let database = Database::start().await;
+    let (first, services) = start_with_signing_cache(&database).await;
+    let (second, _) = start_with_signing_cache(&database).await;
+    let configuration = document_configuration(&services);
+    let keys = InMemoryKeys(Arc::new(InMemoryKeyStore::new()));
+
+    let (on_first, on_second) = tokio::join!(
+        first.ensure_documents(&configuration, &keys),
+        second.ensure_documents(&configuration, &keys)
+    );
+    on_first.unwrap();
+    on_second.unwrap();
+
+    let mut created: Vec<String> = stored(&database)
+        .await
+        .iter()
+        .filter(|event| event.ty().ends_with("document.created"))
+        .map(|event| {
+            format!(
+                "{} {}",
+                event.data()["did_method"],
+                event.data()["with_fixed_algorithm"]
+            )
+        })
+        .collect();
+    created.sort();
+    let mut once = created.clone();
+    once.dedup();
+    assert!(!created.is_empty());
+    assert_eq!(created, once);
 }
 
 /// A start over documents that exist writes nothing, also after a key and a service were added to the `did:web`
