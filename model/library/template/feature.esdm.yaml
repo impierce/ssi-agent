@@ -1643,6 +1643,36 @@ scenarios:
         - event: origin-updated
           data: { template_id: template-1, origin: null }
 
+  - name: replace-content-spelling-out-the-title
+    description: >-
+      Public content always carries a name. For a display without one it is the title, and keeping it would detach the
+      display from later titles, so no event is published for it.
+    given:
+      - event: created
+        data:
+          <<: *draft
+          status: published
+          display: { name: "" }
+    when:
+      command: replace-content
+      data:
+        template_id: template-1
+        content:
+          title: Diploma
+          description: Awarded on graduation
+          display: { name: Diploma }
+          dataModel: w3c_vc_data_model_v2-0
+          holderType: individual
+          type: [VerifiableCredential]
+          tags: [degree]
+          credentialExpiration: { type: never }
+          schemaPropertiesAttributes: { /name: { selectivelyDisclosable: true } }
+        origin: null
+    then:
+      events:
+        - event: origin-updated
+          data: { template_id: template-1, origin: null }
+
   - name: replace-content-with-blank-title
     given:
       - event: created
