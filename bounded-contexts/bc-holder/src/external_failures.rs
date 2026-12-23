@@ -458,3 +458,51 @@ async fn creating_a_presentation_of_no_credential() {
     assert_eq!(claims["vp"]["type"], json!("VerifiablePresentation"));
     assert_eq!(claims["vp"].get("verifiableCredential"), None, "{claims}");
 }
+
+/// Accepts an offer of an issuer whose tokens can be told apart in the log.
+async fn accept_offer_with_secrets() {
+    let issuer = serve_failing_issuer(
+        configurations(),
+        json!({
+            "access_token": "secret-access-token",
+            "refresh_token": "secret-refresh-token",
+            "token_type": "bearer",
+        }),
+        json!({}),
+        IssuerFailures::default(),
+    )
+    .await;
+    let outcome = run(
+        &services().await,
+        RECEIVED_OFFER,
+        vec![received(&issuer, &configurations())],
+        by_id("accept-credential-offer"),
+    )
+    .await;
+    assert!(matches!(outcome, Outcome::Events(_)), "{outcome:?}");
+}
+
+#[tokio::test]
+#[serial_test::serial]
+#[tracing_test::traced_test]
+async fn accepting_an_offer_logs_neither_code_nor_tokens() {
+    accept_offer_with_secrets().await;
+
+    assert!(logs_contain("Received token response"));
+    assert!(!logs_contain("code-1"));
+    assert!(!logs_contain("secret-access-token"));
+    assert!(!logs_contain("secret-refresh-token"));
+}
+
+#[tokio::test]
+#[serial_test::serial]
+#[tracing_test::traced_test]
+async fn accepting_an_offer_logs_code_and_tokens_when_sensitive_values_are_logged() {
+    let _enabled = agent_shared::sensitive_logging::SensitiveValuesLogged::enable();
+
+    accept_offer_with_secrets().await;
+
+    assert!(logs_contain("code-1"));
+    assert!(logs_contain("secret-access-token"));
+    assert!(logs_contain("secret-refresh-token"));
+}
