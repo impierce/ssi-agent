@@ -10,12 +10,9 @@ identifiedBy:
   generator: uuid
 state:
   type: object
-  properties:
-    id: { type: string }
-    signed:
-      type: [string, "null"]
-      description: The signed presentation JWT.
-  required: [id]
+  description: >-
+    No decision on a presentation depends on earlier events: a presentation created again under its ID replaces the earlier one.
+  properties: {}
 invariants:
   - name: single-credential-format
     rule: >-

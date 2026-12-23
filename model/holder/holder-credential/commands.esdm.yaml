@@ -24,6 +24,11 @@ constraints:
     rule: >-
       The status of a credential with a status claim is checked against the status list token the claim refers
       to, which is fetched from where the claim points.
+  - name: credential-fits-an-event
+    rule: >-
+      Nothing is published if the event would exceed the size of an event of EventSourcingDB, 64 KiB as stored
+      (`CredentialError::CredentialTooLarge`). The event keeps the credential and its decoded content, so a
+      credential of about 40 KiB is too large.
 metadata:
   annotations:
     unicore.rust-type: agent_holder::credential::command::CredentialCommand::AddCredential

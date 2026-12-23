@@ -45,7 +45,9 @@ where
     A: Aggregate,
     V: View<A> + QueryOperation,
 {
-    authorize_query::<V>(authorization_checker.as_ref(), caller, resource_id).await?;
+    authorize_query::<V>(authorization_checker.as_ref(), caller, resource_id)
+        .await
+        .map_err(QueryHandlerError::Authorization)?;
 
     public_query_handler(view_id, state)
         .await
@@ -64,7 +66,9 @@ where
     A: Aggregate,
     V: View<A> + QueryOperation + SoftDeletable,
 {
-    authorize_query::<V>(authorization_checker, caller, resource_id).await?;
+    authorize_query::<V>(authorization_checker, caller, resource_id)
+        .await
+        .map_err(QueryHandlerError::Authorization)?;
 
     load_by_id(state, view_id).await.map_err(|err| {
         error!(error = %err, view_id, "Failed to load view");
@@ -72,11 +76,16 @@ where
     })
 }
 
-async fn authorize_query<V: QueryOperation>(
+/// Checks whether `caller` may ask the query of `V`, for `resource_id`, as [`query_handler`] does.
+///
+/// # Errors
+///
+/// If the caller may not.
+pub async fn authorize_query<V: QueryOperation>(
     authorization_checker: &dyn AuthorizationChecker,
     caller: Caller,
     resource_id: Option<&str>,
-) -> Result<(), QueryHandlerError> {
+) -> Result<(), AuthorizationError> {
     let authorization_request = AuthorizationRequest {
         caller,
         operation: AuthorizationOperation::Query {
@@ -85,10 +94,7 @@ async fn authorize_query<V: QueryOperation>(
         },
     };
 
-    authorization_checker
-        .is_authorized(&authorization_request)
-        .await
-        .map_err(QueryHandlerError::Authorization)
+    authorization_checker.is_authorized(&authorization_request).await
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -141,12 +147,26 @@ pub async fn authorize_command<C: CommandOperation>(
     aggregate_id: &str,
     command: &C,
 ) -> Result<(), AuthorizationError> {
+    authorize_command_operation(authorization_checker, caller, aggregate_id, command.operation_name()).await
+}
+
+/// [`authorize_command`] for the command whose operation name is `operation_name`.
+///
+/// # Errors
+///
+/// If the caller may not.
+pub async fn authorize_command_operation(
+    authorization_checker: &dyn AuthorizationChecker,
+    caller: Caller,
+    aggregate_id: &str,
+    operation_name: &'static str,
+) -> Result<(), AuthorizationError> {
     let authorization_request = AuthorizationRequest {
         caller,
         operation: AuthorizationOperation::Command {
             aggregate_id: aggregate_id.to_string(),
             resource_id: None,
-            operation_name: command.operation_name(),
+            operation_name,
         },
     };
 

@@ -1,6 +1,11 @@
-use crate::error::{type_url, IntoApiErrorExt};
+use crate::error::{
+    aggregate_conflict, database_connection_error, deserialization_error, type_url, unexpected_error, IntoApiErrorExt,
+};
 use agent_holder::{
-    credential::error::CredentialError, offer::error::OfferError, presentation::error::PresentationError,
+    credential::error::CredentialError,
+    offer::error::OfferError,
+    port::{HolderError, StoreError},
+    presentation::error::PresentationError,
 };
 use http_api_problem::ApiError;
 use hyper::StatusCode;
@@ -179,6 +184,74 @@ impl IntoApiErrorExt for PresentationError {
                 .title("Presentation Signing Failed")
                 .type_url(type_url("holder#presentation-signing-failed"))
                 .source(self)
+                .finish(),
+        }
+    }
+}
+
+/// Each error of the port is answered as the handlers answered it before the port. The cases only `bc-holder` has
+/// are answered as the closest case of `cqrs-es`; see `model/BEHAVIOUR-CHANGES.md`.
+impl IntoApiErrorExt for HolderError {
+    fn into_api_error(self) -> ApiError {
+        match self {
+            HolderError::Authorization(error) => error.into_api_error(),
+            HolderError::Offer(error) => error.into_api_error(),
+            HolderError::Credential(error) => error.into_api_error(),
+            HolderError::Presentation(error) => error.into_api_error(),
+            HolderError::OfferNotAcceptable => ApiError::builder(StatusCode::CONFLICT)
+                .title("Credential Offer Not Acceptable")
+                .type_url(type_url("holder#credential-offer-not-acceptable"))
+                .message("The credential offer has been rejected or its credentials have been received.")
+                .source(self)
+                .finish(),
+            HolderError::OfferAlreadyReceived => ApiError::builder(StatusCode::CONFLICT)
+                .title("Credential Offer Already Received")
+                .type_url(type_url("holder#credential-offer-already-received"))
+                .message("A credential offer has already been received under this ID.")
+                .source(self)
+                .finish(),
+            HolderError::CredentialTooLarge => ApiError::builder(StatusCode::PAYLOAD_TOO_LARGE)
+                .title("Credential Too Large")
+                .type_url(type_url("holder#credential-too-large"))
+                .message("The credential is too large to be kept.")
+                .source(self)
+                .finish(),
+            HolderError::ReceivedCredentialTooLarge => ApiError::builder(StatusCode::BAD_GATEWAY)
+                .title("Credential Too Large")
+                .type_url(type_url("holder#credential-too-large"))
+                .message("The credential the issuer sent is too large to be kept.")
+                .source(self)
+                .finish(),
+            HolderError::PresentationTooLarge => ApiError::builder(StatusCode::UNPROCESSABLE_ENTITY)
+                .title("Presentation Too Large")
+                .type_url(type_url("holder#presentation-too-large"))
+                .message("The presentation is too large to be kept.")
+                .source(self)
+                .finish(),
+            HolderError::NotFound => ApiError::new(StatusCode::NOT_FOUND),
+            HolderError::MissingResult => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR),
+            HolderError::Store(error) => error.into_api_error(),
+        }
+    }
+}
+
+impl IntoApiErrorExt for StoreError {
+    fn into_api_error(self) -> ApiError {
+        match self {
+            StoreError::Conflict => aggregate_conflict(),
+            StoreError::Unavailable(error) => database_connection_error(error),
+            StoreError::Deserialization(error) => deserialization_error(error),
+            StoreError::Unexpected(error) => unexpected_error(error),
+            StoreError::Unverified(error) => ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
+                .title("Event Verification Failed")
+                .type_url(type_url("persistence#event-verification-failed"))
+                .source_in_a_box(error)
+                .finish(),
+            StoreError::OutcomeUnknown(error) => ApiError::builder(StatusCode::INTERNAL_SERVER_ERROR)
+                .title("Outcome Unknown")
+                .type_url(type_url("persistence#outcome-unknown"))
+                .message("The request may or may not have been carried out. Read the resource before trying again.")
+                .source_in_a_box(error)
                 .finish(),
         }
     }
@@ -413,5 +486,94 @@ mod tests {
             StatusCode::UNPROCESSABLE_ENTITY,
             Some("holder#mixed-credential-formats"),
         )]);
+    }
+
+    /// The errors of the port are answered as the handlers answered them before it, and the cases only `bc-holder`
+    /// has get a problem type of their own.
+    #[test]
+    fn every_holder_error_maps_to_a_problem_type() {
+        use agent_holder::port::{HolderError::*, StoreError::*};
+        use shared_kernel::authorization::AuthorizationError;
+
+        let boxed = || -> Box<dyn std::error::Error + Send + Sync> { "cause".into() };
+        assert_problems([
+            (
+                Authorization(AuthorizationError::Forbidden),
+                StatusCode::FORBIDDEN,
+                Some("authorization#forbidden"),
+            ),
+            (
+                Offer(OfferError::MissingCredentialOfferError),
+                StatusCode::NOT_FOUND,
+                Some("holder#credential-offer-not-found"),
+            ),
+            (
+                Credential(CredentialError::CredentialDecodingError),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Some("holder#credential-decoding-failed"),
+            ),
+            (
+                Presentation(PresentationError::KeyIdError),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Some("holder#missing-signing-key-identifier"),
+            ),
+            (
+                OfferNotAcceptable,
+                StatusCode::CONFLICT,
+                Some("holder#credential-offer-not-acceptable"),
+            ),
+            (
+                OfferAlreadyReceived,
+                StatusCode::CONFLICT,
+                Some("holder#credential-offer-already-received"),
+            ),
+            (
+                CredentialTooLarge,
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Some("holder#credential-too-large"),
+            ),
+            (
+                ReceivedCredentialTooLarge,
+                StatusCode::BAD_GATEWAY,
+                Some("holder#credential-too-large"),
+            ),
+            (
+                PresentationTooLarge,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Some("holder#presentation-too-large"),
+            ),
+            (NotFound, StatusCode::NOT_FOUND, None),
+            (MissingResult, StatusCode::INTERNAL_SERVER_ERROR, None),
+            (
+                Store(Conflict),
+                StatusCode::SERVICE_UNAVAILABLE,
+                Some("persistence#aggregate-conflict"),
+            ),
+            (
+                Store(Unavailable(boxed())),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Some("persistence#database-connection-error"),
+            ),
+            (
+                Store(Deserialization(boxed())),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Some("persistence#deserialization-error"),
+            ),
+            (
+                Store(Unexpected(boxed())),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Some("unexpected#unexpected-error"),
+            ),
+            (
+                Store(Unverified(boxed())),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Some("persistence#event-verification-failed"),
+            ),
+            (
+                Store(OutcomeUnknown(boxed())),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Some("persistence#outcome-unknown"),
+            ),
+        ]);
     }
 }

@@ -11,6 +11,7 @@ identifiedBy:
   generator: uuid
 state:
   type: object
+  description: What the decisions on a received offer need. The credentials it received are not part of it.
   properties:
     status:
       type: string
@@ -28,21 +29,22 @@ state:
     token_response:
       type: object
       description: The OAuth 2.0 token response obtained when the offer was accepted.
-    credentials:
-      type: array
-      items:
-        type: object
-        properties:
-          holder_credential_id: { type: string }
-          credential: { type: string, description: A credential JWT or a `vc+sd-jwt` credential. }
-        required: [holder_credential_id, credential]
-  required: [status, credentials]
+  required: [status]
 invariants:
   - name: credential-offer-present
     rule: >-
       An offer can be accepted or rejected only after it has been received
       (`OfferError::MissingCredentialOfferError`). An offer that was never received has the status `Pending`, so its
       credentials are not requested either (`accepted-before-credential-request`).
+  - name: received-once
+    rule: >-
+      An offer is received only once under its ID. A second receipt is refused before the issuer is called
+      (`OfferError::CredentialOfferAlreadyReceivedError`).
+  - name: open-for-acceptance
+    rule: >-
+      An offer is accepted only while its status is `Pending`, or `Accepted` to retry a flow that failed after
+      acceptance. A rejected offer and one whose credentials were received are not accepted
+      (`OfferError::CredentialOfferNotAcceptableError`).
   - name: pre-authorized-code-grant
     rule: >-
       An offer can be accepted only if its credential offer carries a pre-authorized code grant
@@ -53,8 +55,13 @@ invariants:
       (`OfferError::CredentialOfferStatusNotAcceptedError`).
   - name: single-credential-configuration
     rule: >-
-      Credentials are requested only for an offer of one credential configuration
-      (`OfferError::BatchCredentialRequestError`).
+      An offer is accepted, and its credentials are requested, only if it offers one credential configuration
+      (`OfferError::BatchCredentialRequestError`). Accepting checks this before the issuer is called.
+  - name: offered-configuration-listed
+    rule: >-
+      An offer is accepted only if the issuer's metadata, as it was received with the offer, lists the credential
+      configuration it offers (`OfferError::MissingCredentialConfigurationError`). Accepting checks this before the
+      issuer is called. The credential request keeps the same check for an offer accepted otherwise.
   - name: pending-before-rejection
     rule: >-
       An offer is rejected only while the status is `Pending`

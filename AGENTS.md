@@ -112,7 +112,7 @@ The following commands can be used to assert code quality:
 - `cargo clippy --all-targets --all-features -- -D warnings` (check for code lints, treat all warnings as errors)
 - `cargo test generate_openapi_spec` (generate the OpenAPI specification by executing a test)
 - `cargo test --workspace` (run all tests)
-- `cargo test -p agent_application -p bc-event-publishing --features agent_application/docker-tests,bc-event-publishing/docker-tests` (run the integration tests that start PostgreSQL, MongoDB, NATS and `grafana/otel-lgtm` in Docker; requires a running Docker daemon)
+- `cargo test -p agent_application -p bc-event-publishing -p agent_api_http -p bc-holder --features agent_application/docker-tests,bc-event-publishing/docker-tests,agent_api_http/docker-tests,bc-holder/docker-tests` (run the integration tests that start PostgreSQL, MongoDB, NATS, `grafana/otel-lgtm` and EventSourcingDB in Docker; requires a running Docker daemon, or, for EventSourcingDB only, its binary named by `EVENTSOURCINGDB_BINARY`)
 - `cargo llvm-cov clean --workspace && cargo llvm-cov --all-features --workspace --json --output-path coverage.raw.json` (generate code coverage report)
 
 ## Agent skills

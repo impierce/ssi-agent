@@ -3,8 +3,15 @@ use cqrs_es::{
     persist::{PersistenceError, ViewContext, ViewRepository},
     Aggregate, EventEnvelope, Query, View,
 };
+use indexmap::IndexMap;
 use std::marker::PhantomData;
 use std::sync::Arc;
+
+/// Iterates over the values of an insertion-ordered map, as the views of [`ListAllQuery`] hold them, from newest to
+/// oldest.
+pub fn newest_first<K, V>(values: IndexMap<K, V>) -> impl Iterator<Item = V> {
+    values.into_values().rev()
+}
 
 /// A custom query trait. This trait is used to define custom queries for the Aggregates that do not make use of
 /// `GenericQuery`.

@@ -1,6 +1,6 @@
-use crate::handlers::public_command_handler;
+use crate::v0::holder::into_api_error;
 use crate::v0::openapi::PROTOCOL_TAG;
-use agent_holder::{offer::command::OfferCommand, state::HolderState};
+use agent_holder::{port::Access, state::HolderState};
 use agent_shared::sensitive_logging::{sensitive, sensitive_debug};
 use axum::{
     extract::{Query, State},
@@ -61,15 +61,12 @@ pub(crate) async fn offers_params(
 
     log_credential_offer(&credential_offer);
 
-    let received_offer_id = uuid::Uuid::new_v4().to_string();
-
-    let command = OfferCommand::ReceiveCredentialOffer {
-        received_offer_id: received_offer_id.clone(),
-        credential_offer,
-    };
-
-    // Add the Credential Offer to the state.
-    public_command_handler(&received_offer_id, &state.command.offer, command).await?;
+    // A public protocol endpoint: the offer is received for any caller.
+    state
+        .holder
+        .receive_credential_offer(&Access::public(), credential_offer)
+        .await
+        .map_err(into_api_error)?;
 
     Ok(StatusCode::OK.into_response())
 }

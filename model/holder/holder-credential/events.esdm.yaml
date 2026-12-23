@@ -16,11 +16,14 @@ data:
       type: object
       properties:
         raw:
-          description: The decoded credential, the `vc` claim of a credential JWT.
+          description: >-
+            The decoded credential: the `vc` claim of a credential JWT, or the credential of a `vc+sd-jwt`
+            credential with the disclosures it carries applied.
       required: [raw]
   required: [holder_credential_id, received_offer_id, credential, data]
 metadata:
   annotations:
+    cloudevents.type: com.impierce.unicore.holder.holder-credential.credential-added
     unicore.rust-type: agent_holder::credential::event::CredentialEvent::CredentialAdded
     unicore.event-type: CredentialAdded
     unicore.event-version: "1"

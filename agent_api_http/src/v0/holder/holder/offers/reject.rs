@@ -1,7 +1,7 @@
 use crate::extractors::PathParams;
 use crate::extractors::RequestActor;
-use crate::handlers::command_handler;
-use agent_holder::{offer::command::OfferCommand, state::HolderState};
+use crate::v0::holder::{access, into_api_error};
+use agent_holder::state::HolderState;
 use axum::{
     extract::State,
     response::{IntoResponse, Response},
@@ -32,19 +32,11 @@ pub(crate) async fn reject(
     RequestActor(actor): RequestActor,
     PathParams(received_offer_id): PathParams<String>,
 ) -> Result<Response, ApiError> {
-    let command = OfferCommand::RejectCredentialOffer {
-        received_offer_id: received_offer_id.clone(),
-    };
-
-    // Remove the Credential Offer from the state.
-    command_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        &received_offer_id,
-        &state.command.offer,
-        command,
-    )
-    .await?;
+    state
+        .holder
+        .reject_credential_offer(&access(&state, actor), &received_offer_id)
+        .await
+        .map_err(into_api_error)?;
 
     Ok(StatusCode::NO_CONTENT.into_response())
 }

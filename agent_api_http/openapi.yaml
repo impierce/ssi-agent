@@ -1663,7 +1663,7 @@ paths:
         '400':
           description: Malformed JSON request body
         '413':
-          description: Request body larger than `max_request_body_bytes` (2 MiB by default)
+          description: Request body larger than `max_request_body_bytes` (2 MiB by default), or, with the holder on EventSourcingDB, the credential is too large to be kept
         '415':
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
@@ -1770,7 +1770,7 @@ paths:
         '501':
           description: The credential issuer requires a flow UniCore does not support yet, or sent a credential format other than a credential JWT or `vc+sd-jwt`
         '502':
-          description: The credential issuer or its authorization server could not be reached, or the `vc+sd-jwt` credential it sent does not verify
+          description: The credential issuer or its authorization server could not be reached, the `vc+sd-jwt` credential it sent does not verify, or, with the holder on EventSourcingDB, the credential it sent is too large to be kept
   /v0/holder/offers/{offer_id}/reject:
     post:
       tags:
@@ -1844,7 +1844,7 @@ paths:
         '415':
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
-          description: Request body does not match the expected schema, or the credentials mix credential JWTs and `vc+sd-jwt` credentials
+          description: Request body does not match the expected schema, the credentials mix credential JWTs and `vc+sd-jwt` credentials, or, with the holder on EventSourcingDB, the credentials are too large together to be kept
   /v0/holder/presentations/{presentation_id}:
     get:
       tags:

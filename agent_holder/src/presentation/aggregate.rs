@@ -144,7 +144,7 @@ impl Aggregate for Presentation {
 /// VCDM 1.1 presentation (`vp` claim, `JWT`), `vc+sd-jwt` credentials enveloped with every disclosure they carry in
 /// a VCDM 2.0 presentation (`vp+jwt`). A presentation of both kinds is refused.
 #[allow(deprecated, reason = "VCDM 1.1 JWT profile")]
-fn presentation_claims(
+pub fn presentation_claims(
     holder: Did,
     credentials: Vec<SignedCredential>,
 ) -> Result<(JwtClaims, &'static str), PresentationError> {

@@ -10,6 +10,7 @@ use crate::credential::queries::HolderCredentialView;
 use crate::offer::aggregate::Offer;
 use crate::offer::queries::all_offers::AllReceivedOffersView;
 use crate::offer::queries::ReceivedOfferView;
+use crate::port::HolderPort;
 use crate::presentation::aggregate::Presentation;
 use crate::presentation::views::all_presentations::AllPresentationsView;
 use crate::presentation::views::PresentationView;
@@ -38,9 +39,29 @@ impl QueryOperation for AllReceivedOffersView {
     const OPERATION_NAME: &'static str = "holder.offers.list";
 }
 
+/// What the HTTP API holds of the holder context: the port it calls, and the checker that authorizes each call. A
+/// deployment replaces the checker after start by cloning the state and assigning `authorization_checker`.
 #[derive(Clone)]
 pub struct HolderState {
     pub authorization_checker: Arc<dyn AuthorizationChecker>,
+    pub holder: Arc<dyn HolderPort>,
+}
+
+impl HolderState {
+    /// The state of `holder`, which allows every caller until the checker is replaced.
+    #[must_use]
+    pub fn new(holder: Arc<dyn HolderPort>) -> Self {
+        Self {
+            authorization_checker: Arc::new(AllowAllAuthorizationChecker),
+            holder,
+        }
+    }
+}
+
+/// The holder context on `cqrs-es`: the command handlers and view repositories of its aggregates. It implements
+/// [`HolderPort`] in `crate::cqrs_port`.
+#[derive(Clone)]
+pub struct CqrsHolder {
     pub command: CommandHandlers,
     pub query: Queries,
 }
@@ -56,7 +77,7 @@ pub struct CommandHandlers {
 /// This type is used to define the queries that are used to query the view repositories. We make use of `dyn` here, so
 /// that any type of repository that implements the `ViewRepository` trait can be used, but the corresponding `View` and
 /// `Aggregate` types must be the same.
-type Queries = ViewRepositories<
+pub type Queries = ViewRepositories<
     dyn DynViewRepository<HolderCredentialView, Credential>,
     dyn DynViewRepository<AllHolderCredentialsView, Credential>,
     dyn DynViewRepository<PresentationView, Presentation>,
@@ -95,15 +116,24 @@ impl Clone for Queries {
     }
 }
 
-/// Constructs the CQRS components and initializes the state for the Holder bounded context.
+/// Constructs the CQRS components and initializes the state for the Holder bounded context on `cqrs-es`.
 ///
 /// Registers command handlers and view repositories for held credentials, presentations,
 /// and received credential offers using the provided [`CqrsComponentBuilder`].
 pub async fn holder_state<CCB: CqrsComponentBuilder>(
     builder: &CCB,
     services: Arc<crate::services::HolderServices>,
-    _event_bus: &EventBusHandle,
+    event_bus: &EventBusHandle,
 ) -> HolderState {
+    HolderState::new(Arc::new(cqrs_holder(builder, services, event_bus).await))
+}
+
+/// Constructs the CQRS components of the Holder bounded context.
+pub async fn cqrs_holder<CCB: CqrsComponentBuilder>(
+    builder: &CCB,
+    services: Arc<crate::services::HolderServices>,
+    _event_bus: &EventBusHandle,
+) -> CqrsHolder {
     let (holder_credential_command_handler, holder_credential, all_holder_credentials) = builder
         .commands_and_queries::<Credential, Credential, AllHolderCredentialsView>(services.clone(), vec![])
         .await;
@@ -116,8 +146,7 @@ pub async fn holder_state<CCB: CqrsComponentBuilder>(
         .commands_and_queries::<Offer, Offer, AllReceivedOffersView>(services.clone(), vec![])
         .await;
 
-    HolderState {
-        authorization_checker: Arc::new(AllowAllAuthorizationChecker),
+    CqrsHolder {
         command: CommandHandlers {
             credential: holder_credential_command_handler,
             presentation: presentation_command_handler,

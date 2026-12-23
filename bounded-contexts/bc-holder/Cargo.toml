@@ -1,0 +1,58 @@
+[package]
+name = "bc-holder"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+agent_holder = { path = "../../agent_holder" }
+agent_shared = { path = "../../agent_shared" }
+shared-kernel.workspace = true
+
+identity-kit.workspace = true
+
+architecturekit = "1.0.2"
+async-trait.workspace = true
+base64.workspace = true
+chrono.workspace = true
+futures.workspace = true
+jsonwebtoken.workspace = true
+oid4vc-core.workspace = true
+oid4vci.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+# `test_utils` dependencies
+testcontainers-modules = { version = "0.15", optional = true }
+tokio = { workspace = true, optional = true }
+url = { workspace = true, optional = true }
+
+[dev-dependencies]
+agent_holder = { path = "../../agent_holder", features = ["test_utils"] }
+agent_secret_manager = { path = "../../agent_secret_manager", features = ["test_utils"] }
+agent_shared = { path = "../../agent_shared", features = ["test_utils"] }
+model-conformance = { path = "../../model-conformance" }
+
+architecturekit = { version = "1.0.2", features = ["testing"] }
+jsonschema.workspace = true
+serial_test = "3.0"
+testcontainers-modules = "0.15"
+tokio.workspace = true
+url.workspace = true
+
+[features]
+# Enables the integration tests against a real EventSourcingDB: the binary that `EVENTSOURCINGDB_BINARY` names, or
+# else a Docker container.
+docker-tests = ["test_utils"]
+# `test_database`, for the database tests of the crates that run the holder context on `bc-holder`.
+test_utils = ["dep:testcontainers-modules", "dep:tokio", "dep:url"]
+
+[lints]
+workspace = true

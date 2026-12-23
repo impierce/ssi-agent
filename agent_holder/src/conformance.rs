@@ -1,273 +1,278 @@
-//! Checks the aggregates of this crate against the model of the `holder` bounded context under `model/holder`:
-//! their command and event names (layer 1) and the scenarios of their features (layer 2), run with the `cqrs-es`
-//! test framework.
+//! Checks the aggregates and views of this crate against the model of the `holder` bounded context under
+//! `model/holder`: their command and event names (layer 1), the scenarios of the aggregates' features (layer 2), run
+//! with the `cqrs-es` test framework, and those of the read models' features (layer 3), run through the views.
+//!
+//! The model describes `bc-holder`. Where this crate behaves differently, [`known_differences`] lists the scenario,
+//! and the tests check the documented outcome instead.
 
+use crate::credential::queries::{all_credentials::AllHolderCredentialsView, HolderCredentialView};
 use crate::credential::{aggregate::Credential, command::CredentialCommand, event::CredentialEvent};
+use crate::offer::queries::{all_offers::AllReceivedOffersView, ReceivedOfferView};
 use crate::offer::{aggregate::Offer, command::OfferCommand, event::OfferEvent};
+use crate::port::{Access, HolderError, HolderPort as _};
+use crate::presentation::views::{all_presentations::AllPresentationsView, PresentationView};
 use crate::presentation::{aggregate::Presentation, command::PresentationCommand, event::PresentationEvent};
 use crate::services::HolderServices;
-use agent_secret_manager::service::Service as _;
-use agent_secret_manager::subject::Subject;
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use cqrs_es::{test::TestFramework, Aggregate, DomainEvent as _};
-use model_conformance::model::Names;
-use model_conformance::scenario::{error_variant, tag, untag};
-use model_conformance::{
-    assert_inventory, run_features, Fixtures, Inventory, Message, Model, Outcome, ScenarioAdapter, Skip,
+use crate::state::{cqrs_holder, CqrsHolder};
+use crate::test_utils::cqrs_adapter::{credential_command, offer_command, presentation_command, CqrsAdapter};
+use crate::test_utils::{
+    holder_credential_fixtures, presentation_fixtures, read_model_fixtures, received_offer_fixtures,
 };
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use agent_secret_manager::service::Service as _;
+use agent_shared::custom_queries::ListAllQuery;
+use agent_shared::generic_query::generic_query;
+use agent_store::in_memory::InMemory;
+use cqrs_es::{Aggregate, EventEnvelope, Query as _, View};
+use model_conformance::scenario::tag;
+use model_conformance::{
+    assert_documented, assert_inventory, run_features, run_read_model_features, Inventory, KnownDifference, Message,
+    Model, ReadModelAdapter, ScopedMessage,
+};
+use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{json, Value};
+use shared_kernel::view_repository::{BoxedViewRepository, ViewRepositoryFactory as _};
 use std::any::type_name;
-use std::fmt::Debug;
+use std::collections::HashMap;
+use std::sync::Arc;
 use strum::VariantNames as _;
 
 const HOLDER: &str = "holder";
+const RECEIVED_OFFER: &str = "received-offer";
 
 /// The aggregates of the `holder` bounded context, by their name in the model. Each has a name inventory test and a
 /// scenario test below.
-const AGGREGATES: [&str; 3] = ["received-offer", "holder-credential", "presentation"];
+const AGGREGATES: [&str; 3] = [RECEIVED_OFFER, "holder-credential", "presentation"];
 
-/// Scenarios of the `holder` features the tests do not run: aggregate, scenario and the reason.
-const SKIPPED: &[(&str, &str, &str)] = &[];
+/// The read models of the `holder` bounded context, by their name in the model. Each has a scenario test below.
+const READ_MODELS: [&str; 3] = ["received-offers", "holder-credentials", "presentations"];
 
-fn skipped(aggregate: &str) -> Vec<Skip<'static>> {
-    SKIPPED
-        .iter()
-        .filter(|(skipped_aggregate, _, _)| *skipped_aggregate == aggregate)
-        .map(|(_, scenario, reason)| (*scenario, *reason))
-        .collect()
+/// The file that documents every known difference, relative to the root of the repository.
+const BEHAVIOUR_CHANGES: &str = "model/BEHAVIOUR-CHANGES.md";
+
+/// The model describes `bc-holder`. These are the scenarios on which this crate behaves differently, each with the
+/// entry of `model/BEHAVIOUR-CHANGES.md` that documents it and what this crate does instead. The tests below check
+/// that it does, and [`known_differences_are_those_documented`] that the list and the document agree.
+fn known_differences() -> Vec<KnownDifference> {
+    let accepted_with_token = || {
+        [
+            (
+                "credential-offer-accepted",
+                json!({ "received_offer_id": "offer-1", "status": "Accepted" }),
+            ),
+            (
+                "token-response-received",
+                json!({
+                    "received_offer_id": "offer-1",
+                    "token_response": { "access_token": "token-1", "token_type": "bearer" },
+                }),
+            ),
+        ]
+    };
+    vec![
+        KnownDifference::events(RECEIVED_OFFER, "accept-rejected-offer", "B-20", accepted_with_token()),
+        KnownDifference::events(
+            RECEIVED_OFFER,
+            "accept-offer-with-received-credentials",
+            "B-20",
+            accepted_with_token(),
+        ),
+        KnownDifference::events(
+            RECEIVED_OFFER,
+            "accept-offer-of-several-configurations",
+            "B-21",
+            accepted_with_token(),
+        ),
+        KnownDifference::events(
+            RECEIVED_OFFER,
+            "accept-offer-of-unlisted-configuration",
+            "B-28",
+            accepted_with_token(),
+        ),
+        KnownDifference::events(
+            RECEIVED_OFFER,
+            "receive-offer-again",
+            "B-22",
+            [(
+                "credential-offer-received",
+                json!({
+                    "received_offer_id": "offer-1",
+                    "credential_offer": {
+                        "credential_issuer": "<credential issuer URL>",
+                        "credential_configuration_ids": ["badge"],
+                        "grants": {
+                            "urn:ietf:params:oauth:grant-type:pre-authorized_code": { "pre-authorized_code": "code-1" }
+                        },
+                    },
+                    "credential_configurations": {
+                        "badge": {
+                            "format": "jwt_vc_json",
+                            "credential_definition": { "type": ["VerifiableCredential"] },
+                        },
+                    },
+                }),
+            )],
+        ),
+    ]
 }
 
 fn model() -> Model {
     Model::load().unwrap()
 }
 
-/// Runs scenarios against an aggregate with the `cqrs-es` test framework. Events are read from and written as their
-/// externally tagged serialization, `{"Variant": data}`; commands, which deserialize untagged, are built by
-/// `command`, by variant.
-struct CqrsAdapter<A: Aggregate> {
-    names: Names,
-    services: A::Services,
-    command: fn(&str, Value) -> Result<A::Command, String>,
+#[test]
+fn known_differences_are_those_documented() {
+    let path = Model::default_directory().join("BEHAVIOUR-CHANGES.md");
+    let markdown = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    assert_documented(&markdown, BEHAVIOUR_CHANGES, &model(), HOLDER, &known_differences());
 }
 
-impl<A: Aggregate> CqrsAdapter<A> {
-    fn new(
-        model: &Model,
-        aggregate: &str,
-        services: A::Services,
-        command: fn(&str, Value) -> Result<A::Command, String>,
-    ) -> Self {
-        Self {
-            names: model.names(HOLDER, aggregate).unwrap(),
-            services,
-            command,
-        }
-    }
+/// Answers the queries of a read model through the [`HolderPort`] of [`CqrsHolder`], as the HTTP handlers do, on the
+/// views of this crate, fed through the queries the application registers for them (`GenericQuery` for the view of
+/// one aggregate, `ListAllQuery` for the view of all).
+struct ViewsAdapter {
+    read_model: &'static str,
 }
 
-impl<A> ScenarioAdapter for CqrsAdapter<A>
+/// The views of `A` after the events of `given`, each an event of `aggregate` whose ID is its data's `id_field`.
+async fn views<A, V, AV>(
+    aggregate: &str,
+    id_field: &str,
+    given: Vec<ScopedMessage>,
+) -> Result<(Arc<BoxedViewRepository<V, A>>, Arc<BoxedViewRepository<AV, A>>), String>
 where
-    A: Aggregate,
-    A::Event: Serialize + DeserializeOwned,
-    A::Error: Debug,
-    A::Services: Clone,
+    A: Aggregate + 'static,
+    A::Event: DeserializeOwned,
+    V: View<A> + Clone + 'static,
+    AV: View<A> + Clone + 'static,
 {
-    async fn run(&self, given: Vec<Message>, when: Message) -> Result<Outcome, String> {
-        let given = given
-            .into_iter()
-            .map(|event| {
-                let variant = self.names.event_variant(&event.name).map_err(|error| error.0)?;
-                serde_json::from_value(tag(variant, event.data))
-                    .map_err(|error| format!("event `{}` does not deserialize as `{variant}`: {error}", event.name))
-            })
-            .collect::<Result<Vec<A::Event>, String>>()?;
-        let variant = self.names.command_variant(&when.name).map_err(|error| error.0)?;
-        let command = (self.command)(variant, when.data)
-            .map_err(|error| format!("command `{}` does not deserialize as `{variant}`: {error}", when.name))?;
+    let names = model().names(HOLDER, aggregate).map_err(|error| error.0)?;
+    let all_name = format!("all_{}s", A::TYPE);
+    let one = Arc::new(InMemory.create_view_repository::<V, A>(A::TYPE));
+    let all = Arc::new(InMemory.create_view_repository::<AV, A>(&all_name));
+    let one_query = generic_query(Arc::clone(&one));
+    let all_query = ListAllQuery::new(Arc::clone(&all), &all_name);
+    let mut sequences: HashMap<String, usize> = HashMap::new();
+    for ScopedMessage {
+        aggregate: event_aggregate,
+        event,
+        ..
+    } in given
+    {
+        if event_aggregate.as_deref() != Some(aggregate) {
+            return Err(format!("event `{}` is not one of `{aggregate}`", event.name));
+        }
+        let aggregate_id = event.data[id_field]
+            .as_str()
+            .ok_or_else(|| format!("event `{}` has no `{id_field}`", event.name))?
+            .to_string();
+        let variant = names.event_variant(&event.name).map_err(|error| error.0)?;
+        let payload: A::Event = serde_json::from_value(tag(variant, event.data))
+            .map_err(|error| format!("event `{}` does not deserialize: {error}", event.name))?;
+        let sequence = sequences.entry(aggregate_id.clone()).or_default();
+        *sequence += 1;
+        let envelope = EventEnvelope {
+            aggregate_id: aggregate_id.clone(),
+            sequence: *sequence,
+            payload,
+            metadata: HashMap::new(),
+        };
+        one_query.dispatch(&aggregate_id, std::slice::from_ref(&envelope)).await;
+        all_query.dispatch(&aggregate_id, &[envelope]).await;
+    }
+    Ok((one, all))
+}
 
-        let result = TestFramework::<A>::with(self.services.clone())
-            .given(given)
-            .when_async(command)
-            .await
-            .inspect_result();
+fn parameter(query: &Message, name: &str) -> Result<String, String> {
+    query.data[name]
+        .as_str()
+        .map(ToString::to_string)
+        .ok_or_else(|| format!("query `{}` without the parameter `{name}`", query.name))
+}
 
-        match result {
-            Ok(events) => events
-                .into_iter()
-                .map(|event| {
-                    let event_type = event.event_type();
-                    let (variant, data) = untag(serde_json::to_value(&event).map_err(|error| error.to_string())?)?;
-                    if variant != event_type {
-                        return Err(format!(
-                            "event `{variant}` is persisted with the `event_type` `{event_type}`"
-                        ));
+fn to_json(value: impl Serialize) -> Result<Value, String> {
+    serde_json::to_value(value).map_err(|error| error.to_string())
+}
+
+/// The adapter on `cqrs-es`, with the views of `views` and in-memory views for the rest.
+async fn holder() -> CqrsHolder {
+    cqrs_holder(&InMemory, HolderServices::default().await, &Default::default()).await
+}
+
+impl ReadModelAdapter for ViewsAdapter {
+    async fn query(&self, given: Vec<ScopedMessage>, query: Message) -> Result<Value, String> {
+        let failed = |error: HolderError| error.to_string();
+        let access = Access::public();
+        match (self.read_model, query.name.as_str()) {
+            ("received-offers", name) => {
+                let (one, all) = views::<Offer, ReceivedOfferView, AllReceivedOffersView>(
+                    RECEIVED_OFFER,
+                    "received_offer_id",
+                    given,
+                )
+                .await?;
+                let mut holder = holder().await;
+                (holder.query.received_offer, holder.query.all_received_offers) = (one, all);
+                match name {
+                    "get-all-holder-credential-offers" => {
+                        to_json(holder.received_offers(&access).await.map_err(failed)?)
                     }
-                    let name = self.names.event_name(&variant).map_err(|error| error.0)?;
-                    Ok(Message {
-                        name: name.to_string(),
-                        data,
-                    })
-                })
-                .collect::<Result<_, _>>()
-                .map(Outcome::Events),
-            Err(error) => Ok(Outcome::Rejected {
-                error: error_variant(&error),
-            }),
-        }
-    }
-}
-
-fn from<T: DeserializeOwned>(data: Value) -> Result<T, String> {
-    serde_json::from_value(data).map_err(|error| error.to_string())
-}
-
-fn offer_command(variant: &str, data: Value) -> Result<OfferCommand, String> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Receive {
-        received_offer_id: String,
-        credential_offer: oid4vci::credential_offer::CredentialOffer,
-    }
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct ById {
-        received_offer_id: String,
-    }
-
-    Ok(match variant {
-        "ReceiveCredentialOffer" => {
-            let Receive {
-                received_offer_id,
-                credential_offer,
-            } = from(data)?;
-            OfferCommand::ReceiveCredentialOffer {
-                received_offer_id,
-                credential_offer,
+                    "get-holder-offer-by-id" => to_json(
+                        holder
+                            .received_offer(&access, &parameter(&query, "offer_id")?)
+                            .await
+                            .map_err(failed)?,
+                    ),
+                    other => Err(format!("no query `{other}` of `received-offers`")),
+                }
             }
+            ("holder-credentials", name) => {
+                let (one, all) = views::<Credential, HolderCredentialView, AllHolderCredentialsView>(
+                    "holder-credential",
+                    "holder_credential_id",
+                    given,
+                )
+                .await?;
+                let mut holder = holder().await;
+                (holder.query.holder_credential, holder.query.all_holder_credentials) = (one, all);
+                match name {
+                    "get-all-holder-credentials" => to_json(holder.holder_credentials(&access).await.map_err(failed)?),
+                    "get-holder-credential-by-id" => to_json(
+                        holder
+                            .holder_credential(&access, &parameter(&query, "credential_id")?)
+                            .await
+                            .map_err(failed)?,
+                    ),
+                    other => Err(format!("no query `{other}` of `holder-credentials`")),
+                }
+            }
+            ("presentations", name) => {
+                let (one, all) = views::<Presentation, PresentationView, AllPresentationsView>(
+                    "presentation",
+                    "presentation_id",
+                    given,
+                )
+                .await?;
+                let mut holder = holder().await;
+                (holder.query.presentation, holder.query.all_presentations) = (one, all);
+                match name {
+                    "get-all-holder-presentations" => to_json(holder.presentations(&access).await.map_err(failed)?),
+                    "get-holder-presentation-by-id" => to_json(
+                        holder
+                            .presentation(&access, &parameter(&query, "presentation_id")?)
+                            .await
+                            .map_err(failed)?,
+                    ),
+                    "get-signed-holder-presentation" => to_json(
+                        holder
+                            .signed_presentation(&access, &parameter(&query, "presentation_id")?)
+                            .await
+                            .map_err(failed)?,
+                    ),
+                    other => Err(format!("no query `{other}` of `presentations`")),
+                }
+            }
+            (read_model, _) => Err(format!("no read model `{read_model}`")),
         }
-        "AcceptCredentialOffer" => OfferCommand::AcceptCredentialOffer {
-            received_offer_id: from::<ById>(data)?.received_offer_id,
-        },
-        "SendCredentialRequest" => OfferCommand::SendCredentialRequest {
-            received_offer_id: from::<ById>(data)?.received_offer_id,
-        },
-        "RejectCredentialOffer" => OfferCommand::RejectCredentialOffer {
-            received_offer_id: from::<ById>(data)?.received_offer_id,
-        },
-        other => return Err(format!("no command `{other}`")),
-    })
-}
-
-fn credential_command(variant: &str, data: Value) -> Result<CredentialCommand, String> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Add {
-        holder_credential_id: String,
-        received_offer_id: Option<String>,
-        credential: crate::credential::signed::SignedCredential,
-    }
-
-    match variant {
-        "AddCredential" => {
-            let Add {
-                holder_credential_id,
-                received_offer_id,
-                credential,
-            } = from(data)?;
-            Ok(CredentialCommand::AddCredential {
-                holder_credential_id,
-                received_offer_id,
-                credential,
-            })
-        }
-        other => Err(format!("no command `{other}`")),
-    }
-}
-
-fn presentation_command(variant: &str, data: Value) -> Result<PresentationCommand, String> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Create {
-        presentation_id: String,
-        signed_credentials: Vec<crate::credential::signed::SignedCredential>,
-    }
-
-    match variant {
-        "CreatePresentation" => {
-            let Create {
-                presentation_id,
-                signed_credentials,
-            } = from(data)?;
-            Ok(PresentationCommand::CreatePresentation {
-                presentation_id,
-                signed_credentials,
-            })
-        }
-        other => Err(format!("no command `{other}`")),
-    }
-}
-
-const ALGORITHM: jsonwebtoken::Algorithm = jsonwebtoken::Algorithm::EdDSA;
-
-/// A JWT of `claims` with the header `typ`, signed by the `did:key` of `holder`.
-async fn sign_jwt(holder: &Subject, typ: &str, claims: &Value) -> String {
-    use oid4vc_core::Sign as _;
-
-    let header = jsonwebtoken::Header {
-        typ: Some(typ.to_string()),
-        kid: holder.key_id("did:key", ALGORITHM).await,
-        ..jsonwebtoken::Header::new(ALGORITHM)
-    };
-    let message = [
-        URL_SAFE_NO_PAD.encode(serde_json::to_vec(&header).unwrap()),
-        URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims).unwrap()),
-    ]
-    .join(".");
-    let signature = holder.sign(&message, "did:key", ALGORITHM).await.unwrap();
-    format!("{message}.{}", URL_SAFE_NO_PAD.encode(signature))
-}
-
-/// A credential JWT issued by the `did:key` of `holder`, whose `vc` claim is the credential the scenarios expect as
-/// `data.raw`, with `status` as its status claim if given.
-async fn credential_jwt(holder: &Subject, status: Option<Value>) -> String {
-    use oid4vc_core::Subject as _;
-
-    let did = holder.identifier("did:key", ALGORITHM).await.unwrap();
-    let mut claims = json!({
-        "iss": did,
-        "sub": did,
-        "nbf": 1_704_067_200,
-        "vc": {
-            "@context": ["https://www.w3.org/2018/credentials/v1"],
-            "type": ["VerifiableCredential"],
-        },
-    });
-    if let Some(status) = status {
-        claims["status"] = status;
-    }
-    sign_jwt(holder, "JWT", &claims).await
-}
-
-/// The claims and header of a JWT, unverified.
-fn decode_jwt(value: &Value) -> Result<(Value, Value), String> {
-    let jwt = value.as_str().ok_or("not a string")?;
-    let parts: Vec<&str> = jwt.split('.').collect();
-    let [header, claims, _signature] = parts.as_slice() else {
-        return Err("not a JWT".to_string());
-    };
-    let decode = |part: &str| -> Result<Value, String> {
-        let bytes = URL_SAFE_NO_PAD.decode(part).map_err(|error| error.to_string())?;
-        serde_json::from_slice(&bytes).map_err(|error| error.to_string())
-    };
-    Ok((decode(header)?, decode(claims)?))
-}
-
-fn expect(what: &str, actual: &Value, expected: &Value) -> Result<(), String> {
-    if actual == expected {
-        Ok(())
-    } else {
-        Err(format!("{what} is {actual}, not {expected}"))
     }
 }
 
@@ -287,10 +292,24 @@ fn every_holder_aggregate_and_feature_is_tested() {
         "the aggregates of `holder` in the model are not those tested here"
     );
 
-    for (aggregate, scenario, _) in SKIPPED {
+    let mut read_models: Vec<&str> = model
+        .read_models_of(HOLDER)
+        .map(|read_model| read_model.name.as_str())
+        .collect();
+    read_models.sort_unstable();
+    let mut tested = READ_MODELS.to_vec();
+    tested.sort_unstable();
+    assert_eq!(
+        read_models, tested,
+        "the read models of `holder` in the model are not those tested here"
+    );
+
+    for difference in known_differences() {
         assert!(
-            AGGREGATES.contains(aggregate),
-            "scenario `{scenario}` is skipped for `{aggregate}`, which is not a `holder` aggregate"
+            AGGREGATES.contains(&difference.unit) || READ_MODELS.contains(&difference.unit),
+            "the known difference `{}` is about `{}`, which is no `holder` aggregate or read model",
+            difference.scenario,
+            difference.unit
         );
     }
 
@@ -356,107 +375,46 @@ fn presentation_names_match() {
     );
 }
 
-/// The issuer is a local server: its metadata lists the credential configurations `badge` and `diploma`, its
-/// authorization server answers every token request with the access token `token-1`, and its credential endpoint
-/// every credential request with `<credential JWT>`.
+/// The fixtures, the fake issuer and the status list host are those of [`crate::test_utils`], which `bc-holder`
+/// shares.
 #[tokio::test]
 #[serial_test::serial]
 async fn received_offer_behaves_as_modelled() {
     let model = model();
     let services = HolderServices::default().await;
-    let credential = credential_jwt(&services.holder, None).await;
-    let credential_configuration = json!({
-        "format": "jwt_vc_json",
-        "credential_definition": { "type": ["VerifiableCredential"] },
-    });
-    let issuer_url = crate::offer::aggregate::tests::serve_fake_issuer(
-        json!({ "badge": credential_configuration, "diploma": credential_configuration }),
-        json!({ "access_token": "token-1", "token_type": "bearer" }),
-        json!({ "credentials": [{ "credential": credential }] }),
+    let fixtures = received_offer_fixtures(
+        &services.holder,
+        &crate::offer::aggregate::test_utils::holder_credential_id(),
     )
     .await;
-
-    let fixtures = Fixtures::new()
-        .value("<credential issuer URL>", issuer_url.as_str().trim_end_matches('/'))
-        .value("<credential JWT>", credential)
-        .value(
-            "<generated holder credential ID>",
-            crate::offer::aggregate::test_utils::holder_credential_id(),
-        );
-    let adapter = CqrsAdapter::<Offer>::new(&model, "received-offer", services, offer_command);
+    let adapter = CqrsAdapter::<Offer>::new(&model, RECEIVED_OFFER, services, offer_command);
 
     run_features(
         &model,
         HOLDER,
-        "received-offer",
+        RECEIVED_OFFER,
         &fixtures,
-        &skipped("received-offer"),
+        &known_differences(),
         &adapter,
     )
     .await
     .assert_conforms();
 }
 
-/// A local server serves a status list token, signed by the holder, in which the index of
-/// `<credential JWT with a status claim>` is `INVALID`.
 #[tokio::test]
 #[serial_test::serial]
 async fn holder_credential_behaves_as_modelled() {
-    use crate::credential::signed::{issue_vc_sd_jwt, with_forged_signature, SD_JWT};
-    use identity_kit::status_list::{StatusList, StatusListToken, StatusType};
-
-    const REVOKED_INDEX: u64 = 7;
-
     let model = model();
     let services = HolderServices::default().await;
-    let holder = &services.holder;
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let status_list_uri = format!("http://{}/status_list", listener.local_addr().unwrap());
-    let mut status_list = StatusList::new(1, 16).unwrap();
-    status_list.set(REVOKED_INDEX, StatusType::INVALID).unwrap();
-    let status_list_token = sign_jwt(
-        holder,
-        StatusListToken::TYP,
-        &serde_json::to_value(StatusListToken::new(&status_list_uri, chrono::Utc::now(), status_list)).unwrap(),
-    )
-    .await;
-    let router = axum::Router::new().route(
-        "/status_list",
-        axum::routing::get(move || async move {
-            (
-                [(axum::http::header::CONTENT_TYPE, StatusListToken::MEDIA_TYPE)],
-                status_list_token,
-            )
-        }),
-    );
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-
-    let revoked = credential_jwt(
-        holder,
-        Some(json!({ "status_list": { "idx": REVOKED_INDEX, "uri": status_list_uri } })),
-    )
-    .await;
-    let valid_vc_sd_jwt = issue_vc_sd_jwt(holder, chrono::Utc::now() + chrono::Days::new(1)).await;
-    let expired_vc_sd_jwt = issue_vc_sd_jwt(holder, chrono::Utc::now() - chrono::Days::new(1)).await;
-
-    let fixtures = Fixtures::new()
-        .value("<credential JWT>", credential_jwt(holder, None).await)
-        .value("<dc+sd-jwt credential>", SD_JWT)
-        .value(
-            "<vc+sd-jwt credential with a forged issuer signature>",
-            with_forged_signature(&valid_vc_sd_jwt).to_string(),
-        )
-        .value("<expired vc+sd-jwt credential>", expired_vc_sd_jwt.to_string())
-        .value("<credential JWT with a status claim>", revoked);
-    let adapter = CqrsAdapter::<Credential>::new(&model, "holder-credential", services.clone(), credential_command);
+    let fixtures = holder_credential_fixtures(&services.holder).await;
+    let adapter = CqrsAdapter::<Credential>::new(&model, "holder-credential", services, credential_command);
 
     run_features(
         &model,
         HOLDER,
         "holder-credential",
         &fixtures,
-        &skipped("holder-credential"),
+        &known_differences(),
         &adapter,
     )
     .await
@@ -466,62 +424,10 @@ async fn holder_credential_behaves_as_modelled() {
 #[tokio::test]
 #[serial_test::serial]
 async fn presentation_behaves_as_modelled() {
-    use crate::credential::signed::issue_vc_sd_jwt;
-    use identity_kit::vc::{validation::decode_presentation_v2, EnvelopedVc, Jwt, PresentationV2};
-    use oid4vc_core::{Sign as _, Subject as _};
-
     let model = model();
     let services = HolderServices::default().await;
-    let holder = services.holder.identifier("did:key", ALGORITHM).await.unwrap();
-    let kid = services.holder.key_id("did:key", ALGORITHM).await.unwrap();
-    let credential = credential_jwt(&services.holder, None).await;
-    let sd_jwt = issue_vc_sd_jwt(&services.holder, chrono::Utc::now() + chrono::Days::new(1)).await;
-
-    let vcdm_1_1 = {
-        let (holder, kid, credential) = (holder.clone(), kid.clone(), credential.clone());
-        move |value: &Value| {
-            let (header, claims) = decode_jwt(value)?;
-            expect("`typ`", &header["typ"], &json!("JWT"))?;
-            expect("`kid`", &header["kid"], &json!(kid))?;
-            expect("`iss`", &claims["iss"], &json!(holder))?;
-            expect("`vp.type`", &claims["vp"]["type"], &json!("VerifiablePresentation"))?;
-            expect(
-                "`vp.verifiableCredential`",
-                &claims["vp"]["verifiableCredential"],
-                &json!([credential]),
-            )?;
-            claims["nbf"].as_i64().map(|_| ()).ok_or_else(|| "no `nbf`".to_string())
-        }
-    };
-    let vcdm_2_0 = {
-        let (holder, kid, sd_jwt) = (holder.clone(), kid.clone(), sd_jwt.clone());
-        move |value: &Value| {
-            let (header, _) = decode_jwt(value)?;
-            expect("`kid`", &header["kid"], &json!(kid))?;
-            let jwt: Jwt = serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
-            let decoded = decode_presentation_v2(&jwt).map_err(|error| error.to_string())?;
-            expect("`typ`", &json!(decoded.header.typ), &json!(PresentationV2::JWT_TYP))?;
-            expect("`iss`", &json!(decoded.claims.iss), &json!(holder))?;
-            expect(
-                "the holder",
-                &json!(decoded.holder().map(|holder| holder.as_str())),
-                &json!(holder),
-            )?;
-            if decoded.presentation.verifiable_credential != vec![EnvelopedVc::from_sd_jwt(&sd_jwt)] {
-                return Err("does not envelop exactly the `vc+sd-jwt` credential".to_string());
-            }
-            Ok(())
-        }
-    };
-
-    let fixtures = Fixtures::new()
-        .value("<credential JWT>", credential)
-        .value("<vc+sd-jwt credential>", sd_jwt.to_string())
-        .matcher("<VCDM 1.1 presentation JWT of the credential JWT>", vcdm_1_1)
-        .matcher(
-            "<VCDM 2.0 presentation JWT enveloping the vc+sd-jwt credential>",
-            vcdm_2_0,
-        );
+    // With `test_utils`, `agent_holder` signs every presentation as valid from 0.
+    let fixtures = presentation_fixtures(&services.holder, 0).await;
     let adapter = CqrsAdapter::<Presentation>::new(&model, "presentation", services, presentation_command);
 
     run_features(
@@ -529,9 +435,37 @@ async fn presentation_behaves_as_modelled() {
         HOLDER,
         "presentation",
         &fixtures,
-        &skipped("presentation"),
+        &known_differences(),
         &adapter,
     )
     .await
     .assert_conforms();
+}
+
+async fn read_model_behaves_as_modelled(read_model: &'static str) {
+    run_read_model_features(
+        &model(),
+        HOLDER,
+        read_model,
+        &read_model_fixtures(read_model),
+        &known_differences(),
+        &ViewsAdapter { read_model },
+    )
+    .await
+    .assert_conforms();
+}
+
+#[tokio::test]
+async fn received_offers_answer_as_modelled() {
+    read_model_behaves_as_modelled("received-offers").await;
+}
+
+#[tokio::test]
+async fn holder_credentials_answer_as_modelled() {
+    read_model_behaves_as_modelled("holder-credentials").await;
+}
+
+#[tokio::test]
+async fn presentations_answer_as_modelled() {
+    read_model_behaves_as_modelled("presentations").await;
 }
