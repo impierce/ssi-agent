@@ -892,6 +892,42 @@ async fn a_key_adopted_while_it_is_created_is_kept() {
     assert!(key_management.signing_key(&adopted.id).await.is_ok());
 }
 
+/// A key adopted by its label while its creation runs stays in the provider when the database cannot be reached any
+/// more to record the creation: the adopted record, which the creation cannot read, names it.
+#[tokio::test]
+async fn a_key_adopted_before_the_database_stops_is_kept() {
+    let database = Database::start().await;
+    let provider = Arc::new(FakeProvider::default());
+    let key_management = Arc::new(with_provider(&database, &provider).await);
+    let gate = Arc::new(Gate::default());
+    provider.fail(Failures {
+        creation_gate: Some(Arc::clone(&gate)),
+        ..Failures::default()
+    });
+    let creating = {
+        let key_management = Arc::clone(&key_management);
+        tokio::spawn(async move {
+            key_management
+                .create_key(internal(), IN_MEMORY, JwsAlgorithm::ES256, Some("issuer".to_string()))
+                .await
+        })
+    };
+    gate.entered().await;
+    provider.fail(Failures::default());
+    key_management
+        .adopt_key(internal(), IN_MEMORY, "issuer".to_string())
+        .await
+        .unwrap();
+
+    drop(database);
+    gate.release();
+    let error = creating.await.unwrap().unwrap_err();
+
+    assert!(matches!(error, KeyManagementError::Unresolved { .. }), "{error:?}");
+    assert!(!provider.calls().contains(&"delete"));
+    assert!(provider.store.exists(&"issuer".into()).await.unwrap());
+}
+
 /// A key adopted by its label while its creation runs, before the creation fails to read its public key, stays in the
 /// provider, where the adopted record names it: the creation fails, and the adopted key is listed and signs. The
 /// provider names the created key by another version than the adopted one.
