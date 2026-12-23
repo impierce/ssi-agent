@@ -25,23 +25,22 @@ use agent_holder::services::HolderServices;
 use agent_shared::config::{get_preferred_did_method, get_preferred_signing_algorithm};
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use architecturekit::{
-    decode, wait_caught_up, wait_for_written, CancellationToken, Categorized, Category, CaughtUpError, Command,
-    Decider, Event as _, EventSchema, Events, ExecuteError, InMemoryView, LoadError, NotCaughtUp, ProjectionOptions,
-    ProjectionRun, Reconnect, RegisterSchemasError, Revisioned, State, Store, Subjects,
+    decode, wait_caught_up, CancellationToken, Categorized, Category, CaughtUpError, Command, Decider, Event as _,
+    EventSchema, Events, ExecuteError, InMemoryView, LoadError, NotCaughtUp, ProjectionOptions, ProjectionRun,
+    Reconnect, RegisterSchemasError, Revisioned, State, Store, Subjects,
 };
 use shared_kernel::authorization::CommandOperation;
 use std::convert::Infallible;
 use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
-use std::time::Duration;
-use tracing::{debug, error, warn};
+use tracing::{error, warn};
 
 /// The client of the database the holder context runs on.
 pub use architecturekit::eventsourcingdb::Client;
 
 /// How long [`Holder::wait_for`] waits for a view to show a write.
-pub const READ_YOUR_WRITES: Duration = Duration::from_secs(5);
+pub use eventsourcingdb::read_your_writes::READ_YOUR_WRITES;
 
 /// The schemas of every event type of the holder context, to register with `EventSourcingDB`.
 #[must_use]
@@ -64,26 +63,7 @@ pub enum StartError {
 }
 
 /// `error` and its sources, each after a colon, for one log line.
-#[must_use]
-pub fn error_chain(error: &(dyn std::error::Error + 'static)) -> String {
-    let mut chain = error.to_string();
-    let mut source = error.source();
-    while let Some(cause) = source {
-        let cause_text = cause.to_string();
-        // Some errors repeat the text of their source in their own; it is shown once.
-        if !chain.ends_with(&cause_text) {
-            chain.push_str(": ");
-            chain.push_str(&cause_text);
-        }
-        source = cause.source();
-    }
-    chain
-}
-
-/// The ID of the aggregate a subject of the context names: its last segment.
-fn aggregate_id(subject: &str) -> &str {
-    subject.rsplit('/').next().unwrap_or(subject)
-}
+pub use eventsourcingdb::error_chain;
 
 /// Logs a projection that reads again after reading failed, at `warn`: it may pass, and needs attention if it repeats.
 fn log_reconnect(reconnect: &Reconnect) {
@@ -357,7 +337,7 @@ impl Holder {
         view: &V,
         written: &[StoredEvent],
     ) -> Result<(), NotCaughtUp<Infallible>> {
-        wait_for_written(view, written, READ_YOUR_WRITES).await
+        eventsourcingdb::read_your_writes::wait_for(view, written).await
     }
 
     /// Executes `command` with `decider`, and logs it as the command handler of `agent_holder` does: the command at
@@ -373,30 +353,7 @@ impl Holder {
         S: State,
         D: std::error::Error + 'static,
     {
-        let subject = command.subject();
-        let id = aggregate_id(subject.as_str());
-        debug!(
-            aggregate_id = id,
-            operation = command.operation_name(),
-            "Executing command"
-        );
-        let result = self.store.execute(decider, command).await;
-        match &result {
-            Ok(written) => {
-                for event in written {
-                    debug!(
-                        aggregate_id = aggregate_id(event.subject()),
-                        event_id = event.id(),
-                        event_type = event.ty(),
-                        "Event committed"
-                    );
-                }
-            }
-            // Refused by a rule; reported to the caller as a client error.
-            Err(ExecuteError::Decider(error)) => debug!(aggregate_id = id, error = %error, "Command rejected"),
-            Err(error) => error!(aggregate_id = id, error = error_chain(error), "Command failed"),
-        }
-        result
+        eventsourcingdb::execute(&self.store, decider, command).await
     }
 
     /// `receive-credential-offer`, from the public credential offer endpoint.

@@ -37,6 +37,7 @@ use bc_event_publishing::{
 };
 use document_keys::{DocumentKeyUsage, KmsKeySource};
 pub use event_verification::{core_event_verifiers, EventVerificationError, EventVerificationReport, EventVerifier};
+use eventsourcingdb::Connection;
 use kms_aws::AwsKmsAmbientKeyProvider;
 use kms_stackit::StackitKmsFactory;
 use probes::{
@@ -49,7 +50,6 @@ use shared_kernel::{
     view_repository::ViewRepositoryFactory,
 };
 use std::sync::Arc;
-use std::time::Duration;
 use tokio::io;
 use tower_http::cors::CorsLayer;
 use tracing::{error, info, warn};
@@ -415,9 +415,6 @@ pub async fn state_with_holder_services(
     })
 }
 
-/// How long startup waits for the holder's read models on EventSourcingDB to catch up, unless the configuration says.
-const DEFAULT_HOLDER_START_TIMEOUT_MS: u64 = 300_000;
-
 /// The holder context: on the EventSourcingDB of the configuration, if it names one, or else on `builder`, like every
 /// other context.
 async fn holder_state<CCB: CqrsComponentBuilder>(
@@ -428,19 +425,15 @@ async fn holder_state<CCB: CqrsComponentBuilder>(
     let Some(eventsourcingdb) = config().eventsourcingdb.clone() else {
         return Ok(agent_holder::holder_state(builder, services, event_bus).await);
     };
-    let source = eventsourcingdb
-        .source
-        .unwrap_or_else(|| config().public_url.to_string());
     info!(
         host = eventsourcingdb.url.host_str(),
         "Holder context runs on EventSourcingDB"
     );
-    let client = bc_holder::facade::Client::new(eventsourcingdb.url, eventsourcingdb.api_token);
-    let start_timeout = Duration::from_millis(
-        eventsourcingdb
-            .start_timeout_ms
-            .unwrap_or(DEFAULT_HOLDER_START_TIMEOUT_MS),
-    );
+    let Connection {
+        client,
+        source,
+        start_timeout,
+    } = Connection::from_config(&eventsourcingdb, &config().public_url);
     let holder = tokio::time::timeout(
         start_timeout,
         bc_holder::facade::Holder::start(client, source, services),

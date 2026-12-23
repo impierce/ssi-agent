@@ -1,0 +1,133 @@
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: template
+scope:
+  domain: unicore
+  boundedContext: library
+description: A credential template, from its creation as a draft or published template to its deletion.
+identifiedBy:
+  source: generated
+  generator: uuid
+state:
+  type: object
+  description: >-
+    What the decisions on a template need: each update compares the new value with the kept one and publishes
+    nothing if it does not change. A template that was never created is not created, and a `draft` of the W3C VCDM
+    2.0 data model, for an individual, with no schema. Deleting a template with `delete-template` resets it to that,
+    created, with status `deleted`; setting the status `deleted` with `update-status` keeps the rest. An event of more
+    than 64 KiB is refused before anything is written (`TemplateError::TemplateTooLarge`), which no scenario shows.
+  properties:
+    created:
+      type: boolean
+      default: false
+    status:
+      enum: [draft, published, archived, deleted]
+      default: draft
+    title: { type: string }
+    display: { type: [object, "null"] }
+    data_model:
+      enum: [w3c_vc_data_model_v1-1, w3c_vc_data_model_v2-0, open_badges_3-0, european_learning_model_v3-3]
+      default: w3c_vc_data_model_v2-0
+    holder_type:
+      enum: [individual, organization]
+      default: individual
+    tags: { type: [array, "null"], items: { type: string } }
+    visibility:
+      enum: [private, public]
+      default: private
+    credential_expiration: { type: object }
+    description: { type: [string, "null"] }
+    type: { type: array, items: { type: string } }
+    schema: { type: [object, "null"] }
+    schema_properties_attributes: { type: [object, "null"] }
+    holder_authorization: { type: object }
+    origin: { type: [object, "null"] }
+  required: [created, status, data_model, holder_type, visibility]
+invariants:
+  - name: template-created-once
+    rule: >-
+      A template is created only under an ID that has no events, so neither again nor after its deletion
+      (`TemplateError::TemplateAlreadyCreated`).
+  - name: template-exists
+    rule: >-
+      A template is updated or deleted only if it was created and is not deleted, with `delete-template` or the status
+      `deleted` (`TemplateError::TemplateNotFound`). This comes before every other rule of the command.
+  - name: created-as-draft-or-published
+    rule: A template is created as `draft` or `published` (`TemplateError::InvalidStatusOnCreate`).
+  - name: title-present
+    rule: >-
+      A template's title, trimmed, is not empty (`TemplateError::MissingTitle`). Titles are kept trimmed.
+  - name: credential-types-valid
+    rule: >-
+      The credential types of an Open Badges 3.0 template are `VerifiableCredential` and exactly one of
+      `OpenBadgeCredential` and `AchievementCredential` (`TemplateError::InvalidType`). Blank entries are dropped;
+      no entries, or `VerifiableCredential` alone, become `[VerifiableCredential, OpenBadgeCredential]`. The types of
+      other templates start with `VerifiableCredential`, which is added if missing, without duplicates.
+  - name: expiration-valid
+    rule: >-
+      A credential expiration is `never`, an ISO 8601 duration or an RFC 3339 date and time
+      (`TemplateError::InvalidExpiration`). A date and time in the past is not refused.
+  - name: origin-valid
+    rule: >-
+      An origin has an absolute URI as `publisherUri`, a `sourceTemplateId` that is not blank, and a `digest` of
+      `sha256-` and 64 lowercase hexadecimal digits (`TemplateError::InvalidOrigin`). Nothing is fetched.
+  - name: schema-valid
+    rule: >-
+      A template's schema is a JSON Schema the template schema validator accepts, refers to no other document, and
+      is not an array; an Open Badges 3.0 schema holds no array at any depth (`TemplateError::InvalidSchema`).
+  - name: open-badges-required-properties-present
+    rule: >-
+      The schema of an Open Badges 3.0 template holds the properties the standard requires and
+      `achievement/criteria/narrative` (`TemplateError::MissingRequiredOpenBadgesProperties`).
+  - name: open-badges-required-properties-typed
+    rule: >-
+      Each required leaf property of an Open Badges 3.0 schema has the type `string` or a `const`
+      (`TemplateError::InvalidRequiredPropertyType`).
+  - name: open-badges-properties-allowed
+    rule: >-
+      An Open Badges 3.0 schema holds only properties the standard defines at their place, and the recipient's
+      `profile` on the subject (`TemplateError::DisallowedOpenBadgesProperties`).
+  - name: open-badges-property-types-valid
+    rule: >-
+      The `profile` of an Open Badges 3.0 schema, and its `givenName`, `familyName`, `email` and `dateOfBirth`, have
+      exactly the type and format UniCore sets for them (`TemplateError::InvalidOpenBadgesPropertyType`).
+  - name: attributes-address-properties
+    rule: >-
+      Every key of the schema properties attributes is the JSON Pointer of a property of the schema: a leaf, an
+      object or an array, reached through `properties` (`TemplateError::InvalidSchemaPropertiesAttributes`).
+  - name: attribute-keys-distinct
+    rule: >-
+      No two keys of the schema properties attributes are equal once trimmed
+      (`TemplateError::DuplicateSchemaPropertiesAttributeKey`). Keys are kept trimmed.
+  - name: no-attributes-for-vcdm-1-1
+    rule: >-
+      A W3C VCDM 1.1 template has no schema properties attributes
+      (`TemplateError::SchemaPropertiesAttributesNotAllowed`).
+  - name: non-removable-properties-kept
+    rule: >-
+      A new schema keeps every property whose attribute is non-removable
+      (`TemplateError::NonRemovablePropertyViolation`). The flag is set by the system: the required properties of
+      an Open Badges 3.0 template get it, and a caller's value is replaced by the kept one.
+  - name: archived-template-unchanged
+    rule: >-
+      An archived template changes only its status (`TemplateError::ArchivedTemplateImmutable`).
+  - name: archived-before-deletion
+    rule: >-
+      A published template is archived before it is deleted, with `delete-template` or with the status `deleted`
+      (`TemplateError::ArchiveBeforeDeleteRequired`).
+  - name: status-transition-allowed
+    rule: >-
+      A published or archived template does not go back to `draft` (`TemplateError::InvalidStatusTransition`). A
+      draft may become published, archived or deleted; an archived template published or deleted again.
+  - name: draft-not-made-public
+    rule: >-
+      A draft template is not made public (`TemplateError::DraftTemplateCannotBePublic`). Only `update-visibility`
+      checks this: a template created as a public draft stays one.
+  - name: data-model-unchanged
+    rule: Replacing a template's content keeps its data model (`TemplateError::DataModelImmutable`).
+  - name: holder-type-unchanged
+    rule: Replacing a template's content keeps its holder type (`TemplateError::HolderTypeImmutable`).
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::template::aggregate::Template
+    unicore.aggregate-type: template

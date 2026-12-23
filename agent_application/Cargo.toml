@@ -22,6 +22,7 @@ agent_store = { path = "../agent_store" }
 agent_verification = { path = "../agent_verification" }
 bc-event-publishing.workspace = true
 bc-holder = { path = "../bounded-contexts/bc-holder" }
+eventsourcingdb = { path = "../infrastructure/stores/eventsourcingdb" }
 kms-aws = { path = "../infrastructure/adapters/kms-aws" }
 kms-stackit = { path = "../infrastructure/adapters/kms-stackit" }
 shared-kernel.workspace = true

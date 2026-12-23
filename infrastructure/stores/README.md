@@ -4,6 +4,7 @@ Implementations of event sourcing and view projection stores for use by bounded 
 
 ## Available Stores
 
+- **eventsourcingdb** — what the bounded contexts on ArchitectureKit and EventSourcingDB share
 - **mongodb** — MongoDB-backed event store and view repository
 
 ## Usage

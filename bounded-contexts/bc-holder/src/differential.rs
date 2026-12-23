@@ -6,7 +6,7 @@
 //! The commands and events are those of the model, so both adapters take the same input. The fake issuer, the
 //! unreachable address and the signed credentials are those of `agent_holder`'s `test_utils`.
 
-use crate::conformance::{model, Adapter, HOLDER_CREDENTIAL, PRESENTATION, RECEIVED_OFFER};
+use crate::conformance::{model, Adapter, HOLDER, HOLDER_CREDENTIAL, PRESENTATION, RECEIVED_OFFER};
 use agent_holder::credential::aggregate::Credential;
 use agent_holder::credential::signed::{issue_vc_sd_jwt, with_forged_signature, SD_JWT};
 use agent_holder::offer::aggregate::Offer;
@@ -34,17 +34,17 @@ async fn run_both(services: &Arc<HolderServices>, aggregate: &'static str, given
     let model = model();
     let old = match aggregate {
         RECEIVED_OFFER => {
-            CqrsAdapter::<Offer>::new(&model, aggregate, Arc::clone(services), offer_command)
+            CqrsAdapter::<Offer>::new(&model, HOLDER, aggregate, Arc::clone(services), offer_command)
                 .run(given.clone(), when.clone())
                 .await
         }
         HOLDER_CREDENTIAL => {
-            CqrsAdapter::<Credential>::new(&model, aggregate, Arc::clone(services), credential_command)
+            CqrsAdapter::<Credential>::new(&model, HOLDER, aggregate, Arc::clone(services), credential_command)
                 .run(given.clone(), when.clone())
                 .await
         }
         PRESENTATION => {
-            CqrsAdapter::<Presentation>::new(&model, aggregate, Arc::clone(services), presentation_command)
+            CqrsAdapter::<Presentation>::new(&model, HOLDER, aggregate, Arc::clone(services), presentation_command)
                 .run(given.clone(), when.clone())
                 .await
         }

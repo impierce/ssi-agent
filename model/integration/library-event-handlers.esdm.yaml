@@ -1,0 +1,40 @@
+apiVersion: schema.esdm.io/core/v1
+kind: event-handler
+name: publish-template-integration-events
+scope:
+  domain: unicore
+description: >-
+  Turns each template event into a public integration event (`TemplateIntegrationEvent`, CloudEvents type
+  `com.impierce.unicore.template.<event>`, source `/services/template`) and publishes it on the in-process event
+  bus, from which server-sent events and event publishing read. Catalog events have no integration events. With a
+  MongoDB event store, a change stream of the stored events feeds the same bus as well.
+deliveryGuarantee: at-most-once
+handles:
+  - { boundedContext: library, aggregate: template, event: created }
+  - { boundedContext: library, aggregate: template, event: title-updated }
+  - { boundedContext: library, aggregate: template, event: display-updated }
+  - { boundedContext: library, aggregate: template, event: tags-updated }
+  - { boundedContext: library, aggregate: template, event: status-updated }
+  - { boundedContext: library, aggregate: template, event: visibility-updated }
+  - { boundedContext: library, aggregate: template, event: description-updated }
+  - { boundedContext: library, aggregate: template, event: type-updated }
+  - { boundedContext: library, aggregate: template, event: schema-updated }
+  - { boundedContext: library, aggregate: template, event: schema-properties-attributes-updated }
+  - { boundedContext: library, aggregate: template, event: credential-expiration-updated }
+  - { boundedContext: library, aggregate: template, event: holder-authorization-updated }
+  - { boundedContext: library, aggregate: template, event: origin-updated }
+  - { boundedContext: library, aggregate: template, event: deleted }
+sideEffects:
+  - type: other
+    rule: >-
+      Publishes an integration event that carries the template ID as its subject; `created` adds the title and data
+      model, `title-updated` the title, `status-updated` and `visibility-updated` the new value. The other events
+      carry nothing else. The bus drops an event whose ID it has published before.
+constraints:
+  - name: after-commit-in-process
+    rule: >-
+      Runs as a query of the `cqrs-es` framework after the events are committed, in the same process. Events
+      committed by a process that stops before the query runs are not published by it.
+metadata:
+  annotations:
+    unicore.rust-fn: shared_kernel::event_bus::EventBusHandle::dispatch, agent_library::integration_events::TemplateIntegrationEvent

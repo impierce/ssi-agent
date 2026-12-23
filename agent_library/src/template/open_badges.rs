@@ -316,7 +316,7 @@ fn ob_json_schema() -> &'static serde_json::Value {
 /// Starts at `AchievementSubject` and follows `$ref` links to determine the allowed
 /// property set at each nesting level. Any property not present in the resolved `$def`
 /// is rejected. Unknown nesting levels (no `$ref` in the parent def) are left open.
-pub(crate) fn validate_open_badges_schema_properties(schema: &serde_json::Value) -> Result<(), TemplateError> {
+pub fn validate_open_badges_schema_properties(schema: &serde_json::Value) -> Result<(), TemplateError> {
     let ob_schema = ob_json_schema();
     let defs = match ob_schema.get("$defs").and_then(|d| d.as_object()) {
         Some(d) => d,
@@ -452,7 +452,7 @@ fn validate_ob_properties_recursive(
 ///
 /// Required fields are derived from `ob_combined_required_by_path()` so this function
 /// automatically reflects any changes to the spec JSON file or the opinionated extras list.
-pub(crate) fn validate_open_badges_required_properties(schema: &serde_json::Value) -> Result<(), TemplateError> {
+pub fn validate_open_badges_required_properties(schema: &serde_json::Value) -> Result<(), TemplateError> {
     let combined = ob_combined_required_by_path();
     let required_reachable = ob_required_reachable_paths(&combined);
     let leaf_paths: std::collections::HashSet<String> = open_badges_required_leaf_paths().into_iter().collect();
@@ -556,7 +556,7 @@ pub(crate) fn validate_open_badges_required_properties(schema: &serde_json::Valu
 ///
 /// Only injects a key if the corresponding property already exists in the schema at
 /// that level — missing optional properties are not forced into `required`.
-pub(crate) fn ensure_schema_required_keys(schema: &mut serde_json::Value) {
+pub fn ensure_schema_required_keys(schema: &mut serde_json::Value) {
     fn add_if_absent(arr: &mut serde_json::Value, key: &str) {
         if let Some(arr) = arr.as_array_mut() {
             let v = serde_json::Value::String(key.to_string());

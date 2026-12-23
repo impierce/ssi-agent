@@ -9,6 +9,7 @@ authors.workspace = true
 publish = false
 
 [dependencies]
+jsonschema.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_norway.workspace = true

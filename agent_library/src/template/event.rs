@@ -5,9 +5,9 @@ pub use super::origin::TemplateOrigin;
 use agent_shared::config::Authorization;
 use cqrs_es::DomainEvent;
 use serde::{Deserialize, Serialize};
-use strum::Display;
+use strum::{Display, VariantNames};
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Display)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Display, VariantNames)]
 pub enum TemplateEvent {
     TemplateCreated {
         template_id: String,

@@ -1,0 +1,49 @@
+[package]
+name = "bc-library"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+agent_library = { path = "../../agent_library" }
+agent_shared = { path = "../../agent_shared" }
+eventsourcingdb = { path = "../../infrastructure/stores/eventsourcingdb" }
+shared-kernel.workspace = true
+
+architecturekit = "1.0.2"
+chrono.workspace = true
+futures.workspace = true
+iso8601.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_with.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+agent_api_http = { path = "../../agent_api_http" }
+agent_library = { path = "../../agent_library", features = ["test_utils"] }
+agent_shared = { path = "../../agent_shared", features = ["test_utils"] }
+agent_store = { path = "../../agent_store" }
+eventsourcingdb = { path = "../../infrastructure/stores/eventsourcingdb", features = ["test_utils"] }
+model-conformance = { path = "../../model-conformance" }
+shared-kernel = { workspace = true, features = ["test-utils"] }
+
+architecturekit = { version = "1.0.2", features = ["testing"] }
+axum.workspace = true
+cqrs-es.workspace = true
+jsonschema.workspace = true
+tower.workspace = true
+
+[features]
+# Enables the integration tests against a real EventSourcingDB: the binary that `EVENTSOURCINGDB_BINARY` names, or
+# else a Docker container.
+docker-tests = []
+
+[lints]
+workspace = true

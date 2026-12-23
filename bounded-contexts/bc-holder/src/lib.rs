@@ -30,15 +30,20 @@ pub mod data;
 pub mod error;
 pub mod facade;
 pub mod holder_credential;
-pub mod id;
 pub mod port;
 pub mod presentation;
 pub mod projections;
 pub mod queries;
 pub mod received_offer;
-pub mod size;
 
-pub use id::Id;
+/// The size limit of an event in `EventSourcingDB`, shared by every bounded context on it.
+pub use eventsourcingdb::size;
+pub use eventsourcingdb::IdError;
+
+/// The ID of a received offer, holder credential or presentation (see [`eventsourcingdb::SubjectId`]): at most as long
+/// as keeps every subject of the context within the 1,024 characters the database allows, less the longest prefix of
+/// a subject of the context, `/holder/holder-credential/`.
+pub type Id = eventsourcingdb::SubjectId<{ eventsourcingdb::id::max_len_after("/holder/holder-credential/") }>;
 
 /// The event types of the holder context. The `Event` derive takes the type as a string literal only, so the prefix
 /// is repeated in each event; [`event_types::name_of`] recovers the name of the model from a type.
@@ -80,5 +85,6 @@ mod conformance;
 mod differential;
 #[cfg(all(test, feature = "docker-tests"))]
 mod eventsourcingdb_tests;
+/// A real `EventSourcingDB` for tests, shared by every bounded context on it.
 #[cfg(feature = "test_utils")]
-pub mod test_database;
+pub use eventsourcingdb::test_database;

@@ -1,4 +1,4 @@
-//! A real `EventSourcingDB` of a test's own (feature `docker-tests`), stopped when the test ends.
+//! A real `EventSourcingDB` of a test's own (feature `test_utils`), stopped when the test ends.
 //!
 //! If the environment variable `EVENTSOURCINGDB_BINARY` names an `EventSourcingDB` binary, it runs as a child process
 //! on a free port, with a data directory and a log of its own under the temporary directory, which are removed when the

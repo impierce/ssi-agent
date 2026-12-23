@@ -1,5 +1,7 @@
 pub mod application_state;
 pub mod config;
+#[cfg(feature = "test_utils")]
+pub mod conformance;
 pub mod credential_status_checker;
 pub mod custom_queries;
 pub mod error;

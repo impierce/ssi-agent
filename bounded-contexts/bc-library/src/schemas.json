@@ -1,0 +1,730 @@
+{
+  "com.impierce.unicore.library.catalog.created": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "display": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "icon": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Stored as given; any string",
+            "a `data:` URI included.": null
+          }
+        },
+        "required": [
+          "name",
+          "description",
+          "icon"
+        ]
+      },
+      "visibility": {
+        "enum": [
+          "Public",
+          "Private"
+        ]
+      }
+    },
+    "required": [
+      "id",
+      "display",
+      "visibility"
+    ]
+  },
+  "com.impierce.unicore.library.catalog.appearance-changed": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "display": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "icon": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "description",
+          "icon"
+        ]
+      }
+    },
+    "required": [
+      "id",
+      "display"
+    ]
+  },
+  "com.impierce.unicore.library.catalog.made-public": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "visibility": {
+        "const": "Public"
+      }
+    },
+    "required": [
+      "id",
+      "visibility"
+    ]
+  },
+  "com.impierce.unicore.library.catalog.made-private": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "visibility": {
+        "const": "Private"
+      }
+    },
+    "required": [
+      "id",
+      "visibility"
+    ]
+  },
+  "com.impierce.unicore.library.catalog.template-ids-added": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "template_ids": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "minItems": 1
+      }
+    },
+    "required": [
+      "id",
+      "template_ids"
+    ]
+  },
+  "com.impierce.unicore.library.catalog.template-ids-removed": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "template_ids": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "minItems": 1
+      }
+    },
+    "required": [
+      "id",
+      "template_ids"
+    ]
+  },
+  "com.impierce.unicore.library.catalog.deleted": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "id"
+    ]
+  },
+  "com.impierce.unicore.library.template.created": {
+    "type": "object",
+    "properties": {
+      "template_id": {
+        "type": "string"
+      },
+      "source_template_id": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "title": {
+        "type": "string"
+      },
+      "display": {
+        "oneOf": [
+          {
+            "type": "null"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "Empty means: the title."
+              },
+              "logo": {
+                "type": "object",
+                "properties": {
+                  "uri": {
+                    "type": "string",
+                    "description": "Stored as given; any string, a `data:` URI included."
+                  },
+                  "alt_text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "uri"
+                ]
+              }
+            },
+            "required": [
+              "name"
+            ]
+          }
+        ]
+      },
+      "data_model": {
+        "enum": [
+          "w3c_vc_data_model_v1-1",
+          "w3c_vc_data_model_v2-0",
+          "open_badges_3-0",
+          "european_learning_model_v3-3"
+        ]
+      },
+      "holder_type": {
+        "enum": [
+          "individual",
+          "organization"
+        ]
+      },
+      "tags": {
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "type": "string"
+        },
+        "minItems": 1
+      },
+      "status": {
+        "enum": [
+          "draft",
+          "published"
+        ]
+      },
+      "visibility": {
+        "enum": [
+          "private",
+          "public"
+        ]
+      },
+      "credential_expiration": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "never"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "duration"
+              },
+              "value": {
+                "type": "string",
+                "description": "An ISO 8601 duration."
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "date-time"
+              },
+              "value": {
+                "type": "string",
+                "description": "An RFC 3339 date and time."
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ]
+          }
+        ]
+      },
+      "description": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "type": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "schema": {
+        "description": "A JSON Schema of the claims, stored as given but for the normalization of Open Badges 3.0."
+      },
+      "schema_properties_attributes": {
+        "oneOf": [
+          {
+            "type": "null"
+          },
+          {
+            "type": "object",
+            "description": "By JSON Pointer of a property of the schema.",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "selectivelyDisclosable": {
+                  "type": "boolean"
+                },
+                "nonRemovable": {
+                  "type": "boolean"
+                },
+                "type": {
+                  "enum": [
+                    "country",
+                    "skill"
+                  ],
+                  "description": "A rendering hint, stored as given."
+                }
+              },
+              "required": [
+                "selectivelyDisclosable",
+                "nonRemovable"
+              ]
+            }
+          }
+        ]
+      },
+      "holder_authorization": {
+        "type": "object",
+        "properties": {
+          "pre_authorized": {
+            "type": "boolean"
+          },
+          "tx_code_constraints": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "pre_authorized"
+        ]
+      },
+      "origin": {
+        "type": "object",
+        "properties": {
+          "publisherUri": {
+            "type": "string"
+          },
+          "sourceTemplateId": {
+            "type": "string"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "checkForUpdates": {
+            "type": "boolean",
+            "description": "Absent means `true`."
+          }
+        },
+        "required": [
+          "publisherUri",
+          "sourceTemplateId",
+          "digest",
+          "checkForUpdates"
+        ]
+      }
+    },
+    "required": [
+      "template_id",
+      "source_template_id",
+      "title",
+      "display",
+      "data_model",
+      "holder_type",
+      "tags",
+      "status",
+      "visibility",
+      "credential_expiration",
+      "description",
+      "type",
+      "schema",
+      "schema_properties_attributes",
+      "holder_authorization"
+    ]
+  },
+  "com.impierce.unicore.library.template.title-updated": {
+    "type": "object",
+    "properties": {
+      "template_id": {
+        "type": "string"
+      },
+      "title": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "template_id",
+      "title"
+    ]
+  },
+  "com.impierce.unicore.library.template.display-updated": {
+    "type": "object",
+    "properties": {
+      "template_id": {
+        "type": "string"
+      },
+      "display": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Empty means: the title."
+          },
+          "logo": {
+            "type": "object",
+            "properties": {
+              "uri": {
+                "type": "string",
+                "description": "Stored as given; any string, a `data:` URI included."
+              },
+              "alt_text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "uri"
+            ]
+          }
+        },
+        "required": [
+          "name"
+        ]
+      }
+    },
+    "required": [
+      "template_id",
+      "display"
+    ]
+  },
+  "com.impierce.unicore.library.template.tags-updated": {
+    "type": "object",
+    "properties": {
+      "template_id": {
+        "type": "string"
+      },
+      "tags": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "template_id",
+      "tags"
+    ]
+  },
+  "com.impierce.unicore.library.template.status-updated": {
+    "type": "object",
+    "properties": {
+      "template_id": {
+        "type": "string"
+      },
+      "status": {
+        "enum": [
+          "draft",
+          "published",
+          "archived",
+          "deleted"
+        ]
+      }
+    },
+    "required": [
+      "template_id",
+      "status"
+    ]
+  },
+  "com.impierce.unicore.library.template.visibility-updated": {
+    "type": "object",
+    "properties": {
+      "template_id": {
+        "type": "string"
+      },
+      "visibility": {
+        "enum": [
+          "private",
+          "public"
+        ]
+      }
+    },
+    "required": [
+      "template_id",
+      "visibility"
+    ]
+  },
+  "com.impierce.unicore.library.template.description-updated": {
+    "type": "object",
+    "properties": {
+      "template_id": {
+        "type": "string"
+      },
+      "description": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "template_id",
+      "description"
+    ]
+  },
+  "com.impierce.unicore.library.template.type-updated": {
+    "type": "object",
+    "properties": {
+      "template_id": {
+        "type": "string"
+      },
+      "type": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "template_id",
+      "type"
+    ]
+  },
+  "com.impierce.unicore.library.template.schema-updated": {
+    "type": "object",
+    "properties": {
+      "template_id": {
+        "type": "string"
+      },
+      "schema": {
+        "description": "A JSON Schema of the claims, stored as given but for the normalization of Open Badges 3.0."
+      }
+    },
+    "required": [
+      "template_id",
+      "schema"
+    ]
+  },
+  "com.impierce.unicore.library.template.schema-properties-attributes-updated": {
+    "type": "object",
+    "properties": {
+      "template_id": {
+        "type": "string"
+      },
+      "schema_properties_attributes": {
+        "type": "object",
+        "description": "By JSON Pointer of a property of the schema.",
+        "additionalProperties": {
+          "type": "object",
+          "properties": {
+            "selectivelyDisclosable": {
+              "type": "boolean"
+            },
+            "nonRemovable": {
+              "type": "boolean"
+            },
+            "type": {
+              "enum": [
+                "country",
+                "skill"
+              ],
+              "description": "A rendering hint, stored as given."
+            }
+          },
+          "required": [
+            "selectivelyDisclosable",
+            "nonRemovable"
+          ]
+        }
+      }
+    },
+    "required": [
+      "template_id",
+      "schema_properties_attributes"
+    ]
+  },
+  "com.impierce.unicore.library.template.credential-expiration-updated": {
+    "type": "object",
+    "properties": {
+      "template_id": {
+        "type": "string"
+      },
+      "credential_expiration": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "never"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "duration"
+              },
+              "value": {
+                "type": "string",
+                "description": "An ISO 8601 duration."
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "date-time"
+              },
+              "value": {
+                "type": "string",
+                "description": "An RFC 3339 date and time."
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ]
+          }
+        ]
+      }
+    },
+    "required": [
+      "template_id",
+      "credential_expiration"
+    ]
+  },
+  "com.impierce.unicore.library.template.holder-authorization-updated": {
+    "type": "object",
+    "properties": {
+      "template_id": {
+        "type": "string"
+      },
+      "holder_authorization": {
+        "type": "object",
+        "properties": {
+          "pre_authorized": {
+            "type": "boolean"
+          },
+          "tx_code_constraints": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "pre_authorized"
+        ]
+      }
+    },
+    "required": [
+      "template_id",
+      "holder_authorization"
+    ]
+  },
+  "com.impierce.unicore.library.template.origin-updated": {
+    "type": "object",
+    "properties": {
+      "template_id": {
+        "type": "string"
+      },
+      "origin": {
+        "oneOf": [
+          {
+            "type": "null"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "publisherUri": {
+                "type": "string"
+              },
+              "sourceTemplateId": {
+                "type": "string"
+              },
+              "digest": {
+                "type": "string"
+              },
+              "checkForUpdates": {
+                "type": "boolean",
+                "description": "Absent means `true`."
+              }
+            },
+            "required": [
+              "publisherUri",
+              "sourceTemplateId",
+              "digest",
+              "checkForUpdates"
+            ]
+          }
+        ]
+      }
+    },
+    "required": [
+      "template_id",
+      "origin"
+    ]
+  },
+  "com.impierce.unicore.library.template.deleted": {
+    "type": "object",
+    "properties": {
+      "template_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "template_id"
+    ]
+  }
+}
