@@ -1,14 +1,29 @@
 //! Shared flow for the event store integration tests.
 
 use agent_application::{router, state, ApplicationState};
-use agent_identity::document::command::DocumentCommand;
 use agent_secret_manager::subject::Subject;
 use agent_shared::config::{config_mut, EventStoreConfig, EventStoreType, SupportedDidMethod, ToggleOptions};
 use axum::{body::Body, extract::Request, http::StatusCode, Router};
+use bc_identity::access::Access;
+use bc_identity::key_source::{KeySource, KeySourceError};
 use bc_key_management::values::{KeyProviderType, KeyReference};
+use identity_kit::jose::{JwsAlgorithm, KeyType};
+use identity_kit::keys::{InMemoryKeyStore, KeyId, KeySigner, KeySpec, KeyStore};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tower::ServiceExt;
+
+/// One key in memory, given for every ID, as the provider of a recorded key would give it.
+struct OneKey(Arc<dyn KeyStore>, KeyId);
+
+#[async_trait::async_trait]
+impl KeySource for OneKey {
+    async fn key(&self, _id: &str) -> Result<KeySigner<Arc<dyn KeyStore>>, KeySourceError> {
+        KeySigner::new(Arc::clone(&self.0), self.1.clone(), JwsAlgorithm::ES256)
+            .await
+            .map_err(|error| KeySourceError::NotFound(error.to_string()))
+    }
+}
 
 async fn send(app: &Router, request: Request<Body>) -> (StatusCode, Value) {
     let response = app.clone().oneshot(request).await.unwrap();
@@ -106,6 +121,13 @@ pub async fn assert_state_survives_a_restart(type_: EventStoreType, connection_s
     let publisher_id = publisher["id"].as_str().unwrap().to_string();
 
     // Recorded directly: a key can't be created in AWS KMS here, and in-memory keys need the `development` profile.
+    let store: Arc<dyn KeyStore> = Arc::new(InMemoryKeyStore::new());
+    let key = store
+        .generate(KeySpec::new(KeyType::P256, JwsAlgorithm::ES256))
+        .await
+        .unwrap();
+    let keys = OneKey(store, key);
+    let public_key = keys.key("").await.unwrap().public_jwk().clone();
     let key_id = kms
         .key_management
         .record_key(
@@ -114,14 +136,8 @@ pub async fn assert_state_survives_a_restart(type_: EventStoreType, connection_s
                 settings: None,
                 provider_key_id: "arn:aws:kms:eu-central-1:123456789012:key/persisted".into(),
                 label: Some("issuer".to_string()),
-                algorithm: identity_kit::jose::JwsAlgorithm::ES256,
-                public_key: serde_json::from_value(json!({
-                    "kty": "EC",
-                    "crv": "P-256",
-                    "x": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU",
-                    "y": "x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"
-                }))
-                .unwrap(),
+                algorithm: JwsAlgorithm::ES256,
+                public_key,
             },
             // The ARN, as the AWS KMS adapter names a key.
             "arn:aws:kms:eu-central-1:123456789012:key/persisted",
@@ -130,42 +146,19 @@ pub async fn assert_state_survives_a_restart(type_: EventStoreType, connection_s
         .unwrap()
         .id;
 
-    // Added and selected directly, like the key: the AWS KMS provider can't be asked for it here.
-    let (status, documents) = send(
-        &app,
-        Request::get("/v0/documents?did_method=did:web")
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let document_id = documents[0]["id"].as_str().unwrap().to_string();
-    let method = format!(
-        "{}#oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U",
-        documents[0]["document"]["id"].as_str().unwrap()
-    );
-    for command in [
-        DocumentCommand::AddPublicKey {
-            public_key: Box::new(
-                serde_json::from_value(json!({
-                    "kty": "EC",
-                    "crv": "P-256",
-                    "alg": "ES256",
-                    "x": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU",
-                    "y": "x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"
-                }))
-                .unwrap(),
-            ),
-            key_id: key_id.clone(),
-        },
-        DocumentCommand::SelectSigningKey {
-            verification_method_id: method.parse().unwrap(),
-        },
-    ] {
-        agent_shared::handlers::public_command_handler(&document_id, &identity.command.document, command)
-            .await
-            .unwrap();
-    }
+    // Added and selected through the identity context with the key in memory: the AWS KMS provider can't be asked for
+    // it here.
+    let method = identity
+        .identity
+        .add_key_to_document(&Access::internal(), &keys, &key_id)
+        .await
+        .unwrap();
+    identity
+        .identity
+        .select_signing_key(&Access::internal(), &method)
+        .await
+        .unwrap();
+    let method = method.to_string();
 
     let (status, catalog) = send(
         &app,

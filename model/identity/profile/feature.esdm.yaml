@@ -6,8 +6,8 @@ scope:
   boundedContext: identity
   aggregate: profile
 description: >-
-  Behaviour of the profile. Only the source of the last change decides; the profile is not checked to exist, and an
-  update publishes its event even if nothing changes.
+  Behaviour of the profile. It is created once and updated only once created; the source of the last change decides
+  whether a runtime change is taken, and an update publishes its event even if nothing changes.
 scenarios:
   - name: create-profile
     given: []
@@ -62,7 +62,7 @@ scenarios:
           data: *empty-profile
 
   - name: create-profile-again
-    description: The profile is not checked to be new; created again, it is replaced.
+    description: The profile is created once; created again, it is refused.
     given:
       - event: created
         data: *default-profile
@@ -71,9 +71,8 @@ scenarios:
       actor: instance
       data: *provisioned-profile
     then:
-      events:
-        - event: created
-          data: *provisioned-profile
+      rejection:
+        invariant: profile-created-once
 
   - name: create-profile-at-runtime-over-provisioned-profile
     given:
@@ -134,16 +133,15 @@ scenarios:
           data: { display_name: Example Organisation, source: Runtime }
 
   - name: update-display-name-without-profile
-    description: The profile is not checked to exist.
+    description: An update needs a created profile.
     given: []
     when:
       command: update-display-name
       actor: api-client
       data: { display_name: Other Organisation, source: Runtime }
     then:
-      events:
-        - event: display-name-updated
-          data: { display_name: Other Organisation, source: Runtime }
+      rejection:
+        invariant: profile-exists
 
   - name: update-display-name-of-provisioned-profile-at-runtime
     given:

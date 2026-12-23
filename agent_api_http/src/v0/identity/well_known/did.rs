@@ -1,5 +1,4 @@
-use agent_identity::{document::aggregate::Status, state::IdentityState};
-use agent_shared::config::SupportedDidMethod;
+use crate::v0::identity::IdentityState;
 use axum::{
     extract::State,
     response::{IntoResponse, Response},
@@ -10,7 +9,6 @@ use hyper::StatusCode;
 use identity_kit::did::DidDocument;
 use std::sync::Arc;
 
-use crate::handlers::public_query_handler;
 use crate::v0::openapi::PROTOCOL_TAG;
 
 /// Get the `did:web` DID document
@@ -29,15 +27,10 @@ use crate::v0::openapi::PROTOCOL_TAG;
 )]
 #[axum_macros::debug_handler]
 pub(crate) async fn did(State(state): State<Arc<IdentityState>>) -> Result<Response, ApiError> {
-    public_query_handler("all_documents", &state.query.all_documents)
-        .await?
-        .and_then(|all_documents_view| {
-            all_documents_view.documents.into_values().find_map(|document| {
-                document.document.and_then(|core_document| {
-                    (document.status != Status::Disabled && document.did_method == Some(SupportedDidMethod::Web))
-                        .then_some((StatusCode::OK, Json(core_document)).into_response())
-                })
-            })
-        })
+    state
+        .identity
+        .did_web_document()
+        .await
+        .map(|document| (StatusCode::OK, Json(document)).into_response())
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND))
 }

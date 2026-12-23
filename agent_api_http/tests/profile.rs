@@ -1,76 +1,49 @@
-use agent_api_http::v0::identity::router;
-use agent_identity::identity_state;
-use agent_identity::services::IdentityServices;
-use agent_identity::{
-    profile::{aggregate::Source, command::ProfileCommand},
-    state::{IdentityState, PROFILE_ID},
-};
-use agent_shared::{
-    config::{config, config_mut, ApplicationConfiguration},
-    handlers::command_handler as internal_command_handler,
-};
-use agent_store::in_memory::InMemory;
+//! The routes of the profile on the identity context, on an EventSourcingDB of their own per test.
+
+use agent_api_http::v0::identity::{router, IdentityState};
+use agent_shared::config::{config, Display};
 use axum::{
     body::{to_bytes, Body},
     extract::Request,
     Router,
 };
+use bc_identity::facade::{Identity, Settings};
+use bc_identity::services::IdentityServices;
+use bc_identity::test_database::Database;
 use http::StatusCode;
 use serde_json::{json, Value};
-use serial_test::serial;
-use shared_kernel::authorization::Caller;
 use std::sync::Arc;
 use tower::ServiceExt;
 
-struct ConfigSnapshot(ApplicationConfiguration);
-
-impl ConfigSnapshot {
-    fn capture() -> Self {
-        Self(config().clone())
-    }
-}
-
-impl Drop for ConfigSnapshot {
-    fn drop(&mut self) {
-        *config_mut() = self.0.clone();
-    }
-}
-
-async fn setup() -> (Arc<IdentityState>, Router) {
-    let state = Arc::new(
-        identity_state(
-            &InMemory,
-            IdentityServices::default(),
-            &shared_kernel::EventBusHandle::default(),
+/// The identity context on a database of its own, which lives as long as the returned value, and its routes. The
+/// profile is not copied into the global configuration.
+async fn setup() -> (Database, Arc<Identity>, Router) {
+    let database = Database::start().await;
+    let identity = Arc::new(
+        Identity::start(
+            database.client(),
+            "https://unicore.test",
+            Settings::isolated(IdentityServices::default()),
         )
-        .await,
+        .await
+        .unwrap(),
     );
-    let app = router(state.clone());
+    let app = router(Arc::new(IdentityState::new(Arc::clone(&identity))));
 
-    (state, app)
+    (database, identity, app)
 }
 
-/// Creates a profile that mirrors the configured display, so that `query_profile` leaves the global configuration
-/// unchanged for the other tests in this binary.
-async fn create_profile(state: &IdentityState, source: Source) {
-    let display = config().display.first().cloned().unwrap();
+/// The configured display, without a country.
+fn display() -> Display {
+    Display {
+        country: None,
+        ..config().display.first().cloned().unwrap()
+    }
+}
 
-    internal_command_handler(
-        state.authorization_checker.clone(),
-        Caller::Internal,
-        PROFILE_ID,
-        &state.command.profile,
-        ProfileCommand::CreateProfile {
-            profile_id: PROFILE_ID.to_string(),
-            display_name: Some(display.name),
-            description: display.description,
-            logo: display.logo,
-            country: None,
-            source,
-        },
-    )
-    .await
-    .unwrap();
+/// Creates a profile from the configured display, provisioned or not, as the start of the application does.
+async fn create_profile(identity: &Identity, provisioned: bool) {
+    identity.ensure_profile(Some(&display()), provisioned).await.unwrap();
 }
 
 async fn get(app: &Router) -> (StatusCode, Value) {
@@ -99,10 +72,8 @@ async fn patch(app: &Router, body: Value) -> StatusCode {
 }
 
 #[tokio::test]
-#[serial]
 async fn get_profile_returns_not_found_without_a_profile() {
-    let _config = ConfigSnapshot::capture();
-    let (_state, app) = setup().await;
+    let (_database, _identity, app) = setup().await;
 
     let (status, _) = get(&app).await;
 
@@ -110,12 +81,10 @@ async fn get_profile_returns_not_found_without_a_profile() {
 }
 
 #[tokio::test]
-#[serial]
 async fn patch_profile_updates_every_given_field() {
-    let _config = ConfigSnapshot::capture();
-    let (state, app) = setup().await;
-    create_profile(&state, Source::Default).await;
-    let display = config().display.first().cloned().unwrap();
+    let (_database, identity, app) = setup().await;
+    create_profile(&identity, false).await;
+    let display = display();
 
     let status = patch(
         &app,
@@ -143,11 +112,9 @@ async fn patch_profile_updates_every_given_field() {
 }
 
 #[tokio::test]
-#[serial]
 async fn patch_profile_without_fields_leaves_the_profile_unchanged() {
-    let _config = ConfigSnapshot::capture();
-    let (state, app) = setup().await;
-    create_profile(&state, Source::Default).await;
+    let (_database, identity, app) = setup().await;
+    create_profile(&identity, false).await;
 
     assert_eq!(patch(&app, json!({})).await, StatusCode::OK);
 
@@ -156,11 +123,9 @@ async fn patch_profile_without_fields_leaves_the_profile_unchanged() {
 }
 
 #[tokio::test]
-#[serial]
 async fn patch_profile_is_rejected_for_a_provisioned_profile() {
-    let _config = ConfigSnapshot::capture();
-    let (state, app) = setup().await;
-    create_profile(&state, Source::Provisioned).await;
+    let (_database, identity, app) = setup().await;
+    create_profile(&identity, true).await;
 
     let status = patch(&app, json!({ "country": "NL" })).await;
     assert_eq!(status, StatusCode::CONFLICT);
@@ -168,4 +133,16 @@ async fn patch_profile_is_rejected_for_a_provisioned_profile() {
     let (_, profile) = get(&app).await;
     assert_eq!(profile["source"], "Provisioned");
     assert!(profile.get("country").is_none());
+}
+
+/// Without a profile, which the start of the application always creates, a change is refused: the profile is created
+/// once, by the start, and changed only once created (`model/identity/BEHAVIOUR-CHANGES.md`, I-B-2).
+#[tokio::test]
+async fn patch_profile_without_a_profile_answers_not_found() {
+    let (_database, _identity, app) = setup().await;
+
+    assert_eq!(patch(&app, json!({ "country": "NL" })).await, StatusCode::NOT_FOUND);
+
+    let (status, _) = get(&app).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

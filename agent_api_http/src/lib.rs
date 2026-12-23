@@ -7,10 +7,10 @@ pub mod handlers;
 pub mod metrics;
 pub mod utils;
 
+use crate::v0::identity::IdentityState;
 use crate::v0::kms::KmsState;
 use crate::v0::library::state::LibraryState;
 use agent_authorization::state::AuthorizationState;
-use agent_identity::{document::key_source::KeySource, state::IdentityState};
 use agent_issuance::state::IssuanceState;
 use agent_shared::config::{config, log_sensitive_values};
 use agent_verification::state::VerificationState;
@@ -22,6 +22,7 @@ use axum::{
     Router,
 };
 use bc_holder::state::HolderState;
+use bc_identity::key_source::KeySource;
 use http::{
     header::{AUTHORIZATION, COOKIE, PROXY_AUTHORIZATION, SET_COOKIE},
     HeaderMap, HeaderName,

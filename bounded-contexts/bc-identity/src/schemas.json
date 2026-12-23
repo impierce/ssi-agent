@@ -1,0 +1,1277 @@
+{
+  "com.impierce.unicore.identity.connection.added": {
+    "type": "object",
+    "properties": {
+      "connection_id": {
+        "type": "string"
+      },
+      "display": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "description": "The first display of the issuer metadata: its `name`, `locale` and `logo`. `null` without a display or without a name in it.",
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "locale": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "logo": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "uri": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "alt_text": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "uri",
+              "alt_text"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "name",
+          "locale",
+          "logo"
+        ],
+        "additionalProperties": false
+      },
+      "url": {
+        "type": "string"
+      },
+      "dids": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "first_interacted_at": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "An RFC 3339 date and time."
+      },
+      "last_interacted_at": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "An RFC 3339 date and time."
+      },
+      "validations": {
+        "type": "array",
+        "description": "The outcome of validating the linkage of the URL's domain to each DID its DID configuration names, or one outcome for the domain without DID, followed by the outcome of each presentation those DIDs link.",
+        "items": {
+          "type": "object",
+          "properties": {
+            "DomainLinkage": {
+              "type": "object",
+              "properties": {
+                "domain": {
+                  "type": "string"
+                },
+                "did": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "result": {
+                  "type": "object"
+                }
+              },
+              "required": [
+                "domain",
+                "did",
+                "result"
+              ]
+            },
+            "LinkedVp": {
+              "type": "object",
+              "properties": {
+                "url": {
+                  "type": "string"
+                },
+                "did": {
+                  "type": "string"
+                },
+                "domain_linkage_valid": {
+                  "type": "boolean"
+                },
+                "result": {
+                  "type": "object"
+                },
+                "credentials": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "credential": {
+                        "description": "The credential decoded from the JWT, left out if it cannot be."
+                      },
+                      "credential_v2": {
+                        "description": "The credential of a VCDM 2.0 presentation, left out if none."
+                      },
+                      "jwt": {
+                        "type": "string"
+                      },
+                      "result": {
+                        "type": "object"
+                      }
+                    },
+                    "required": [
+                      "jwt",
+                      "result"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "url",
+                "did",
+                "domain_linkage_valid",
+                "result",
+                "credentials"
+              ]
+            }
+          },
+          "minProperties": 1,
+          "maxProperties": 1
+        }
+      }
+    },
+    "required": [
+      "connection_id",
+      "display",
+      "url",
+      "dids",
+      "first_interacted_at",
+      "last_interacted_at",
+      "validations"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.connection.changes-accepted": {
+    "type": "object",
+    "properties": {
+      "connection_id": {
+        "type": "string"
+      },
+      "display": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "description": "The first display of the issuer metadata: its `name`, `locale` and `logo`. `null` without a display or without a name in it.",
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "locale": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "logo": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "uri": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "alt_text": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "uri",
+              "alt_text"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "name",
+          "locale",
+          "logo"
+        ],
+        "additionalProperties": false
+      },
+      "dids": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "last_interacted_at": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "An RFC 3339 date and time."
+      },
+      "pending_changes": {
+        "type": "null"
+      }
+    },
+    "required": [
+      "connection_id",
+      "display",
+      "dids",
+      "last_interacted_at",
+      "pending_changes"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.connection.removed": {
+    "type": "object",
+    "properties": {
+      "connection_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "connection_id"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.connection.synced": {
+    "type": "object",
+    "properties": {
+      "connection_id": {
+        "type": "string"
+      },
+      "validations": {
+        "type": "array",
+        "description": "The outcome of validating the linkage of the URL's domain to each DID its DID configuration names, or one outcome for the domain without DID, followed by the outcome of each presentation those DIDs link.",
+        "items": {
+          "type": "object",
+          "properties": {
+            "DomainLinkage": {
+              "type": "object",
+              "properties": {
+                "domain": {
+                  "type": "string"
+                },
+                "did": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "result": {
+                  "type": "object"
+                }
+              },
+              "required": [
+                "domain",
+                "did",
+                "result"
+              ]
+            },
+            "LinkedVp": {
+              "type": "object",
+              "properties": {
+                "url": {
+                  "type": "string"
+                },
+                "did": {
+                  "type": "string"
+                },
+                "domain_linkage_valid": {
+                  "type": "boolean"
+                },
+                "result": {
+                  "type": "object"
+                },
+                "credentials": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "credential": {
+                        "description": "The credential decoded from the JWT, left out if it cannot be."
+                      },
+                      "credential_v2": {
+                        "description": "The credential of a VCDM 2.0 presentation, left out if none."
+                      },
+                      "jwt": {
+                        "type": "string"
+                      },
+                      "result": {
+                        "type": "object"
+                      }
+                    },
+                    "required": [
+                      "jwt",
+                      "result"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "url",
+                "did",
+                "domain_linkage_valid",
+                "result",
+                "credentials"
+              ]
+            }
+          },
+          "minProperties": 1,
+          "maxProperties": 1
+        }
+      },
+      "pending_changes": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "description": "The display and DIDs the sync found, when they differ from the connection's.",
+        "properties": {
+          "dids": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "display": {
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "dids",
+          "display"
+        ],
+        "additionalProperties": false
+      },
+      "last_interacted_at": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "An RFC 3339 date and time."
+      }
+    },
+    "required": [
+      "connection_id",
+      "validations",
+      "pending_changes",
+      "last_interacted_at"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.document.created": {
+    "type": "object",
+    "properties": {
+      "document_id": {
+        "type": "string"
+      },
+      "did_method": {
+        "enum": [
+          "did:jwk",
+          "did:key",
+          "did:web"
+        ]
+      },
+      "status": {
+        "enum": [
+          "SignAndValidate",
+          "Disabled"
+        ]
+      },
+      "document": {
+        "type": "object",
+        "description": "The whole DID document after the change, in the JSON of DID Core: `@context` for `did:web`, `id`, the verification methods with every relationship, and the services.",
+        "properties": {
+          "@context": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "verificationMethod": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "service": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "with_fixed_algorithm": {
+        "enum": [
+          "ES256",
+          "EdDSA",
+          null
+        ]
+      }
+    },
+    "required": [
+      "document_id",
+      "did_method",
+      "status",
+      "document",
+      "with_fixed_algorithm"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.document.did-web-overwritten": {
+    "type": "object",
+    "properties": {
+      "document_id": {
+        "type": "string"
+      },
+      "previous_did": {
+        "type": "string"
+      },
+      "document": {
+        "type": "object",
+        "description": "The whole DID document after the change, in the JSON of DID Core: `@context` for `did:web`, `id`, the verification methods with every relationship, and the services.",
+        "properties": {
+          "@context": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "verificationMethod": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "service": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    "required": [
+      "document_id",
+      "previous_did",
+      "document"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.document.public-key-added": {
+    "type": "object",
+    "properties": {
+      "document_id": {
+        "type": "string"
+      },
+      "verification_method_id": {
+        "type": "string"
+      },
+      "key_id": {
+        "type": "string"
+      },
+      "document": {
+        "type": "object",
+        "description": "The whole DID document after the change, in the JSON of DID Core: `@context` for `did:web`, `id`, the verification methods with every relationship, and the services.",
+        "properties": {
+          "@context": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "verificationMethod": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "service": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    "required": [
+      "document_id",
+      "verification_method_id",
+      "key_id",
+      "document"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.document.public-key-removed": {
+    "type": "object",
+    "properties": {
+      "document_id": {
+        "type": "string"
+      },
+      "verification_method_id": {
+        "type": "string"
+      },
+      "document": {
+        "type": "object",
+        "description": "The whole DID document after the change, in the JSON of DID Core: `@context` for `did:web`, `id`, the verification methods with every relationship, and the services.",
+        "properties": {
+          "@context": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "verificationMethod": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "service": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    "required": [
+      "document_id",
+      "verification_method_id",
+      "document"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.document.public-key-updated": {
+    "type": "object",
+    "properties": {
+      "document_id": {
+        "type": "string"
+      },
+      "document": {
+        "type": "object",
+        "description": "The whole DID document after the change, in the JSON of DID Core: `@context` for `did:web`, `id`, the verification methods with every relationship, and the services.",
+        "properties": {
+          "@context": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "verificationMethod": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "service": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    "required": [
+      "document_id",
+      "document"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.document.service-added": {
+    "type": "object",
+    "properties": {
+      "document_id": {
+        "type": "string"
+      },
+      "document": {
+        "type": "object",
+        "description": "The whole DID document after the change, in the JSON of DID Core: `@context` for `did:web`, `id`, the verification methods with every relationship, and the services.",
+        "properties": {
+          "@context": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "verificationMethod": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "service": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    "required": [
+      "document_id",
+      "document"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.document.service-removed": {
+    "type": "object",
+    "properties": {
+      "document_id": {
+        "type": "string"
+      },
+      "document": {
+        "type": "object",
+        "description": "The whole DID document after the change, in the JSON of DID Core: `@context` for `did:web`, `id`, the verification methods with every relationship, and the services.",
+        "properties": {
+          "@context": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "verificationMethod": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "service": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    "required": [
+      "document_id",
+      "document"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.document.signing-key-deselected": {
+    "type": "object",
+    "properties": {
+      "document_id": {
+        "type": "string"
+      },
+      "algorithm": {
+        "enum": [
+          "ES256",
+          "EdDSA",
+          "RS256",
+          "HS256",
+          "ES384",
+          "PS256"
+        ]
+      }
+    },
+    "required": [
+      "document_id",
+      "algorithm"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.document.signing-key-selected": {
+    "type": "object",
+    "properties": {
+      "document_id": {
+        "type": "string"
+      },
+      "algorithm": {
+        "enum": [
+          "ES256",
+          "EdDSA"
+        ]
+      },
+      "verification_method_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "document_id",
+      "algorithm",
+      "verification_method_id"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.document.status-updated": {
+    "type": "object",
+    "properties": {
+      "document_id": {
+        "type": "string",
+        "description": "Empty for a document never created."
+      },
+      "status": {
+        "enum": [
+          "SignAndValidate",
+          "Disabled"
+        ]
+      }
+    },
+    "required": [
+      "document_id",
+      "status"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.profile.country-updated": {
+    "type": "object",
+    "properties": {
+      "country": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "source": {
+        "enum": [
+          "Provisioned",
+          "Default",
+          "Runtime",
+          "None"
+        ]
+      }
+    },
+    "required": [
+      "country",
+      "source"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.profile.created": {
+    "type": "object",
+    "properties": {
+      "profile_id": {
+        "type": "string"
+      },
+      "display_name": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "description": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "logo": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "uri": {
+            "type": "string",
+            "description": "A URL; a `data:` URI is taken as well."
+          },
+          "alt_text": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "country": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "source": {
+        "enum": [
+          "Provisioned",
+          "Default",
+          "Runtime",
+          "None"
+        ]
+      }
+    },
+    "required": [
+      "profile_id",
+      "display_name",
+      "description",
+      "logo",
+      "country",
+      "source"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.profile.description-updated": {
+    "type": "object",
+    "properties": {
+      "description": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "source": {
+        "enum": [
+          "Provisioned",
+          "Default",
+          "Runtime",
+          "None"
+        ]
+      }
+    },
+    "required": [
+      "description",
+      "source"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.profile.display-name-updated": {
+    "type": "object",
+    "properties": {
+      "display_name": {
+        "type": "string"
+      },
+      "source": {
+        "enum": [
+          "Provisioned",
+          "Default",
+          "Runtime",
+          "None"
+        ]
+      }
+    },
+    "required": [
+      "display_name",
+      "source"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.profile.logo-updated": {
+    "type": "object",
+    "properties": {
+      "logo": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "uri": {
+            "type": "string",
+            "description": "A URL; a `data:` URI is taken as well."
+          },
+          "alt_text": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "source": {
+        "enum": [
+          "Provisioned",
+          "Default",
+          "Runtime",
+          "None"
+        ]
+      }
+    },
+    "required": [
+      "logo",
+      "source"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.profile.source-updated": {
+    "type": "object",
+    "properties": {
+      "source": {
+        "enum": [
+          "Provisioned",
+          "Default",
+          "Runtime",
+          "None"
+        ]
+      }
+    },
+    "required": [
+      "source"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.service.linked-domains-added": {
+    "type": "object",
+    "properties": {
+      "service_id": {
+        "type": "string"
+      },
+      "service": {
+        "type": "object",
+        "description": "The `LinkedDomains` entry for the documents, under the ID `did:place:holder#<service ID>`; its endpoint is the one origin as a string, or `{ origins: [...] }` for several.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "serviceEndpoint": {
+            "type": [
+              "string",
+              "object"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "serviceEndpoint"
+        ]
+      },
+      "resource": {
+        "type": "object",
+        "description": "The DID configuration resource with every Domain Linkage Credential, a JWT each.",
+        "properties": {
+          "LinkedDomains": {
+            "type": "object",
+            "properties": {
+              "@context": {
+                "type": "string"
+              },
+              "linked_dids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "@context",
+              "linked_dids"
+            ]
+          }
+        },
+        "required": [
+          "LinkedDomains"
+        ]
+      },
+      "is_deleted": {
+        "const": false
+      },
+      "origins": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "service_id",
+      "service",
+      "resource",
+      "is_deleted",
+      "origins"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.service.linked-domains-credentials-renewed": {
+    "type": "object",
+    "properties": {
+      "service_id": {
+        "type": "string"
+      },
+      "service": {
+        "type": "object",
+        "description": "The `LinkedDomains` entry for the documents, under the ID `did:place:holder#<service ID>`; its endpoint is the one origin as a string, or `{ origins: [...] }` for several.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "serviceEndpoint": {
+            "type": [
+              "string",
+              "object"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "serviceEndpoint"
+        ]
+      },
+      "resource": {
+        "type": "object",
+        "description": "The DID configuration resource with every Domain Linkage Credential, a JWT each.",
+        "properties": {
+          "LinkedDomains": {
+            "type": "object",
+            "properties": {
+              "@context": {
+                "type": "string"
+              },
+              "linked_dids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "@context",
+              "linked_dids"
+            ]
+          }
+        },
+        "required": [
+          "LinkedDomains"
+        ]
+      },
+      "is_deleted": {
+        "const": false
+      },
+      "origins": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "service_id",
+      "service",
+      "resource",
+      "is_deleted",
+      "origins"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.service.linked-domains-removed": {
+    "type": "object",
+    "properties": {
+      "service_id": {
+        "type": "string"
+      },
+      "service": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "description": "The `LinkedDomains` entry for the documents, under the ID `did:place:holder#<service ID>`; its endpoint is the one origin as a string, or `{ origins: [...] }` for several.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "serviceEndpoint": {
+            "type": [
+              "string",
+              "object"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "serviceEndpoint"
+        ]
+      },
+      "resource": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "description": "The DID configuration resource with every Domain Linkage Credential, a JWT each.",
+        "properties": {
+          "LinkedDomains": {
+            "type": "object",
+            "properties": {
+              "@context": {
+                "type": "string"
+              },
+              "linked_dids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "@context",
+              "linked_dids"
+            ]
+          }
+        },
+        "required": [
+          "LinkedDomains"
+        ]
+      },
+      "is_deleted": {
+        "type": "boolean"
+      },
+      "origins": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "service_id",
+      "service",
+      "resource",
+      "is_deleted",
+      "origins"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.service.linked-verifiable-presentations-added": {
+    "type": "object",
+    "properties": {
+      "service_id": {
+        "const": "linked-verifiable-presentation-service"
+      },
+      "presentations": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "presentation_id": {
+              "type": "string"
+            },
+            "holder": {
+              "type": "string",
+              "description": "The DID that signed the presentation."
+            },
+            "url": {
+              "type": "string",
+              "description": "Where the presentation is published."
+            }
+          },
+          "required": [
+            "presentation_id",
+            "holder",
+            "url"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "required": [
+      "service_id",
+      "presentations"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.identity.service.linked-verifiable-presentations-removed": {
+    "type": "object",
+    "properties": {
+      "service_id": {
+        "const": "linked-verifiable-presentation-service"
+      },
+      "presentation_ids": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "service_id",
+      "presentation_ids"
+    ],
+    "additionalProperties": false
+  }
+}

@@ -1,7 +1,4 @@
-use agent_identity::{
-    service::{aggregate::ServiceResource, views::ServiceView},
-    state::{IdentityState, LINKED_DOMAINS_SERVICE_ID},
-};
+use crate::v0::identity::IdentityState;
 use axum::{
     extract::State,
     response::{IntoResponse, Response},
@@ -12,7 +9,6 @@ use hyper::StatusCode;
 use identity_kit::domain_linkage::DomainLinkageConfiguration;
 use std::sync::Arc;
 
-use crate::handlers::public_query_handler;
 use crate::v0::openapi::PROTOCOL_TAG;
 
 /// Get the DID Configuration resource
@@ -31,13 +27,10 @@ use crate::v0::openapi::PROTOCOL_TAG;
 )]
 #[axum_macros::debug_handler]
 pub(crate) async fn did_configuration(State(state): State<Arc<IdentityState>>) -> Result<Response, ApiError> {
-    // Get the DID Configuration Resource if it exists.
-    match public_query_handler(LINKED_DOMAINS_SERVICE_ID, &state.query.service).await? {
-        Some(ServiceView {
-            is_deleted: false,
-            resource: Some(ServiceResource::LinkedDomains(domain_linkage_configuration)),
-            ..
-        }) => Ok((StatusCode::OK, Json(domain_linkage_configuration)).into_response()),
-        _ => Err(ApiError::new(StatusCode::NOT_FOUND)),
-    }
+    state
+        .identity
+        .did_configuration()
+        .await
+        .map(|configuration| (StatusCode::OK, Json(configuration)).into_response())
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND))
 }

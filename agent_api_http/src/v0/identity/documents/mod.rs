@@ -1,16 +1,16 @@
 use crate::error::IntoApiErrorExt;
 use crate::extractors::{JsonBody, PathParams, QueryParams, RequestActor};
-use crate::handlers::{caller, query_handler};
-use agent_identity::{
-    document::{aggregate::Document, key_source::KeySource, keys},
-    state::IdentityState,
-};
+use crate::handlers::caller;
+use crate::v0::identity::IdentityState;
 use agent_shared::config::SupportedDidMethod;
 use axum::{
     extract::State,
     response::{IntoResponse, Response},
     Json,
 };
+use bc_identity::key_source::KeySource;
+use bc_identity::responses::SigningKeyDto as SigningKey;
+use bc_identity::values::document::Document;
 use http_api_problem::ApiError;
 use hyper::StatusCode;
 use identity_kit::did::DidUrl;
@@ -48,28 +48,13 @@ pub(crate) async fn get_documents(
 ) -> Result<Response, ApiError> {
     debug!("Request Params - did_method: {did_method:?}");
 
-    let filtered_documents = query_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        "all_documents",
-        None,
-        &state.query.all_documents,
-    )
-    .await?
-    .map(|all_documents_view| {
-        let filtered_documents: Vec<_> = crate::utils::newest_first(all_documents_view.documents)
-            .filter(|document| {
-                did_method
-                    .as_ref()
-                    .is_none_or(|method| document.did_method.as_ref() == Some(method))
-            })
-            .collect();
+    let documents = state
+        .identity
+        .documents(&state.access(caller(actor)), did_method)
+        .await
+        .map_err(IntoApiErrorExt::into_api_error)?;
 
-        filtered_documents
-    })
-    .unwrap_or_default();
-
-    Ok((StatusCode::OK, Json(filtered_documents)).into_response())
+    Ok((StatusCode::OK, Json(documents)).into_response())
 }
 
 /// Get DID document by ID
@@ -93,16 +78,13 @@ pub(crate) async fn get_document(
     RequestActor(actor): RequestActor,
     PathParams(document_id): PathParams<String>,
 ) -> Result<Response, ApiError> {
-    query_handler(
-        state.authorization_checker.clone(),
-        actor.clone(),
-        &document_id,
-        Some(&document_id),
-        &state.query.document,
-    )
-    .await?
-    .map(|document_view| (StatusCode::OK, Json(document_view)).into_response())
-    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND))
+    state
+        .identity
+        .document(&state.access(caller(actor)), &document_id)
+        .await
+        .map_err(IntoApiErrorExt::into_api_error)?
+        .map(|document| (StatusCode::OK, Json(document)).into_response())
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND))
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -166,8 +148,8 @@ pub struct SigningKeyDto {
     pub problem: Option<String>,
 }
 
-impl From<keys::SigningKey> for SigningKeyDto {
-    fn from(signing_key: keys::SigningKey) -> Self {
+impl From<SigningKey> for SigningKeyDto {
+    fn from(signing_key: SigningKey) -> Self {
         Self {
             algorithm: signing_key.algorithm,
             verification_method_id: signing_key.verification_method_id,
@@ -194,6 +176,7 @@ impl From<keys::SigningKey> for SigningKeyDto {
         (status = 403, description = "Operation forbidden"),
         (status = 404, description = "No key has the given ID"),
         (status = 409, description = "There is no enabled `did:web` document to add the key to"),
+        (status = 413, description = "Request body larger than `max_request_body_bytes` (2 MiB by default), or the DID document is too large to be kept: an event of it would exceed 64 KiB"),
         (status = 501, description = "The key exists, but this instance can't sign with it"),
         (status = 502, description = "The key can't be had now, such as when its key provider doesn't answer"),
     )
@@ -204,7 +187,9 @@ pub(crate) async fn post_add_key_to_document(
     RequestActor(actor): RequestActor,
     JsonBody(AddKeyToDocumentRequest { key_id }): JsonBody<AddKeyToDocumentRequest>,
 ) -> Result<Response, ApiError> {
-    let verification_method_id = keys::add_key_to_document(&state, key_source.as_ref(), caller(actor), &key_id)
+    let verification_method_id = state
+        .identity
+        .add_key_to_document(&state.access(caller(actor)), key_source.as_ref(), &key_id)
         .await
         .map_err(IntoApiErrorExt::into_api_error)?;
 
@@ -239,7 +224,9 @@ pub(crate) async fn post_remove_key_from_document(
     RequestActor(actor): RequestActor,
     JsonBody(RemoveKeyFromDocumentRequest { verification_method_id }): JsonBody<RemoveKeyFromDocumentRequest>,
 ) -> Result<Response, ApiError> {
-    keys::remove_key_from_document(&state, caller(actor), &verification_method_id)
+    state
+        .identity
+        .remove_key_from_document(&state.access(caller(actor)), &verification_method_id)
         .await
         .map_err(IntoApiErrorExt::into_api_error)?;
 
@@ -271,7 +258,9 @@ pub(crate) async fn post_select_signing_key(
     RequestActor(actor): RequestActor,
     JsonBody(SelectSigningKeyRequest { verification_method_id }): JsonBody<SelectSigningKeyRequest>,
 ) -> Result<Response, ApiError> {
-    keys::select_signing_key(&state, caller(actor), &verification_method_id)
+    state
+        .identity
+        .select_signing_key(&state.access(caller(actor)), &verification_method_id)
         .await
         .map_err(IntoApiErrorExt::into_api_error)?;
 
@@ -301,7 +290,9 @@ pub(crate) async fn post_deselect_signing_key(
     RequestActor(actor): RequestActor,
     JsonBody(DeselectSigningKeyRequest { algorithm }): JsonBody<DeselectSigningKeyRequest>,
 ) -> Result<Response, ApiError> {
-    keys::deselect_signing_key(&state, caller(actor), algorithm)
+    state
+        .identity
+        .deselect_signing_key(&state.access(caller(actor)), algorithm)
         .await
         .map_err(IntoApiErrorExt::into_api_error)?;
 
@@ -332,7 +323,9 @@ pub(crate) async fn get_signing_keys_endpoint(
     State(state): State<Arc<IdentityState>>,
     RequestActor(actor): RequestActor,
 ) -> Result<Response, ApiError> {
-    let signing_keys: Vec<SigningKeyDto> = keys::get_signing_keys(&state, caller(actor))
+    let signing_keys: Vec<SigningKeyDto> = state
+        .identity
+        .signing_keys(&state.access(caller(actor)))
         .await
         .map_err(IntoApiErrorExt::into_api_error)?
         .into_iter()
@@ -344,23 +337,19 @@ pub(crate) async fn get_signing_keys_endpoint(
 
 #[cfg(test)]
 mod tests {
+    use crate::v0::identity::test_identity::TestIdentity;
+    use crate::v0::identity::IdentityState;
     use crate::{app_with_base_path, ApiState};
-    use agent_identity::{
-        document::key_source::{KeySource, NoKeys},
-        identity_state,
-        services::IdentityServices,
-        state::IdentityState,
-    };
-    use agent_store::in_memory::InMemory;
     use async_trait::async_trait;
     use axum::{body::Body, Router};
+    use bc_identity::key_source::{KeySource, NoKeys};
+    use bc_identity::services::IdentityServices;
     use http::{Request, StatusCode};
     use http_body_util::BodyExt;
     use serde_json::{json, Value};
     use shared_kernel::authorization::{
         AuthorizationChecker, AuthorizationError, AuthorizationRequest, NoActorExtractor,
     };
-    use shared_kernel::event_bus::EventBusHandle;
     use std::sync::Arc;
     use tower::ServiceExt;
 
@@ -373,9 +362,9 @@ mod tests {
         }
     }
 
-    /// An identity without documents.
-    async fn identity() -> IdentityState {
-        identity_state(&InMemory, IdentityServices::default(), &EventBusHandle::default()).await
+    /// An identity without documents, on a database of its own.
+    async fn identity() -> TestIdentity {
+        TestIdentity::start(IdentityServices::default()).await
     }
 
     /// The app with `identity`, and with a key source, as with the Key Management System, when `kms` is set.
@@ -406,7 +395,8 @@ mod tests {
 
     #[tokio::test]
     async fn adding_a_key_to_a_document_does_not_exist_without_the_key_management_system() {
-        let app = app(identity().await, false).await;
+        let identity = identity().await;
+        let app = app(identity.state(), false).await;
 
         let status = send(
             &app,
@@ -421,7 +411,8 @@ mod tests {
 
     #[tokio::test]
     async fn selecting_a_signing_key_does_not_exist_without_the_key_management_system() {
-        let app = app(identity().await, false).await;
+        let identity = identity().await;
+        let app = app(identity.state(), false).await;
 
         let body = json!({ "verificationMethodId": "did:web:example.org#key" });
         let status = send(&app, "POST", "/v0/select-signing-key", Some(body)).await;
@@ -431,7 +422,8 @@ mod tests {
 
     #[tokio::test]
     async fn the_document_key_routes_do_not_exist_without_the_key_management_system() {
-        let app = app(identity().await, false).await;
+        let identity = identity().await;
+        let app = app(identity.state(), false).await;
 
         for (method, uri) in [
             ("POST", "/v0/remove-key-from-document"),
@@ -444,7 +436,8 @@ mod tests {
 
     #[tokio::test]
     async fn adding_a_key_without_a_did_web_document_answers_conflict() {
-        let app = app(identity().await, true).await;
+        let identity = identity().await;
+        let app = app(identity.state(), true).await;
 
         let status = send(
             &app,
@@ -459,7 +452,8 @@ mod tests {
 
     #[tokio::test]
     async fn removing_a_key_without_a_did_web_document_answers_conflict() {
-        let app = app(identity().await, true).await;
+        let identity = identity().await;
+        let app = app(identity.state(), true).await;
 
         let body = json!({ "verificationMethodId": "did:web:example.org#key" });
         let status = send(&app, "POST", "/v0/remove-key-from-document", Some(body)).await;
@@ -469,7 +463,8 @@ mod tests {
 
     #[tokio::test]
     async fn selecting_a_signing_key_of_an_unknown_did_answers_not_found() {
-        let app = app(identity().await, true).await;
+        let identity = identity().await;
+        let app = app(identity.state(), true).await;
 
         let body = json!({ "verificationMethodId": "did:web:example.org#key" });
         let status = send(&app, "POST", "/v0/select-signing-key", Some(body)).await;
@@ -479,7 +474,8 @@ mod tests {
 
     #[tokio::test]
     async fn lists_no_signing_keys_without_a_did_web_document() {
-        let app = app(identity().await, true).await;
+        let identity = identity().await;
+        let app = app(identity.state(), true).await;
         let request = Request::get("/v0/get-signing-keys").body(Body::empty()).unwrap();
 
         let response = app.oneshot(request).await.unwrap();
@@ -491,9 +487,10 @@ mod tests {
 
     #[tokio::test]
     async fn listing_signing_keys_unauthorized_answers_forbidden() {
-        let mut identity = identity().await;
-        identity.authorization_checker = Arc::new(DenyAll);
-        let app = app(identity, true).await;
+        let identity = identity().await;
+        let mut state = identity.state();
+        state.authorization_checker = Arc::new(DenyAll);
+        let app = app(state, true).await;
 
         let status = send(&app, "GET", "/v0/get-signing-keys", None).await;
 

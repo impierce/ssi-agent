@@ -362,20 +362,6 @@ scenarios:
   then:
     rejection:
       invariant: origins-have-a-host
-- name: link-under-invalid-service-id
-  description: The credentials are signed before the service entry is built.
-  given: []
-  when:
-    command: add-linked-domains
-    actor: api-client
-    data:
-      service_id: linked domains
-      verification_methods: *issuer-methods
-      origins:
-      - https://a.example
-  then:
-    rejection:
-      invariant: service-id-makes-a-did-url
 - name: renew-credentials
   given:
   - event: linked-domains-added

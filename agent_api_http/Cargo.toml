@@ -10,13 +10,13 @@ publish.workspace = true
 
 [dependencies]
 agent_authorization = { path = "../agent_authorization" }
-agent_identity = { path = "../agent_identity" }
 agent_issuance = { path = "../agent_issuance" }
 agent_secret_manager = { path = "../agent_secret_manager" }
 agent_shared = { path = "../agent_shared" }
 agent_verification = { path = "../agent_verification" }
 bc-event-publishing.workspace = true
 bc-holder = { path = "../bounded-contexts/bc-holder" }
+bc-identity = { path = "../bounded-contexts/bc-identity" }
 bc-key-management = { path = "../bounded-contexts/bc-key-management" }
 bc-library = { path = "../bounded-contexts/bc-library" }
 eventsourcingdb = { path = "../infrastructure/stores/eventsourcingdb" }
@@ -63,7 +63,6 @@ agent_api_http = { path = ".", features = ["test_utils"] }
 agent_authorization = { path = "../agent_authorization", features = [
     "test_utils",
 ] }
-agent_identity = { path = "../agent_identity", features = ["test_utils"] }
 agent_issuance = { path = "../agent_issuance", features = ["test_utils"] }
 agent_secret_manager = { path = "../agent_secret_manager", features = [
     "test_utils",
@@ -75,6 +74,7 @@ agent_verification = { path = "../agent_verification", features = [
 ] }
 bc-event-publishing = { workspace = true, features = ["test-utils"] }
 bc-holder = { path = "../bounded-contexts/bc-holder", features = ["test_utils"] }
+bc-identity = { path = "../bounded-contexts/bc-identity", features = ["test_utils"] }
 bc-key-management = { path = "../bounded-contexts/bc-key-management", features = ["test_utils"] }
 bc-library = { path = "../bounded-contexts/bc-library", features = ["test_utils"] }
 model-conformance = { path = "../model-conformance" }
@@ -101,6 +101,6 @@ wiremock.workspace = true
 [features]
 test_utils = []
 allow-localhost = [
-    "agent_identity/allow-localhost",
+    "bc-identity/allow-localhost",
     "bc-event-publishing/allow-localhost",
 ]

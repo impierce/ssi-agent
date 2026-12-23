@@ -154,7 +154,7 @@ actors:
   - key-management
 metadata:
   annotations:
-    unicore.rust-fn: agent_identity::document::keys::verification_method_of_key
+    unicore.rust-fn: bc_identity::facade::Identity::verification_method_of_key
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: query

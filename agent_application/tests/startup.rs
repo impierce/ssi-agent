@@ -132,3 +132,19 @@ async fn the_application_is_not_ready_while_the_projections_of_the_library_do_no
     let (status, _) = get(&app, "/readyz").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
 }
+
+#[tokio::test]
+#[serial]
+async fn the_application_is_not_ready_while_the_projections_of_the_identity_context_do_not_run() {
+    let (state, _database) = application_state().await;
+    state.verify_persisted_events().await;
+    let identity = state.api.identity_state.clone().unwrap().identity.clone();
+    let app = router(state);
+    let (status, _) = get(&app, "/readyz").await;
+    assert_eq!(status, StatusCode::OK);
+
+    identity.stop().await;
+
+    let (status, _) = get(&app, "/readyz").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+}

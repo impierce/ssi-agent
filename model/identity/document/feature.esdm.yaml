@@ -127,8 +127,7 @@ scenarios:
     rejection:
       invariant: issuer-key-of-a-supported-algorithm
 - name: create-document-again
-  description: The document is not checked to be new; created again, its DID document loses its keys, while the added key
-    and its selection stay in the state.
+  description: A document is created once; created again, it is refused and keeps its keys, services and selections.
   given:
   - event: created
     data: *did-web-created
@@ -233,9 +232,8 @@ scenarios:
       did_method: did:web
       with_fixed_algorithm: null
   then:
-    events:
-    - event: created
-      data: *did-web-created
+    rejection:
+      invariant: document-created-once
 - name: update-public-keys-of-did-web-document
   description: One event per enabled signing algorithm of the test configuration, `ES256` and `EdDSA`, each with the document
     as it is then.
@@ -455,6 +453,106 @@ scenarios:
           - did:jwk:eyJhbGciOiJFZERTQSIsImNydiI6IkVkMjU1MTkiLCJraWQiOiJiUUtRUnphb3A3Q2dFdnFWcThVbGdMR3NkRi1SLWhuTEZrS0ZacVcyVk4wIiwia3R5IjoiT0tQIiwieCI6Ikdsbks5ZVBzODAyWHhBZ2xST1F6b0d1cm05UXB2MElGUEViZE1DSUxOX1UifQ#0
           capabilityDelegation:
           - did:jwk:eyJhbGciOiJFZERTQSIsImNydiI6IkVkMjU1MTkiLCJraWQiOiJiUUtRUnphb3A3Q2dFdnFWcThVbGdMR3NkRi1SLWhuTEZrS0ZacVcyVk4wIiwia3R5IjoiT0tQIiwieCI6Ikdsbks5ZVBzODAyWHhBZ2xST1F6b0d1cm05UXB2MElGUEViZE1DSUxOX1UifQ#0
+- name: update-public-keys-of-did-key-document-unchanged
+  description: "The configured key is the document's, whose DID is derived from it; nothing changes."
+  given:
+  - event: created
+    data: *did-key-created
+  - event: public-key-updated
+    data:
+      document_id: document-1
+      document:
+        id: did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        verificationMethod:
+        - id: did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+          type: JsonWebKey2020
+          controller: did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+          publicKeyJwk: *issuer-es256-key
+        authentication:
+        - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        assertionMethod:
+        - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        keyAgreement:
+        - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        capabilityInvocation:
+        - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+        capabilityDelegation:
+        - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+  when:
+    command: update-public-keys
+    actor: instance
+    data:
+      public_key_jwks: []
+  then:
+    events: []
+- name: update-public-keys-of-did-key-document-of-changed-issuer-key
+  description: "The document has the DID of an earlier configured ES256 key, whose method is selected to sign. It gets the
+    DID of the configured key; the selection under the earlier DID is withdrawn first."
+  given:
+  - event: created
+    data:
+      document_id: document-1
+      did_method: did:key
+      status: SignAndValidate
+      document:
+        id: did:key:zDnaerGBD7Zxzau2fdfEFaaaTDYBu5XEBYdGV2BmERp3MDSov
+      with_fixed_algorithm: ES256
+  - event: public-key-updated
+    data:
+      document_id: document-1
+      document:
+        id: did:key:zDnaerGBD7Zxzau2fdfEFaaaTDYBu5XEBYdGV2BmERp3MDSov
+        verificationMethod:
+        - id: did:key:zDnaerGBD7Zxzau2fdfEFaaaTDYBu5XEBYdGV2BmERp3MDSov#zDnaerGBD7Zxzau2fdfEFaaaTDYBu5XEBYdGV2BmERp3MDSov
+          type: JsonWebKey2020
+          controller: did:key:zDnaerGBD7Zxzau2fdfEFaaaTDYBu5XEBYdGV2BmERp3MDSov
+          publicKeyJwk: *kms-key-with-kid
+        authentication:
+        - did:key:zDnaerGBD7Zxzau2fdfEFaaaTDYBu5XEBYdGV2BmERp3MDSov#zDnaerGBD7Zxzau2fdfEFaaaTDYBu5XEBYdGV2BmERp3MDSov
+        assertionMethod:
+        - did:key:zDnaerGBD7Zxzau2fdfEFaaaTDYBu5XEBYdGV2BmERp3MDSov#zDnaerGBD7Zxzau2fdfEFaaaTDYBu5XEBYdGV2BmERp3MDSov
+        keyAgreement:
+        - did:key:zDnaerGBD7Zxzau2fdfEFaaaTDYBu5XEBYdGV2BmERp3MDSov#zDnaerGBD7Zxzau2fdfEFaaaTDYBu5XEBYdGV2BmERp3MDSov
+        capabilityInvocation:
+        - did:key:zDnaerGBD7Zxzau2fdfEFaaaTDYBu5XEBYdGV2BmERp3MDSov#zDnaerGBD7Zxzau2fdfEFaaaTDYBu5XEBYdGV2BmERp3MDSov
+        capabilityDelegation:
+        - did:key:zDnaerGBD7Zxzau2fdfEFaaaTDYBu5XEBYdGV2BmERp3MDSov#zDnaerGBD7Zxzau2fdfEFaaaTDYBu5XEBYdGV2BmERp3MDSov
+  - event: signing-key-selected
+    data:
+      document_id: document-1
+      algorithm: ES256
+      verification_method_id: did:key:zDnaerGBD7Zxzau2fdfEFaaaTDYBu5XEBYdGV2BmERp3MDSov#zDnaerGBD7Zxzau2fdfEFaaaTDYBu5XEBYdGV2BmERp3MDSov
+  when:
+    command: update-public-keys
+    actor: instance
+    data:
+      public_key_jwks: []
+  then:
+    events:
+    - event: signing-key-deselected
+      data:
+        document_id: document-1
+        algorithm: ES256
+    - event: public-key-updated
+      data:
+        document_id: document-1
+        document:
+          id: did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+          verificationMethod:
+          - id: did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+            type: JsonWebKey2020
+            controller: did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+            publicKeyJwk: *issuer-es256-key
+          authentication:
+          - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+          assertionMethod:
+          - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+          keyAgreement:
+          - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+          capabilityInvocation:
+          - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
+          capabilityDelegation:
+          - did:key:zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz#zDnaeRwT4g6AZCHzxvNL7DLjqTaT88am4XR6TUGrKr6DXj6Tz
 - name: update-public-keys-of-did-web-document-with-fixed-algorithm
   given:
   - event: created
@@ -809,7 +907,7 @@ scenarios:
         document_id: document-1
         status: SignAndValidate
 - name: update-status-of-unknown-document
-  description: The document is not checked to exist; the event carries the empty document ID of a document never created.
+  description: The status of a document is updated only once it has a DID document.
   given: []
   when:
     command: update-document-status
@@ -817,11 +915,8 @@ scenarios:
     data:
       status: Disabled
   then:
-    events:
-    - event: status-updated
-      data:
-        document_id: ''
-        status: Disabled
+    rejection:
+      invariant: document-exists
 - name: add-service
   description: The service of the identity services is DID method-agnostic; its ID is set to the document's DID and the
     service ID.

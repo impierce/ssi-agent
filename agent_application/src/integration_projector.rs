@@ -1,9 +1,9 @@
-use agent_identity::connection::aggregate::Connection;
 use agent_issuance::{
     credential::aggregate::Credential as IssuanceCredential, offer::aggregate::Offer as IssuanceOffer,
     reissuance::aggregate::Reissuance,
 };
 use agent_verification::authorization_request::aggregate::AuthorizationRequest;
+use bc_identity::integration_events::{ConnectionIntegrationEvent, AGGREGATE_TYPE as CONNECTION};
 use bc_library::integration_events::{TemplateIntegrationEvent, AGGREGATE_TYPE as TEMPLATE};
 pub use shared_kernel::{EventProjector, IntegrationEventGroupDoc};
 use std::sync::LazyLock;
@@ -20,9 +20,9 @@ static CORE_EVENT_PROJECTORS: LazyLock<[EventProjector; 6]> = LazyLock::new(|| {
         EventProjector::for_aggregate::<IssuanceCredential>(),
         EventProjector::for_aggregate::<Reissuance>(),
         EventProjector::for_aggregate::<AuthorizationRequest>(),
-        EventProjector::for_aggregate::<Connection>(),
-        // The library context runs on EventSourcingDB: its integration events reach the bus through the bridge of
-        // `template_events`, not from an event store of `cqrs-es`.
+        // The identity and library contexts run on EventSourcingDB: their integration events reach the bus through the
+        // bridges of `identity` and `library`, not from an event store of `cqrs-es`.
+        EventProjector::documented::<ConnectionIntegrationEvent>(CONNECTION),
         EventProjector::documented::<TemplateIntegrationEvent>(TEMPLATE),
     ]
 });
@@ -43,7 +43,6 @@ pub fn core_integration_event_docs() -> Vec<IntegrationEventGroupDoc> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_identity::connection::event::ConnectionEvent;
     use agent_issuance::{credential::event::CredentialEvent, offer::event::OfferEvent};
     use agent_verification::authorization_request::event::AuthorizationRequestEvent;
     use shared_kernel::{cqrs_es::EventEnvelope, ProjectIntegrationEvent};
@@ -140,29 +139,40 @@ mod tests {
         );
     }
 
+    /// The connection integration events are documented and known, and none is projected from an event store of
+    /// `cqrs-es`, which holds no connection events read since the identity context moved to EventSourcingDB.
     #[test]
-    fn projects_connection_events() {
-        let envelope = EventEnvelope {
-            aggregate_id: "conn-1".to_string(),
-            sequence: 1,
-            payload: ConnectionEvent::ConnectionAdded {
-                connection_id: "conn-1".to_string(),
-                display: None,
-                url: "https://example.com/invitation".parse().unwrap(),
-                dids: vec![],
-                first_interacted_at: None,
-                last_interacted_at: None,
-                validations: vec![],
-            },
-            metadata: HashMap::default(),
-        };
-        let projected = Connection::project_integration_event(&envelope).expect("expected projected event");
+    fn connection_events_are_documented_and_not_projected_from_the_event_store() {
+        let projector = core_event_projectors()
+            .iter()
+            .find(|projector| projector.aggregate_type() == "connection")
+            .expect("the connection projector is registered");
+
+        assert_eq!(projector.source(), "/services/connection");
+        assert!(projector
+            .docs()
+            .variants
+            .iter()
+            .any(|variant| variant.event_type == "com.impierce.unicore.connection.invitation.created"));
         assert_eq!(
-            projected.event_type,
-            "com.impierce.unicore.connection.invitation.created"
+            projector.project(
+                "conn-1",
+                1,
+                serde_json::json!({
+                    "ConnectionAdded": {
+                        "connection_id": "conn-1",
+                        "display": null,
+                        "url": "https://example.com/invitation",
+                        "dids": [],
+                        "first_interacted_at": null,
+                        "last_interacted_at": null,
+                        "validations": []
+                    }
+                }),
+                HashMap::default()
+            ),
+            None
         );
-        assert_eq!(projected.source, "/services/connection");
-        assert_eq!(projected.subject.as_deref(), Some("conn-1"));
     }
 
     /// The template integration events are documented and known, and none is projected from an event store of

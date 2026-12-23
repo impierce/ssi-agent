@@ -31,7 +31,7 @@ Counts are taken from the files. Scenarios are those of aggregates plus those of
 | [Holder](holder/) | `bc-holder` | 3 | 6 | 7 | 29 + 16 | [`FINDINGS.md`](FINDINGS.md) (also the conventions) | [`BEHAVIOUR-CHANGES.md`](BEHAVIOUR-CHANGES.md) |
 | [Library](library/) | `bc-library` | 2 | 23 | 21 | 157 + 19 | [`library/FINDINGS.md`](library/FINDINGS.md) | [`library/BEHAVIOUR-CHANGES.md`](library/BEHAVIOUR-CHANGES.md) |
 | [Key management](key-management/) | `bc-key-management` | 2 | 5 | 5 | 38 + 13 | [`key-management/FINDINGS.md`](key-management/FINDINGS.md) | [`key-management/BEHAVIOUR-CHANGES.md`](key-management/BEHAVIOUR-CHANGES.md) |
-| [Identity](identity/) | `agent_identity` | 4 | 25 | 25 | 167 + 49 | [`identity/FINDINGS.md`](identity/FINDINGS.md) | none |
+| [Identity](identity/) | `bc-identity` | 4 | 25 | 25 | 169 + 49 | [`identity/FINDINGS.md`](identity/FINDINGS.md) | [`identity/BEHAVIOUR-CHANGES.md`](identity/BEHAVIOUR-CHANGES.md) |
 | [Authorization](authorization/) | `agent_authorization` | 4 | 8 | 8 | 51 + 20 | [`authorization/FINDINGS.md`](authorization/FINDINGS.md) | none |
 | [Verification](verification/) | `agent_verification` | 1 | 3 | 5 | 20 + 10 | [`verification/FINDINGS.md`](verification/FINDINGS.md) | none |
 | [Event publishing](event-publishing/) | `bc-event-publishing` | 1 | 5 | 5 | 42 + 9 | [`event-publishing/FINDINGS.md`](event-publishing/FINDINGS.md) | none |
@@ -70,16 +70,16 @@ The contexts were modelled one after the other and differ in these ways.
 | --- | --- |
 | Failures of external calls | In `holder` and `key-management`, constraints on the command, without scenarios; the tests of the crates cover them (in `key-management` the database tests of `bc-key-management`, against a fake provider). In `identity`, `authorization`, `verification` and `issuance`, an invariant per error variant that refuses the command, with scenarios against fakes; outcomes that do not refuse are scenarios too. `event-publishing` has no external call in the aggregate; delivery to webhook receivers and NATS is the side effect of event handlers, without scenarios. `library` has no external call. |
 | Error variants and invariants | Every invariant names one error variant of the code in its rule (`event-publishing` shares one invariant between two variants). Only the tests of `authorization`, `verification`, `event-publishing` and `issuance` check that each error variant is named by exactly one invariant. |
-| Implementation checked | `holder`, `library` and `key-management`: `bc-holder`, `bc-library` and `bc-key-management`, the new implementations, alone; until their cut-overs also `agent_holder`, `agent_library` and `agent_kms`, with tested lists of known differences. Where they differ from the code they replaced is in their `BEHAVIOUR-CHANGES.md`. All others: the `cqrs-es` implementation, no known differences. |
-| Event types of EventSourcingDB | Only `holder`, `library` and `key-management` have them (`cloudevents.type`), and no `unicore.event-type` or `unicore.event-version`. The others decide them with the new implementation. |
-| Reading the read models | Through the HTTP API of `agent_api_http` where a route answers (`identity`, `verification`, `event-publishing`, `issuance`; in `authorization` the consent page only), as the services read the views where none does; `holder`, `library` and `key-management` through the projections of `bc-holder`, `bc-library` and `bc-key-management`, answered in the shape of the HTTP API, and `library` and `key-management` also through the HTTP API. The query results are not checked against schemas in any context. |
+| Implementation checked | `holder`, `library` and `key-management`: `bc-holder`, `bc-library` and `bc-key-management`, the new implementations, alone; until their cut-overs also `agent_holder`, `agent_library` and `agent_kms`, with tested lists of known differences. `identity`: `bc-identity` alone; until its cut-over also `agent_identity`, with a tested list of known differences. Where they differ from the code they replaced is in their `BEHAVIOUR-CHANGES.md`. All others: the `cqrs-es` implementation, no known differences. |
+| Event types of EventSourcingDB | `holder`, `library`, `key-management` and `identity` have them (`cloudevents.type`), and no `unicore.event-type` or `unicore.event-version`. The others decide them with the new implementation. |
+| Reading the read models | Through the HTTP API of `agent_api_http` where a route answers (`verification`, `event-publishing`, `issuance`; in `authorization` the consent page only), as the services read the views where none does; `holder`, `library`, `key-management` and `identity` through the projections of `bc-holder`, `bc-library`, `bc-key-management` and `bc-identity`, answered in the shape of the HTTP API, and `library`, `key-management` and `identity` also through the HTTP API. The query results are not checked against schemas in any context. |
 | Policies | "As is, not a subscriber" in `holder`, `identity`, `authorization`, `verification` and `issuance`. `derive-credential-configurations-from-templates` is the only one that follows another context's events (`TemplateReaction`, a projection of ArchitectureKit on the template events in EventSourcingDB, which the application runs). |
 | Integration events | `library`, `identity`, `verification` and `issuance` have `publish-<context>-integration-events`; `event-publishing` has `forward-<context>-integration-events` for each of them. `holder`, `key-management`, `authorization` and the events of `event-publishing` itself have none. |
 | Cross-context relations | One context mapping, `issuance-conforms-to-library-templates`. The linter warns about a mapping that no policy, event handler or read model crosses, so the other relations (calls, ports, reads of views) are named in constraints, in actors and in the section "Relations to other contexts" of each `FINDINGS.md`. |
 | Features split by configuration | `key-management` (profile), `identity` (public URL, issuer keys), `verification` (signing key), `issuance` (offers by reference, signing) and `event-publishing` (local network targets) have several features per unit, each run with its own services; a test checks that the features run are all there are. |
 | Time | `given` events carry literal times. A time the code takes from the clock is a placeholder (`<time of the command>`) that the test checks to be RFC 3339 or to lie between the times before and after the command. The events of `library` carry no time; its read-model features give the n-th `given` event the time 2024-01-01 plus n - 1 days. |
 | Build the scenarios run against | The aggregates of `authorization`, `verification` and `issuance` run against the build without `cfg(test)` that `agent_api_http` links (`::agent_authorization`, ...); those of `event-publishing` against the crate under test, its read models against `::bc_event_publishing`. |
-| Events left out | `DocumentDeleted` of `identity` is in the code but published by no command; the model leaves it out and the inventory lists it as left out. |
+| Events left out | `DocumentDeleted` of `identity` was in the code of `agent_identity` but published by no command; the model leaves it out, the inventory listed it as left out until the cut-over, and `bc-identity` has no such event. |
 | Query names | `get-all-<x>` (`holder`, `library`, `key-management`, `identity`), `list-<x>` (`verification`, `issuance`, and `identity` for services), `get-event-publisher-list`. The tests send these names; they were not unified. |
 | Actor names | `api-client` in every context. The authorization context is `authorization-server` in `issuance` and `verification`; the key-management context is `key-management` in `identity`; `wallet` is a caller of the public routes in `authorization`, `issuance` and `verification`; `credential-issuer` in `holder` is also the name of an external system. Other callers are named by their role (`end-user`, `public-resolver`, `public-reader`, `verifier`, `instance`). |
 
@@ -87,11 +87,11 @@ The contexts were modelled one after the other and differ in these ways.
 
 | Key | On | Contexts | Checked by |
 | --- | --- | --- | --- |
-| `unicore.rust-type` | aggregates, commands, events | all | name inventory (`model_conformance::inventory`); none in `holder`, `library` and `key-management` |
-| `unicore.aggregate-type` | aggregates | all; in `holder`, `library` and `key-management` the aggregate types of the removed crates | name inventory; none in `holder`, `library` and `key-management` |
-| `unicore.event-type` | events | all but `holder`, `library` and `key-management` | name inventory (`event-publishing` with the mapping to its kebab-case stored names) |
-| `unicore.event-version` | events | all but `holder`, `library` and `key-management` | none |
-| `cloudevents.type` | events | `holder`, `library`, `key-management` | `event_types_are_those_of_the_model` in `bc-holder`, `names_are_those_of_the_model` in `bc-library` and `bc-key-management` |
+| `unicore.rust-type` | aggregates, commands, events | all | name inventory (`model_conformance::inventory`); none in `holder`, `library`, `key-management` and `identity` |
+| `unicore.aggregate-type` | aggregates | all; in `holder`, `library`, `key-management` and `identity` the aggregate types of the removed crates | name inventory; none in `holder`, `library`, `key-management` and `identity` |
+| `unicore.event-type` | events | all but `holder`, `library`, `key-management` and `identity` | name inventory (`event-publishing` with the mapping to its kebab-case stored names) |
+| `unicore.event-version` | events | all but `holder`, `library`, `key-management` and `identity` | none |
+| `cloudevents.type` | events | `holder`, `library`, `key-management`, `identity` | `event_types_are_those_of_the_model` in `bc-holder`, `names_are_those_of_the_model` in `bc-library`, `bc-key-management` and `bc-identity` |
 | `unicore.operation` | commands, queries | commands: all; queries: all but `authorization`, where the services read the views | none |
 | `unicore.openapi-operation-id` | commands, queries | all | none |
 | `unicore.rust-views` | read models | all | none |
@@ -115,7 +115,7 @@ Conformance tests, one set per crate, in the module `conformance` of each. They 
 file can fail the tests of any context:
 
 ```sh
-cargo test -p model-conformance -p bc-key-management -p agent_identity -p agent_authorization -p agent_verification \
+cargo test -p model-conformance -p bc-key-management -p bc-identity -p agent_authorization -p agent_verification \
   -p bc-event-publishing -p agent_issuance -p bc-library -p bc-holder conformance
 ```
 

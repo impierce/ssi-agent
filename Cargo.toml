@@ -4,7 +4,6 @@ members = [
     "agent_api_http",
     "agent_application",
     "agent_authorization",
-    "agent_identity",
     "agent_issuance",
     "agent_macros",
     "agent_secret_manager",
@@ -18,6 +17,7 @@ members = [
 
     "bounded-contexts/bc-event-publishing",
     "bounded-contexts/bc-holder",
+    "bounded-contexts/bc-identity",
     "bounded-contexts/bc-key-management",
     "bounded-contexts/bc-library",
 

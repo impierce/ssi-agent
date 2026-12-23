@@ -30,7 +30,10 @@ and `agent_holder` are removed, and the handlers call `bc_holder::facade::Holder
 over: the handlers and the issuance context use it, and `agent_library` is removed, without a configuration switch
 (`model/library/FINDINGS.md`, section 9). `key management` followed the library: `bc-key-management` offers a facade
 with one method per use case of the routes and of the identity context, the calls to key providers happen in the facade
-around pure deciders, and `agent_kms` is removed (`model/key-management/FINDINGS.md`, sections 8 and 9).
+around pure deciders, and `agent_kms` is removed (`model/key-management/FINDINGS.md`, sections 8 and 9). `identity`
+followed: `bc-identity` offers a facade with one method per use case of the routes, the start of the application and
+the other contexts, the application runs its maintenance, the retry of signing keys and a bridge of its integration
+events, and `agent_identity` is removed (`model/identity/FINDINGS.md`, sections 8 and 9).
 
 ## Rules
 
@@ -73,7 +76,7 @@ around pure deciders, and `agent_kms` is removed (`model/key-management/FINDINGS
 | 1 | holder | `bc-holder` (was `agent_holder`) | 3 | 6 | cut over: `bc-holder` only, `agent_holder` removed; step 4: review of the cut-over worked off |
 | 2 | library | `bc-library` (was `agent_library`) | 2 | 23 | cut over: `bc-library` only, `agent_library` removed; step 4: review of the cut-over worked off |
 | 3 | key management | `bc-key-management` (was `agent_kms`) | 2 | 5 | cut over: `bc-key-management` only, `agent_kms` removed; step 4 open |
-| 4 | identity | `agent_identity` | 4 | 25 | step 1 done |
+| 4 | identity | `bc-identity` (was `agent_identity`) | 4 | 25 | cut over: `bc-identity` only, `agent_identity` removed (`model/identity/FINDINGS.md`, section 9); step 4: review of the cut-over worked off (`model/identity/BEHAVIOUR-CHANGES.md`, section "Review of the cut-over") |
 | 5 | authorization | `agent_authorization` | 4 | 8 | step 1 done |
 | 6 | verification | `agent_verification` | 1 | 3 | step 1 done |
 | 7 | issuance | `agent_issuance` | 7 | 27 | step 1 done |
@@ -100,11 +103,14 @@ event publishing shares.
   database. The authorization helper of the holder context (`bc_holder::access::Access`) answers with `HolderError`;
   each context has its own as long as their errors differ.
 - Server-sent events and integration events are served from the event bus, which reads the existing event stores. The
-  template integration events reach it through a bridge in the application (`TemplateBridge` in
-  `agent_application/src/library.rs`, a projection of ArchitectureKit), which observes EventSourcingDB and goes away with the event bus. With MongoDB,
-  the catch-up of server-sent events holds no template events since the library's cut-over
-  (`model/library/BEHAVIOUR-CHANGES.md`, L-B-22). To revisit when event publishing (step 8) is migrated: serve the bus,
-  its catch-up and the event publishers from EventSourcingDB, and remove the bridge and `EventProjector::documented`.
+  template and connection integration events reach it through bridges in the application (`TemplateBridge` in
+  `agent_application/src/library.rs`, `ConnectionBridge` in `agent_application/src/identity.rs`, projections of
+  ArchitectureKit), which observe EventSourcingDB and go away with the event bus. Each keeps its position in memory and
+  publishes only the events after its start, so an event committed but not yet bridged when a process stops is
+  published by no instance. With MongoDB, the catch-up of server-sent events holds no template events since the
+  library's cut-over and no connection events since the identity's (`model/library/BEHAVIOUR-CHANGES.md`, L-B-22;
+  `model/identity/BEHAVIOUR-CHANGES.md`, I-B-31). To revisit when event publishing (step 8) is migrated: serve the bus,
+  its catch-up and the event publishers from EventSourcingDB, and remove the bridges and `EventProjector::documented`.
 - The issuance context reacts to template events in a projection of ArchitectureKit (`TemplateReaction`, started by
   `LibraryTasks`), which folds every template event at each start and converges the credential configurations to the
   templates, and template routes wait for it (`LibraryState::wait_for_template_reactions`). Every instance reacts to every event and issues the same commands of
@@ -124,18 +130,24 @@ event publishing shares.
   ported test that fails is a defect or a behaviour change to record. The library context deleted them at its
   cut-over and ported them afterwards (`model/library/FINDINGS.md`, section 9, "Ported tests of the aggregates").
 - Each context on EventSourcingDB has an authorization helper of its own (`bc_holder::access::Access`, `Access` of
-  `bc-library` and of `bc-key-management`), as long as their errors differ.
-- The identity context, still on the event store, names keys of the key management context by ID in its events
-  (`PublicKeyAdded`). The keys recorded before the key management context moved are not carried over, so those IDs name
-  no key after the update, and an operator re-adds the keys to the `did:web` document
-  (`model/key-management/BEHAVIOUR-CHANGES.md`, K-B-15; the migration guide of the context). To revisit when identity
-  (step 4) is migrated: whether its own events are carried over, and how its references to other contexts are kept.
-- Checks that span two stores stay races: deleting a key asks the identity context, on the event store, whether a
-  verification method uses it, and no precondition spans both (`model/key-management/FINDINGS.md`, section 8).
-- `/readyz` shows the projections of the holder, library and (with the `kms` feature flag) key management contexts
-  through `eventsourcingdb::Supervision` (`model/BEHAVIOUR-CHANGES.md`, B-34; `model/library/BEHAVIOUR-CHANGES.md`;
-  `model/key-management/BEHAVIOUR-CHANGES.md`, K-B-17); every context on EventSourcingDB adds
-  its own to `ReadinessState`. The application does not stop the projections on shutdown, since it has no graceful
-  shutdown (`model/FINDINGS.md`, section 7); `LibraryTasks::stop` exists, but nothing calls it.
+  `bc-library`, of `bc-key-management` and of `bc-identity`), as long as their errors differ.
+- The identity context's events of before its cut-over are not carried over, by decision of the team: a deployment
+  loses what was changed at runtime (the profile, the keys added to the `did:web` document and the selected ones, the
+  services, linked domains, published presentations and connections) and sets it up again
+  (`model/identity/BEHAVIOUR-CHANGES.md`, I-B-23; the migration guide of the context). The identity context names keys
+  of the key management context by ID in its events (`PublicKeyAdded`), both on EventSourcingDB now; a key that is
+  deleted and adopted again keeps its ID (K-B-1, K-B-2).
+- Checks that span two subjects stay races: deleting a key asks the identity context's `documents` read model whether
+  a verification method uses it, and no precondition spans the key and the document
+  (`model/key-management/FINDINGS.md`, section 8).
+- `/readyz` shows the projections of the holder, library, identity and (with the `kms` feature flag) key management
+  contexts, and the bridges and reactions of the application, through `eventsourcingdb::Supervision`
+  (`model/BEHAVIOUR-CHANGES.md`, B-34; `model/library/BEHAVIOUR-CHANGES.md`; `model/key-management/BEHAVIOUR-CHANGES.md`,
+  K-B-17; `model/identity/BEHAVIOUR-CHANGES.md`, I-B-25); every context on EventSourcingDB adds its own to
+  `ReadinessState`. The application does not stop the projections on shutdown, since it has no graceful shutdown
+  (`model/FINDINGS.md`, section 7); `LibraryTasks::stop` and `IdentityTasks::stop` exist, but nothing calls them.
+- The open question of the identity context: how the start should treat a provisioned profile
+  (`model/identity/FINDINGS.md`, section 9). Whether a `did:key` or `did:jwk` document gets a new DID when the
+  configured issuer key changes is decided: it does (`model/identity/BEHAVIOUR-CHANGES.md`, I-B-17).
 - The design questions of section 3 of `model/library/FINDINGS.md` (two ways to delete a template, the lifecycle
   against the glossary, public drafts, duplicate IDs in a catalog, events published for no change) are open.

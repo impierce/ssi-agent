@@ -131,7 +131,7 @@ cargo llvm-cov --all-features --workspace --lcov --output-path lcov.info
 - **bc-holder** (`bounded-contexts/bc-holder`): Credential storage and management, on ArchitectureKit and EventSourcingDB
 - **agent_verification**: Credential verification via OpenID4VP
 - **agent_authorization**: OAuth 2.0 authorization flows
-- **agent_identity**: DID document management and resolution
+- **bc-identity** (`bounded-contexts/bc-identity`): DID document management and resolution, on ArchitectureKit and EventSourcingDB
 - **agent_api_http**: Axum HTTP API handlers (all endpoints routed through this crate)
 - **shared-kernel**: Command/Query service, CQRS patterns, dependency injection
 

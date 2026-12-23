@@ -47,7 +47,7 @@ projections:
     rule: Set `source`.
 metadata:
   annotations:
-    unicore.rust-views: agent_identity::profile::views::ProfileView
+    unicore.rust-views: bc_identity::projections::Profiles
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: read-model
@@ -121,7 +121,7 @@ projections:
     rule: Take the algorithm out of `signing_methods`.
 metadata:
   annotations:
-    unicore.rust-views: agent_identity::document::views::DocumentView, agent_identity::document::views::all_documents::AllDocumentsView
+    unicore.rust-views: bc_identity::projections::Documents
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: read-model
@@ -169,7 +169,7 @@ projections:
     rule: Take the presentations out, keeping the order of the others; set `is_deleted` once none is left.
 metadata:
   annotations:
-    unicore.rust-views: agent_identity::service::views::ServiceView, agent_identity::service::views::all_services::AllServicesView
+    unicore.rust-views: bc_identity::projections::Services
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: read-model
@@ -220,4 +220,4 @@ projections:
       order of the others.
 metadata:
   annotations:
-    unicore.rust-views: agent_identity::connection::views::ConnectionView, agent_identity::connection::views::all_connections::AllConnectionsView
+    unicore.rust-views: bc_identity::projections::Connections

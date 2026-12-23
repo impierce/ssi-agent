@@ -342,3 +342,97 @@ async fn the_application_does_not_start_without_an_api_token() {
     assert!(message.contains("has no API token"), "{message}");
     assert!(message.contains("UNICORE__EVENTSOURCINGDB__API_TOKEN"), "{message}");
 }
+
+/// The identity context on EventSourcingDB, with the bridge to the event bus: a connection event committed before the
+/// start is not published, one written after it is, with the type of the event store before and the ID of the event
+/// counted from the first event of the connection; a removal has no integration event. The routes serve the context.
+#[tokio::test]
+#[serial]
+async fn the_application_bridges_the_connection_events_after_its_start() {
+    use futures::StreamExt as _;
+    use shared_kernel::event_bus::{EventBus as _, EventFilter};
+
+    let database = Database::start().await;
+    config_mut().event_store = EventStoreConfig {
+        type_: EventStoreType::InMemory,
+        connection_string: None,
+    };
+    config_mut().eventsourcingdb = Some(EventSourcingDbConfig {
+        url: database.url().clone(),
+        api_token: database.api_token().to_string(),
+        source: Some(SOURCE.to_string()),
+        start_timeout_ms: None,
+    });
+    let connections = || EventFilter {
+        sources: vec!["/services/connection".to_string()],
+        ..EventFilter::default()
+    };
+    let write = async |ty: &str, data: Value| {
+        database
+            .client()
+            .write_events(
+                vec![EventCandidate::builder()
+                    .source(SOURCE.to_string())
+                    .subject("/identity/connection/conn-1".to_string())
+                    .ty(format!("com.impierce.unicore.identity.connection.{ty}"))
+                    .data(data)
+                    .build()],
+                vec![],
+            )
+            .await
+            .unwrap();
+    };
+    write(
+        "added",
+        json!({
+            "connection_id": "conn-1",
+            "display": null,
+            "url": "https://issuer.example/",
+            "dids": [],
+            "first_interacted_at": null,
+            "last_interacted_at": null,
+            "validations": [],
+        }),
+    )
+    .await;
+
+    let state = state_with_holder_services(Arc::new(Subject::test_subject().await), HolderServices::default().await)
+        .await
+        .unwrap();
+    // The bridge had caught up when the state was built: whatever it published is in the history of the bus.
+    assert!(
+        state.event_bus().history(&connections(), 100).is_empty(),
+        "no event from before the start is published"
+    );
+    let mut events = state.event_bus().subscribe(connections());
+    state.verify_persisted_events().await;
+    let app = router(state);
+    let (status, connection) = get(&app, "/v0/connections/conn-1").await;
+    assert_eq!(
+        (status, &connection["url"]),
+        (StatusCode::OK, &json!("https://issuer.example/"))
+    );
+
+    write(
+        "synced",
+        json!({
+            "connection_id": "conn-1",
+            "validations": [],
+            "pending_changes": null,
+            "last_interacted_at": null,
+        }),
+    )
+    .await;
+    write("removed", json!({ "connection_id": "conn-1" })).await;
+    let established = tokio::time::timeout(Duration::from_secs(10), events.next())
+        .await
+        .expect("the integration event reaches the event bus")
+        .unwrap()
+        .unwrap();
+    assert_eq!(established.event_type, "com.impierce.unicore.connection.established");
+    assert_eq!(established.id, "connection:conn-1:2");
+    assert_eq!(established.subject.as_deref(), Some("conn-1"));
+
+    let (status, _) = get(&app, "/readyz").await;
+    assert_eq!(status, StatusCode::OK);
+}
