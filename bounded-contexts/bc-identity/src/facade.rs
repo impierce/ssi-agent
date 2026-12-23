@@ -76,6 +76,7 @@ use identity_kit::jose::Signer as _;
 use identity_kit::vc::Jwt;
 use indexmap::IndexMap;
 use jsonwebtoken::Algorithm;
+use sha2::{Digest as _, Sha256};
 use shared_kernel::authorization::{AuthorizationError, CommandOperation};
 use std::convert::Infallible;
 use std::fmt;
@@ -1100,19 +1101,56 @@ async fn overwrite_drifted_did_web(
     Ok(false)
 }
 
-/// Brings the document of `did_method` and `with_fixed_algorithm` in line with whether the method is `enabled`.
+/// How often a document is looked at again at a start because another instance changed it meanwhile.
+const DOCUMENT_ATTEMPTS: usize = 5;
+
+/// Brings the document of `did_method` and `with_fixed_algorithm` in line with whether the method is `enabled`. If
+/// another instance that starts at the same time changes the document meanwhile, it is looked at again.
 async fn ensure_document(
     inner: &Inner,
     did_method: SupportedDidMethod,
     enabled: bool,
     with_fixed_algorithm: Option<Algorithm>,
 ) -> Result<(), IdentityError> {
-    let existing = inner.all_documents().await.into_values().find(|document| {
+    let mut attempt = 1;
+    loop {
+        match ensure_document_once(inner, did_method, enabled, with_fixed_algorithm).await {
+            Err(
+                IdentityError::Document(DocumentError::AlreadyCreated) | IdentityError::Store(StoreFailure::Conflict),
+            ) if attempt < DOCUMENT_ATTEMPTS => attempt += 1,
+            ensured => return ensured,
+        }
+    }
+}
+
+/// The ID of the document of `did_method` and `with_fixed_algorithm`: a name-based UUID (version 8, from SHA-256, as
+/// RFC 9562 describes it). Instances that start at the same time on an empty database thus create the same document,
+/// and the database lets only one of them.
+fn new_document_id(did_method: SupportedDidMethod, with_fixed_algorithm: Option<Algorithm>) -> Id {
+    let algorithm = with_fixed_algorithm.map(|algorithm| format!("{algorithm:?}"));
+    let name = format!(
+        "com.impierce.unicore.identity.document {did_method} {}",
+        algorithm.as_deref().unwrap_or("any")
+    );
+    let mut bytes = [0_u8; 16];
+    bytes.copy_from_slice(&Sha256::digest(name.as_bytes())[..16]);
+    Id::new(uuid::Builder::from_custom_bytes(bytes).into_uuid().to_string()).expect("a UUID is an ID")
+}
+
+/// One attempt of [`ensure_document`], on the documents as their events say.
+async fn ensure_document_once(
+    inner: &Inner,
+    did_method: SupportedDidMethod,
+    enabled: bool,
+    with_fixed_algorithm: Option<Algorithm>,
+) -> Result<(), IdentityError> {
+    let documents = inner.read_documents().await.map_err(IdentityError::Store)?;
+    let existing = documents.into_values().find(|document| {
         document.did_method == Some(did_method) && document.with_fixed_algorithm == with_fixed_algorithm
     });
     match existing {
         None if enabled => {
-            let id = Id::generate();
+            let id = new_document_id(did_method, with_fixed_algorithm);
             let command = CreateDocument {
                 document_id: id.clone(),
                 did_method,
@@ -1220,10 +1258,15 @@ impl Identity {
     }
 
     /// What the key management context asks before it deletes a key: the verification method the key `key_id` was
-    /// added as, in any document. The composition root adapts it to `bc_key_management::usage::KeyUsage`.
-    pub async fn verification_method_of_key(&self, key_id: &str) -> Option<DidUrl> {
-        let Ok(method) = queries::verification_method_of_key(&self.inner.documents.view, key_id).await;
-        method
+    /// added as, in any document. The composition root adapts it to `bc_key_management::usage::KeyUsage`. It is read
+    /// from the events, since a read model that lags or has stopped would let a key in use be deleted.
+    ///
+    /// # Errors
+    ///
+    /// If the events cannot be read.
+    pub async fn verification_method_of_key(&self, key_id: &str) -> Result<Option<DidUrl>, StoreFailure> {
+        let documents = self.inner.read_documents().await?;
+        Ok(queries::method_of_key(documents.into_values(), key_id))
     }
 
     /// `POST /v0/add-key-to-document`: adds the key `keys` names `key_id` to the enabled `did:web` document, as a

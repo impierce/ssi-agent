@@ -7,6 +7,7 @@ use bc_identity::facade::Identity;
 use bc_identity::key_source::{KeySource, KeySourceError};
 use bc_key_management::facade::{KeyManagement, SigningKeyError};
 use bc_key_management::usage::{KeyUsage, KeyUsageError};
+use eventsourcingdb::error_chain;
 use identity_kit::keys::{KeySigner, KeyStore};
 use std::sync::Arc;
 
@@ -42,17 +43,18 @@ fn key_source_error(id: &str, error: SigningKeyError) -> KeySourceError {
 }
 
 /// The identity's documents, as what uses the KMS's keys: a key is used by the verification method it was added as,
-/// as the `documents` read model of the identity context shows it.
+/// as the events of the documents say. If they cannot be read, the key is not deleted.
 pub(crate) struct DocumentKeyUsage(pub Arc<Identity>);
 
 #[async_trait]
 impl KeyUsage for DocumentKeyUsage {
     async fn user(&self, id: &str) -> Result<Option<String>, KeyUsageError> {
-        Ok(self
+        let method = self
             .0
             .verification_method_of_key(id)
             .await
-            .map(|method| method.to_string()))
+            .map_err(|error| KeyUsageError(error_chain(&error)))?;
+        Ok(method.map(|method| method.to_string()))
     }
 }
 

@@ -5,7 +5,7 @@
 use super::*;
 use crate::access::Access;
 use crate::configuration::SubjectSigningCache;
-use crate::facade::{Identity, IdentityError, Settings};
+use crate::facade::{Identity, IdentityError, Settings, READ_YOUR_WRITES};
 use crate::key_source::NoKeys;
 use crate::services::IdentityServices;
 use crate::test_database::Database;
@@ -15,6 +15,7 @@ use identity_kit::jose::{JwsAlgorithm, KeyType};
 use identity_kit::keys::{InMemoryKeyStore, KeySigner, KeySpec, KeyStore};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::sync::Notify;
 
 /// Keys in memory, by id. Records every id it is asked for. A key in `unreachable` can't be had now; when asked for
@@ -74,10 +75,16 @@ fn did_web_only() -> agent_shared::config::ApplicationConfiguration {
 /// The identity context on a database of its own, with the signing cache of the subject of its services, and an empty
 /// key source; with an enabled `did:web` document, if `with_did_web`.
 async fn start(with_did_web: bool) -> Fixture {
+    start_waiting(with_did_web, READ_YOUR_WRITES).await
+}
+
+/// As [`start`], with commands that wait for their read model for at most `read_your_writes`.
+async fn start_waiting(with_did_web: bool, read_your_writes: Duration) -> Fixture {
     let database = Database::start().await;
     let services = IdentityServices::default();
     let settings = Settings {
         signing_cache: Arc::new(SubjectSigningCache(Arc::clone(&services.subject))),
+        read_your_writes,
         ..Settings::isolated(Arc::clone(&services))
     };
     let identity = Arc::new(
@@ -539,9 +546,27 @@ async fn finds_the_verification_method_of_a_key_that_is_not_selected() {
     let key = fixture.create_key().await;
     let method = fixture.add(&key).await;
 
-    let found = fixture.identity.verification_method_of_key(&key).await;
+    let found = fixture.identity.verification_method_of_key(&key).await.unwrap();
 
     assert_eq!(found, Some(method));
+}
+
+/// A key just added is in use although the read model does not show it yet.
+#[serial_test::serial]
+#[tokio::test]
+async fn finds_the_verification_method_of_a_key_the_read_model_does_not_show() {
+    let fixture = start_waiting(true, Duration::from_millis(50)).await;
+    let key = fixture.create_key().await;
+    while fixture.identity.did_web_document().await.is_none() {
+        tokio::task::yield_now().await;
+    }
+    let held = fixture.identity.inner.documents.hold.lock().await;
+    let method = fixture.add(&key).await;
+
+    let found = fixture.identity.verification_method_of_key(&key).await.unwrap();
+
+    assert_eq!(found, Some(method));
+    drop(held);
 }
 
 #[serial_test::serial]
