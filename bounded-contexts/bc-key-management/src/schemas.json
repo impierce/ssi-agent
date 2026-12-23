@@ -1,0 +1,277 @@
+{
+  "com.impierce.unicore.key-management.key-providers.added": {
+    "type": "object",
+    "properties": {
+      "provider_type": {
+        "enum": [
+          "in_memory",
+          "aws_kms_ambient",
+          "stackit_kms"
+        ]
+      },
+      "name": {
+        "type": "string",
+        "description": "Trimmed, of any length."
+      },
+      "settings": {
+        "type": "object",
+        "description": "Left out for a provider type without settings, and in events stored before providers had settings.",
+        "properties": {
+          "projectId": {
+            "type": "string"
+          },
+          "region": {
+            "enum": [
+              "eu01"
+            ]
+          },
+          "keyRingId": {
+            "type": "string"
+          },
+          "serviceAccountEmail": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "projectId",
+          "region",
+          "keyRingId",
+          "serviceAccountEmail"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "required": [
+      "provider_type",
+      "name"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.key-management.key-providers.removed": {
+    "type": "object",
+    "properties": {
+      "provider_type": {
+        "enum": [
+          "in_memory",
+          "aws_kms_ambient",
+          "stackit_kms"
+        ]
+      }
+    },
+    "required": [
+      "provider_type"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.key-management.key.created": {
+    "type": "object",
+    "properties": {
+      "reference": {
+        "type": "object",
+        "properties": {
+          "provider_type": {
+            "enum": [
+              "in_memory",
+              "aws_kms_ambient",
+              "stackit_kms"
+            ]
+          },
+          "settings": {
+            "type": "object",
+            "description": "The settings the provider had when the key was recorded, which say where the key is. Left out for a provider type without settings.",
+            "properties": {
+              "projectId": {
+                "type": "string"
+              },
+              "region": {
+                "enum": [
+                  "eu01"
+                ]
+              },
+              "keyRingId": {
+                "type": "string"
+              },
+              "serviceAccountEmail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "projectId",
+              "region",
+              "keyRingId",
+              "serviceAccountEmail"
+            ],
+            "additionalProperties": false
+          },
+          "provider_key_id": {
+            "type": "string",
+            "description": "The provider's ID that names the key for good."
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The label that named the key when it was recorded."
+          },
+          "algorithm": {
+            "enum": [
+              "ES256",
+              "EdDSA"
+            ],
+            "description": "The one algorithm the key signs with."
+          },
+          "public_key": {
+            "type": "object",
+            "description": "The public key as a JWK, P-256 for ES256 and Ed25519 for EdDSA.",
+            "properties": {
+              "kty": {
+                "enum": [
+                  "EC",
+                  "OKP"
+                ]
+              },
+              "crv": {
+                "enum": [
+                  "P-256",
+                  "Ed25519"
+                ]
+              },
+              "x": {
+                "type": "string"
+              },
+              "y": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kty",
+              "crv",
+              "x"
+            ]
+          }
+        },
+        "required": [
+          "provider_type",
+          "provider_key_id",
+          "label",
+          "algorithm",
+          "public_key"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "required": [
+      "reference"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.key-management.key.adopted": {
+    "type": "object",
+    "properties": {
+      "reference": {
+        "type": "object",
+        "properties": {
+          "provider_type": {
+            "enum": [
+              "in_memory",
+              "aws_kms_ambient",
+              "stackit_kms"
+            ]
+          },
+          "settings": {
+            "type": "object",
+            "description": "The settings the provider had when the key was recorded, which say where the key is. Left out for a provider type without settings.",
+            "properties": {
+              "projectId": {
+                "type": "string"
+              },
+              "region": {
+                "enum": [
+                  "eu01"
+                ]
+              },
+              "keyRingId": {
+                "type": "string"
+              },
+              "serviceAccountEmail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "projectId",
+              "region",
+              "keyRingId",
+              "serviceAccountEmail"
+            ],
+            "additionalProperties": false
+          },
+          "provider_key_id": {
+            "type": "string",
+            "description": "The provider's ID that names the key for good."
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The label that named the key when it was recorded."
+          },
+          "algorithm": {
+            "enum": [
+              "ES256",
+              "EdDSA"
+            ],
+            "description": "The one algorithm the key signs with."
+          },
+          "public_key": {
+            "type": "object",
+            "description": "The public key as a JWK, P-256 for ES256 and Ed25519 for EdDSA.",
+            "properties": {
+              "kty": {
+                "enum": [
+                  "EC",
+                  "OKP"
+                ]
+              },
+              "crv": {
+                "enum": [
+                  "P-256",
+                  "Ed25519"
+                ]
+              },
+              "x": {
+                "type": "string"
+              },
+              "y": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kty",
+              "crv",
+              "x"
+            ]
+          }
+        },
+        "required": [
+          "provider_type",
+          "provider_key_id",
+          "label",
+          "algorithm",
+          "public_key"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "required": [
+      "reference"
+    ],
+    "additionalProperties": false
+  },
+  "com.impierce.unicore.key-management.key.deleted": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  }
+}

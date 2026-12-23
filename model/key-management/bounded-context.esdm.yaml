@@ -48,4 +48,4 @@ ubiquitousLanguage:
       profile, it is hidden under any other profile on the same event store.
 metadata:
   annotations:
-    unicore.crate: agent_kms
+    unicore.crate: bc-key-management

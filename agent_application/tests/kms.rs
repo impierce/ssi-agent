@@ -42,7 +42,9 @@ async fn a_kms_key_signs_with_the_key_its_provider_holds() {
     .into();
     let _database = bc_holder::test_utils::configure_test_database().await;
     let subject = Arc::new(Subject::test_subject().await);
-    let app = router(state(subject.clone()).await.unwrap());
+    let state = state(subject.clone()).await.unwrap();
+    state.verify_persisted_events().await;
+    let app = router(state);
     post(
         &app,
         "/v0/add-key-provider",
@@ -62,6 +64,14 @@ async fn a_kms_key_signs_with_the_key_its_provider_holds() {
         json!({ "verificationMethodId": method["verificationMethodId"] }),
     )
     .await;
+    // The key signs once the requests that created, added and selected it have answered, and `/readyz` counts the
+    // projections of the key management context.
+    let ready = app
+        .clone()
+        .oneshot(Request::get("/readyz").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert!(ready.status().is_success(), "{}", ready.status());
     let signer = SubjectSigner::new(
         subject,
         SupportedDidMethod::Web.to_string(),

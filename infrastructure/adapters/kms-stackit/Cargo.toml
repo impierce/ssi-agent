@@ -9,7 +9,7 @@ authors.workspace = true
 publish.workspace = true
 
 [dependencies]
-agent_kms = { path = "../../../agent_kms" }
+bc-key-management = { path = "../../../bounded-contexts/bc-key-management" }
 
 identity-kit.workspace = true
 

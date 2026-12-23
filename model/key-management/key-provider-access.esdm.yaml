@@ -6,7 +6,7 @@ scope:
   boundedContext: key-management
 description: >-
   What the context asks of a key provider without recording anything. Prose only: no conformance test reads it; the
-  unit tests of `agent_kms` and `agent_api_http` check it. The providers are AWS KMS, STACKIT KMS and the in-memory
+  database tests of `bc-key-management` and the tests of `agent_api_http` check it. The providers are AWS KMS, STACKIT KMS and the in-memory
   provider of the development profile; they are not modelled as external systems (see `FINDINGS.md`).
 functions:
   - name: test-key-provider-connection

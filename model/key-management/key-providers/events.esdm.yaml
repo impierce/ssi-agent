@@ -26,9 +26,7 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_kms::key_provider::event::KeyProviderEvent::KeyProviderAdded
-    unicore.event-type: KeyProviderAdded
-    unicore.event-version: "1"
+    cloudevents.type: com.impierce.unicore.key-management.key-providers.added
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -46,6 +44,4 @@ data:
   additionalProperties: false
 metadata:
   annotations:
-    unicore.rust-type: agent_kms::key_provider::event::KeyProviderEvent::KeyProviderRemoved
-    unicore.event-type: KeyProviderRemoved
-    unicore.event-version: "1"
+    cloudevents.type: com.impierce.unicore.key-management.key-providers.removed

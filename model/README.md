@@ -1,18 +1,19 @@
 # UniCore model
 
 An [ESDM](https://www.esdm.io) 0.15.0 model, in YAML, of the whole UniCore domain: eight bounded contexts, written
-context by context. It describes the code as it is (for `holder` and `library`, the implementations `bc-holder` and
-`bc-library` on ArchitectureKit and EventSourcingDB, which replaced `agent_holder` and `agent_library`): aggregates,
-commands, events, invariants, read models, queries, actors, policies and scenarios. Annotations (`unicore.*`) link every
-element to the code. The tests of each crate load the model and compare it with the code. The scenarios are the
-specification that a second implementation on ArchitectureKit and EventSourcingDB is tested against, and the model is a
-reference for readers of the domain. The migration plan and its state are in [`MIGRATION.md`](MIGRATION.md).
+context by context. It describes the code as it is (for `holder`, `library` and `key-management`, the implementations
+`bc-holder`, `bc-library` and `bc-key-management` on ArchitectureKit and EventSourcingDB, which replaced `agent_holder`,
+`agent_library` and `agent_kms`): aggregates, commands, events, invariants, read models, queries, actors, policies and
+scenarios. Annotations (`unicore.*`) link every element to the code. The tests of each crate load the model and compare
+it with the code. The scenarios are the specification that a second implementation on ArchitectureKit and
+EventSourcingDB is tested against, and the model is a reference for readers of the domain. The migration plan and its
+state are in [`MIGRATION.md`](MIGRATION.md).
 
 ## Layout
 
 | Path | Content |
 | --- | --- |
-| `<context>/` | one directory per bounded context: `bounded-context.esdm.yaml` (language), `actors.esdm.yaml`, `queries.esdm.yaml`, `read-models.esdm.yaml`, one directory per aggregate (`aggregate`, `commands`, `events` and `feature` files), the features of the read models, `FINDINGS.md`, and for `library` `BEHAVIOUR-CHANGES.md` |
+| `<context>/` | one directory per bounded context: `bounded-context.esdm.yaml` (language), `actors.esdm.yaml`, `queries.esdm.yaml`, `read-models.esdm.yaml`, one directory per aggregate (`aggregate`, `commands`, `events` and `feature` files), the features of the read models, `FINDINGS.md`, and for `library` and `key-management` `BEHAVIOUR-CHANGES.md` |
 | `integration/` | what spans contexts: 13 policies, 10 event handlers, 1 context mapping; files named `<context>-policies`, `<context>-event-handlers` and `<context>-context-mappings`, by the context they belong to |
 | `domain.esdm.yaml`, `external-systems.esdm.yaml` | the domain and the external systems of the holder; `event-publishing/external-systems.esdm.yaml` has those of event publishing |
 | `schemas/` | the ESDM schemas of version 0.15.0, which the files declare |
@@ -29,7 +30,7 @@ Counts are taken from the files. Scenarios are those of aggregates plus those of
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | [Holder](holder/) | `bc-holder` | 3 | 6 | 7 | 29 + 16 | [`FINDINGS.md`](FINDINGS.md) (also the conventions) | [`BEHAVIOUR-CHANGES.md`](BEHAVIOUR-CHANGES.md) |
 | [Library](library/) | `bc-library` | 2 | 23 | 21 | 157 + 19 | [`library/FINDINGS.md`](library/FINDINGS.md) | [`library/BEHAVIOUR-CHANGES.md`](library/BEHAVIOUR-CHANGES.md) |
-| [Key management](key-management/) | `agent_kms` | 2 | 5 | 5 | 38 + 13 | [`key-management/FINDINGS.md`](key-management/FINDINGS.md) | none |
+| [Key management](key-management/) | `bc-key-management` | 2 | 5 | 5 | 38 + 13 | [`key-management/FINDINGS.md`](key-management/FINDINGS.md) | [`key-management/BEHAVIOUR-CHANGES.md`](key-management/BEHAVIOUR-CHANGES.md) |
 | [Identity](identity/) | `agent_identity` | 4 | 25 | 25 | 167 + 49 | [`identity/FINDINGS.md`](identity/FINDINGS.md) | none |
 | [Authorization](authorization/) | `agent_authorization` | 4 | 8 | 8 | 51 + 20 | [`authorization/FINDINGS.md`](authorization/FINDINGS.md) | none |
 | [Verification](verification/) | `agent_verification` | 1 | 3 | 5 | 20 + 10 | [`verification/FINDINGS.md`](verification/FINDINGS.md) | none |
@@ -67,11 +68,11 @@ The contexts were modelled one after the other and differ in these ways.
 
 | Topic | What differs |
 | --- | --- |
-| Failures of external calls | In `holder` and `key-management`, constraints on the command, without scenarios; the unit tests of the crates cover them. In `identity`, `authorization`, `verification` and `issuance`, an invariant per error variant that refuses the command, with scenarios against fakes; outcomes that do not refuse are scenarios too. `event-publishing` has no external call in the aggregate; delivery to webhook receivers and NATS is the side effect of event handlers, without scenarios. `library` has no external call. |
+| Failures of external calls | In `holder` and `key-management`, constraints on the command, without scenarios; the tests of the crates cover them (in `key-management` the database tests of `bc-key-management`, against a fake provider). In `identity`, `authorization`, `verification` and `issuance`, an invariant per error variant that refuses the command, with scenarios against fakes; outcomes that do not refuse are scenarios too. `event-publishing` has no external call in the aggregate; delivery to webhook receivers and NATS is the side effect of event handlers, without scenarios. `library` has no external call. |
 | Error variants and invariants | Every invariant names one error variant of the code in its rule (`event-publishing` shares one invariant between two variants). Only the tests of `authorization`, `verification`, `event-publishing` and `issuance` check that each error variant is named by exactly one invariant. |
-| Implementation checked | `holder` and `library`: `bc-holder` and `bc-library`, the new implementations, alone; until their cut-overs also `agent_holder` and `agent_library`, with tested lists of known differences. Where they differ from the code they replaced is in their `BEHAVIOUR-CHANGES.md`. All others: the `cqrs-es` implementation, no known differences. |
-| Event types of EventSourcingDB | Only `holder` and `library` have them (`cloudevents.type`), and no `unicore.event-type` or `unicore.event-version`. The others decide them with the new implementation. |
-| Reading the read models | Through the HTTP API of `agent_api_http` where a route answers (`key-management`, `identity`, `verification`, `event-publishing`, `issuance`; in `authorization` the consent page only), as the services read the views where none does; `holder` and `library` through the projections of `bc-holder` and `bc-library`, answered in the shape of the HTTP API. The query results are not checked against schemas in any context. |
+| Implementation checked | `holder`, `library` and `key-management`: `bc-holder`, `bc-library` and `bc-key-management`, the new implementations, alone; until their cut-overs also `agent_holder`, `agent_library` and `agent_kms`, with tested lists of known differences. Where they differ from the code they replaced is in their `BEHAVIOUR-CHANGES.md`. All others: the `cqrs-es` implementation, no known differences. |
+| Event types of EventSourcingDB | Only `holder`, `library` and `key-management` have them (`cloudevents.type`), and no `unicore.event-type` or `unicore.event-version`. The others decide them with the new implementation. |
+| Reading the read models | Through the HTTP API of `agent_api_http` where a route answers (`identity`, `verification`, `event-publishing`, `issuance`; in `authorization` the consent page only), as the services read the views where none does; `holder`, `library` and `key-management` through the projections of `bc-holder`, `bc-library` and `bc-key-management`, answered in the shape of the HTTP API, and `library` and `key-management` also through the HTTP API. The query results are not checked against schemas in any context. |
 | Policies | "As is, not a subscriber" in `holder`, `identity`, `authorization`, `verification` and `issuance`. `derive-credential-configurations-from-templates` is the only one that follows another context's events (`TemplateReaction`, a projection of ArchitectureKit on the template events in EventSourcingDB, which the application runs). |
 | Integration events | `library`, `identity`, `verification` and `issuance` have `publish-<context>-integration-events`; `event-publishing` has `forward-<context>-integration-events` for each of them. `holder`, `key-management`, `authorization` and the events of `event-publishing` itself have none. |
 | Cross-context relations | One context mapping, `issuance-conforms-to-library-templates`. The linter warns about a mapping that no policy, event handler or read model crosses, so the other relations (calls, ports, reads of views) are named in constraints, in actors and in the section "Relations to other contexts" of each `FINDINGS.md`. |
@@ -86,11 +87,11 @@ The contexts were modelled one after the other and differ in these ways.
 
 | Key | On | Contexts | Checked by |
 | --- | --- | --- | --- |
-| `unicore.rust-type` | aggregates, commands, events | all | name inventory (`model_conformance::inventory`); none in `holder` and `library` |
-| `unicore.aggregate-type` | aggregates | all; in `holder` and `library` the aggregate types of the removed crates | name inventory; none in `holder` and `library` |
-| `unicore.event-type` | events | all but `holder` and `library` | name inventory (`event-publishing` with the mapping to its kebab-case stored names) |
-| `unicore.event-version` | events | all but `holder` and `library` | none |
-| `cloudevents.type` | events | `holder`, `library` | `event_types_are_those_of_the_model` in `bc-holder`, `names_are_those_of_the_model` in `bc-library` |
+| `unicore.rust-type` | aggregates, commands, events | all | name inventory (`model_conformance::inventory`); none in `holder`, `library` and `key-management` |
+| `unicore.aggregate-type` | aggregates | all; in `holder`, `library` and `key-management` the aggregate types of the removed crates | name inventory; none in `holder`, `library` and `key-management` |
+| `unicore.event-type` | events | all but `holder`, `library` and `key-management` | name inventory (`event-publishing` with the mapping to its kebab-case stored names) |
+| `unicore.event-version` | events | all but `holder`, `library` and `key-management` | none |
+| `cloudevents.type` | events | `holder`, `library`, `key-management` | `event_types_are_those_of_the_model` in `bc-holder`, `names_are_those_of_the_model` in `bc-library` and `bc-key-management` |
 | `unicore.operation` | commands, queries | commands: all; queries: all but `authorization`, where the services read the views | none |
 | `unicore.openapi-operation-id` | commands, queries | all | none |
 | `unicore.rust-views` | read models | all | none |
@@ -114,7 +115,7 @@ Conformance tests, one set per crate, in the module `conformance` of each. They 
 file can fail the tests of any context:
 
 ```sh
-cargo test -p model-conformance -p agent_kms -p agent_identity -p agent_authorization -p agent_verification \
+cargo test -p model-conformance -p bc-key-management -p agent_identity -p agent_authorization -p agent_verification \
   -p bc-event-publishing -p agent_issuance -p bc-library -p bc-holder conformance
 ```
 
@@ -123,12 +124,12 @@ context, so they start an EventSourcingDB: the binary that `EVENTSOURCINGDB_BINA
 
 The crates have tests that, with names that vary a little by crate:
 
-- compare the names of aggregates, commands and events with the code (`<aggregate>_names_match`; in `bc-holder` and
-  `bc-library` the event types and, in `bc-library`, the commands);
+- compare the names of aggregates, commands and events with the code (`<aggregate>_names_match`; in `bc-holder`,
+  `bc-library` and `bc-key-management` the event types and, in `bc-library` and `bc-key-management`, the commands);
 - run every scenario of every aggregate against the code (`<aggregate>_behaves_as_modelled`);
 - answer every read-model scenario (`<read model>_answer_as_modelled`);
 - validate the data of every scenario against the schemas of the model (`scenario_data_match_the_schemas`; in
-  `bc-holder` and `bc-library` also against the schemas the store registers);
+  `bc-holder`, `bc-library` and `bc-key-management` also against the schemas the store registers);
 - fail on an aggregate, read model, feature, invariant, command, event or query that no test runs
   (`every_<context>_aggregate_and_read_model_is_tested`).
 
@@ -150,8 +151,8 @@ of states and read models, and the annotations marked "none" in the table above.
 ## How to add or change something
 
 1. Change the YAML next to the aggregate it belongs to. Keep the names and annotations above: a new command or event
-   needs `unicore.rust-type`, and an event `unicore.event-type` and `unicore.event-version` (in `holder` and `library`,
-   `cloudevents.type` instead).
+   needs `unicore.rust-type`, and an event `unicore.event-type` and `unicore.event-version` (in `holder`, `library` and
+   `key-management`, `cloudevents.type` instead).
 2. Add scenarios that exercise it. Every invariant, command, event and query needs one, or the coverage test fails.
    Placeholders must be known to the test of the context.
 3. Run `esdm lint -d model`; it must print nothing.

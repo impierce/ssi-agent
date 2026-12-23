@@ -100,7 +100,7 @@ impl LibraryError {
         Self::Store(match error {
             ReadError::Transient(error) => StoreFailure::Unavailable(error),
             ReadError::Permanent(error @ Permanent::Unverified(_)) => StoreFailure::Unverified(error),
-            ReadError::Permanent(error) => StoreFailure::Unexpected(error),
+            ReadError::Permanent(error) => StoreFailure::Unexpected(Box::new(error)),
             ReadError::EmptyRange(range) => StoreFailure::OutcomeUnknown(range.to_string()),
         })
     }

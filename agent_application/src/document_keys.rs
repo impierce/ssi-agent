@@ -1,24 +1,25 @@
-//! The identity's `did:web` document and the Key Management System, wired to each other through their ports: the
-//! document adds and signs with the KMS's keys, and the KMS asks the document before it deletes one.
+//! The identity's `did:web` document and the key management context, wired to each other through the ports the
+//! identity context owns (`KeySource`) and the key management context owns (`KeyUsage`): the document adds and signs
+//! with the context's keys, and the context asks the document before it deletes one.
 
 use agent_identity::document::key_source::{KeySource, KeySourceError};
 use agent_identity::document::keys::verification_method_of_key;
 use agent_identity::state::IdentityState;
-use agent_kms::key::service::{signing_key, SigningKeyError};
-use agent_kms::key::usage::KeyUsage;
-use agent_kms::KmsState;
 use async_trait::async_trait;
+use bc_key_management::facade::{KeyManagement, SigningKeyError};
+use bc_key_management::usage::{KeyUsage, KeyUsageError};
 use identity_kit::keys::{KeySigner, KeyStore};
-use shared_kernel::cqrs_es::persist::PersistenceError;
 use std::sync::Arc;
 
-/// The keys of the Key Management System, as the keys the `did:web` document adds.
-pub(crate) struct KmsKeySource(pub Arc<KmsState>);
+/// The keys of the key management context, as the keys the `did:web` document adds. A key is read from its events, so
+/// a key created by a request that has answered can be added and signs.
+pub(crate) struct KmsKeySource(pub Arc<KeyManagement>);
 
 #[async_trait]
 impl KeySource for KmsKeySource {
     async fn key(&self, id: &str) -> Result<KeySigner<Arc<dyn KeyStore>>, KeySourceError> {
-        signing_key(&self.0, id)
+        self.0
+            .signing_key(id)
             .await
             .map_err(|error| key_source_error(id, error))
     }
@@ -34,7 +35,7 @@ fn key_source_error(id: &str, error: SigningKeyError) -> KeySourceError {
             id,
             reason: error.to_string(),
         },
-        SigningKeyError::Provider(_) | SigningKeyError::Persistence(_) => KeySourceError::Unavailable {
+        SigningKeyError::Provider(_) | SigningKeyError::Store(_) => KeySourceError::Unavailable {
             id,
             reason: error.to_string(),
         },
@@ -46,8 +47,10 @@ pub(crate) struct DocumentKeyUsage(pub Arc<IdentityState>);
 
 #[async_trait]
 impl KeyUsage for DocumentKeyUsage {
-    async fn user(&self, id: &str) -> Result<Option<String>, PersistenceError> {
-        let method = verification_method_of_key(&self.0, id).await?;
+    async fn user(&self, id: &str) -> Result<Option<String>, KeyUsageError> {
+        let method = verification_method_of_key(&self.0, id)
+            .await
+            .map_err(|error| KeyUsageError(error.to_string()))?;
         Ok(method.map(|method| method.to_string()))
     }
 }
@@ -55,7 +58,8 @@ impl KeyUsage for DocumentKeyUsage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_kms::key_provider::aggregate::KeyProviderType;
+    use bc_key_management::values::KeyProviderType;
+    use eventsourcingdb::StoreFailure;
     use identity_kit::keys::KeyStoreError;
 
     fn failure() -> std::io::Error {
@@ -63,13 +67,13 @@ mod tests {
     }
 
     #[test]
-    fn tells_kms_errors_apart_by_whether_asking_again_can_help() {
+    fn tells_key_management_errors_apart_by_whether_asking_again_can_help() {
         let errors = [
             SigningKeyError::NotFound("key-id".to_string()),
             SigningKeyError::Unsupported(KeyProviderType::AwsKmsAmbient),
             SigningKeyError::Unusable(KeyStoreError::backend(failure())),
             SigningKeyError::Provider(KeyStoreError::backend(failure())),
-            SigningKeyError::Persistence(PersistenceError::UnknownError(Box::new(failure()))),
+            SigningKeyError::Store(StoreFailure::Conflict),
         ];
 
         let kinds: Vec<&str> = errors

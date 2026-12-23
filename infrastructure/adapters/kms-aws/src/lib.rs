@@ -3,9 +3,6 @@
 //! Credentials and region are resolved through the standard AWS chain: environment variables, shared config files,
 //! container or instance roles. Nothing about the AWS account is stored in `UniCore`.
 
-use agent_kms::adapter::{
-    ConnectionError, KeyProviderAdapter, KeyRefusal, ProviderKey, ProviderKeyState, ProviderKeys,
-};
 use async_trait::async_trait;
 use aws_config::{timeout::TimeoutConfig, BehaviorVersion};
 use aws_sdk_kms::{
@@ -13,6 +10,9 @@ use aws_sdk_kms::{
     error::{ProvideErrorMetadata, SdkError},
     types::{KeyState, Tag},
     Client,
+};
+use bc_key_management::adapter::{
+    ConnectionError, KeyProviderAdapter, KeyRefusal, ProviderKey, ProviderKeyState, ProviderKeys,
 };
 use futures::{stream, StreamExt as _, TryStreamExt as _};
 use identity_kit::{

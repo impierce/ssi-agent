@@ -11,7 +11,6 @@ use agent_issuance::{
     offer::aggregate::Offer as IssuanceOffer, public_offer::aggregate::PublicOffer, reissuance::aggregate::Reissuance,
     server_config::aggregate::ServerConfig, status_list::aggregate::StatusListAggregate,
 };
-use agent_kms::{key::aggregate::Key, key_provider::aggregate::KeyProviders};
 use agent_store::event_verification::RawStoredEvent;
 pub use agent_store::event_verification::{EventVerificationError, EventVerificationReport, EventVerifier};
 use agent_verification::authorization_request::aggregate::AuthorizationRequest;
@@ -47,15 +46,16 @@ static CORE_EVENT_VERIFIERS: LazyLock<[EventVerifier; 24]> = LazyLock::new(|| {
         EventVerifier::new("received_offer", retired),
         EventVerifier::for_aggregate::<AuthorizationRequest>(),
         EventVerifier::for_aggregate::<EventPublisher>(),
-        EventVerifier::for_aggregate::<KeyProviders>(),
-        EventVerifier::for_aggregate::<Key>(),
+        EventVerifier::new("key_providers", retired),
+        EventVerifier::new("key", retired),
     ]
 });
 
 /// Accepts an event of an aggregate type no context reads any more: the events of the `cqrs-es` implementations of the
-/// holder context (`holder_credential`, `presentation`, `received_offer`) and of the library context (`template`,
-/// `catalog`), which stay in an event store written before the context moved to EventSourcingDB. They are neither read
-/// nor carried over, so they cannot be incompatible, and an event store that holds them still becomes ready.
+/// holder context (`holder_credential`, `presentation`, `received_offer`), of the library context (`template`,
+/// `catalog`) and of the key management context (`key_providers`, `key`), which stay in an event store written before
+/// the context moved to EventSourcingDB. They are neither read nor carried over, so they cannot be incompatible, and
+/// an event store that holds them still becomes ready.
 fn retired(_: &RawStoredEvent) -> Result<(), String> {
     Ok(())
 }
@@ -103,7 +103,7 @@ mod tests {
     }
 
     #[test]
-    fn persisted_key_events_are_recognized_by_core_verification() {
+    fn retired_key_events_are_accepted_unread() {
         let report = verify_events_with(
             [RawStoredEvent {
                 aggregate_type: "key".to_string(),
