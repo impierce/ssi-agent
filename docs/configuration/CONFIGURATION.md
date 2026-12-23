@@ -421,7 +421,10 @@ answers and log lines of a refused write and for the first start, on 2026-12-10 
 - A first start writes events of its own: 11 with the defaults of the `development` profile, one of the issuance
   context, one of the authorization context and nine of the identity context.
 - A UniCore that has started on the database before starts again on the full database, since its start finds nothing
-  to change and writes nothing. It serves the routes that read, and every write is refused as above.
+  to change and writes nothing. It serves the routes that read, and every write is refused as above. If the credential
+  configurations have to be brought in line with the templates, for example after an update of UniCore, they stay as
+  they were, `Credential configurations do not follow the templates` is logged at `warn`, and the next start on a
+  database that accepts events makes up for it (by the code; not observed).
 - A UniCore that starts for the first time on a full database does not start. The process ends with exit code 1 at
   the first event its start has to write, with the message
   `Failed to prepare the server config of the issuance context: the database accepts no further events: the event capacity of the database is reached: transient failure: writing "/issuance/server-config/SERVER-CONFIG-001": The DB returned the error https://docs.eventsourcingdb.io/errors/capacity-exceeded with status 200 OK: capacity is exceeded: the events would take the store beyond the number of events its license permits`.

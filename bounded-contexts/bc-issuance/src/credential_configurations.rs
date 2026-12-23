@@ -38,6 +38,21 @@ pub struct CredentialConfigurationFailure {
     cause: StoreFailure,
 }
 
+impl CredentialConfigurationFailure {
+    /// Whether the database accepts no further events.
+    pub(crate) fn is_refused_write(&self) -> bool {
+        matches!(self.cause, StoreFailure::WritesRefused { .. })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn of(cause: StoreFailure) -> Self {
+        Self {
+            template_id: "t1".to_string(),
+            cause,
+        }
+    }
+}
+
 /// A conflict and a database that cannot be reached may pass, and so may a database that accepts no further events,
 /// as `ArchitectureKit` sorts it. So may a write whose outcome is unknown: the command is decided again on the server
 /// config as it is then, and its decider writes nothing for a change that is there. Any other failure will not pass.
@@ -526,10 +541,7 @@ mod tests {
     /// of the reaction applies the event again; a failure that will not pass ends the run.
     #[test]
     fn a_store_failure_has_the_category_the_run_of_the_reaction_acts_on() {
-        let failure = |cause| CredentialConfigurationFailure {
-            template_id: "t1".to_string(),
-            cause,
-        };
+        let failure = CredentialConfigurationFailure::of;
         assert_eq!(failure(StoreFailure::Conflict).category(), Some(Category::Transient));
         for cause in [WriteRefusal::CapacityExceeded, WriteRefusal::LicenseInvalid] {
             assert_eq!(

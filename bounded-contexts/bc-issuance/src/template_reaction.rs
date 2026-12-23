@@ -13,7 +13,8 @@
 //!
 //! A change of the server config that the store fails to make is a failure of the reaction at the event that asked
 //! for it ([`TemplateReactionError`]): the event is not shown as handled, and the kit applies it again after a failure
-//! that may pass, such as a conflict with another write to the server config, or ends the run.
+//! that may pass, such as a conflict with another write to the server config, or ends the run. The resync goes on when
+//! the database accepts no further events, so that an instance that starts then gets ready.
 
 use crate::credential_configurations::{CredentialConfigurationFailure, CredentialConfigurationProjection};
 use crate::facade::Issuance;
@@ -23,10 +24,11 @@ use bc_library::projections::TemplateItem;
 use bc_library::subjects::TEMPLATES;
 use bc_library::template::TemplateEvent;
 use chrono::{DateTime, Utc};
-use eventsourcingdb::Progress;
+use eventsourcingdb::{error_chain, Progress};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::Mutex;
+use tracing::warn;
 
 /// The name of the projection of the reaction, as `/readyz` and the log name it.
 pub const PROJECTION_NAME: &str = "issuance-template-reaction";
@@ -72,6 +74,34 @@ struct Folded {
     /// The last event folded: an event the reaction failed at is applied again, and is not folded twice.
     last: Option<Revision>,
     resynced: bool,
+    /// The database accepted no further events at the resync, which is done again before the next event.
+    resync_refused: bool,
+}
+
+impl Folded {
+    /// Takes the outcome of a resync. A database that accepts no further events refuses the write for as long as it is
+    /// full or its licence is invalid, which would keep the instance unready although it serves everything it can, so
+    /// the reaction goes on without it.
+    fn resynced(
+        &mut self,
+        outcome: Result<(), CredentialConfigurationFailure>,
+    ) -> Result<(), CredentialConfigurationFailure> {
+        self.resync_refused = match outcome {
+            Err(failure) if failure.is_refused_write() => {
+                warn!(
+                    error = error_chain(&failure),
+                    "Credential configurations do not follow the templates"
+                );
+                true
+            }
+            outcome => {
+                outcome?;
+                false
+            }
+        };
+        self.resynced = true;
+        Ok(())
+    }
 }
 
 pub struct TemplateReaction {
@@ -120,14 +150,15 @@ impl TemplateReaction {
     }
 
     /// Converges the configurations to the templates folded so far, once, and shows `start` as handled. A resync
-    /// that fails is not done: the next call converges again.
+    /// that fails is not done: the next call converges again. One the database refused because it accepts no further
+    /// events is done as far as the progress goes, and the next call converges again as well.
     async fn resync(&self, folded: &mut Folded) -> Result<(), CredentialConfigurationFailure> {
-        if folded.resynced {
+        if folded.resynced && !folded.resync_refused {
             return Ok(());
         }
         let templates: Vec<_> = folded.templates.values().map(|item| item.template.clone()).collect();
-        self.projection.resync(&templates).await?;
-        folded.resynced = true;
+        let outcome = self.projection.resync(&templates).await;
+        folded.resynced(outcome)?;
         if let Some(start) = self.start {
             self.progress.handled(start);
         }
@@ -192,5 +223,38 @@ impl Projection for TemplateReaction {
             }
         };
         Ok(self.step(event.id, &event.subject, decoded).await?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eventsourcingdb::{StoreFailure, WriteRefusal};
+
+    /// A full database must not keep an instance unready; the resync is owed until a later one succeeds.
+    #[test]
+    fn a_resync_the_database_refuses_is_done_and_still_owed() {
+        for cause in [WriteRefusal::CapacityExceeded, WriteRefusal::LicenseInvalid] {
+            let mut folded = Folded::default();
+            let refused = CredentialConfigurationFailure::of(StoreFailure::WritesRefused {
+                cause,
+                source: "the database refused the write".into(),
+            });
+
+            folded.resynced(Err(refused)).unwrap();
+            assert!(folded.resynced && folded.resync_refused);
+
+            folded.resynced(Ok(())).unwrap();
+            assert!(folded.resynced && !folded.resync_refused);
+        }
+    }
+
+    #[test]
+    fn a_resync_that_fails_otherwise_is_not_done() {
+        let mut folded = Folded::default();
+        let conflict = CredentialConfigurationFailure::of(StoreFailure::Conflict);
+
+        assert!(folded.resynced(Err(conflict)).is_err());
+        assert!(!folded.resynced);
     }
 }
