@@ -7,7 +7,7 @@ use crate::access::Access;
 use crate::access_token::AccessTokenClaims;
 use crate::credential::{CredentialExpiry, Status};
 use crate::error::{CredentialError, OfferError};
-use crate::eventsourcingdb_tests::{stored, stored_types, Hold};
+use crate::eventsourcingdb_tests::{stored, stored_types, write_unreadable, Hold};
 use crate::facade::{Issuance, Settings};
 use crate::flows::{BatchRow, CredentialEndpointError, InvalidRequest, IssueError, NewCredential, ReissueRequest};
 use crate::offer::DeliveryMethod;
@@ -238,6 +238,24 @@ async fn a_credential_is_created_and_offered_once_per_offer() {
         .await
         .iter()
         .all(|event| !event.subject().contains("offer-1")));
+}
+
+/// The route is public, and an offer has an event per issuance.
+#[tokio::test]
+#[serial_test::serial]
+async fn an_offer_is_served_by_reference_without_reading_its_events() {
+    let database = Database::start().await;
+    let issuance = start(&database).await;
+    issuance
+        .create_offer(&Access::internal(), "offer-1", vec![TEMPLATE.to_string()], None)
+        .await
+        .unwrap();
+    issuance.wait_for_read_models(&stored(&database).await).await.unwrap();
+    write_unreadable(&database, crate::subjects::offer("offer-1").as_str()).await;
+
+    assert!(issuance.offer(&Access::internal(), "offer-1").await.is_err());
+    assert!(issuance.credential_offer("offer-1").await.unwrap().is_some());
+    assert!(issuance.credential_offer("unknown").await.unwrap().is_none());
 }
 
 #[tokio::test]

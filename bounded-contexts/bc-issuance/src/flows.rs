@@ -1266,8 +1266,8 @@ impl Issuance {
         Ok(self.record_public_offer(access, offer_id, template_id).await?)
     }
 
-    /// The ID of the last event of `subject`, if it has any.
-    async fn last_event_id(&self, subject: &Subject) -> Result<Option<String>, StoreFailure> {
+    /// The last event of `subject`, if it has any.
+    pub(crate) async fn last_event(&self, subject: &Subject) -> Result<Option<StoredEvent>, StoreFailure> {
         use architecturekit::{Order, ReadOptions, Subjects};
 
         let subjects = Subjects::exact(subject.clone());
@@ -1277,11 +1277,8 @@ impl Issuance {
         };
         let events = self.inner.store.read(&subjects, &options).await.map_err(read_failure)?;
         let mut events = std::pin::pin!(events);
-        match events.next().await {
-            Some(Ok(event)) => Ok(Some(event.id().to_string())),
-            Some(Err(error)) => Err(read_failure(error)),
-            None => Ok(None),
-        }
+        let last = events.next().await;
+        last.transpose().map_err(read_failure)
     }
 
     /// The offer `offer_id` once it has credentials: its state if it has them, or else the state after the next event
@@ -1296,7 +1293,7 @@ impl Issuance {
 
         let until = tokio::time::Instant::now() + timeout;
         let subject = subjects::offer(offer_id);
-        let last = self.last_event_id(&subject).await?;
+        let last = self.last_event(&subject).await?.map(|event| event.id().to_string());
         self.inner
             .services
             .observation_point(ObservationPoint::LastEventRead)
