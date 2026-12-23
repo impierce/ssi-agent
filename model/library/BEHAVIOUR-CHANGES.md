@@ -79,14 +79,16 @@ Each entry is fixed in `bc-library` only. `agent_library` keeps the behaviour un
   `rebuilds_the_read_models_on_a_new_start`).
 - **Scenarios:** `list-catalogs-newest-first`, `list-leaves-out-deleted-catalogs`, `read-catalog-with-added-and-removed-templates`, `read-catalog-with-a-template-added-twice`, `read-private-catalog`
 
-### L-B-16: `replace-content` keeps a display whose stored value changes
+### L-B-16: `replace-content` keeps a display whose name is emptied
 
 - **Type:** bug fix
 - **Before:** `replace-content` publishes the event of a field only if the public content of the template changes.
   A display rendered alike is dropped: replacing an explicit name equal to the title by an empty name keeps the
   explicit name, so a later change of the title does not reach readers of the display.
-- **After:** the event of the display is also published when the stored display changes. The other fields are
-  decided as before.
+- **After:** the event of the display is also published when an explicit name is replaced by an empty one. The reverse,
+  an empty name or no display replaced by a name equal to the title, publishes nothing, as before: public content
+  always spells the name out, and keeping it would detach the display from later titles. The other fields are decided
+  as before.
 - **Over HTTP:** not reachable; no route sends `replace-content`.
 - **Scenarios:** `replace-content-clearing-display-name`
 
