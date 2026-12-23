@@ -941,6 +941,9 @@ impl Issuance {
     /// `GET /ietf-oauth-token-status-list/<status_list_id>`: the list as a Status List Token, signed now, with `sub` its
     /// URL and `iat` the time of the clock; `None` for a list never created, and for an ID that is no ID of a list.
     ///
+    /// Public, so it reads one event however long the history of the list is: every event of a list carries all of it.
+    /// The `status-lists` read model could lag, and show a revoked credential as valid.
+    ///
     /// # Errors
     ///
     /// If the store fails, the URL cannot be built or the token cannot be signed.
@@ -948,14 +951,15 @@ impl Issuance {
         let Ok(id) = StatusListId::new(status_list_id) else {
             return Ok(None);
         };
-        let state: StatusListState = self.inner.load(&subjects::status_list(&id)).await?;
-        let Some(item) = queries::status_list(&state) else {
+        let Some(event) = self.last_event(&subjects::status_list(&id)).await? else {
             return Ok(None);
         };
+        let state = architecturekit::step_stored(&StatusListState::default(), &event)
+            .map_err(|error| load_failure(error.into()))?;
         signed_token(
             self.inner.status_list_signer.as_ref(),
             &id,
-            item.list,
+            state.list,
             self.inner.services.now(),
         )
         .await
@@ -1286,8 +1290,11 @@ impl Issuance {
         Ok(queries::list_offers(&self.inner.offers.view).await)
     }
 
-    /// `GET /openid4vci/credential-offer/<offer_id>`: the offer by value, from the states of the offer and of its public
-    /// offer; `None` for an offer never created and for a public offer that is offline or deleted. Public.
+    /// `GET /openid4vci/credential-offer/<offer_id>`: the offer by value; `None` for an offer never created and for a
+    /// public offer that is offline or deleted.
+    ///
+    /// Public, and an offer has an event per issuance, so the offer is read from the `offers` read model, and from its
+    /// events only while the read model does not show it. Whether a public offer is online is read from its events.
     ///
     /// # Errors
     ///
@@ -1296,8 +1303,14 @@ impl Issuance {
         &self,
         offer_id: &str,
     ) -> Result<Option<oid4vci::credential_offer::CredentialOfferParameters>, StoreFailure> {
+        use architecturekit::KeyedView as _;
+
         let public_offer: PublicOffer = self.inner.load(&subjects::public_offer(offer_id)).await?;
-        let offer: Offer = self.inner.load(&subjects::offer(offer_id)).await?;
+        let Ok(shown) = self.inner.offers.view.get(offer_id).await;
+        let offer: Offer = match shown {
+            Some(offer) => offer,
+            None => self.inner.load(&subjects::offer(offer_id)).await?,
+        };
         Ok(queries::credential_offer(&offer, &public_offer))
     }
 
