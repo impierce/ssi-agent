@@ -537,6 +537,53 @@ mod tests {
             .unwrap()
     }
 
+    /// An EdDSA key UniCore has never been configured with, standing in for an attacker's own key. It is a
+    /// self-describing `did:jwk`, so UniCore's resolver resolves it from the token header alone, as it does any
+    /// `did:key`/`did:jwk`/`did:web`. Used by the security regression tests to forge a JWT UniCore must reject.
+    pub struct ForeignKey {
+        signing: ed25519_dalek::SigningKey,
+        did: String,
+    }
+
+    impl ForeignKey {
+        /// A deterministic foreign key, so the tests need no randomness.
+        pub fn new() -> Self {
+            use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+
+            let signing = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+            let x = URL_SAFE_NO_PAD.encode(signing.verifying_key().to_bytes());
+            // JCS form (members sorted, no whitespace), as `did:jwk` derives it.
+            let jwk = format!(r#"{{"crv":"Ed25519","kty":"OKP","x":"{x}"}}"#);
+            let did = format!("did:jwk:{}", URL_SAFE_NO_PAD.encode(jwk.as_bytes()));
+            Self { signing, did }
+        }
+
+        /// The verification method id to put in a JWT `kid` header.
+        pub fn kid(&self) -> String {
+            format!("{}#0", self.did)
+        }
+
+        /// The DID of this key, usable as an `iss`/`sub`/holder identifier.
+        pub fn did(&self) -> &str {
+            &self.did
+        }
+
+        /// A JWT signed with this foreign key, its `kid` naming the key. The claims are passed verbatim.
+        pub fn sign(&self, claims: serde_json::Value) -> String {
+            use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+            use ed25519_dalek::Signer as _;
+
+            let header = json!({ "alg": "EdDSA", "typ": "JWT", "kid": self.kid() });
+            let signing_input = format!(
+                "{}.{}",
+                URL_SAFE_NO_PAD.encode(serde_json::to_vec(&header).unwrap()),
+                URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap()),
+            );
+            let signature = self.signing.sign(signing_input.as_bytes());
+            format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(signature.to_bytes()))
+        }
+    }
+
     #[test]
     fn null_bytes_are_detected_in_every_spelling() {
         let uri = |raw: &str| raw.parse::<http::Uri>().unwrap();
