@@ -21,6 +21,7 @@ members = [
 
     "infrastructure/stores/mongodb",
     "infrastructure/adapters/kms-aws",
+    "infrastructure/adapters/kms-pkcs11",
     "infrastructure/adapters/kms-stackit",
     "infrastructure/adapters/verification-authorization",
 ]
@@ -112,3 +113,7 @@ url = "2.5"
 utoipa = { version = "6", features = ["axum_extras", "chrono", "url", "yaml"] }
 uuid = { version = "1.4", features = ["v4", "fast-rng", "serde"] }
 wiremock = "0.6"
+
+# Until identity-kit is released with https://github.com/impierce/identity-kit/pull/227.
+[patch.crates-io]
+identity-kit = { git = "https://github.com/impierce/identity-kit", branch = "claude/project-thread-7xvx7s" }

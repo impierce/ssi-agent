@@ -4361,6 +4361,7 @@ components:
       - in_memory
       - aws_kms_ambient
       - stackit_kms
+      - pkcs11
     KeyProviderTypeRequest:
       type: object
       required:

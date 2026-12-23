@@ -136,6 +136,10 @@ pub struct ApplicationConfiguration {
     /// through `UNICORE__STACKIT_FEDERATED_TOKEN_FILE`; defaults to where STACKIT's own SDKs look for it.
     #[config(default = r#"PathBuf::from("/var/run/secrets/stackit.cloud/serviceaccount/token")"#)]
     pub stackit_federated_token_file: PathBuf,
+    /// The HSM whose keys the `pkcs11` key provider uses. Only set here, never through the API, since the module is code
+    /// that is loaded into this process.
+    #[config(default)]
+    pub pkcs11: Option<Pkcs11Config>,
     #[config(
         default = r#"{
             let public_url = Self::fn_public_url(provisioned_config, application_profile).unwrap();
@@ -533,6 +537,16 @@ pub enum EventStoreType {
 #[derive(Debug, Deserialize, Clone)]
 pub struct EventStorePostgresConfig {
     pub connection_string: String,
+}
+
+/// A token of an HSM, reached through the PKCS#11 module of its vendor.
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
+pub struct Pkcs11Config {
+    /// The path of the vendor's shared library.
+    pub module: PathBuf,
+    pub token_label: String,
+    /// The file with the PIN of the token's user, read when `UniCore` connects to the HSM.
+    pub pin_file: PathBuf,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
@@ -1593,6 +1607,42 @@ mod tests {
                 .unwrap()
                 .deployment_alias
         })
+    }
+
+    #[test]
+    #[serial]
+    fn reads_the_hsm_from_the_environment() {
+        let variables = [
+            ("UNICORE__PKCS11__MODULE", Some("/opt/hsm/libpkcs11.so")),
+            ("UNICORE__PKCS11__TOKEN_LABEL", Some("unicore")),
+            ("UNICORE__PKCS11__PIN_FILE", Some("/run/secrets/hsm-pin")),
+        ];
+
+        let pkcs11 = temp_env::with_vars(variables, || {
+            let provisioned_config = config::Config::builder()
+                .add_source(config::File::from_str(
+                    r#"
+                        event_store:
+                            type: "in_memory"
+                    "#,
+                    config::FileFormat::Yaml,
+                ))
+                .add_source(config::Environment::with_prefix("UNICORE").separator("__"))
+                .build()
+                .unwrap();
+            ApplicationConfiguration::load(provisioned_config, ApplicationProfile::Development)
+                .unwrap()
+                .pkcs11
+        });
+
+        assert_eq!(
+            pkcs11,
+            Some(Pkcs11Config {
+                module: PathBuf::from("/opt/hsm/libpkcs11.so"),
+                token_label: "unicore".to_string(),
+                pin_file: PathBuf::from("/run/secrets/hsm-pin"),
+            })
+        );
     }
 
     #[test]

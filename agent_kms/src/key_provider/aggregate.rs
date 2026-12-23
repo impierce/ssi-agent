@@ -21,6 +21,8 @@ pub enum KeyProviderType {
     /// STACKIT KMS, in a key ring of a STACKIT project, signed in to with the workload identity of the environment
     /// `UniCore` runs in.
     StackitKms,
+    /// The keys of one token of an HSM, reached through the PKCS#11 module this instance is configured with.
+    Pkcs11,
 }
 
 impl KeyProviderType {
