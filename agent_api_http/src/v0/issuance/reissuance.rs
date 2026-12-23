@@ -197,7 +197,7 @@ mod tests {
         body::{self, Body},
         http::{self, header, Method, Request},
     };
-    use oid4vci::credential_offer::AuthorizationCode;
+    use oid4vci::credential_offer::PreAuthorizedCode;
     use serde_json::{json, Value};
     use serial_test::serial;
     use tower::ServiceExt;
@@ -423,16 +423,19 @@ mod tests {
             .await
             .unwrap();
 
+        // The offer of a template with default holder authorization has a Pre-Authorized Code grant only.
+        let offer = query_handler(offer_id, &state.query.offer).await.unwrap().unwrap();
+
         let mut authorization_app = authorization::router((authorization_state, state.clone()));
         let access_token = token(
             &mut authorization_app,
-            false,
+            true,
             (
-                Some(AuthorizationCode {
-                    issuer_state: Some(offer_id.to_string()),
-                    authorization_server: None,
-                }),
                 None,
+                Some(PreAuthorizedCode {
+                    pre_authorized_code: offer.pre_authorized_code,
+                    ..Default::default()
+                }),
             ),
         )
         .await;

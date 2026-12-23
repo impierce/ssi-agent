@@ -12,7 +12,7 @@ use agent_shared::{
 };
 use jsonwebtoken;
 use oid4vc_core::jwt;
-use oid4vci::{token_request::TokenRequest, token_response::TokenResponse};
+use oid4vci::{credential_offer::GrantType, token_request::TokenRequest, token_response::TokenResponse};
 use thiserror::Error;
 use tracing::warn;
 
@@ -37,6 +37,8 @@ pub enum TokenIssuanceError {
     InvalidPreAuthorizedCodeError,
     #[error("Public offer is inactive or deleted.")]
     InactivePublicOfferError,
+    #[error("The offer does not exist or has no Authorization Code grant.")]
+    UnauthorizedOfferError,
 
     #[error("Missing access token")]
     MissingAccessTokenError,
@@ -74,6 +76,20 @@ impl TokenIssuanceService {
             // No public-offer record means this is a normal offer.
             None => true,
         })
+    }
+
+    /// Whether the offer exists and has an Authorization Code grant. The client chooses the `issuer_state` of its
+    /// authorization request, so without this check it could collect a Pre-Authorized Code offer without its code and
+    /// transaction code.
+    async fn has_authorization_code_grant(
+        issuance_state: &IssuanceState,
+        offer_id: &str,
+    ) -> Result<bool, TokenIssuanceError> {
+        let offer = public_query_handler(offer_id, &issuance_state.query.offer)
+            .await
+            .map_err(|err| TokenIssuanceError::Internal(err.to_string()))?;
+
+        Ok(offer.is_some_and(|offer| offer.grant_types.contains(&GrantType::AuthorizationCode)))
     }
 
     pub async fn issue_token(
@@ -158,6 +174,12 @@ impl TokenIssuanceService {
                     // This error should never happen, since we just redeemed the authorization code.
                     .ok_or(TokenIssuanceError::MissingAuthorizationCodeError)?
                     .issuer_state;
+
+                if let Some(offer_id) = issuer_state.as_deref() {
+                    if !Self::has_authorization_code_grant(issuance_state, offer_id).await? {
+                        return Err(UnauthorizedOfferError);
+                    }
+                }
 
                 (client_id, issuer_state, authorization_details)
             }
