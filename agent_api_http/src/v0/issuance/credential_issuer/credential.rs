@@ -818,7 +818,7 @@ pub mod tests {
             "exp": 99_999_999_999u64,
             "iat": 0,
             "jti": "forged-by-foreign-key",
-            "client_id": "attacker",
+            "client_id": attacker.did(),
             "issuer_state": OFFER_ID,
         }));
 
