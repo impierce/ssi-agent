@@ -33,18 +33,21 @@ actors:
 constraints:
   - name: created-by-the-route
     rule: >-
-      `POST /v0/authorization_requests` takes an optional `state` and an optional DCQL query; without `state` it
-      generates 64 random hexadecimal characters. It generates the nonce the same way and sends no alternative response
-      mode. After the command it sends `sign-authorization-request-object` (policy
+      `POST /v0/authorization_requests` takes an optional `state` and an optional DCQL query; without `state` the
+      verification context generates 64 random hexadecimal characters. It generates the nonce the same way and sends no
+      alternative response mode. After the command it sends `sign-authorization-request-object` (policy
       `sign-authorization-request-object-after-creation`) and answers `201` with the request by reference as
       `application/x-www-form-urlencoded` and `Location` `/v0/authorization_requests/<state>`, the state
-      percent-encoded. A malformed body is a `400`, a body of the wrong shape a `422`.
+      percent-encoded. A malformed body is a `400`, a body of the wrong shape a `422`, a request or request object too
+      large to be kept a `413`. The route waits for the read model to show both commands, up to 5 seconds together,
+      and not while its projection has stopped.
   - name: created-by-the-authorization-server
     rule: >-
-      For an interactive authorization, the authorization context sends the command with the issuer state of its
-      request, or the empty string without one, as `state`, a random nonce, a fixed DCQL query for two `dc+sd-jwt`
-      credentials and no alternative response mode, as `Caller::Internal`. It does not sign the request object; it reads
-      the request back, sets `response_mode` to `iae_post` in its copy and passes that copy on.
+      For an interactive authorization, the authorization context creates the request with a UUID it generates for
+      that authorization as `state`, a fixed DCQL query for two `dc+sd-jwt` credentials and no alternative response
+      mode, as `Caller::Internal`; the verification context generates the nonce. It does not sign the request object;
+      it takes the request as written, without waiting for the read model, sets `response_mode` to `iae_post` in its
+      copy and passes that copy on. A request too large to be kept and a conflict reach it as such.
   - name: values-of-the-configuration
     rule: >-
       The client ID is the DID of the instance for the preferred DID method and signing algorithm, prefixed with
@@ -53,13 +56,18 @@ constraints:
       carry the name, logo and description of the first `display` entry of the configuration, the enabled DID methods,
       and for SIOPv2 the first enabled signing algorithm as `id_token_signed_response_alg` and all as
       `id_token_signing_alg_values_supported`, for OpenID4VP `vp_formats_supported` of the configuration.
-  - name: not-checked-to-be-new
+  - name: starts-over
     rule: >-
-      The command is not checked to be new; for an existing ID, the request and the request by reference are replaced,
-      and the signed request object and a verified response are kept.
+      The command is not checked to be new: for an existing ID, the request starts over. The request and the request by
+      reference are replaced, and an earlier signed request object and verified response no longer count, so a
+      response to the new request can be verified.
+  - name: built-before-the-decision
+    rule: >-
+      The request is built before the decision, with the DID of the instance and the configuration; a failure to build
+      it is no refusal of the command and writes nothing.
 metadata:
   annotations:
-    unicore.rust-type: agent_verification::authorization_request::command::AuthorizationRequestCommand::CreateAuthorizationRequest
+    unicore.rust-type: bc_verification::request::CreateAuthorizationRequest
     unicore.operation: verification.authorization_requests.create
     unicore.openapi-operation-id: create_authorization_request
 ---
@@ -90,7 +98,7 @@ constraints:
       the current request again.
 metadata:
   annotations:
-    unicore.rust-type: agent_verification::authorization_request::command::AuthorizationRequestCommand::SignAuthorizationRequestObject
+    unicore.rust-type: bc_verification::request::SignAuthorizationRequestObject
     unicore.operation: verification.authorization_requests.sign
 ---
 apiVersion: schema.esdm.io/core/v1
@@ -132,15 +140,20 @@ constraints:
   - name: posted-to-redirect
     rule: >-
       `POST /redirect` takes the response form-URL-encoded, the VP token as a JSON string. A body that does not
-      deserialize is a `400`, a response without `state` a `400`, a `state` that names no request in the
-      `authorization-requests` read model a `404`. The command is sent to the request named by `state` as
-      `Caller::Anonymous`; a refusal is a `400` without detail, a missing request a `500`. A verified response is
-      answered `200` without body.
+      deserialize is a `400`, a response without `state` a `400`. The command is sent to the request named by `state` as
+      `Caller::Anonymous`; a request never created is a `404`, any other refusal, a response too large to be kept
+      included, a `400` without detail, a failure of the store a problem of the type `persistence`. A verified response
+      is answered `200` without body, once the read model shows it, up to 5 seconds, and not while its projection has
+      stopped.
   - name: submitted-at-the-authorization-server
     rule: >-
       For the follow-up of an interactive authorization, the authorization context passes the JSON `openid4vp_response`
-      the wallet sent to `/auth/par`; a response without `state` is refused there. The command is sent to the request
-      named by `state` as `Caller::Internal`, without reading the read model first.
+      the wallet sent to `/auth/par`, once it found its `state` to be that of the request of the `auth_session`; a
+      response without `state`, and a SIOPv2 response, are refused there. The command is sent to the request named by
+      `state` as `Caller::Internal`, with a decider of its own: a response to a request verified already is taken again,
+      writing nothing, if the relying party verifies it to the decoded VP token recorded, so that a follow-up retried
+      after the authorization context failed to write completes; any other is refused as on `/redirect`. It does not
+      wait for the read model.
   - name: state-recorded
     rule: >-
       The verified event records the response's `state`; the aggregate is the one named by it, so the two are equal on
@@ -151,6 +164,6 @@ constraints:
       credentials without one are not looked up.
 metadata:
   annotations:
-    unicore.rust-type: agent_verification::authorization_request::command::AuthorizationRequestCommand::VerifyAuthorizationResponse
+    unicore.rust-type: bc_verification::request::VerifyAuthorizationResponse
     unicore.operation: verification.authorization_requests.response.verify
     unicore.openapi-operation-id: redirect

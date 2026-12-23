@@ -170,6 +170,8 @@ struct CreateRequestData {
     expires_at: i64,
     #[serde(default)]
     interaction_type: Option<InteractionType>,
+    #[serde(default)]
+    presentation_request_state: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -303,11 +305,12 @@ async fn request_outcome(history: Vec<Message>, command: &str, when: Value) -> R
                 pushed_authorization_request,
                 expires_at,
                 interaction_type,
+                presentation_request_state,
             } = data(when)?;
             let openid4vp_request = ask_for_openid4vp_request(
                 verifier.as_ref(),
                 interaction_type.as_ref(),
-                pushed_authorization_request.issuer_state.as_deref(),
+                presentation_request_state.as_deref(),
             )
             .await;
             let command = CreateRequest {
@@ -728,7 +731,7 @@ fn behaviour_changes_with_a_heading_name_scenarios_of_the_model() {
         .collect();
     assert_eq!(
         headed,
-        BTreeSet::from(["A-B-1", "A-B-2", "A-B-3", "A-B-4", "A-B-5", "A-B-6", "A-B-23"])
+        BTreeSet::from(["A-B-1", "A-B-2", "A-B-3", "A-B-4", "A-B-5", "A-B-6", "A-B-23", "A-B-31"])
     );
     for entry in &headed {
         let scenarios = documented

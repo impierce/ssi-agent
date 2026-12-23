@@ -72,7 +72,6 @@ pub mod event_types {
 /// segment of a subject may hold only `A-Za-z0-9_-`.
 pub mod subjects {
     use architecturekit::{Subject, SubjectScheme};
-    use sha2::{Digest as _, Sha256};
     use std::sync::LazyLock;
 
     /// The aggregates of the context, each with the root of its subjects.
@@ -124,21 +123,12 @@ pub mod subjects {
     /// The namespace of the names [`segment`] hashes, which also versions how they are built.
     const SEGMENT_NAMESPACE: &str = "unicore/authorization/subject-segment/v1";
 
-    /// The segment that names the instance `id` of `aggregate` in its subject: a name-based UUID (version 8, from
-    /// SHA-256, as RFC 9562 describes it) of [`SEGMENT_NAMESPACE`], the name of the aggregate and the ID, each hashed
-    /// after its length in bytes (eight bytes, big-endian). Every string, the empty one included, has a segment, of 36
-    /// characters, and the same ID always the same one.
+    /// The segment that names the instance `id` of `aggregate` in its subject: [`eventsourcingdb::hashed_segment`] of
+    /// [`SEGMENT_NAMESPACE`], the name of the aggregate and the ID. Every string, the empty one included, has a segment,
+    /// of 36 characters, and the same ID always the same one.
     #[must_use]
     pub fn segment(aggregate: Aggregate, id: &str) -> String {
-        let mut hasher = Sha256::new();
-        for part in [SEGMENT_NAMESPACE, aggregate.name(), id] {
-            hasher.update((part.len() as u64).to_be_bytes());
-            hasher.update(part.as_bytes());
-        }
-        let digest = hasher.finalize();
-        let mut bytes = [0_u8; 16];
-        bytes.copy_from_slice(&digest[..16]);
-        uuid::Builder::from_custom_bytes(bytes).into_uuid().to_string()
+        eventsourcingdb::hashed_segment(SEGMENT_NAMESPACE, aggregate.name(), id)
     }
 
     /// The subject of the instance `id` of `aggregate`.

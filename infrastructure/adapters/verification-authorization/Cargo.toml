@@ -9,15 +9,18 @@ authors.workspace = true
 publish.workspace = true
 
 [dependencies]
-agent_shared = { path = "../../../agent_shared" }
-agent_verification = { path = "../../../agent_verification" }
 bc-authorization = { path = "../../../bounded-contexts/bc-authorization" }
-shared-kernel.workspace = true
+bc-verification = { path = "../../../bounded-contexts/bc-verification" }
+eventsourcingdb = { path = "../../stores/eventsourcingdb" }
 
 anyhow.workspace = true
 async-trait.workspace = true
 oid4vp.workspace = true
 serde_json.workspace = true
+
+[features]
+# `VerificationAuthorizationAdapter::with_dcql_query`, for the tests of the crates that run the adapter.
+test_utils = []
 
 [lints]
 workspace = true

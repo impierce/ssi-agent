@@ -129,7 +129,9 @@ scenarios:
         validated: true
 
   - name: read-request-created-again-after-verification
-    description: Created again, the request is replaced and stays verified with the earlier response.
+    description: >-
+      Created again, the request starts over: the earlier response is no longer shown, and the request is not
+      verified.
     given:
       - boundedContext: verification
         aggregate: authorization-request
@@ -166,10 +168,10 @@ scenarios:
         authorization_request: *siopv2-request-again
         form_url_encoded_authorization_request: null
         signed_authorization_request_object: null
-        id_token: example-id-token
+        id_token: null
         vp_token: null
-        state: state-1
-        validated: true
+        state: null
+        validated: false
 
   - name: read-unknown-request
     given: []

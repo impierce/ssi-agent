@@ -13,7 +13,7 @@ use bc_authorization::access::Access;
 use bc_authorization::facade::{Authorization, Settings};
 use bc_authorization::test_database::Database;
 use bc_authorization::test_utils::{
-    FakeOffers, FakeSigner, FakeVerifier, ManualClock, STATE_WITHOUT_VERIFIER, VERIFIED_PRESENTATION,
+    CreationFailure, FakeOffers, FakeSigner, FakeVerifier, ManualClock, VERIFIED_PRESENTATION,
 };
 use bc_authorization::values::{ClientRegistration, INTERACTION_TYPE_OPENID4VP};
 use oid4vc_core::utils::form_urlencoded::to_form_urlencoded_string;
@@ -353,13 +353,14 @@ async fn the_protocol_routes_answer_their_errors_as_before() {
 
 /// The routes on the facade with a clock the test moves and offers it sets, `unime` registered; the verifier and the
 /// signer are the fakes of `bc-authorization`.
-async fn app_with(clock: &ManualClock, offers: FakeOffers) -> (Router, Database) {
+async fn app_with(clock: &ManualClock, offers: FakeOffers) -> (Router, Database, Arc<FakeVerifier>) {
     let database = Database::start().await;
+    let verifier = Arc::new(FakeVerifier::default());
     let authorization = Authorization::start(
         database.client(),
         "https://unicore.test",
         Settings {
-            presentations: Arc::new(FakeVerifier::default()),
+            presentations: Arc::clone(&verifier) as _,
             offers: Arc::new(offers),
             signer: Arc::new(FakeSigner::default()),
             clock: clock.clock(),
@@ -374,6 +375,7 @@ async fn app_with(clock: &ManualClock, offers: FakeOffers) -> (Router, Database)
     (
         super::router(Arc::new(super::AuthorizationState::new(Arc::new(authorization)))),
         database,
+        verifier,
     )
 }
 
@@ -386,8 +388,12 @@ fn pre_authorized(code: &str, tx_code: Option<&str>) -> Option<String> {
     Some(serde_urlencoded::to_string(fields).unwrap())
 }
 
-fn follow_up(auth_session: &str, vp_token: &str) -> Option<String> {
-    form(&json!({ "auth_session": auth_session, "openid4vp_response": { "vp_token": vp_token } }))
+/// The follow-up of the interactive authorization `started` answered, with a response to its `OpenID4VP` request.
+fn follow_up(started: &Value, vp_token: &str) -> Option<String> {
+    form(&json!({
+        "auth_session": started["auth_session"],
+        "openid4vp_response": { "vp_token": vp_token, "state": started["openid4vp_request"]["state"] }
+    }))
 }
 
 fn interactive(request: Value) -> Option<String> {
@@ -419,7 +425,7 @@ async fn the_protocol_routes_answer_redirects_expiries_and_successes_as_before()
         .with_offer("example-pre-authorized-code-with-tx-code", "offer-3", Some("1234"))
         .with_offer("example-pre-authorized-code-of-inactive-offer", "offer-4", None)
         .with_public_offer("offer-4", false, false);
-    let (app, _database) = app_with(&clock, offers).await;
+    let (app, _database, verifier) = app_with(&clock, offers).await;
     let invalid_request = json!({ "error": "invalid_request" });
     let invalid_grant = json!({ "error": "invalid_grant" });
 
@@ -523,22 +529,23 @@ async fn the_protocol_routes_answer_redirects_expiries_and_successes_as_before()
         (
             &json!("require_interaction"),
             &json!("urn:openid:dcp:iae:openid4vp_presentation"),
-            &json!({ "response_mode": "iae_post", "state": "offer-1" })
+            &json!({ "response_mode": "iae_post", "state": verifier.created().last().unwrap() })
         )
     );
-    let auth_session = started.2["auth_session"].as_str().unwrap().to_string();
+    // The `state` of the `OpenID4VP` request is a UUID of its own, no longer the issuer state.
+    assert!(uuid::Uuid::parse_str(started.2["openid4vp_request"]["state"].as_str().unwrap()).is_ok());
     let unverified = call(
         &app,
         Method::POST,
         "/auth/par",
-        follow_up(&auth_session, "example-unverified-presentation"),
+        follow_up(&started.2, "example-unverified-presentation"),
     )
     .await;
     let verified = call(
         &app,
         Method::POST,
         "/auth/par",
-        follow_up(&auth_session, VERIFIED_PRESENTATION),
+        follow_up(&started.2, VERIFIED_PRESENTATION),
     )
     .await;
     assert_eq!(
@@ -553,16 +560,12 @@ async fn the_protocol_routes_answer_redirects_expiries_and_successes_as_before()
         &app,
         Method::POST,
         "/auth/par",
-        follow_up(&auth_session, VERIFIED_PRESENTATION),
+        follow_up(&started.2, VERIFIED_PRESENTATION),
     )
     .await;
-    let without_verifier = call(
-        &app,
-        Method::POST,
-        "/auth/par",
-        interactive(with(unime_request(), "issuer_state", json!(STATE_WITHOUT_VERIFIER))),
-    )
-    .await;
+    verifier.fail_creations(Some(CreationFailure::Unavailable));
+    let without_verifier = call(&app, Method::POST, "/auth/par", interactive(unime_request())).await;
+    verifier.fail_creations(None);
 
     // A request of a client that is not registered, granted by a verified response: `GET /auth/authorize` refuses to
     // redirect to it, with or without redirect URI.
@@ -573,15 +576,13 @@ async fn the_protocol_routes_answer_redirects_expiries_and_successes_as_before()
     });
     let mut granted_of_other_clients = Vec::new();
     for request in [other_client.clone(), with(other_client, "redirect_uri", Value::Null)] {
-        let auth_session = call(&app, Method::POST, "/auth/par", interactive(request)).await.2["auth_session"]
-            .as_str()
-            .unwrap()
-            .to_string();
+        let started = call(&app, Method::POST, "/auth/par", interactive(request)).await.2;
+        let auth_session = started["auth_session"].as_str().unwrap().to_string();
         let verified = call(
             &app,
             Method::POST,
             "/auth/par",
-            follow_up(&auth_session, VERIFIED_PRESENTATION),
+            follow_up(&started, VERIFIED_PRESENTATION),
         )
         .await;
         assert_eq!(verified.0, StatusCode::OK, "{}", verified.2);
@@ -763,10 +764,7 @@ async fn the_protocol_routes_answer_redirects_expiries_and_successes_as_before()
         .to_string();
     let expiring_session = call(&app, Method::POST, "/auth/par", interactive(unime_request()))
         .await
-        .2["auth_session"]
-        .as_str()
-        .unwrap()
-        .to_string();
+        .2;
     clock.advance(601);
     let expired_code = call(
         &app,

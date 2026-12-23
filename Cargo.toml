@@ -8,7 +8,6 @@ members = [
     "agent_secret_manager",
     "agent_shared",
     "agent_store",
-    "agent_verification",
 
     "shared-kernel",
 
@@ -20,6 +19,7 @@ members = [
     "bounded-contexts/bc-identity",
     "bounded-contexts/bc-key-management",
     "bounded-contexts/bc-library",
+    "bounded-contexts/bc-verification",
 
     "infrastructure/stores/eventsourcingdb",
     "infrastructure/stores/mongodb",

@@ -55,6 +55,10 @@ pub enum InteractiveAuthorizationError {
     /// The request would exceed the size limit of an event.
     #[error("The authorization request is too large to be kept")]
     TooLarge,
+    /// The creation of an interactive request conflicted with another write, its own or that of its `OpenID4VP`
+    /// request; nothing of the request is recorded, and trying again may pass.
+    #[error("The authorization request conflicted with another write")]
+    Conflict,
     #[error("Internal error: {0}")]
     Internal(String),
     #[error(transparent)]

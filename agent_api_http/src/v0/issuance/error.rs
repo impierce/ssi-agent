@@ -327,6 +327,8 @@ pub enum PublicError {
     AccessTokenError(AccessTokenValidationError),
     /// No bearer token in the `Authorization` header: a challenge without error code (RFC 6750, section 3.1).
     MissingAccessToken,
+    /// A write lost a race with another one: `503` `persistence#aggregate-conflict`, as the other routes answer it.
+    AggregateConflict,
     InternalServerError,
     NotFoundError,
     UnsupportedMediaType,
@@ -361,6 +363,7 @@ impl axum::response::IntoResponse for PublicError {
             PublicError::MissingAccessToken => {
                 (StatusCode::UNAUTHORIZED, [("WWW-Authenticate", "Bearer")]).into_response()
             }
+            PublicError::AggregateConflict => crate::error::aggregate_conflict().into_axum_response(),
             PublicError::InternalServerError => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
             PublicError::NotFoundError => StatusCode::NOT_FOUND.into_response(),
             PublicError::UnsupportedMediaType => StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response(),

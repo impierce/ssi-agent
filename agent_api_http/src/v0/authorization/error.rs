@@ -66,6 +66,7 @@ impl IntoPublicError for InteractiveAuthorizationError {
             UnsupportedInteractionTypesError(_) => PublicError::from(TokenErrorResponse::InvalidRequest),
             // A request too large to be kept is refused as a malformed one.
             TooLarge => PublicError::from(TokenErrorResponse::InvalidRequest),
+            Conflict => PublicError::AggregateConflict,
             MissingRedirectUriError => PublicError::InternalServerError,
             Internal(_) | Store(_) => PublicError::InternalServerError,
         }
@@ -222,11 +223,29 @@ mod tests {
                 INVALID_REQUEST,
             ),
             (TooLarge, StatusCode::BAD_REQUEST, INVALID_REQUEST),
+            (Conflict, StatusCode::SERVICE_UNAVAILABLE, None),
             (MissingRedirectUriError, StatusCode::INTERNAL_SERVER_ERROR, None),
             (Internal("error".to_string()), StatusCode::INTERNAL_SERVER_ERROR, None),
             (Store(StoreFailure::Conflict), StatusCode::INTERNAL_SERVER_ERROR, None),
         ])
         .await;
+    }
+
+    /// A conflict at the creation of an interactive request is answered as the other routes answer a conflict.
+    #[tokio::test]
+    async fn a_conflicting_interactive_request_is_an_aggregate_conflict() {
+        let response =
+            axum::response::IntoResponse::into_response(InteractiveAuthorizationError::Conflict.into_public_error());
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            body["type"],
+            format!(
+                "{}problem-details/persistence#aggregate-conflict",
+                crate::DOCUMENTATION_URL
+            )
+        );
     }
 
     /// Authorization endpoint errors are returned as `400` instead of redirecting, since the redirect URI of an

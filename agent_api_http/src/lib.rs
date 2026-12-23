@@ -12,7 +12,6 @@ use crate::v0::kms::KmsState;
 use crate::v0::library::state::LibraryState;
 use agent_issuance::state::IssuanceState;
 use agent_shared::config::{config, log_sensitive_values};
-use agent_verification::state::VerificationState;
 use axum::{
     body::{Body, HttpBody as _},
     extract::{DefaultBodyLimit, MatchedPath, Request, State},
@@ -34,6 +33,7 @@ use std::{sync::Arc, time::Instant};
 use tower::ServiceBuilder;
 use tower_http::{sensitive_headers::SetSensitiveHeadersLayer, trace::TraceLayer};
 use tracing::{debug, error, field, info, info_span, Span};
+use v0::verification::VerificationState;
 
 pub const API_VERSION: &str = "/v0";
 

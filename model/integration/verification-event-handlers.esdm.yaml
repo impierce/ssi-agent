@@ -10,8 +10,8 @@ description: >-
   as subject and the request's client ID; each verified event becomes
   `com.impierce.unicore.verification.presentation.verified`, with the request ID, `validated`, the response's `state`,
   and for OpenID4VP the decoded VP token as `presentations`. The request by reference and the signed request object
-  have no integration events. With a MongoDB event store, a change stream of the stored events feeds the same bus as
-  well.
+  have no integration events. The application runs it as a bridge, a projection of the request events in
+  EventSourcingDB.
 deliveryGuarantee: at-most-once
 handles:
   - { boundedContext: verification, aggregate: authorization-request, event: created }
@@ -20,15 +20,15 @@ handles:
 sideEffects:
   - type: other
     rule: >-
-      Publishes an integration event whose ID is `authorization_request:<request ID>:<sequence>`, with the time and
-      caller of the event's metadata. A verified event with `validated` `false` would become
+      Publishes an integration event whose ID is `authorization_request:<request ID>:<sequence>`, the sequence counted
+      over every event of the request from its first, with the time of the event and no caller. A verified event with `validated` `false` would become
       `com.impierce.unicore.verification.presentation.failed` with the reason "Verification failed"; no command
       publishes one. The ID token of a SIOPv2 response is not passed on.
 constraints:
-  - name: after-commit-in-process
+  - name: bridge-after-start
     rule: >-
-      Runs as a query of the `cqrs-es` framework after the events are committed, in the same process. Events
-      committed by a process that stops before the query runs are not published by it.
+      Every instance reads every request event from the first and publishes those written after its start, to its own
+      event bus. An event written but not yet bridged when a process stops is published by no instance.
 metadata:
   annotations:
-    unicore.rust-fn: shared_kernel::event_bus::EventBusHandle::dispatch, agent_verification::integration_events::VerificationIntegrationEvent
+    unicore.rust-fn: agent_application::verification::VerificationBridge, bc_verification::integration_events::IntegrationEvents

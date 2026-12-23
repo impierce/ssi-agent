@@ -7,7 +7,7 @@ scope:
   aggregate: oauth2-authorization-request
 description: >-
   A pushed or interactive authorization request was recorded, with the parameters of the request and, for an
-  interactive one, the OpenID4VP request the wallet is to answer.
+  interactive one, the OpenID4VP request the wallet is to answer and its `state`.
 data:
   type: object
   properties:
@@ -30,6 +30,11 @@ data:
     code_challenge_method: { enum: [S256, plain, null] }
     expires_at: { type: integer, description: Unix time in seconds. }
     openid4vp_request: { type: [object, "null"], description: The OpenID4VP request of an interactive request. }
+    presentation_request_state:
+      type: [string, "null"]
+      description: >-
+        The `state` of the OpenID4VP request of an interactive request, a UUID the facade generates; `null` for a
+        pushed request.
   required:
     - oauth2_authorization_request_id
     - response_type
@@ -43,6 +48,7 @@ data:
     - code_challenge_method
     - expires_at
     - openid4vp_request
+    - presentation_request_state
   additionalProperties: false
 metadata:
   annotations:

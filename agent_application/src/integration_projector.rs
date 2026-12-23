@@ -2,9 +2,9 @@ use agent_issuance::{
     credential::aggregate::Credential as IssuanceCredential, offer::aggregate::Offer as IssuanceOffer,
     reissuance::aggregate::Reissuance,
 };
-use agent_verification::authorization_request::aggregate::AuthorizationRequest;
 use bc_identity::integration_events::{ConnectionIntegrationEvent, AGGREGATE_TYPE as CONNECTION};
 use bc_library::integration_events::{TemplateIntegrationEvent, AGGREGATE_TYPE as TEMPLATE};
+use bc_verification::integration_events::{VerificationIntegrationEvent, AGGREGATE_TYPE as AUTHORIZATION_REQUEST};
 pub use shared_kernel::{EventProjector, IntegrationEventGroupDoc};
 use std::sync::LazyLock;
 
@@ -19,9 +19,9 @@ static CORE_EVENT_PROJECTORS: LazyLock<[EventProjector; 6]> = LazyLock::new(|| {
         EventProjector::for_aggregate::<IssuanceOffer>(),
         EventProjector::for_aggregate::<IssuanceCredential>(),
         EventProjector::for_aggregate::<Reissuance>(),
-        EventProjector::for_aggregate::<AuthorizationRequest>(),
-        // The identity and library contexts run on EventSourcingDB: their integration events reach the bus through the
-        // bridges of `identity` and `library`, not from an event store of `cqrs-es`.
+        // The identity, library and verification contexts run on EventSourcingDB: their integration events reach the bus
+        // through the bridges of `identity`, `library` and `verification`, not from an event store of `cqrs-es`.
+        EventProjector::documented::<VerificationIntegrationEvent>(AUTHORIZATION_REQUEST),
         EventProjector::documented::<ConnectionIntegrationEvent>(CONNECTION),
         EventProjector::documented::<TemplateIntegrationEvent>(TEMPLATE),
     ]
@@ -44,7 +44,6 @@ pub fn core_integration_event_docs() -> Vec<IntegrationEventGroupDoc> {
 mod tests {
     use super::*;
     use agent_issuance::{credential::event::CredentialEvent, offer::event::OfferEvent};
-    use agent_verification::authorization_request::event::AuthorizationRequestEvent;
     use shared_kernel::{cqrs_es::EventEnvelope, ProjectIntegrationEvent};
     use std::collections::HashMap;
 
@@ -100,42 +99,35 @@ mod tests {
         assert_eq!(projected.subject.as_deref(), Some("cred-abc"));
     }
 
+    /// The verification integration events are documented and known, and none is projected from an event store of
+    /// `cqrs-es`, which holds no request events read since the verification context moved to EventSourcingDB.
     #[test]
-    fn projects_verification_events() {
-        let verified_envelope = EventEnvelope {
-            aggregate_id: "req-123".to_string(),
-            sequence: 2,
-            payload: AuthorizationRequestEvent::SIOPv2AuthorizationResponseVerified {
-                id_token: "jwt".to_string(),
-                state: Some("state-1".to_string()),
-                validated: true,
-            },
-            metadata: HashMap::default(),
-        };
-        let projected_verified =
-            AuthorizationRequest::project_integration_event(&verified_envelope).expect("expected projected event");
-        assert_eq!(projected_verified.id, "authorization_request:req-123:2");
-        assert_eq!(
-            projected_verified.event_type,
-            "com.impierce.unicore.verification.presentation.verified"
-        );
+    fn verification_events_are_documented_and_not_projected_from_the_event_store() {
+        let projector = core_event_projectors()
+            .iter()
+            .find(|projector| projector.aggregate_type() == "authorization_request")
+            .expect("the verification projector is registered");
 
-        let failed_envelope = EventEnvelope {
-            aggregate_id: "req-123".to_string(),
-            sequence: 3,
-            payload: AuthorizationRequestEvent::SIOPv2AuthorizationResponseVerified {
-                id_token: "jwt".to_string(),
-                state: None,
-                validated: false,
-            },
-            metadata: HashMap::default(),
-        };
-        let projected_failed =
-            AuthorizationRequest::project_integration_event(&failed_envelope).expect("expected projected event");
-        assert_eq!(projected_failed.id, "authorization_request:req-123:3");
+        assert_eq!(projector.source(), "/services/verification");
+        assert!(projector
+            .docs()
+            .variants
+            .iter()
+            .any(|variant| variant.event_type == "com.impierce.unicore.verification.presentation.verified"));
         assert_eq!(
-            projected_failed.event_type,
-            "com.impierce.unicore.verification.presentation.failed"
+            projector.project(
+                "req-123",
+                2,
+                serde_json::json!({
+                    "SIOPv2AuthorizationResponseVerified": {
+                        "id_token": "jwt",
+                        "state": "state-1",
+                        "validated": true
+                    }
+                }),
+                HashMap::default()
+            ),
+            None
         );
     }
 

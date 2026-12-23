@@ -19,7 +19,7 @@ Find where domain concepts live in code:
 | --------------------- | ----------------------------------- | ------------------------------------- | ------------------------------------------------------- |
 | `agent_issuance`      | Issuance Flow, Credential Offer     | `Offer`, `Credential`                 | `src/offer/aggregate.rs`, `src/credential/aggregate.rs` |
 | `bc-holder`           | Holder, Wallet, Credential Storage  | `ReceivedOffer`, `HolderCredential`, `Presentation` | `src/received_offer.rs`, `src/facade.rs` (on ArchitectureKit and EventSourcingDB) |
-| `agent_verification`  | Verification, Presentation          | `Presentation`, `VerificationRequest` | `src/presentation/aggregate.rs`                         |
+| `bc-verification`     | Verification, relying party         | `AuthorizationRequest`                | `src/request.rs`, `src/facade.rs` (on ArchitectureKit and EventSourcingDB) |
 | `bc-authorization`    | OAuth 2.0 authorization server      | `Client`, `OAuth2AuthorizationRequest`, `AuthorizationCode`, `AccessToken` | `src/request.rs`, `src/code.rs`, `src/facade.rs` (on ArchitectureKit and EventSourcingDB) |
 | `bc-identity`         | DID, Profile, Service, Connection   | `Profile`, `Document`, `Service`, `Connection` | `src/document.rs`, `src/profile.rs`, `src/facade.rs` (on ArchitectureKit and EventSourcingDB) |
 | `agent_api_http`      | HTTP API, Handlers, Routing         | N/A (presentation layer)              | `src/handlers.rs`, `src/v0/`                            |

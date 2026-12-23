@@ -57,6 +57,16 @@ pub(crate) mod tests {
         presentations: Arc<dyn OpenId4VpPresentationService>,
     ) -> (Arc<AuthorizationState>, Database) {
         let database = Database::start().await;
+        let state = authorization_state_on(&database, issuance_state, presentations).await;
+        (state, database)
+    }
+
+    /// [`authorization_state_with`] on `database`, which other contexts of a test share.
+    pub(crate) async fn authorization_state_on(
+        database: &Database,
+        issuance_state: &Arc<IssuanceState>,
+        presentations: Arc<dyn OpenId4VpPresentationService>,
+    ) -> Arc<AuthorizationState> {
         let authorization = Authorization::start(
             database.client(),
             "https://unicore.test",
@@ -75,7 +85,7 @@ pub(crate) mod tests {
             .register_client_unless_registered(&Access::internal(), ClientRegistration::unime())
             .await
             .unwrap();
-        (Arc::new(AuthorizationState::new(Arc::new(authorization))), database)
+        Arc::new(AuthorizationState::new(Arc::new(authorization)))
     }
 
     /// The code verifier of the tests of the routes, and its `S256` challenge.

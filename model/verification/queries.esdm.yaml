@@ -5,9 +5,9 @@ scope:
   domain: unicore
   boundedContext: verification
 description: >-
-  Reads one authorization request: `GET /v0/authorization_requests/<authorization_request_id>`. The redirect route and
-  the authorization context read the same view directly: the former to answer `404` for an unknown `state`, the latter
-  to pass on the OpenID4VP request it created.
+  Reads one authorization request: `GET /v0/authorization_requests/<authorization_request_id>`. The checker is asked
+  for the route that creates a request and for the authorization context as well, which take the request from the
+  events they wrote instead.
 readModel: authorization-requests
 parameters:
   type: object

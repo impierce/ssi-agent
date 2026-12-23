@@ -37,6 +37,10 @@ events, and `agent_identity` is removed (`model/identity/FINDINGS.md`, sections 
 `bc-authorization` offers a facade with one method per use case of the routes under `/auth` and of the start, reads the
 issuance context through a port of its own (`Offers`, implemented by `issuance-authorization`), names its subjects by a
 hash of each ID, and `agent_authorization` is removed (`model/authorization/FINDINGS.md`, sections 8 and 9).
+`verification` followed: `bc-verification` offers a facade with one method per use case of its routes and of the
+authorization context, asks the instance through a port of its own (`RelyingParty`), names its subjects by a hash of
+the `state`, starts a request over when it is created again, the application runs a bridge of its integration events,
+and `agent_verification` is removed (`model/verification/FINDINGS.md`, sections 8 and 9).
 
 ## Rules
 
@@ -81,7 +85,7 @@ hash of each ID, and `agent_authorization` is removed (`model/authorization/FIND
 | 3 | key management | `bc-key-management` (was `agent_kms`) | 2 | 5 | cut over: `bc-key-management` only, `agent_kms` removed; step 4 open |
 | 4 | identity | `bc-identity` (was `agent_identity`) | 4 | 25 | cut over: `bc-identity` only, `agent_identity` removed (`model/identity/FINDINGS.md`, section 9); step 4: review of the cut-over worked off (`model/identity/BEHAVIOUR-CHANGES.md`, section "Review of the cut-over") |
 | 5 | authorization | `bc-authorization` (was `agent_authorization`) | 4 | 8 | cut over: `bc-authorization` only, `agent_authorization` removed (`model/authorization/FINDINGS.md`, section 9); both passed at `cb1b85b8`; step 4: review of the cut-over worked off (`model/authorization/BEHAVIOUR-CHANGES.md`, section "Review of the cut-over") |
-| 6 | verification | `agent_verification` | 1 | 3 | step 1 done |
+| 6 | verification | `bc-verification` (was `agent_verification`) | 1 | 3 | cut over: `bc-verification` only, `agent_verification` removed (`model/verification/FINDINGS.md`, section 9); both passed at `5386bdda`, the last commit with both is `883cd9fd`; step 4: review of the cut-over worked off (`model/verification/BEHAVIOUR-CHANGES.md`, section "Review of the cut-over") |
 | 7 | issuance | `agent_issuance` | 7 | 27 | step 1 done |
 | 8 | event publishing | `bc-event-publishing` | 1 | 2 | step 1 done |
 | 9 | removal of what is left: `agent_store`, the `cqrs-es` parts of `shared-kernel`, the event bus, the `event_store` configuration, the dependencies | | | | not started |
@@ -102,7 +106,8 @@ event publishing shares.
   moved there shares.
 - The pieces every context on EventSourcingDB needs are in the crate `eventsourcingdb`
   (`infrastructure/stores/eventsourcingdb`): connecting from the configuration, subject IDs, the size check, executing
-  a command with the log lines of `cqrs-es`, telling store failures apart, reading one's own writes, and the test
+  a command with the log lines of `cqrs-es` (with the detail of a refusal as a sensitive value,
+  `execute_with_detail`), telling store failures apart, reading one's own writes, and the test
   database. The authorization helper of the holder context (`bc_holder::access::Access`) answers with `HolderError`;
   each context has its own as long as their errors differ.
 - Server-sent events and integration events are served from the event bus, which reads the existing event stores. The
@@ -133,7 +138,8 @@ event publishing shares.
   ported test that fails is a defect or a behaviour change to record. The library context deleted them at its
   cut-over and ported them afterwards (`model/library/FINDINGS.md`, section 9, "Ported tests of the aggregates").
 - Each context on EventSourcingDB has an authorization helper of its own (`bc_holder::access::Access`, `Access` of
-  `bc-library`, of `bc-key-management`, of `bc-identity` and of `bc-authorization`), as long as their errors differ.
+  `bc-library`, of `bc-key-management`, of `bc-identity`, of `bc-authorization` and of `bc-verification`), as long as
+  their errors differ.
 - The authorization context's events of before its cut-over are not carried over either: requests and codes in
   progress at the update are unknown afterwards, and the wallet starts its flow again; access tokens handed out stay
   valid until they expire (`model/authorization/BEHAVIOUR-CHANGES.md`, A-B-19). It reads the offers of the issuance
@@ -141,30 +147,48 @@ event publishing shares.
   is migrated. Issuance checks the access tokens with a claims type of its own, of the same form as the authorization
   context's.
 - A context whose aggregate IDs are chosen by callers or are values a caller presents names its subjects by a segment
-  derived from the ID (`bc_authorization::subjects::segment`, a name-based UUID of SHA-256, as key management's key
-  ID). The verification context, whose aggregate ID is a `state` a caller chooses, the empty string included, can
-  reuse the construction under a namespace of its own.
+  derived from the ID (`eventsourcingdb::hashed_segment`, a name-based UUID of SHA-256, as key management's key ID),
+  under a namespace of its own: the authorization context and the verification context, whose aggregate ID is a
+  `state` a caller chooses, the empty string included.
 - The identity context's events of before its cut-over are not carried over, by decision of the team: a deployment
   loses what was changed at runtime (the profile, the keys added to the `did:web` document and the selected ones, the
   services, linked domains, published presentations and connections) and sets it up again
   (`model/identity/BEHAVIOUR-CHANGES.md`, I-B-23; the migration guide of the context). The identity context names keys
   of the key management context by ID in its events (`PublicKeyAdded`), both on EventSourcingDB now; a key that is
   deleted and adopted again keeps its ID (K-B-1, K-B-2).
+- The verification context's events of before its cut-over are not carried over either: requests created before the
+  update are unknown afterwards, and a client waiting for a response creates the request again
+  (`model/verification/BEHAVIOUR-CHANGES.md`, V-B-15). Its integration events reach the event bus through a bridge, as
+  those of the identity and library contexts, with the same gap: an event not yet bridged when a process stops is
+  published by no instance (V-B-17). Issuance is the last context whose integration events come from an event store of
+  `cqrs-es`.
+- A schema registered with EventSourcingDB cannot change, and the start refuses a schema that differs from the one
+  registered (ArchitectureKit asks for a new event type and an upcaster instead). The review of the verification
+  context's cut-over added the member `presentation_request_state` to the authorization context's `created`
+  (`model/authorization/BEHAVIOUR-CHANGES.md`, A-B-31) without a new type, since no release wrote the earlier one: a
+  database written by an earlier commit of these branches refuses the start and is set up again. Once a release has
+  written events, such a change needs a new event type.
+- A state a single event type resets completely is read from its latest event of that type on (`State::from_latest`):
+  so far the verification context's request (`created`). In the other contexts, the events that set a state
+  completely are the first or only events of their subjects (a client's registration, a token's issue), or, as every
+  event of a key in key management, of subjects with a few events at most, so reading from the first event costs
+  little more.
 - Checks that span two subjects stay races: deleting a key asks the identity context's `documents` read model whether
   a verification method uses it, and no precondition spans the key and the document
   (`model/key-management/FINDINGS.md`, section 8).
-- `/readyz` shows the projections of the holder, authorization, library, identity and (with the `kms` feature flag)
-  key management contexts, and the bridges and reactions of the application, through `eventsourcingdb::Supervision`
+- `/readyz` shows the projections of the holder, verification, authorization, library, identity and (with the `kms`
+  feature flag) key management contexts, and the bridges and reactions of the application, through `eventsourcingdb::Supervision`
   (`model/BEHAVIOUR-CHANGES.md`, B-34; `model/library/BEHAVIOUR-CHANGES.md`; `model/key-management/BEHAVIOUR-CHANGES.md`,
-  K-B-17; `model/identity/BEHAVIOUR-CHANGES.md`, I-B-25); every context on EventSourcingDB adds its own to
+  K-B-17; `model/identity/BEHAVIOUR-CHANGES.md`, I-B-25; `model/verification/BEHAVIOUR-CHANGES.md`, V-B-16); every context on EventSourcingDB adds its own to
   `ReadinessState`. The application does not stop the projections on shutdown, since it has no graceful shutdown
-  (`model/FINDINGS.md`, section 7); `LibraryTasks::stop` and `IdentityTasks::stop` exist, but nothing calls them.
+  (`model/FINDINGS.md`, section 7); `LibraryTasks::stop`, `IdentityTasks::stop` and `VerificationTasks::stop` exist, but nothing
+  calls them.
 - The open question of the identity context: how the start should treat a provisioned profile
   (`model/identity/FINDINGS.md`, section 9). Whether a `did:key` or `did:jwk` document gets a new DID when the
   configured issuer key changes is decided: it does (`model/identity/BEHAVIOUR-CHANGES.md`, I-B-17).
 - Read models in memory keep everything a context ever recorded unless a projection takes it out, and every instance
   rebuilds them from all events at start. Each context's findings should say what its read models hold and what
-  bounds them; the authorization context does (`model/authorization/FINDINGS.md`, section 9, "Review of the
-  cut-over"), the others do not yet.
+  bounds them, as the authorization context's do (`model/authorization/FINDINGS.md`, section 9, "Review of the
+  cut-over").
 - The design questions of section 3 of `model/library/FINDINGS.md` (two ways to delete a template, the lifecycle
   against the glossary, public drafts, duplicate IDs in a catalog, events published for no change) are open.

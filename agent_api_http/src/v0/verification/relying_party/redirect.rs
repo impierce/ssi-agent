@@ -1,15 +1,16 @@
-use crate::handlers::{public_command_handler, public_query_handler};
+use crate::error::IntoApiErrorExt as _;
 use crate::v0::openapi::PROTOCOL_TAG;
-use agent_verification::{
-    authorization_request::command::AuthorizationRequestCommand, generic_oid4vc::GenericAuthorizationResponse,
-    state::VerificationState,
-};
+use crate::v0::verification::VerificationState;
 use anyhow::{self, Result};
 use axum::{
     extract::State,
     http::StatusCode,
     response::{IntoResponse, Response},
 };
+use bc_verification::access::Access;
+use bc_verification::error::AuthorizationRequestError;
+use bc_verification::facade::VerificationError;
+use bc_verification::generic_oid4vc::GenericAuthorizationResponse;
 use http_api_problem::ApiError;
 use oid4vc_core::utils::form_urlencoded::from_form_urlencoded_string;
 use std::sync::Arc;
@@ -59,6 +60,8 @@ pub(crate) struct VpTokenAuthorizationResponse {
         (status = 200, description = "Authorization response verified"),
         (status = 400, description = "The authorization response is malformed, has no `state`, or is invalid"),
         (status = 404, description = "No authorization request exists for the `state`"),
+        (status = 500, description = "The response could not be recorded: EventSourcingDB failed"),
+        (status = 503, description = "Another response to the request, or its creation, was recorded at the same time; nothing was written"),
     )
 )]
 #[axum_macros::debug_handler]
@@ -71,98 +74,75 @@ pub(crate) async fn redirect(
         ApiError::new(StatusCode::BAD_REQUEST)
     })?;
 
-    let authorization_request_id = if let Some(state) = authorization_response.state() {
-        state.clone()
-    } else {
+    if authorization_response.state().is_none() {
         // TODO: Return a standardized error response.
         return Err(ApiError::new(StatusCode::BAD_REQUEST));
-    };
-
-    // Without this check, the command would run against a fresh aggregate for an unknown `state`.
-    public_query_handler(
-        &authorization_request_id,
-        &verification_state.query.authorization_request,
-    )
-    .await?
-    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND))?;
-
-    let command = AuthorizationRequestCommand::VerifyAuthorizationResponse { authorization_response };
+    }
 
     // Verify the authorization response.
-    public_command_handler(
-        &authorization_request_id,
-        &verification_state.command.authorization_request,
-        command,
-    )
-    .await?;
+    verification_state
+        .verification
+        .verify_authorization_response(&Access::public(), authorization_response)
+        .await
+        .map_err(redirect_error)?;
 
     Ok(StatusCode::OK.into_response())
 }
 
+/// What `POST /redirect` answers a failure with: `404` for a `state` that names no request, `400` without detail for a
+/// refused response, also one too large to be kept, and a failure of the store as the other routes answer it.
+fn redirect_error(error: VerificationError) -> ApiError {
+    match error {
+        VerificationError::Refused(AuthorizationRequestError::MissingAuthorizationRequest) => {
+            ApiError::new(StatusCode::NOT_FOUND)
+        }
+        VerificationError::Refused(AuthorizationRequestError::TooLarge) => ApiError::new(StatusCode::BAD_REQUEST),
+        other => other.into_api_error(),
+    }
+}
+
 #[cfg(test)]
 pub mod tests {
-    use std::{str::FromStr, sync::Arc};
-
     use super::*;
-    use crate::v0::verification::{
-        authorization_requests::tests::authorization_requests, relying_party::request::tests::request, router,
-    };
-    use agent_secret_manager::{service::Service, subject::Subject};
-    use agent_store::in_memory::InMemory;
-    use agent_verification::{services::VerificationServices, verification_state};
+    use crate::v0::verification::authorization_requests::tests::{authorization_requests, verification_app};
+    use crate::v0::verification::relying_party::request::tests::request;
+    use crate::API_VERSION;
     use axum::{
         body::Body,
         http::{self, Request},
         Router,
     };
-    use jsonwebtoken::Algorithm;
-    use oid4vc_core::{
-        authorization_request::{AuthorizationRequest, Object},
-        client_metadata::ClientMetadataResource,
-        scope::Scope,
-        DidMethod, SubjectSyntaxType,
-    };
-    use oid4vc_manager::ProviderManager;
-    use siopv2::{authorization_request::ClientMetadataParameters, siopv2::SIOPv2};
+    use bc_verification::test_database::Database;
+    use bc_verification::test_utils::Wallet;
     use tower::Service as _;
-    use wiremock::{
-        matchers::{method, path},
-        Mock, MockServer, ResponseTemplate,
-    };
 
-    pub async fn redirect(app: &mut Router, state: String) {
-        let authorization_request = AuthorizationRequest::<Object<SIOPv2>>::builder()
-            .client_id("client_id".to_string())
-            .scope(Scope::openid())
-            .redirect_uri("https://example.com".parse::<url::Url>().unwrap())
-            .response_mode("direct_post".to_string())
-            .client_metadata(ClientMetadataResource::ClientMetadata {
-                client_name: None,
-                logo_uri: None,
-                extension: ClientMetadataParameters {
-                    subject_syntax_types_supported: vec![SubjectSyntaxType::Did(
-                        DidMethod::from_str("did:key").unwrap(),
-                    )],
-                    id_token_signed_response_alg: None,
-                },
-                other: Default::default(),
-            })
-            .nonce("nonce".to_string())
-            .state(state)
-            .build()
-            .unwrap();
-
-        let provider_manager = ProviderManager::new(
-            Arc::new(Subject::test_subject().await),
-            vec!["did:key"],
-            vec![Algorithm::EdDSA],
-        )
-        .unwrap();
-        let authorization_response = provider_manager
-            .generate_response(&authorization_request, Default::default())
+    /// Creates a `SIOPv2` request through the management route and answers with its `state`, nonce and client ID.
+    async fn siopv2_request(app: &mut Router) -> (String, String, String) {
+        let response = app
+            .call(
+                Request::post(format!("{API_VERSION}/authorization_requests"))
+                    .header(http::header::CONTENT_TYPE, mime::APPLICATION_JSON.as_ref())
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
             .await
             .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let location = response.headers()[http::header::LOCATION].to_str().unwrap().to_string();
+        let response = app
+            .call(Request::get(&location).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let view: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let state = location.rsplit('/').next().unwrap().to_string();
+        let field = |name: &str| view["authorization_request"][name].as_str().unwrap().to_string();
+        (state, field("nonce"), field("client_id"))
+    }
 
+    /// Posts the holder's `SIOPv2` response to the request `state` and checks that it is verified.
+    pub async fn redirect(app: &mut Router, state: &str, nonce: &str, client_id: &str) {
+        let id_token = Wallet::new().await.id_token(client_id, nonce).await;
         let response = app
             .call(
                 Request::builder()
@@ -172,7 +152,9 @@ pub mod tests {
                         http::header::CONTENT_TYPE,
                         mime::APPLICATION_WWW_FORM_URLENCODED.as_ref(),
                     )
-                    .body(Body::from(serde_urlencoded::to_string(authorization_response).unwrap()))
+                    .body(Body::from(
+                        serde_urlencoded::to_string([("id_token", id_token.as_str()), ("state", state)]).unwrap(),
+                    ))
                     .unwrap(),
             )
             .await
@@ -181,77 +163,31 @@ pub mod tests {
         assert_eq!(response.status(), StatusCode::OK);
     }
 
-    #[serial_test::serial]
-    #[tokio::test(flavor = "multi_thread")]
+    /// A wallet fetches the request object and posts its response, which is verified. The integration event of the
+    /// verified response reaches event publishing through the bridge of the application (tested there).
+    #[tokio::test]
     #[tracing_test::traced_test]
     async fn test_redirect_endpoint() {
-        let mock_server = MockServer::start().await;
-
-        Mock::given(method("POST"))
-            .and(path("/ssi-events-subscriber"))
-            .respond_with(ResponseTemplate::new(200))
-            .mount(&mock_server)
-            .await;
-
-        let target_url = format!("{}/ssi-events-subscriber", mock_server.uri());
-
-        let event_bus = shared_kernel::event_bus::EventBusHandle::new(1024);
-        drop(
-            bc_event_publishing::infrastructure::http::HttpEventPublisherWorker::new_allowing_local_network(
-                "test-pub".to_string(),
-                &bc_event_publishing::domain::event_publisher::config::EventPublisherFilter {
-                    types: vec!["com.impierce.unicore.verification.presentation.verified".to_string()],
-                },
-                bc_event_publishing::domain::event_publisher::config::HttpPublisherConfig {
-                    target_url,
-                    headers: None,
-                },
-                &event_bus,
-            )
-            .unwrap()
-            .spawn(),
-        );
-
-        let verification_state =
-            Arc::new(verification_state(&InMemory, VerificationServices::default().await, &event_bus).await);
-
-        let mut app = router(verification_state);
-
-        let form_url_encoded_authorization_request = authorization_requests(&mut app).await;
-
-        // Extract the state from the form_url_encoded_authorization_request.
-        let state = form_url_encoded_authorization_request
-            .split("%2F")
-            .last()
-            .unwrap()
-            .to_string();
+        let database = Database::start().await;
+        let mut app = verification_app(&database).await;
+        let (state, nonce, client_id) = siopv2_request(&mut app).await;
 
         request(&mut app, state.clone()).await;
-        redirect(&mut app, state).await;
-
-        // Wait for the request to arrive at the mock server endpoint.
-        std::thread::sleep(std::time::Duration::from_millis(100));
-
-        // Assert that the event was dispatched to the target URL.
-        assert!(mock_server.received_requests().await.unwrap().len() == 1);
+        redirect(&mut app, &state, &nonce, &client_id).await;
     }
 
     #[rstest::rstest]
     #[case::unknown_state("id_token=&state=unknown", false, StatusCode::NOT_FOUND)]
     #[case::invalid_id_token("id_token=&state={state}", true, StatusCode::BAD_REQUEST)]
     #[case::invalid_vp_token("vp_token=%7B%7D&state={state}", true, StatusCode::BAD_REQUEST)]
-    #[serial_test::serial]
     #[tokio::test(flavor = "multi_thread")]
     async fn invalid_authorization_responses_are_client_errors(
         #[case] form: &str,
         #[case] existing_authorization_request: bool,
         #[case] expected_status: StatusCode,
     ) {
-        let bus = shared_kernel::event_bus::EventBusHandle::new(1024);
-        let verification_state =
-            Arc::new(verification_state(&InMemory, VerificationServices::default().await, &bus).await);
-
-        let mut app = router(verification_state);
+        let database = Database::start().await;
+        let mut app = verification_app(&database).await;
 
         let form = if existing_authorization_request {
             let form_url_encoded_authorization_request = authorization_requests(&mut app).await;

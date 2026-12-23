@@ -6,10 +6,29 @@
 use crate::values::AccessTokenClaims;
 use async_trait::async_trait;
 
+/// Why the presentation service did not create an `OpenID4VP` request.
+#[derive(Debug, thiserror::Error)]
+pub enum PresentationRequestError {
+    /// The request would be too large to be kept.
+    #[error("the OpenID4VP request is too large to be kept")]
+    TooLarge,
+    /// Writing the request conflicted with another write; trying again may pass.
+    #[error("the OpenID4VP request conflicted with another write")]
+    Conflict,
+    #[error(transparent)]
+    Other(anyhow::Error),
+}
+
 /// Creates the `OpenID4VP` request of an interactive authorization request and verifies the wallet's response.
 #[async_trait]
 pub trait OpenId4VpPresentationService: Send + Sync {
-    async fn create_openid4vp_presentation_request(&self, state: String) -> anyhow::Result<serde_json::Value>;
+    /// Creates an `OpenID4VP` request under `state`, a new ID of one interactive authorization request.
+    async fn create_openid4vp_presentation_request(
+        &self,
+        state: String,
+    ) -> Result<serde_json::Value, PresentationRequestError>;
+
+    /// Verifies the wallet's response to the `OpenID4VP` request its `state` names.
     async fn verify_openid4vp_response(&self, openid4vp_response: serde_json::Value) -> anyhow::Result<()>;
 }
 

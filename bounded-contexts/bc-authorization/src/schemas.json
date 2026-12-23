@@ -328,6 +328,13 @@
           "null"
         ],
         "description": "The OpenID4VP request of an interactive request."
+      },
+      "presentation_request_state": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "The `state` of the OpenID4VP request of an interactive request, a UUID the facade generates; `null` for a pushed request."
       }
     },
     "required": [
@@ -342,7 +349,8 @@
       "code_challenge",
       "code_challenge_method",
       "expires_at",
-      "openid4vp_request"
+      "openid4vp_request",
+      "presentation_request_state"
     ],
     "additionalProperties": false
   },
