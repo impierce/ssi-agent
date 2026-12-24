@@ -340,16 +340,14 @@ impl ApplicationConfiguration {
         self.validate_signing_algorithms()
     }
 
-    /// Refuses to enable algorithms that no configured issuer key can have: ML-DSA keys are held by the Key Management
-    /// System only, and `ES256K` isn't supported. Startup would otherwise fail after the DID documents are stored.
+    /// Refuses to enable algorithms that no configured issuer key can have, ML-DSA among them, whose keys only the Key
+    /// Management System holds. Startup would otherwise fail after a DID document is stored.
     fn validate_signing_algorithms(&self) -> Result<(), SharedError> {
-        use JwsAlgorithm::*;
+        let unsupported = self.signing_algorithms_supported.iter().find(|(algorithm, options)| {
+            options.enabled && !matches!(algorithm, JwsAlgorithm::ES256 | JwsAlgorithm::EdDSA)
+        });
 
-        match self
-            .signing_algorithms_supported
-            .iter()
-            .find(|(algorithm, options)| options.enabled && matches!(algorithm, ES256K | MlDsa44 | MlDsa65 | MlDsa87))
-        {
+        match unsupported {
             Some((algorithm, _)) => Err(SharedError::InvalidConfiguration(format!(
                 "`{algorithm}` can't be enabled in `signing_algorithms_supported`"
             ))),
@@ -1553,7 +1551,9 @@ mod tests {
     fn only_algorithms_an_issuer_key_can_have_are_enabled() {
         for (algorithm, enabled, accepted) in [
             ("ES256", true, true),
-            ("ES384", true, true),
+            ("EdDSA", true, true),
+            ("ES384", true, false),
+            ("RS256", true, false),
             ("ES256K", true, false),
             ("ML-DSA-65", true, false),
             ("ML-DSA-65", false, true),

@@ -665,6 +665,47 @@ pub mod tests {
         .await;
     }
 
+    /// The holder signs with its own key but names another DID as the subject.
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn refuses_a_siopv2_id_token_that_names_another_subject() {
+        let verification_services = VerificationServices::default().await;
+        let request =
+            siopv2_authorization_request("did:key", verification_services.siopv2_client_metadata.clone()).await;
+        let victim_did = "did:key:z6MkgE84NCMpMeAx9jK9cf5W4G8gcZ9xuwJvG1e7wNk8KCgt";
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let id_token = jwt::encode(
+            Arc::new(Subject::test_subject().await),
+            JwsHeader::new(JwsAlgorithm::ES256).with_typ("JWT"),
+            serde_json::json!({
+                "iss": victim_did,
+                "sub": victim_did,
+                "aud": request.body.client_id,
+                "nonce": request.body.extension.nonce,
+                "iat": now,
+                "exp": now + 600,
+            }),
+            "did:key",
+        )
+        .await
+        .unwrap();
+        let response = serde_json::from_value(serde_json::json!({ "id_token": id_token, "state": "state" })).unwrap();
+
+        assert_refused(
+            verification_services,
+            GenericAuthorizationRequest::SIOPv2(Box::new(request)),
+            response,
+            &InvalidSIOPv2AuthorizationResponse(anyhow::anyhow!(
+                "The `iss` of the ID Token is not the DID that signed it."
+            ))
+            .to_string(),
+        )
+        .await;
+    }
+
     #[serial_test::serial]
     #[tokio::test]
     async fn refuses_a_siopv2_response_to_an_oid4vp_request() {

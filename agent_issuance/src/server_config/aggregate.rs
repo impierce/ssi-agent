@@ -1,5 +1,4 @@
 use agent_shared::config::{config, get_preferred_signing_algorithm, Authorization, CredentialConfiguration};
-use agent_shared::signing_algorithms::deserialize_known_algorithms;
 use agent_shared::UrlAppendHelpers as _;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use cqrs_es::{event_sink::EventSink, Aggregate};
@@ -51,9 +50,7 @@ fn credential_signing_alg_values_supported(signing_algorithm: Option<JwsAlgorith
     }
 }
 
-pub(crate) fn into_proof_types_supported(
-    signing_algorithms_supported: &[JwsAlgorithm],
-) -> HashMap<ProofType, KeyProofMetadata> {
+fn into_proof_types_supported(signing_algorithms_supported: &[JwsAlgorithm]) -> HashMap<ProofType, KeyProofMetadata> {
     HashMap::from_iter([(
         ProofType::Jwt,
         KeyProofMetadata {
@@ -71,7 +68,6 @@ pub struct ServerConfig {
     pub credential_issuer_metadata: CredentialIssuerMetadata,
     pub credential_configurations: HashMap<String, (bool, CredentialConfigurationsSupportedObject, Authorization)>,
     pub cryptographic_binding_methods_supported: Vec<String>,
-    #[serde(deserialize_with = "deserialize_known_algorithms")]
     pub signing_algorithms_supported: Vec<JwsAlgorithm>,
 }
 
