@@ -2,7 +2,6 @@ use super::aggregate::Status;
 use agent_shared::config::SupportedDidMethod;
 use identity_kit::did::{Did, DidUrl, Service as DocumentService};
 use identity_kit::jose::{Jwk, JwsAlgorithm};
-use jsonwebtoken::Algorithm;
 use serde::Deserialize;
 use shared_kernel::authorization::CommandOperation;
 use strum::EnumDiscriminants;
@@ -14,7 +13,7 @@ pub enum DocumentCommand {
     CreateDocument {
         document_id: String,
         did_method: SupportedDidMethod,
-        with_fixed_algorithm: Option<Algorithm>,
+        with_fixed_algorithm: Option<JwsAlgorithm>,
     },
     OverwritePreviousDidWeb {
         previous_did: Did,

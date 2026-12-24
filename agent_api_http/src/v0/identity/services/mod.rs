@@ -140,7 +140,6 @@ mod tests {
             Credential, Jwt, Subject as CredentialSubject, Timestamp,
         },
     };
-    use jsonwebtoken::Algorithm;
     use oid4vc_core::{Sign as _, Subject as _};
     use serde_json::{json, Value};
     use shared_kernel::authorization::{
@@ -330,10 +329,7 @@ mod tests {
                 .state
                 .services
                 .subject
-                .identifier(
-                    SupportedDidMethod::Web.to_string().as_str(),
-                    jsonwebtoken::Algorithm::EdDSA,
-                )
+                .identifier(SupportedDidMethod::Web.to_string().as_str(), JwsAlgorithm::EdDSA)
                 .await
                 .unwrap();
             self.create_presentation_for(presentation_id, &[&holder]).await;
@@ -342,7 +338,7 @@ mod tests {
         /// Signs a presentation by the deployment's `did:web` holder with one credential per subject.
         async fn create_presentation_for(&self, presentation_id: &str, credential_subjects: &[&str]) {
             let method = SupportedDidMethod::Web.to_string();
-            let algorithm = Algorithm::EdDSA;
+            let algorithm = JwsAlgorithm::EdDSA;
             let subject = &self.state.services.subject;
             let holder: Did = subject.identifier(&method, algorithm).await.unwrap().parse().unwrap();
             let mut presentation = LinkedPresentationBuilder::new(holder.clone());

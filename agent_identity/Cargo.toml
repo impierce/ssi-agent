@@ -25,7 +25,6 @@ futures.workspace = true
 hickory-resolver.workspace = true
 indexmap.workspace = true
 itertools = "0.14"
-jsonwebtoken.workspace = true
 oid4vc-core.workspace = true
 oid4vci.workspace = true
 rand.workspace = true

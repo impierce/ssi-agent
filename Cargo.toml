@@ -41,11 +41,11 @@ publish = false
 pedantic = "warn"
 
 [workspace.dependencies]
-oid4vc-core = "0.10"
-oid4vc-manager = "0.11"
-oid4vci = { version = "0.11", features = ["utoipa"] }
-oid4vp = "0.12"
-siopv2 = "0.10"
+oid4vc-core = "0.11"
+oid4vc-manager = "0.12"
+oid4vci = { version = "0.12", features = ["utoipa"] }
+oid4vp = "0.13"
+siopv2 = "0.11"
 
 identity-kit = { version = "0.7", default-features = false, features = [
     "did-jwk",

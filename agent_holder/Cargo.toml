@@ -19,7 +19,6 @@ async-trait.workspace = true
 base64.workspace = true
 cqrs-es.workspace = true
 indexmap.workspace = true
-jsonwebtoken.workspace = true
 oid4vci.workspace = true
 oid4vc-core.workspace = true
 serde.workspace = true

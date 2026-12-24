@@ -101,7 +101,7 @@ pub(crate) async fn redirect(
 
 #[cfg(test)]
 pub mod tests {
-    use std::{str::FromStr, sync::Arc};
+    use std::sync::Arc;
 
     use super::*;
     use crate::v0::verification::{
@@ -115,47 +115,65 @@ pub mod tests {
         http::{self, Request},
         Router,
     };
-    use jsonwebtoken::Algorithm;
-    use oid4vc_core::{
-        authorization_request::{AuthorizationRequest, Object},
-        client_metadata::ClientMetadataResource,
-        scope::Scope,
-        DidMethod, SubjectSyntaxType,
-    };
+    use identity_kit::jose::JwsAlgorithm;
     use oid4vc_manager::ProviderManager;
-    use siopv2::{authorization_request::ClientMetadataParameters, siopv2::SIOPv2};
     use tower::Service as _;
     use wiremock::{
         matchers::{method, path},
         Mock, MockServer, ResponseTemplate,
     };
 
-    pub async fn redirect(app: &mut Router, state: String) {
-        let authorization_request = AuthorizationRequest::<Object<SIOPv2>>::builder()
-            .client_id("client_id".to_string())
-            .scope(Scope::openid())
-            .redirect_uri("https://example.com".parse::<url::Url>().unwrap())
-            .response_mode("direct_post".to_string())
-            .client_metadata(ClientMetadataResource::ClientMetadata {
-                client_name: None,
-                logo_uri: None,
-                extension: ClientMetadataParameters {
-                    subject_syntax_types_supported: vec![SubjectSyntaxType::Did(
-                        DidMethod::from_str("did:key").unwrap(),
-                    )],
-                    id_token_signed_response_alg: None,
-                },
-                other: Default::default(),
-            })
-            .nonce("nonce".to_string())
-            .state(state)
-            .build()
+    /// Creates a SIOPv2 authorization request on the server and returns its `state`.
+    pub async fn siopv2_authorization_request(app: &mut Router) -> String {
+        let response = app
+            .call(
+                Request::builder()
+                    .method(http::Method::POST)
+                    .uri(format!("{}/authorization_requests", crate::API_VERSION))
+                    .header(http::header::CONTENT_TYPE, mime::APPLICATION_JSON.as_ref())
+                    .body(Body::from(serde_json::to_vec(&serde_json::json!({})).unwrap()))
+                    .unwrap(),
+            )
+            .await
             .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let location = response
+            .headers()
+            .get(http::header::LOCATION)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        location.split('/').next_back().unwrap().to_string()
+    }
+
+    pub async fn redirect(app: &mut Router, state: String) {
+        // A conformant wallet answers the stored request: the ID Token echoes its `nonce` and names the verifier
+        // (the request's `client_id`) as the audience. Build the response from the stored request so it matches.
+        let get = app
+            .call(
+                Request::builder()
+                    .method(http::Method::GET)
+                    .uri(format!("{}/authorization_requests/{state}", crate::API_VERSION))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(get.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(get.into_body(), usize::MAX).await.unwrap();
+        let view: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let authorization_request: agent_verification::generic_oid4vc::GenericAuthorizationRequest =
+            serde_json::from_value(view["authorization_request"].clone()).unwrap();
+        let authorization_request = authorization_request
+            .as_siopv2_authorization_request()
+            .expect("a SIOPv2 authorization request")
+            .clone();
 
         let provider_manager = ProviderManager::new(
             Arc::new(Subject::test_subject().await),
-            vec!["did:key"],
-            vec![Algorithm::EdDSA],
+            vec!["did:key", "did:jwk"],
+            vec![JwsAlgorithm::ES256, JwsAlgorithm::EdDSA],
         )
         .unwrap();
         let authorization_response = provider_manager
@@ -217,16 +235,7 @@ pub mod tests {
 
         let mut app = router(verification_state);
 
-        let form_url_encoded_authorization_request = authorization_requests(&mut app).await;
-
-        // Extract the state from the form_url_encoded_authorization_request.
-        let state = form_url_encoded_authorization_request
-            .split("%2F")
-            .last()
-            .unwrap()
-            .to_string();
-
-        request(&mut app, state.clone()).await;
+        let state = siopv2_authorization_request(&mut app).await;
         redirect(&mut app, state).await;
 
         // Wait for the request to arrive at the mock server endpoint.
@@ -277,5 +286,62 @@ pub mod tests {
             .unwrap();
 
         assert_eq!(response.status(), expected_status);
+    }
+
+    /// Security regression: a SIOPv2 authorization response must be rejected when its ID Token does not match the
+    /// request, or an old or foreign-audience ID Token could be replayed against any pending request whose `state` is
+    /// known.
+    #[serial_test::serial]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn redirect_rejects_a_siopv2_id_token_with_wrong_nonce_audience_and_expiry() {
+        use crate::tests::ForeignKey;
+
+        let event_bus = shared_kernel::event_bus::EventBusHandle::new(1024);
+        let verification_state =
+            Arc::new(verification_state(&InMemory, VerificationServices::default().await, &event_bus).await);
+        let mut app = router(verification_state);
+
+        // A pending SIOPv2 request; the attacker learns its `state` (it travels in the request URL / QR code).
+        let state = siopv2_authorization_request(&mut app).await;
+        request(&mut app, state.clone()).await;
+
+        // A self-signed ID Token with a nonce the verifier never issued, an audience that is not this verifier, and
+        // an expiry in the distant past (2010). Only the signature is genuine.
+        let holder = ForeignKey::new();
+        let forged_id_token = holder.sign(serde_json::json!({
+            "iss": holder.did(),
+            "sub": holder.did(),
+            "aud": "https://attacker.example/not-this-verifier",
+            "nonce": "nonce-the-verifier-never-issued",
+            "exp": 1_262_304_000,
+            "iat": 1_262_304_000,
+        }));
+
+        let body = format!(
+            "id_token={}&state={}",
+            urlencoding::encode(&forged_id_token),
+            urlencoding::encode(&state),
+        );
+
+        let response = app
+            .call(
+                Request::builder()
+                    .method(http::Method::POST)
+                    .uri("/redirect")
+                    .header(
+                        http::header::CONTENT_TYPE,
+                        mime::APPLICATION_WWW_FORM_URLENCODED.as_ref(),
+                    )
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            response.status(),
+            StatusCode::BAD_REQUEST,
+            "a SIOPv2 ID Token with a wrong nonce, audience and expiry must be rejected"
+        );
     }
 }

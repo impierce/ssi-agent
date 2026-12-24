@@ -77,7 +77,7 @@ pub mod tests {
     };
     use http::{Request, StatusCode};
     use identity_kit::status_list::StatusListToken;
-    use jsonwebtoken::{decode_header, Algorithm, DecodingKey};
+    use jsonwebtoken::decode_header;
     use oid4vc_core::authentication::verify::Verify;
     use shared_kernel::authorization::Caller;
 
@@ -149,13 +149,7 @@ pub mod tests {
         let key_id = jwt_header.kid.unwrap();
         let relying_party_state = Subject::test_subject().await;
         let public_key = relying_party_state.public_key(&key_id).await.unwrap();
-        let decoding_key = match jwt_header.alg {
-            Algorithm::EdDSA => DecodingKey::from_ed_der(&public_key),
-            Algorithm::ES256 => DecodingKey::from_ec_der(&public_key),
-            _ => {
-                panic!("Unsupported algorithm: {:?}", jwt_header.alg);
-            }
-        };
+        let decoding_key = public_key.to_decoding_key().unwrap();
 
         let status_list_token =
             decode_status_list_token(&jwt_status_list_token, &decoding_key, chrono::Utc::now()).unwrap();

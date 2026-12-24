@@ -1,6 +1,6 @@
 use agent_shared::config::Authorization;
 use cqrs_es::DomainEvent;
-use jsonwebtoken::Algorithm;
+use identity_kit::jose::JwsAlgorithm;
 use oid4vci::credential_issuer::{
     authorization_server_metadata::AuthorizationServerMetadata,
     credential_configurations_supported::CredentialConfigurationsSupportedObject,
@@ -16,7 +16,7 @@ pub enum ServerConfigEvent {
         authorization_server_metadata: Box<AuthorizationServerMetadata>,
         credential_issuer_metadata: Box<CredentialIssuerMetadata>,
         cryptographic_binding_methods_supported: Vec<String>,
-        signing_algorithms_supported: Vec<Algorithm>,
+        signing_algorithms_supported: Vec<JwsAlgorithm>,
     },
     IssuerUrlUpdated {
         authorization_server_metadata: Box<AuthorizationServerMetadata>,
@@ -31,7 +31,7 @@ pub enum ServerConfigEvent {
         credential_configurations: HashMap<String, (bool, CredentialConfigurationsSupportedObject, Authorization)>,
     },
     SigningAlgorithmsUpdated {
-        signing_algorithms_supported: Vec<Algorithm>,
+        signing_algorithms_supported: Vec<JwsAlgorithm>,
         credential_issuer_metadata: Box<CredentialIssuerMetadata>,
         credential_configurations: HashMap<String, (bool, CredentialConfigurationsSupportedObject, Authorization)>,
     },

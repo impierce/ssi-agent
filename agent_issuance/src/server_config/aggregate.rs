@@ -3,7 +3,6 @@ use agent_shared::UrlAppendHelpers as _;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use cqrs_es::{event_sink::EventSink, Aggregate};
 use identity_kit::jose::JwsAlgorithm;
-use jsonwebtoken::Algorithm;
 use oid4vci::credential_format_profiles::vc_jose_cose::vc_sd_jwt;
 use oid4vci::credential_format_profiles::w3c_verifiable_credentials::jwt_vc_json;
 use oid4vci::credential_format_profiles::{CredentialFormats, Parameters};
@@ -35,14 +34,10 @@ fn into_credential_configurations_supported(
         .collect()
 }
 
-fn into_credential_signing_alg_values_supported(signing_algorithms_supported: &[Algorithm]) -> Vec<AlgIdentifier> {
+fn into_credential_signing_alg_values_supported(signing_algorithms_supported: &[JwsAlgorithm]) -> Vec<AlgIdentifier> {
     signing_algorithms_supported
         .iter()
-        .filter_map(|algorithm| {
-            serde_json::to_value(algorithm)
-                .ok()
-                .and_then(|value| value.as_str().map(|s| AlgIdentifier::String(s.to_string())))
-        })
+        .map(|algorithm| AlgIdentifier::String(algorithm.to_string()))
         .collect()
 }
 
@@ -55,7 +50,7 @@ fn credential_signing_alg_values_supported(signing_algorithm: Option<JwsAlgorith
     }
 }
 
-fn into_proof_types_supported(signing_algorithms_supported: &[Algorithm]) -> HashMap<ProofType, KeyProofMetadata> {
+fn into_proof_types_supported(signing_algorithms_supported: &[JwsAlgorithm]) -> HashMap<ProofType, KeyProofMetadata> {
     HashMap::from_iter([(
         ProofType::Jwt,
         KeyProofMetadata {
@@ -73,7 +68,7 @@ pub struct ServerConfig {
     pub credential_issuer_metadata: CredentialIssuerMetadata,
     pub credential_configurations: HashMap<String, (bool, CredentialConfigurationsSupportedObject, Authorization)>,
     pub cryptographic_binding_methods_supported: Vec<String>,
-    pub signing_algorithms_supported: Vec<Algorithm>,
+    pub signing_algorithms_supported: Vec<JwsAlgorithm>,
 }
 
 impl ServerConfig {
@@ -435,7 +430,7 @@ pub mod server_config_tests {
         authorization_server_metadata: Box<AuthorizationServerMetadata>,
         credential_issuer_metadata: Box<CredentialIssuerMetadata>,
         cryptographic_binding_methods_supported: Vec<String>,
-        signing_algorithms_supported: Vec<Algorithm>,
+        signing_algorithms_supported: Vec<JwsAlgorithm>,
     ) {
         ServerConfigTestFramework::with(IssuanceServices::default().await)
             .given_no_previous_events()
@@ -460,7 +455,7 @@ pub mod server_config_tests {
         authorization_server_metadata: Box<AuthorizationServerMetadata>,
         credential_issuer_metadata: Box<CredentialIssuerMetadata>,
         cryptographic_binding_methods_supported: Vec<String>,
-        signing_algorithms_supported: Vec<Algorithm>,
+        signing_algorithms_supported: Vec<JwsAlgorithm>,
         credential_configuration_id: String,
         credential_configurations: HashMap<String, (bool, CredentialConfigurationsSupportedObject, Authorization)>,
         credential_issuer_metadata_with_credential_configuration: Box<CredentialIssuerMetadata>,
@@ -720,7 +715,7 @@ pub mod server_config_tests {
         let signing_algorithms_updated = handle(
             given.clone(),
             ServerConfigCommand::UpdateSigningAlgorithms {
-                signing_algorithms_supported: vec![Algorithm::EdDSA],
+                signing_algorithms_supported: vec![JwsAlgorithm::EdDSA],
             },
         )
         .await
@@ -728,7 +723,7 @@ pub mod server_config_tests {
         let server_config = apply_all([given, signing_algorithms_updated].concat());
 
         assert_eq!(server_config.cryptographic_binding_methods_supported, vec!["did:web"]);
-        assert_eq!(server_config.signing_algorithms_supported, vec![Algorithm::EdDSA]);
+        assert_eq!(server_config.signing_algorithms_supported, vec![JwsAlgorithm::EdDSA]);
 
         let (_, credential_configuration, _) = &server_config.credential_configurations[&credential_configuration_id()];
         assert_eq!(
@@ -915,8 +910,8 @@ pub mod test_utils {
     }
 
     #[fixture]
-    pub fn signing_algorithms_supported() -> Vec<Algorithm> {
-        vec![Algorithm::ES256, Algorithm::EdDSA]
+    pub fn signing_algorithms_supported() -> Vec<JwsAlgorithm> {
+        vec![JwsAlgorithm::ES256, JwsAlgorithm::EdDSA]
     }
 
     #[fixture]

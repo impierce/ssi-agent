@@ -61,24 +61,19 @@ mod tests {
     use agent_shared::config::get_preferred_did_method;
     use identity_kit::jose::{encode_compact, DefaultVerifier, JwsHeader, JwsVerifier, KeyType};
     use identity_kit::keys::{InMemoryKeyStore, KeySigner, KeySpec, KeyStore};
-    use jsonwebtoken::Algorithm;
     use jsonwebtoken::{DecodingKey, Validation};
     use rstest::rstest;
     use serde_json::json;
 
     #[rstest]
-    #[case::es256(Algorithm::ES256)]
-    #[case::eddsa(Algorithm::EdDSA)]
+    #[case::es256(JwsAlgorithm::ES256)]
+    #[case::eddsa(JwsAlgorithm::EdDSA)]
     #[tokio::test]
-    async fn signs_jws_verifiable_with_the_resolved_key(#[case] algorithm: Algorithm) {
+    async fn signs_jws_verifiable_with_the_resolved_key(#[case] algorithm: JwsAlgorithm) {
         let subject = Arc::new(Subject::test_subject().await);
-        let signer = SubjectSigner::new(
-            subject.clone(),
-            get_preferred_did_method(),
-            JwsAlgorithm::try_from(algorithm).unwrap(),
-        )
-        .await
-        .unwrap();
+        let signer = SubjectSigner::new(subject.clone(), get_preferred_did_method(), algorithm)
+            .await
+            .unwrap();
         let kid = signer.kid().unwrap().to_string();
 
         let header = JwsHeader::new(signer.alg()).with_typ("JWT").with_kid(&kid);
@@ -93,7 +88,7 @@ mod tests {
 
         let public_key = subject.resolve_public_key(&kid).await.unwrap();
         let decoding_key = DecodingKey::from_jwk(&serde_json::from_value(json!(public_key)).unwrap()).unwrap();
-        let mut validation = Validation::new(algorithm);
+        let mut validation = Validation::new(algorithm.try_into().unwrap());
         validation.required_spec_claims = Default::default();
 
         let token = jsonwebtoken::decode::<serde_json::Value>(&jwt, &decoding_key, &validation).unwrap();

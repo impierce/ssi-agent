@@ -1,4 +1,4 @@
-use agent_shared::config::config;
+use agent_shared::config::{config, get_all_enabled_signing_algorithms_supported};
 use agent_shared::sensitive_logging::sensitive;
 use cqrs_es::{event_sink::EventSink, Aggregate};
 use oid4vc_core::Validator;
@@ -334,6 +334,7 @@ impl Aggregate for Offer {
                         credential_request.proofs.ok_or(MissingProofError)?,
                         Validator::Subject(services.issuer.clone()),
                         &request_configuration_id,
+                        &get_all_enabled_signing_algorithms_supported(),
                     )
                     .await
                     .map_err(|e| InvalidProofError(e.to_string()))?;
@@ -480,7 +481,7 @@ pub mod tests {
     };
     use agent_secret_manager::service::Service;
     use cqrs_es::test::TestFramework;
-    use jsonwebtoken::Algorithm;
+    use identity_kit::jose::JwsAlgorithm;
     use oid4vc_core::Subject;
     use oid4vci::{
         credential_issuer::{
@@ -721,7 +722,7 @@ pub mod tests {
                         "openid-credential-offer://?credential_offer=%7B%22credential_issuer%22%3A%22https%3A%2F%2Fmy-domain.example.org%2F%22%2C%22credential_configuration_ids%22%3A%5B%22UniversityDegree%22%5D%2C%22grants%22%3A%7B%22urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Apre-authorized_code%22%3A%7B%22pre-authorized_code%22%3A%22{pre_authorized_code}%22%7D%7D%7D"
                     );
                 let holder = holder().await;
-                let holder_did = holder.identifier("did:key", Algorithm::EdDSA).await.unwrap();
+                let holder_did = holder.identifier("did:key", JwsAlgorithm::EdDSA).await.unwrap();
                 let did = |did: Did| match did {
                     Did::Holder => holder_did.clone(),
                     Did::Other => OTHER_DID.to_string(),
@@ -729,7 +730,7 @@ pub mod tests {
 
                 let mut proof_builder = oid4vci::Proof::builder()
                     .proof_type(oid4vci::proof::ProofType::Jwt)
-                    .algorithm(Algorithm::EdDSA)
+                    .algorithm(JwsAlgorithm::EdDSA)
                     .signer(holder.clone())
                     .aud(static_issuer_url.to_string())
                     .iat(1571324800)
@@ -852,7 +853,7 @@ pub mod tests {
                 },
                 OfferEvent::CredentialRequestVerified {
                     offer_id: offer_id.clone(),
-                    subject_id: Some(holder.identifier("did:key", Algorithm::EdDSA).await.unwrap()),
+                    subject_id: Some(holder.identifier("did:key", JwsAlgorithm::EdDSA).await.unwrap()),
                 },
             ])
             .when_async(OfferCommand::CreateCredentialResponse {
@@ -901,7 +902,7 @@ pub mod tests {
                 },
                 OfferEvent::CredentialRequestVerified {
                     offer_id: offer_id.clone(),
-                    subject_id: Some(holder.identifier("did:key", Algorithm::EdDSA).await.unwrap()),
+                    subject_id: Some(holder.identifier("did:key", JwsAlgorithm::EdDSA).await.unwrap()),
                 },
                 // Credentials are only added after the credential request is verified (JIT)
                 OfferEvent::CredentialsAdded {
@@ -929,7 +930,7 @@ pub mod test_utils {
     use crate::credential::aggregate::test_utils::notification_id;
     use crate::{credential::aggregate::test_utils::JWT_VC_JSON_OBV3_JWT, server_config::aggregate::test_utils::*};
     use agent_shared::generate_random_string;
-    use jsonwebtoken::Algorithm;
+    use identity_kit::jose::JwsAlgorithm;
     use oid4vc_core::Subject;
     use oid4vci::credential_request::CredentialIdentifierOrCredentialConfigurationId::CredentialConfigurationId;
     use oid4vci::proof::ProofType;
@@ -1014,11 +1015,11 @@ pub mod test_utils {
     pub async fn proof(#[future(awt)] holder: Arc<dyn Subject>, static_issuer_url: Url) -> String {
         let generated_proof = Proof::builder()
             .proof_type(ProofType::Jwt)
-            .algorithm(Algorithm::EdDSA)
+            .algorithm(JwsAlgorithm::EdDSA)
             .signer(holder.clone())
             .iss(
                 holder
-                    .identifier("did:key", Algorithm::EdDSA)
+                    .identifier("did:key", JwsAlgorithm::EdDSA)
                     .await
                     .expect("Failed to get holder identifier"),
             )
