@@ -207,11 +207,19 @@ impl Subject {
             .ok_or_else(|| anyhow!("Failed to resolve DID Document for DID: `{did}`"))
     }
 
-    /// Resolves the public key for a given DID URL.
+    /// Resolves the public key for a given DID URL, whatever the DID document lists it for.
     pub async fn resolve_public_key(&self, did_url: &str) -> anyhow::Result<Jwk> {
+        self.resolve_public_key_for(did_url, None).await
+    }
+
+    async fn resolve_public_key_for(
+        &self,
+        did_url: &str,
+        relationship: Option<VerificationRelationship>,
+    ) -> anyhow::Result<Jwk> {
         let did_url = DidUrl::parse(did_url).map_err(|err| anyhow!("Failed to parse DID URL: {err}"))?;
 
-        self.resolve_verification_method_key(&did_url, None).await
+        self.resolve_verification_method_key(&did_url, relationship).await
     }
 
     /// Resolves the public key of the verification method `did_url`, which must be usable for `relationship` when one
@@ -302,8 +310,12 @@ mod default_subject {
 
 #[async_trait]
 impl Verify for Subject {
+    /// The key verifies what a holder or verifier signs as itself, such as ID Tokens and key proofs, so the DID document
+    /// must list it for authentication.
     async fn public_key(&self, did_url: &str) -> anyhow::Result<Vec<u8>> {
-        let public_key_jwk = self.resolve_public_key(did_url).await?;
+        let public_key_jwk = self
+            .resolve_public_key_for(did_url, Some(VerificationRelationship::Authentication))
+            .await?;
 
         match public_key_jwk.kty() {
             "OKP" => Ok(public_key_jwk.ed25519_public_bytes()?.to_vec()),
@@ -622,7 +634,8 @@ mod tests {
     }
 
     /// Serves a `did:web` document on `localhost` and returns the DID URL of its verification method.
-    async fn serve_did_web() -> (wiremock::MockServer, String) {
+    /// The document lists the method for `relationship` only.
+    async fn serve_did_web(relationship: &str) -> (wiremock::MockServer, String) {
         use wiremock::{
             matchers::{method, path},
             Mock, MockServer, ResponseTemplate,
@@ -639,7 +652,7 @@ mod tests {
                 "controller": did,
                 "publicKeyJwk": did_web_public_key()
             }],
-            "assertionMethod": [did_url]
+            relationship: [did_url]
         });
         Mock::given(method("GET"))
             .and(path("/.well-known/did.json"))
@@ -654,7 +667,7 @@ mod tests {
     #[tokio::test]
     async fn does_not_resolve_did_web_on_the_local_network() {
         let subject = Subject::test_subject().await;
-        let (server, did_url) = serve_did_web().await;
+        let (server, did_url) = serve_did_web("authentication").await;
 
         assert!(subject.resolve_public_key(&did_url).await.is_err());
         assert_eq!(server.received_requests().await.unwrap().len(), 0);
@@ -667,11 +680,24 @@ mod tests {
         #[tokio::test]
         async fn resolves_did_web_on_the_local_network() {
             let subject = Subject::test_subject().await;
-            let (_server, did_url) = serve_did_web().await;
+            let (_server, did_url) = serve_did_web("assertionMethod").await;
 
             let public_key = subject.resolve_public_key(&did_url).await.unwrap();
 
             assert_eq!(serde_json::json!(public_key), did_web_public_key());
+        }
+
+        #[tokio::test]
+        async fn verifies_with_authentication_keys_only() {
+            let subject = Subject::test_subject().await;
+
+            let (_server, did_url) = serve_did_web("authentication").await;
+            assert!(Verify::public_key(&subject, &did_url).await.is_ok());
+
+            for relationship in ["assertionMethod", "keyAgreement"] {
+                let (_server, did_url) = serve_did_web(relationship).await;
+                assert!(Verify::public_key(&subject, &did_url).await.is_err(), "{relationship}");
+            }
         }
     }
 }
