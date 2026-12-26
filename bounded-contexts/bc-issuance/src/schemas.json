@@ -195,6 +195,16 @@
           "null"
         ]
       },
+      "signing_algorithm": {
+        "description": "The algorithm the credential is signed with, its template's. Absent means the preferred signing algorithm at the time it is signed.",
+        "enum": [
+          "ES256",
+          "EdDSA",
+          "ML-DSA-44",
+          "ML-DSA-65",
+          "ML-DSA-87"
+        ]
+      },
       "template_id": {
         "type": [
           "string",
@@ -748,12 +758,6 @@
   "com.impierce.unicore.issuance.server-config.signing-algorithms-updated": {
     "additionalProperties": false,
     "properties": {
-      "credential_signing_alg_values_supported": {
-        "items": {
-          "type": "string"
-        },
-        "type": "array"
-      },
       "signing_algorithms_supported": {
         "items": {
           "type": "string"
@@ -762,8 +766,7 @@
       }
     },
     "required": [
-      "signing_algorithms_supported",
-      "credential_signing_alg_values_supported"
+      "signing_algorithms_supported"
     ],
     "type": "object"
   },

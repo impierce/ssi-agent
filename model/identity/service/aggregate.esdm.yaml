@@ -51,7 +51,8 @@ invariants:
       (`ServiceError::MissingVerificationMethodAlgorithm`).
   - name: signing-methods-of-a-supported-algorithm
     rule: >-
-      Every verification method a Domain Linkage Credential is signed with names `ES256` or `EdDSA`
+      Every verification method a Domain Linkage Credential is signed with names a JWS signature algorithm
+      that `identity-kit` knows; whether its key signs is `signing-keys-sign`
       (`ServiceError::UnsupportedVerificationMethodAlgorithm`).
   - name: signing-keys-sign
     rule: >-

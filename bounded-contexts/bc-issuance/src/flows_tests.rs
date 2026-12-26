@@ -17,13 +17,16 @@ use crate::templates::{
 };
 use crate::test_database::Database;
 use crate::test_utils::{fixed_services, ManualClock, PlainSigner};
-use agent_secret_manager::subject::Subject;
+use agent_secret_manager::subject::{MethodKey, StorageKey, Subject};
 use agent_shared::config::{
     config, get_preferred_did_method, get_preferred_signing_algorithm, set_config, Authorization,
     CredentialConfiguration,
 };
 use bc_library::values::{Expiration, Status as TemplateStatus};
 use bc_library::views::Template;
+use identity_kit::did::DidUrl;
+use identity_kit::jose::{CompactJws, DefaultVerifier, JwsAlgorithm, KeyType};
+use identity_kit::keys::{InMemoryKeyStore, KeySigner, KeySpec, KeyStore};
 use identity_kit::status_list::StatusType;
 use oid4vci::credential_request::CredentialRequest;
 use serde_json::{json, Value};
@@ -76,6 +79,18 @@ async fn started_with(
     signs_at_creation: bool,
     templates: Arc<InMemoryTemplates>,
 ) -> Issuance {
+    let issuer = Arc::new(Subject::test_subject().await);
+    started_by(issuer, database, services, signs_at_creation, templates).await
+}
+
+/// [`started_with`], with `issuer` as issuer.
+async fn started_by(
+    issuer: Arc<Subject>,
+    database: &Database,
+    services: Services,
+    signs_at_creation: bool,
+    templates: Arc<InMemoryTemplates>,
+) -> Issuance {
     templates.insert(template(TEMPLATE, None));
     templates.insert(template(SD_JWT_TEMPLATE, None));
     let signing_at_creation: Arc<dyn SigningAtCreationPolicy> = if signs_at_creation {
@@ -89,7 +104,7 @@ async fn started_with(
         Settings {
             services,
             status_list_signer: Arc::new(PlainSigner::default()),
-            issuer: Arc::new(Subject::test_subject().await),
+            issuer,
             templates,
             signing_at_creation,
             reissuance_policy: Arc::new(NoOpReissuancePolicy),
@@ -118,6 +133,12 @@ async fn prepared_with(
     templates: Arc<InMemoryTemplates>,
 ) -> Issuance {
     let issuance = started_with(database, services, signs_at_creation, templates).await;
+    configure(&issuance).await;
+    issuance
+}
+
+/// Prepares the server config of `issuance` and adds the configurations of the templates.
+async fn configure(issuance: &Issuance) {
     let internal = Access::internal();
     issuance.prepare_server_config(&internal).await.unwrap();
     for configuration in [
@@ -140,7 +161,6 @@ async fn prepared_with(
             .await
             .unwrap();
     }
-    issuance
 }
 
 async fn start(database: &Database) -> Issuance {
@@ -1913,4 +1933,94 @@ async fn an_offer_of_a_credential_created_twice_at_once_is_created_once() {
         count(&stored_types(&database).await, "offer.credential-offer-created"),
         1
     );
+}
+
+/// The test subject with a key of its own for ML-DSA-65 of the preferred DID method, and that key.
+async fn issuer_with_an_ml_dsa_key() -> (Arc<Subject>, KeySigner<Arc<dyn KeyStore>>) {
+    let issuer = Subject::test_subject().await;
+    let store: Arc<dyn KeyStore> = Arc::new(InMemoryKeyStore::new());
+    let key = store
+        .generate(KeySpec::new(KeyType::Akp, JwsAlgorithm::MlDsa65))
+        .await
+        .unwrap();
+    let key = KeySigner::new(store, key, JwsAlgorithm::MlDsa65).await.unwrap();
+    let method: DidUrl = "did:web:example.org#added-key".parse().unwrap();
+    issuer
+        .insert_verification_method_id(
+            StorageKey::new(get_preferred_did_method(), JwsAlgorithm::MlDsa65),
+            method.clone(),
+        )
+        .await
+        .unwrap();
+    issuer
+        .set_method_key(method, MethodKey::Available(Box::new(key.clone())))
+        .await;
+    (Arc::new(issuer), key)
+}
+
+/// Credentials of a template that names ML-DSA-65 are signed with the issuer's key for it, whose DID is their `iss`,
+/// although the configuration prefers `EdDSA`, in both SD-JWT formats; the reissued ones too.
+#[tokio::test]
+#[serial_test::serial]
+async fn credentials_are_signed_with_the_algorithm_of_their_template() {
+    const VC_SD_JWT_TEMPLATE: &str = "vc-sd-jwt-template";
+
+    let database = Database::start().await;
+    let (issuer, key) = issuer_with_an_ml_dsa_key().await;
+    let templates = Arc::new(InMemoryTemplates::default());
+    let services = fixed_services(&ManualClock::default());
+    let issuance = started_by(issuer, &database, services, true, Arc::clone(&templates)).await;
+    configure(&issuance).await;
+    let access = Access::internal();
+    let configuration = json!({
+        "credential_configuration_id": VC_SD_JWT_TEMPLATE,
+        "format": "vc+sd-jwt",
+        "credential_metadata": { "display": [{ "name": "Example" }] },
+        "type": ["VerifiableCredential"]
+    });
+    issuance
+        .update_credential_configuration(&access, serde_json::from_value(configuration).unwrap(), false)
+        .await
+        .unwrap();
+    for template_id in [SD_JWT_TEMPLATE, VC_SD_JWT_TEMPLATE] {
+        templates.insert(Template {
+            signing_algorithm: Some(JwsAlgorithm::MlDsa65),
+            ..template(template_id, None)
+        });
+
+        let created = issuance
+            .create_credential(
+                &access,
+                template_id,
+                template_id,
+                unsigned(json!({ "credentialSubject": { "first_name": "Ferris" } })),
+            )
+            .await
+            .unwrap();
+        let reissued = issuance
+            .reissue_credential(
+                &access,
+                ReissueRequest {
+                    original_credential_id: created.credential_id.clone(),
+                    credential_configuration_id: template_id.to_string(),
+                    credential: json!({ "credentialSubject": { "first_name": "Ferris" } }),
+                    expires_at: None,
+                    reason: None,
+                    trigger_type: None,
+                    triggered_by: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        for credential_id in [created.credential_id.as_str(), reissued.new_credential_id.as_str()] {
+            let credential = issuance.credential(&access, credential_id).await.unwrap().unwrap();
+            assert_eq!(credential.signing_algorithm, Some(JwsAlgorithm::MlDsa65));
+            let signed = credential.signed.unwrap();
+            let jws = CompactJws::decode(signed.as_str().unwrap().split('~').next().unwrap()).unwrap();
+            assert!(jws.verify(&DefaultVerifier, key.public_jwk()).is_ok(), "{template_id}");
+            let claims: Value = serde_json::from_slice(jws.payload()).unwrap();
+            assert_eq!(claims["iss"], "did:web:example.org", "{template_id}");
+        }
+    }
 }

@@ -73,6 +73,7 @@ fn create(data_model: DataModel, schema: Option<Value>, attributes: Option<Attri
         schema,
         schema_properties_attributes: attributes,
         holder_authorization: Authorization::default(),
+        signing_algorithm: None,
         origin: None,
     }
 }
@@ -112,6 +113,7 @@ fn created(
         schema: Box::new(schema),
         schema_properties_attributes: attributes,
         holder_authorization: Authorization::default(),
+        signing_algorithm: None,
         origin: None,
     })
 }

@@ -45,6 +45,7 @@ use architecturekit::{
 use chrono::{DateTime, Utc};
 use eventsourcingdb::{classify, error_chain, EventSize, StoreFailure, Supervision};
 use futures::StreamExt as _;
+use identity_kit::jose::JwsAlgorithm;
 use serde_json::Value;
 use shared_kernel::authorization::{AuthorizationError, CommandOperation};
 use std::collections::HashMap;
@@ -137,6 +138,7 @@ pub struct NewTemplate {
     pub schema: Option<Value>,
     pub schema_properties_attributes: Option<HashMap<String, PropertyAttribute>>,
     pub holder_authorization: Authorization,
+    pub signing_algorithm: Option<JwsAlgorithm>,
     pub origin: Option<TemplateOrigin>,
 }
 
@@ -456,6 +458,7 @@ impl Library {
             schema,
             schema_properties_attributes,
             holder_authorization,
+            signing_algorithm,
             origin,
         } = template;
         self.create(
@@ -481,6 +484,7 @@ impl Library {
                         .collect()
                 }),
                 holder_authorization,
+                signing_algorithm,
                 origin,
             },
         )
@@ -517,6 +521,7 @@ impl Library {
             schema,
             schema_properties_attributes,
             holder_authorization,
+            signing_algorithm,
             origin,
         } = template;
         self.create(
@@ -537,6 +542,7 @@ impl Library {
                 schema,
                 schema_properties_attributes,
                 holder_authorization,
+                signing_algorithm,
                 origin,
             },
         )
@@ -578,6 +584,7 @@ impl Library {
                 schema: *source.schema,
                 schema_properties_attributes: source.schema_properties_attributes,
                 holder_authorization: source.holder_authorization,
+                signing_algorithm: source.signing_algorithm,
                 origin: None,
             },
         )

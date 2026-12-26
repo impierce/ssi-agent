@@ -4,8 +4,9 @@
 use super::algorithm;
 use crate::error::DocumentError;
 use agent_shared::config::SupportedDidMethod;
+use agent_shared::signing_algorithms::CREDENTIAL_SIGNING_ALGORITHMS;
 use identity_kit::did::{Context, Did, DidDocument, DidUrl, MethodType, VerificationMaterial, VerificationMethod};
-use identity_kit::jose::Jwk;
+use identity_kit::jose::{Jwk, JwsAlgorithm};
 use indexmap::IndexMap;
 use jsonwebtoken::Algorithm;
 use serde::{Deserialize, Serialize};
@@ -44,16 +45,14 @@ pub struct Document {
     /// configured issuer key.
     #[serde(default)]
     #[schema(value_type = std::collections::HashMap<String, String>)]
-    pub signing_methods: IndexMap<Algorithm, DidUrl>,
+    pub signing_methods: IndexMap<JwsAlgorithm, DidUrl>,
 }
 
-/// The algorithm the key of `method` names, when `UniCore` signs with it.
+/// The algorithm the key of `method` names, when `UniCore` signs with it (see [`CREDENTIAL_SIGNING_ALGORITHMS`]).
 #[must_use]
-pub fn key_algorithm(method: &VerificationMethod) -> Option<Algorithm> {
-    match method.public_key_jwk()?.alg()?.parse().ok()? {
-        algorithm @ (Algorithm::ES256 | Algorithm::EdDSA) => Some(algorithm),
-        _ => None,
-    }
+pub fn key_algorithm(method: &VerificationMethod) -> Option<JwsAlgorithm> {
+    let algorithm = method.public_key_jwk()?.alg()?.parse().ok()?;
+    CREDENTIAL_SIGNING_ALGORITHMS.contains(&algorithm).then_some(algorithm)
 }
 
 impl Document {

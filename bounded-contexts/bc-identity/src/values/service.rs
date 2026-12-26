@@ -9,10 +9,10 @@ use identity_kit::{
     did::{DidUrl, Service as DocumentService, VerificationMethod},
     domain_linkage::{self, DomainLinkageConfiguration, DomainLinkageCredentialBuilder},
     linked_vp,
+    vc::Timestamp,
 };
-use jsonwebtoken::Algorithm;
 use serde::{Deserialize, Serialize};
-use std::{str::FromStr as _, sync::Arc};
+use std::{sync::Arc, time::SystemTime};
 use tracing::debug;
 use url::Url;
 
@@ -62,6 +62,7 @@ impl Service {
             return false;
         };
         let threshold = now + TimeDelta::days(LINKED_DOMAINS_RENEWAL_WINDOW_DAYS);
+        let threshold = Timestamp::try_from(SystemTime::from(threshold)).unwrap_or(Timestamp::MAX);
         configuration.linked_dids.is_empty()
             || configuration.entries().any(|(_, linkage)| {
                 linkage
@@ -213,6 +214,9 @@ pub async fn issue_linked_domains(
         // TODO: make this configurable
         .checked_add_signed(TimeDelta::days(LINKED_DOMAINS_VALIDITY_DAYS.into()))
         .ok_or(InvalidTimestampError)?;
+    let timestamp =
+        |time: DateTime<Utc>| Timestamp::try_from(SystemTime::from(time)).map_err(|_| InvalidTimestampError);
+    let (issuance_date, expiration_date) = (timestamp(issuance_date)?, timestamp(expiration_date)?);
 
     let mut configuration = DomainLinkageConfiguration::new();
 
@@ -223,11 +227,11 @@ pub async fn issue_linked_domains(
                 .public_key_jwk()
                 .and_then(|jwk| jwk.alg())
                 .ok_or_else(|| MissingVerificationMethodAlgorithm(verification_method_id.to_string()))?;
-            let algorithm =
-                Algorithm::from_str(alg).map_err(|_| UnsupportedVerificationMethodAlgorithm(alg.to_string()))?;
+            let alg = alg
+                .parse()
+                .map_err(|_| UnsupportedVerificationMethodAlgorithm(alg.to_string()))?;
 
-            let signer = SubjectSigner::for_method(subject.clone(), verification_method_id.clone(), algorithm)
-                .ok_or_else(|| UnsupportedVerificationMethodAlgorithm(alg.to_string()))?;
+            let signer = SubjectSigner::for_method(subject.clone(), verification_method_id.clone(), alg);
             let credential = DomainLinkageCredentialBuilder::new(
                 verification_method_id.did().clone(),
                 origin,

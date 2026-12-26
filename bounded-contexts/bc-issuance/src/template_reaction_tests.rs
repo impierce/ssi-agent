@@ -16,13 +16,14 @@ use architecturekit::{Envelope, Revision, Subject};
 use bc_library::origin::TemplateOrigin;
 use bc_library::subjects::TEMPLATES;
 use bc_library::template::{
-    DisplayUpdated, SchemaPropertiesAttributesUpdated, SchemaUpdated, StatusUpdated, TemplateCreated, TemplateDeleted,
-    TemplateEvent, TitleUpdated,
+    DisplayUpdated, SchemaPropertiesAttributesUpdated, SchemaUpdated, SigningAlgorithmUpdated, StatusUpdated,
+    TemplateCreated, TemplateDeleted, TemplateEvent, TitleUpdated,
 };
 use bc_library::values::{
     DataModel, Display, Expiration, FormFieldType, HolderType, Logo, PropertyAttribute, Status, Visibility,
 };
 use eventsourcingdb::Progress;
+use identity_kit::jose::JwsAlgorithm;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -118,6 +119,7 @@ fn created(template_id: &str, title: &str, display: Option<Display>, status: Sta
         schema: Box::new(None),
         schema_properties_attributes: None,
         holder_authorization: Authorization::default(),
+        signing_algorithm: None,
         origin: None,
     })
 }
@@ -524,6 +526,84 @@ async fn test_resync_derives_configurations_of_published_templates() {
         .await
         .unwrap();
     assert_eq!(templates.written().await, written + 1);
+}
+
+/// The one algorithm the metadata advertise for the credentials of `template_id`.
+async fn advertised_signing_algorithm(templates: &Templates, template_id: &str) -> serde_json::Value {
+    serde_json::to_value(
+        &templates
+            .server_config()
+            .await
+            .credential_issuer_metadata
+            .credential_configurations_supported[template_id]
+            .credential_signing_alg_values_supported,
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn test_signing_algorithm_updated_refreshes_the_advertised_algorithm() {
+    let (mut templates, _) = Templates::new(None).await;
+    let template_id = "diploma";
+    templates
+        .feed(template_id, created(template_id, "Diploma", None, Status::Published))
+        .await;
+    // The test configuration prefers EdDSA.
+    assert_eq!(
+        advertised_signing_algorithm(&templates, template_id).await,
+        serde_json::json!(["EdDSA"])
+    );
+
+    for (signing_algorithm, advertised) in [
+        (Some(JwsAlgorithm::MlDsa44), serde_json::json!(["ML-DSA-44"])),
+        (None, serde_json::json!(["EdDSA"])),
+    ] {
+        templates
+            .feed(
+                template_id,
+                TemplateEvent::SigningAlgorithmUpdated(SigningAlgorithmUpdated {
+                    template_id: template_id.to_string(),
+                    signing_algorithm,
+                }),
+            )
+            .await;
+        assert_eq!(advertised_signing_algorithm(&templates, template_id).await, advertised);
+    }
+}
+
+/// `signing-algorithms-updated` leaves the credential signing algorithm of the configurations as it is, so the resync
+/// at start is what makes them follow a changed preferred signing algorithm: a configuration that names an algorithm
+/// preferred before is derived again.
+#[tokio::test]
+async fn test_resync_replaces_an_algorithm_preferred_before() {
+    let (mut templates, _) = Templates::new(Some(Revision::from(0))).await;
+    let template_id = "diploma";
+    let configuration = serde_json::from_value(serde_json::json!({
+        "credential_configuration_id": template_id,
+        "format": "vc+sd-jwt",
+        "type": ["VerifiableCredential"],
+        "display": [{ "name": "Diploma" }],
+        "signing_algorithm": "ES256"
+    }))
+    .unwrap();
+    templates
+        .issuance
+        .update_credential_configuration(&Access::internal(), configuration, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        advertised_signing_algorithm(&templates, template_id).await,
+        serde_json::json!(["ES256"])
+    );
+
+    templates
+        .feed(template_id, created(template_id, "Diploma", None, Status::Published))
+        .await;
+
+    assert_eq!(
+        advertised_signing_algorithm(&templates, template_id).await,
+        serde_json::json!(["EdDSA"])
+    );
 }
 
 /// Puts a configuration under `credential_configuration_id` into the server config, as a template of an earlier start

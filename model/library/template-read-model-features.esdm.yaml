@@ -64,6 +64,7 @@ scenarios:
           schema: null
           schemaPropertiesAttributes: null
           holderAuthorization: { pre_authorized: true }
+          signingAlgorithm: null
           origin: null
         - &template-2
           <<: *template-1
@@ -157,6 +158,7 @@ scenarios:
         schema: *schema
         schemaPropertiesAttributes: *attributes
         holderAuthorization: { pre_authorized: false, tx_code_constraints: { input_mode: numeric, length: 6 } }
+        signingAlgorithm: null
         origin: null
 
   - name: read-template-after-every-change
@@ -188,6 +190,7 @@ scenarios:
       - { boundedContext: library, aggregate: template, event: schema-properties-attributes-updated, data: { template_id: template-1, schema_properties_attributes: {} } }
       - { boundedContext: library, aggregate: template, event: credential-expiration-updated, data: { template_id: template-1, credential_expiration: { type: date-time, value: "2030-12-31T23:59:59Z" } } }
       - { boundedContext: library, aggregate: template, event: holder-authorization-updated, data: { template_id: template-1, holder_authorization: { pre_authorized: false } } }
+      - { boundedContext: library, aggregate: template, event: signing-algorithm-updated, data: { template_id: template-1, signing_algorithm: ML-DSA-65 } }
       - boundedContext: library
         aggregate: template
         event: origin-updated
@@ -209,7 +212,7 @@ scenarios:
         display: { name: Master diploma, logo: { uri: "https://university.example/seal.png" } }
         dataModel: w3c_vc_data_model_v2-0
         holderType: individual
-        modifiedAt: "2024-01-13T00:00:00+00:00"
+        modifiedAt: "2024-01-14T00:00:00+00:00"
         tags: null
         status: published
         visibility: public
@@ -219,6 +222,7 @@ scenarios:
         schema: { type: object, properties: { age: { type: integer } } }
         schemaPropertiesAttributes: null
         holderAuthorization: { pre_authorized: false }
+        signingAlgorithm: ML-DSA-65
         origin: *origin
 
   - name: read-template-created-again

@@ -30,6 +30,7 @@ schema:
       schema: { description: "The JSON Schema of the claims, or `null`." }
       schema_properties_attributes: { type: [object, "null"] }
       holder_authorization: { type: object }
+      signing_algorithm: { enum: [ES256, EdDSA, ML-DSA-44, ML-DSA-65, ML-DSA-87, null] }
       origin: { type: [object, "null"] }
     required: [id, title, data_model, holder_type, status, visibility, credential_expiration, type, holder_authorization]
 projections:
@@ -38,7 +39,7 @@ projections:
     event: created
     rule: >-
       Add the template under the ID of the event, or replace every field of an existing one, with
-      `modified_at`; no origin removes it.
+      `modified_at`; no origin and no signing algorithm remove them.
   - boundedContext: library
     aggregate: template
     event: title-updated
@@ -84,6 +85,10 @@ projections:
     aggregate: template
     event: holder-authorization-updated
     rule: Set `holder_authorization` and `modified_at`.
+  - boundedContext: library
+    aggregate: template
+    event: signing-algorithm-updated
+    rule: Set `signing_algorithm` and `modified_at`.
   - boundedContext: library
     aggregate: template
     event: origin-updated

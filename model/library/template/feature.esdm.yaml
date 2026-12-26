@@ -1754,6 +1754,96 @@ scenarios:
       rejection:
         invariant: template-exists
 
+  # update-signing-algorithm
+
+  - name: update-signing-algorithm
+    given:
+      - event: created
+        data: *draft
+    when:
+      command: update-signing-algorithm
+      actor: api-client
+      data: { template_id: template-1, signing_algorithm: ML-DSA-65 }
+    then:
+      events:
+        - event: signing-algorithm-updated
+          data: { template_id: template-1, signing_algorithm: ML-DSA-65 }
+
+  - name: clear-signing-algorithm
+    given:
+      - event: created
+        data:
+          <<: *draft
+          signing_algorithm: ML-DSA-65
+    when:
+      command: update-signing-algorithm
+      actor: api-client
+      data: { template_id: template-1, signing_algorithm: null }
+    then:
+      events:
+        - event: signing-algorithm-updated
+          data: { template_id: template-1, signing_algorithm: null }
+
+  - name: update-signing-algorithm-unchanged
+    given:
+      - event: created
+        data: *draft
+      - event: signing-algorithm-updated
+        data: { template_id: template-1, signing_algorithm: EdDSA }
+    when:
+      command: update-signing-algorithm
+      actor: api-client
+      data: { template_id: template-1, signing_algorithm: EdDSA }
+    then:
+      events: []
+
+  - name: update-signing-algorithm-to-unsupported-one
+    given:
+      - event: created
+        data: *draft
+    when:
+      command: update-signing-algorithm
+      actor: api-client
+      data: { template_id: template-1, signing_algorithm: RS256 }
+    then:
+      rejection:
+        invariant: signing-algorithm-supported
+
+  - name: update-signing-algorithm-to-one-its-format-has-not
+    description: Credentials for an organization are issued as `jwt_vc_json`.
+    given:
+      - event: created
+        data:
+          <<: *draft
+          holder_type: organization
+    when:
+      command: update-signing-algorithm
+      actor: api-client
+      data: { template_id: template-1, signing_algorithm: ML-DSA-44 }
+    then:
+      rejection:
+        invariant: signing-algorithm-fits-format
+
+  - name: update-signing-algorithm-of-archived-template
+    given: *archived
+    when:
+      command: update-signing-algorithm
+      actor: api-client
+      data: { template_id: template-1, signing_algorithm: EdDSA }
+    then:
+      rejection:
+        invariant: archived-template-unchanged
+
+  - name: update-signing-algorithm-of-deleted-template
+    given: *deleted-template
+    when:
+      command: update-signing-algorithm
+      actor: api-client
+      data: { template_id: template-1, signing_algorithm: EdDSA }
+    then:
+      rejection:
+        invariant: template-exists
+
   # update-origin
 
   - name: update-origin

@@ -748,14 +748,8 @@
         "type": "string"
       },
       "algorithm": {
-        "enum": [
-          "ES256",
-          "EdDSA",
-          "RS256",
-          "HS256",
-          "ES384",
-          "PS256"
-        ]
+        "type": "string",
+        "description": "Any algorithm of `identity-kit`."
       }
     },
     "required": [
@@ -773,7 +767,10 @@
       "algorithm": {
         "enum": [
           "ES256",
-          "EdDSA"
+          "EdDSA",
+          "ML-DSA-44",
+          "ML-DSA-65",
+          "ML-DSA-87"
         ]
       },
       "verification_method_id": {

@@ -366,7 +366,7 @@ description: Lets the configured issuer key sign for an algorithm again.
 data:
   type: object
   properties:
-    algorithm: { enum: [ES256, EdDSA, RS256, HS256, ES384, PS256], description: Any algorithm of `jsonwebtoken`. }
+    algorithm: { type: string, description: Any algorithm of `identity-kit`. }
   required: [algorithm]
   additionalProperties: false
 publishes:

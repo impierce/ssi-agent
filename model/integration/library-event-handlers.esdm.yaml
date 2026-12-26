@@ -22,6 +22,7 @@ handles:
   - { boundedContext: library, aggregate: template, event: schema-properties-attributes-updated }
   - { boundedContext: library, aggregate: template, event: credential-expiration-updated }
   - { boundedContext: library, aggregate: template, event: holder-authorization-updated }
+  - { boundedContext: library, aggregate: template, event: signing-algorithm-updated }
   - { boundedContext: library, aggregate: template, event: origin-updated }
   - { boundedContext: library, aggregate: template, event: deleted }
 sideEffects:

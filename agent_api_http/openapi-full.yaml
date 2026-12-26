@@ -1783,8 +1783,9 @@ paths:
       - Identity
       summary: Deselect signing key
       description: |-
-        Signs with the configured key of the given algorithm again in your organisation's `did:web` document. Deselecting
-        an algorithm without a selected key is a no-op.
+        Signs with the configured key of the given algorithm again in your organisation's `did:web` document. An algorithm
+        without a configured key, such as ML-DSA, has no key to sign with afterwards. Deselecting an algorithm without a
+        selected key is a no-op.
       operationId: deselect_signing_key
       requestBody:
         content:
@@ -1796,8 +1797,12 @@ paths:
               properties:
                 algorithm:
                   type: string
-                  description: The algorithm whose configured key signs again.
-                  example: ES256
+                  enum:
+                  - ES256
+                  - EdDSA
+                  - ML-DSA-44
+                  - ML-DSA-65
+                  - ML-DSA-87
         required: true
       responses:
         '204':
@@ -3522,8 +3527,12 @@ components:
           - array
           - 'null'
           items:
-            type: string
-            format: uri
+            $ref: '#/components/schemas/CredentialIssuerIdentifier'
+          description: |-
+            The Credential Issuer Identifiers the authorization is for, as written (OpenID4VCI 1.0, Section 5.1.1: "If
+            the Credential Issuer metadata contains an authorization_servers parameter, the authorization detail's
+            locations common data field MUST be set to the Credential Issuer Identifier value"). Not a `Url`, which would
+            write `https://issuer.example` as `https://issuer.example/`; see [`CredentialIssuerIdentifier`].
         type:
           $ref: '#/components/schemas/OpenidCredential'
     AuthorizationRequest:
@@ -4334,10 +4343,15 @@ components:
       additionalProperties: false
     CreateKeyAlgorithm:
       type: string
-      description: The algorithms a key can be created for.
+      description: |-
+        The algorithms a key can be created for. A provider may still refuse one, such as STACKIT KMS every algorithm but
+        `ES256`.
       enum:
       - ES256
       - EdDSA
+      - ML-DSA-44
+      - ML-DSA-65
+      - ML-DSA-87
     CreateKeyRequest:
       type: object
       required:
@@ -4401,6 +4415,16 @@ components:
             $ref: '#/components/schemas/PropertyAttribute'
           propertyNames:
             type: string
+        signingAlgorithm:
+          oneOf:
+          - type: string
+            enum:
+            - ES256
+            - EdDSA
+            - ML-DSA-44
+            - ML-DSA-65
+            - ML-DSA-87
+          - type: 'null'
         status:
           type: string
           default: draft
@@ -4544,6 +4568,14 @@ components:
           - string
           - 'null'
         signed: {}
+        signing_algorithm:
+          type: string
+          enum:
+          - ES256
+          - EdDSA
+          - ML-DSA-44
+          - ML-DSA-65
+          - ML-DSA-87
         status:
           type: string
           enum:
@@ -5760,13 +5792,13 @@ components:
       - ok
     Jwk:
       type: object
-      description: 'A JSON Web Key (RFC 7517 §4): the key type, the parameters of RFC 7518 §6 and RFC 8037 §2 for that type, and the common members. Parameters are base64url-encoded without padding.'
+      description: 'A JSON Web Key (RFC 7517 §4): the key type, the parameters of RFC 7518 §6, RFC 8037 §2 and RFC 9964 §3 for that type, and the common members. Parameters are base64url-encoded without padding.'
       required:
       - kty
       properties:
         alg:
           type: string
-          description: The algorithm intended for use with the key (RFC 7517 §4.4).
+          description: The algorithm intended for use with the key (RFC 7517 §4.4). Required for an `AKP` key, whose parameter set it names (RFC 9964 §3).
         crv:
           type: string
           description: 'The curve of an `EC` or `OKP` key: `P-256`, `secp256k1`, `Ed25519`, ...'
@@ -5796,7 +5828,7 @@ components:
           description: The key id (RFC 7517 §4.5).
         kty:
           type: string
-          description: 'The key type (RFC 7517 §4.1): `EC`, `OKP`, `RSA` or `oct`.'
+          description: 'The key type (RFC 7517 §4.1): `EC`, `OKP`, `RSA`, `AKP` or `oct`.'
         n:
           type: string
           description: The modulus of an `RSA` key.
@@ -5822,6 +5854,12 @@ components:
         p:
           type: string
           description: The first prime factor of an `RSA` private key.
+        priv:
+          type: string
+          description: 'The private key of an `AKP` (ML-DSA) key: its 32-byte seed.'
+        pub:
+          type: string
+          description: The public key of an `AKP` (ML-DSA) key.
         q:
           type: string
           description: The second prime factor of an `RSA` private key.
@@ -5838,16 +5876,6 @@ components:
           type: string
           description: The y coordinate of an `EC` key.
       additionalProperties: true
-    JwsAlgorithm:
-      type: string
-      description: 'A JWS algorithm (RFC 7518 §3.1, RFC 8037, RFC 8812): its registered name, among the asymmetric algorithms this crate speaks.'
-      enum:
-      - EdDSA
-      - ES256
-      - ES256K
-      - ES384
-      - RS256
-      - PS256
     Jwt:
       type: string
       description: A JWT (RFC 7519) in JWS compact serialization.
@@ -5902,7 +5930,13 @@ components:
       - publicKey
       properties:
         algorithm:
-          $ref: '#/components/schemas/JwsAlgorithm'
+          type: string
+          enum:
+          - ES256
+          - EdDSA
+          - ML-DSA-44
+          - ML-DSA-65
+          - ML-DSA-87
         id:
           type: string
         label:
@@ -6907,7 +6941,12 @@ components:
       properties:
         algorithm:
           type: string
-          example: ES256
+          enum:
+          - ES256
+          - EdDSA
+          - ML-DSA-44
+          - ML-DSA-65
+          - ML-DSA-87
         problem:
           type:
           - string
@@ -7054,6 +7093,16 @@ components:
             $ref: '#/components/schemas/PropertyAttribute'
           propertyNames:
             type: string
+        signingAlgorithm:
+          oneOf:
+          - type: string
+            enum:
+            - ES256
+            - EdDSA
+            - ML-DSA-44
+            - ML-DSA-65
+            - ML-DSA-87
+          - type: 'null'
         status:
           type: string
           enum:
@@ -7345,6 +7394,16 @@ components:
             $ref: '#/components/schemas/PropertyAttribute'
           propertyNames:
             type: string
+        signingAlgorithm:
+          oneOf:
+          - type: string
+            enum:
+            - ES256
+            - EdDSA
+            - ML-DSA-44
+            - ML-DSA-65
+            - ML-DSA-87
+          - type: 'null'
         status:
           oneOf:
           - type: string

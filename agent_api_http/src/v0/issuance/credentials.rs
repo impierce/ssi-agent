@@ -671,6 +671,7 @@ pub mod tests {
                         pre_authorized,
                         tx_code_constraints: None,
                     },
+                    signing_algorithm: None,
                     origin: None,
                 },
             )

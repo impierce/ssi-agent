@@ -115,8 +115,8 @@ behind them are in `FINDINGS.md`, section 8.
   templates, or 13 with claim descriptions (finding "Each configuration-changing event carries every configuration
   twice").
 - **After:** `issuer-url-updated` carries the URL, `issuer-display-updated` the display,
-  `cryptographic-binding-methods-updated` the binding methods, `signing-algorithms-updated` the signing algorithms and
-  the credential signing algorithms the configurations get, `credential-configuration-updated` the one configuration
+  `cryptographic-binding-methods-updated` the binding methods, `signing-algorithms-updated` the signing algorithms,
+  `credential-configuration-updated` the one configuration
   with whether it is provisioned and its holder authorization, `credential-configuration-removed` its ID. The state
   derives the metadata, which advertise every configuration; what the metadata routes and `get-server-config` answer is
   unchanged. The size limit now applies to one configuration (finding section 8, "Event sizes"). No client reads the

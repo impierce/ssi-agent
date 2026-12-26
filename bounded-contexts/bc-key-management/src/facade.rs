@@ -33,6 +33,7 @@ use crate::values::{
     KeyRefusal, ProviderKeys,
 };
 use crate::Id;
+use agent_shared::signing_algorithms::CREDENTIAL_SIGNING_ALGORITHMS;
 use architecturekit::eventsourcingdb::Event as StoredEvent;
 use architecturekit::{
     step_stored, wait_caught_up, CancellationToken, CaughtUpError, Command, EventSchema, Events, ExecuteError,
@@ -42,7 +43,7 @@ use architecturekit::{
 use eventsourcingdb::read_your_writes::written_event;
 use eventsourcingdb::{classify, error_chain, EventSize, StoreFailure, Supervision};
 use futures::StreamExt as _;
-use identity_kit::jose::{JwsAlgorithm, KeyType};
+use identity_kit::jose::{Jwk, JwsAlgorithm, KeyType};
 use identity_kit::keys::{KeyId, KeySigner, KeySpec, KeyStore, KeyStoreError};
 use shared_kernel::authorization::{AuthorizationError, CommandOperation};
 use std::convert::Infallible;
@@ -54,12 +55,6 @@ use tracing::warn;
 pub use architecturekit::eventsourcingdb::Client;
 /// How long a command waits for its read model to show what it wrote.
 pub use eventsourcingdb::read_your_writes::READ_YOUR_WRITES;
-
-/// The algorithms keys are created for, with the type and JWK curve of their keys.
-const ALGORITHMS: [(JwsAlgorithm, KeyType, &str); 2] = [
-    (JwsAlgorithm::ES256, KeyType::P256, "P-256"),
-    (JwsAlgorithm::EdDSA, KeyType::Ed25519, "Ed25519"),
-];
 
 /// The schemas of every event type of the key management context, to register with `EventSourcingDB`.
 #[must_use]
@@ -95,7 +90,8 @@ pub enum KeyManagementError {
     HasKeys(KeyProviderType),
     #[error("Keys can't be created for {0}")]
     UnsupportedAlgorithm(JwsAlgorithm),
-    #[error("The key labelled `{0}` is neither a P-256 nor an Ed25519 key")]
+    /// The key is of no algorithm in [`CREDENTIAL_SIGNING_ALGORITHMS`].
+    #[error("The key labelled `{0}` is not an ES256, EdDSA, ML-DSA-44, ML-DSA-65 or ML-DSA-87 key")]
     UnsupportedKey(String),
     /// The provider refuses the key before anything is created.
     #[error(transparent)]
@@ -762,7 +758,7 @@ impl KeyManagement {
             adapter,
             read_at,
         } = self.inner.added_provider(provider_type).await?;
-        let Some((_, key_type, _)) = ALGORITHMS.into_iter().find(|(candidate, ..)| *candidate == algorithm) else {
+        let Some(key_type) = key_type(algorithm) else {
             return Err(KeyManagementError::UnsupportedAlgorithm(algorithm));
         };
         let spec = match label.clone() {
@@ -822,9 +818,8 @@ impl KeyManagement {
         }
 
         let public_key = adapter.public_jwk(&key).await.map_err(KeyManagementError::Provider)?;
-        let Some((algorithm, key_type, _)) = ALGORITHMS
-            .into_iter()
-            .find(|(.., curve)| public_key.crv() == Some(curve))
+        let Some((algorithm, key_type)) =
+            key_algorithm(&public_key).and_then(|algorithm| Some((algorithm, key_type(algorithm)?)))
         else {
             return Err(KeyManagementError::UnsupportedKey(label));
         };
@@ -1011,6 +1006,24 @@ impl Drop for KeyManagement {
     fn drop(&mut self) {
         self.token.cancel();
     }
+}
+
+/// The type of the keys created for `algorithm`, or `None` when keys aren't created for it: only for
+/// [`CREDENTIAL_SIGNING_ALGORITHMS`].
+fn key_type(algorithm: JwsAlgorithm) -> Option<KeyType> {
+    if !CREDENTIAL_SIGNING_ALGORITHMS.contains(&algorithm) {
+        return None;
+    }
+    KeyType::for_algorithm(algorithm)
+}
+
+/// The algorithm of [`CREDENTIAL_SIGNING_ALGORITHMS`] `public_key` signs with: by its `kty` and `crv`, and for an `AKP`
+/// key by its `alg`, which names its parameter set.
+fn key_algorithm(public_key: &Jwk) -> Option<JwsAlgorithm> {
+    CREDENTIAL_SIGNING_ALGORITHMS
+        .into_iter()
+        .filter(|algorithm| (public_key.kty(), public_key.crv()) == algorithm.jwk_type())
+        .find(|algorithm| public_key.kty() != "AKP" || public_key.alg() == Some(algorithm.as_str()))
 }
 
 #[cfg(test)]

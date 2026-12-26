@@ -83,7 +83,8 @@ invariants:
       document without DID method, one never created, counts as not `did:web`.
   - name: signing-keys-name-their-algorithm
     rule: >-
-      A key is added, and a verification method selected to sign, only if its key names `ES256` or `EdDSA` in `alg`
+      A key is added, and a verification method selected to sign, only if its key names `ES256`, `EdDSA`,
+      `ML-DSA-44`, `ML-DSA-65` or `ML-DSA-87` in `alg`
       (`DocumentError::NoKeyAlgorithmError`).
   - name: signing-key-in-the-document
     rule: >-

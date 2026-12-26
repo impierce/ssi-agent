@@ -20,7 +20,7 @@ use crate::rules::{
     collect_leaf_paths, collect_property_paths, enforce_non_removable_flag, ensure_status_transition_allowed,
     ensure_template_can_be_deleted, ensure_template_editable, normalize_and_validate_type, normalize_description,
     normalize_tags, trim_and_deduplicate_attribute_keys, validate_expiration, validate_json_schema,
-    validate_open_badges_schema_no_array_types, validate_schema_properties_attributes,
+    validate_open_badges_schema_no_array_types, validate_schema_properties_attributes, validate_signing_algorithm,
 };
 use crate::schemas::event;
 use crate::subjects::TEMPLATES;
@@ -30,6 +30,7 @@ use crate::Id;
 use agent_shared::config::Authorization;
 use architecturekit::{Command, Decider, Events, Precondition, State, Subject};
 use eventsourcingdb::EventSize;
+use identity_kit::jose::JwsAlgorithm;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use shared_kernel::authorization::CommandOperation;
@@ -58,6 +59,9 @@ pub struct TemplateCreated {
     pub schema: Box<Option<Value>>,
     pub schema_properties_attributes: Option<Attributes>,
     pub holder_authorization: Authorization,
+    /// Absent for a template whose credentials are signed with the preferred signing algorithm.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signing_algorithm: Option<JwsAlgorithm>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<Box<TemplateOrigin>>,
 }
@@ -107,6 +111,11 @@ field_event!(
     "com.impierce.unicore.library.template.holder-authorization-updated"
 );
 field_event!(
+    SigningAlgorithmUpdated,
+    signing_algorithm: Option<JwsAlgorithm>,
+    "com.impierce.unicore.library.template.signing-algorithm-updated"
+);
+field_event!(
     OriginUpdated,
     origin: Option<TemplateOrigin>,
     "com.impierce.unicore.library.template.origin-updated"
@@ -132,6 +141,7 @@ pub enum TemplateEvent {
     SchemaPropertiesAttributesUpdated(SchemaPropertiesAttributesUpdated),
     CredentialExpirationUpdated(CredentialExpirationUpdated),
     HolderAuthorizationUpdated(HolderAuthorizationUpdated),
+    SigningAlgorithmUpdated(SigningAlgorithmUpdated),
     OriginUpdated(OriginUpdated),
     Deleted(TemplateDeleted),
 }
@@ -159,6 +169,7 @@ pub(crate) fn apply(template: &mut Template, event: &TemplateEvent) {
                 schema: created.schema.clone(),
                 schema_properties_attributes: created.schema_properties_attributes.clone(),
                 holder_authorization: created.holder_authorization.clone(),
+                signing_algorithm: created.signing_algorithm,
                 origin: created.origin.as_deref().cloned(),
             };
         }
@@ -185,6 +196,7 @@ pub(crate) fn apply(template: &mut Template, event: &TemplateEvent) {
         TemplateEvent::HolderAuthorizationUpdated(updated) => {
             template.holder_authorization = updated.holder_authorization.clone();
         }
+        TemplateEvent::SigningAlgorithmUpdated(updated) => template.signing_algorithm = updated.signing_algorithm,
         TemplateEvent::OriginUpdated(updated) => template.origin.clone_from(&updated.origin),
         TemplateEvent::Deleted(_) => template.status = Status::Deleted,
     }
@@ -263,6 +275,7 @@ pub(crate) enum Field {
     SchemaPropertiesAttributes(Attributes),
     CredentialExpiration(Expiration),
     HolderAuthorization(Authorization),
+    SigningAlgorithm(Option<JwsAlgorithm>),
     Origin(Option<TemplateOrigin>),
 }
 
@@ -401,6 +414,19 @@ pub(crate) fn decide_field(
                     holder_authorization,
                 },
             )])
+        }
+        Field::SigningAlgorithm(signing_algorithm) => {
+            ensure_template_editable(&template.status)?;
+            if let Some(signing_algorithm) = signing_algorithm {
+                validate_signing_algorithm(signing_algorithm, &template.data_model, &template.holder_type)?;
+            }
+            if template.signing_algorithm == signing_algorithm {
+                return Ok(vec![]);
+            }
+            Ok(vec![TemplateEvent::SigningAlgorithmUpdated(SigningAlgorithmUpdated {
+                template_id,
+                signing_algorithm,
+            })])
         }
         Field::Origin(origin) => {
             ensure_template_editable(&template.status)?;
@@ -542,6 +568,8 @@ pub struct CreateNewTemplate {
     pub schema_properties_attributes: Option<Attributes>,
     pub holder_authorization: Authorization,
     #[serde(default)]
+    pub signing_algorithm: Option<JwsAlgorithm>,
+    #[serde(default)]
     pub origin: Option<TemplateOrigin>,
 }
 template_command!(CreateNewTemplate, "library.templates.create");
@@ -568,6 +596,7 @@ fn created(command: CreateNewTemplate) -> Result<TemplateCreated, TemplateError>
         schema,
         schema_properties_attributes,
         holder_authorization,
+        signing_algorithm,
         origin,
     } = command;
 
@@ -586,6 +615,9 @@ fn created(command: CreateNewTemplate) -> Result<TemplateCreated, TemplateError>
         .transpose()?;
     let credential_expiration = credential_expiration.unwrap_or_default();
     validate_expiration(&credential_expiration)?;
+    if let Some(signing_algorithm) = signing_algorithm {
+        validate_signing_algorithm(signing_algorithm, &data_model, &holder_type)?;
+    }
     if let Some(origin) = &origin {
         origin.validate()?;
     }
@@ -663,6 +695,7 @@ fn created(command: CreateNewTemplate) -> Result<TemplateCreated, TemplateError>
         schema: Box::new(schema),
         schema_properties_attributes,
         holder_authorization,
+        signing_algorithm,
         origin: origin.map(Box::new),
     })
 }
@@ -765,6 +798,14 @@ field_command!(
     "library.templates.holder_authorization.update"
 );
 field_command!(
+    /// Replaces the signing algorithm; `None` signs with the preferred signing algorithm again.
+    UpdateSigningAlgorithm,
+    update_signing_algorithm,
+    signing_algorithm: Option<JwsAlgorithm>,
+    SigningAlgorithm,
+    "library.templates.signing_algorithm.update"
+);
+field_command!(
     /// Replaces the origin, or removes it with `None`.
     UpdateOrigin,
     update_origin,
@@ -787,6 +828,12 @@ pub struct TemplateChanges {
     pub schema: Option<Value>,
     pub schema_properties_attributes: Option<Attributes>,
     pub holder_authorization: Option<Authorization>,
+    /// `Some(None)` signs with the preferred signing algorithm again, `None` keeps the signing algorithm.
+    #[allow(
+        clippy::option_option,
+        reason = "absent keeps the algorithm, `null` clears it, as the request says"
+    )]
+    pub signing_algorithm: Option<Option<JwsAlgorithm>>,
     /// `Some(None)` removes the origin, `None` keeps it.
     #[allow(
         clippy::option_option,
@@ -833,6 +880,10 @@ impl TemplateChanges {
             UpdateHolderAuthorization::OPERATION,
             self.holder_authorization.clone().map(Field::HolderAuthorization),
         );
+        add(
+            UpdateSigningAlgorithm::OPERATION,
+            self.signing_algorithm.map(Field::SigningAlgorithm),
+        );
         add(UpdateOrigin::OPERATION, self.origin.clone().map(Field::Origin));
         fields
     }
@@ -878,6 +929,12 @@ struct UpdateTemplateData {
     #[serde(default, with = "::serde_with::rust::double_option")]
     #[allow(
         clippy::option_option,
+        reason = "absent keeps the algorithm, `null` clears it, as the request says"
+    )]
+    signing_algorithm: Option<Option<JwsAlgorithm>>,
+    #[serde(default, with = "::serde_with::rust::double_option")]
+    #[allow(
+        clippy::option_option,
         reason = "absent keeps the origin, `null` removes it, as the request says"
     )]
     origin: Option<Option<TemplateOrigin>>,
@@ -899,6 +956,7 @@ impl From<UpdateTemplateData> for UpdateTemplate {
                 schema: data.schema,
                 schema_properties_attributes: data.schema_properties_attributes,
                 holder_authorization: data.holder_authorization,
+                signing_algorithm: data.signing_algorithm,
                 origin: data.origin,
             },
         }
@@ -1059,6 +1117,7 @@ mod tests {
             schema: Box::new(None),
             schema_properties_attributes: None,
             holder_authorization: Authorization::default(),
+            signing_algorithm: None,
             origin: None,
         })
     }

@@ -253,8 +253,7 @@ impl ScenarioAdapter for DocumentAdapter {
     #[allow(clippy::too_many_lines, reason = "one arm per command of the model")]
     async fn run(&self, history: Vec<Message>, when: Message) -> Result<Outcome, String> {
         use identity_kit::did::{Did, DidUrl, Service};
-        use identity_kit::jose::Jwk;
-        use jsonwebtoken::Algorithm;
+        use identity_kit::jose::{Jwk, JwsAlgorithm};
 
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
@@ -297,7 +296,7 @@ impl ScenarioAdapter for DocumentAdapter {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct WithAlgorithm {
-            algorithm: Algorithm,
+            algorithm: JwsAlgorithm,
         }
 
         let Message { name, data: when } = when;

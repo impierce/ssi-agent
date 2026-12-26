@@ -95,7 +95,7 @@ things:
 | A deleted key stays deleted; its ID is never used again. | `Key::handle` | test: `create-deleted-key`, `adopt-deleted-key` |
 | A key is deleted in its provider before the deletion is recorded; a key the provider no longer has counts as deleted there. If recording fails, the key is gone from the provider but still listed; deleting it again records it. | `delete_key` | reading |
 | Whether something signs with a key is asked once, before the deletion; a verification method added at the same moment is not seen. | `delete_key`, `KeyUsage` | reading |
-| `RecordKeyError::UnsupportedAlgorithm` cannot happen through the API, whose schema takes `ES256` and `EdDSA` only (`422`). | `CreateKeyRequest` | reading; the `422` by the existing API test |
+| `RecordKeyError::UnsupportedAlgorithm` cannot happen through the API, whose schema takes `ES256`, `EdDSA` and the ML-DSA algorithms only (`422`). | `CreateKeyRequest` | reading; the `422` by the existing API test |
 | A key that could neither be recorded nor deleted again is reported as `500` and left unrecorded in the provider; it can be adopted. | `create_key` | reading; a unit test of `agent_kms`, removed with the crate. For `bc-key-management`: `a_creation_failing_at_each_step_leaves_no_unrecorded_key_unless_it_must` |
 | Signing reads the key from the view and asks the provider only whether it still holds it; the recorded public key and algorithm are used. | `signing_key` | reading |
 

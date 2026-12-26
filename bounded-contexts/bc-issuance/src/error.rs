@@ -3,7 +3,9 @@
 //! not make, documented in `model/issuance/BEHAVIOUR-CHANGES.md`. `TooLarge` refuses an event over the size limit of
 //! `EventSourcingDB`. Each enum implements [`Categorized`]: every refusal is `Domain`.
 
+use agent_shared::config::SupportedDidMethod;
 use architecturekit::{Categorized, Category};
+use identity_kit::jose::JwsAlgorithm;
 use thiserror::Error;
 
 /// Why a nonce refused a command.
@@ -98,8 +100,22 @@ pub enum CredentialError {
     /// The detail is not part of the message.
     #[error("Failed to create the credential")]
     BuildCredentialError(String),
-    #[error("Invalid issuer DID")]
-    InvalidIssuerDidError,
+    /// The document of the preferred DID method has no signing key for the credential's algorithm, so nothing signs it;
+    /// no other algorithm signs instead.
+    #[error("The `{did_method}` document has no signing key for {algorithm}")]
+    NoSigningKeyForAlgorithm {
+        algorithm: JwsAlgorithm,
+        did_method: SupportedDidMethod,
+    },
+    /// The configured preferred signing algorithm is none `identity-kit` signs with.
+    #[error("The preferred signing algorithm {0:?} can't sign credentials")]
+    UnsupportedPreferredSigningAlgorithm(jsonwebtoken::Algorithm),
+    /// The credential's format can't be signed with its algorithm.
+    #[error("A `{format}` credential can't be signed with {algorithm}")]
+    UnsupportedSigningAlgorithmForFormat {
+        algorithm: JwsAlgorithm,
+        format: &'static str,
+    },
     #[error("The credential has no status list entry, or not the one the update names: it has not been issued yet, it was signed outside UniCore, or it was signed again meanwhile")]
     NoStatusListEntry,
     /// The detail is not part of the message.

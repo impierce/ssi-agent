@@ -15,8 +15,9 @@ use agent_secret_manager::subject::{MethodKey, StorageKey, Subject};
 use agent_shared::config::{config, get_preferred_did_method, get_preferred_signing_algorithm, SupportedDidMethod};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::{DateTime, SubsecRound as _, Utc};
-use jsonwebtoken::Algorithm;
+use identity_kit::jose::JwsAlgorithm;
 use model_conformance::{run_features, Fixtures, Message, Model, Outcome, ScenarioAdapter};
+use oid4vc_core::{Sign as _, Subject as _};
 use oid4vci::credential_issuer::credential_configurations_supported::CredentialConfigurationsSupportedObject;
 use oid4vci::notification_request::NotificationRequest;
 use oid4vci::proofs::Proofs;
@@ -67,6 +68,8 @@ struct CreateUnsignedData {
     data: Data,
     credential_configuration: Box<CredentialConfigurationsSupportedObject>,
     expires_at: CredentialExpiry,
+    #[serde(default)]
+    signing_algorithm: Option<JwsAlgorithm>,
 }
 
 #[derive(Deserialize)]
@@ -131,6 +134,7 @@ impl ScenarioAdapter for CredentialAdapter {
                     data: claims,
                     credential_configuration,
                     expires_at,
+                    signing_algorithm,
                 } = data(when)?;
                 let command = CreateUnsignedCredential {
                     credential_id: id(credential_id)?,
@@ -139,8 +143,11 @@ impl ScenarioAdapter for CredentialAdapter {
                     credential_configuration,
                     expires_at,
                     issuer_name: config().display.first().map(|display| display.name.clone()),
+                    signing_algorithm,
+                    did_method: get_preferred_did_method(),
                 };
-                decide(&create_unsigned_credential(size(), services), history, command).await
+                let decider = create_unsigned_credential(size(), services, Arc::clone(&self.issuer));
+                decide(&decider, history, command).await
             }
             "create-signed-credential" => {
                 let CreateSignedData {
@@ -172,8 +179,8 @@ impl ScenarioAdapter for CredentialAdapter {
                     status_list_url: status_list_url(&status_list_id)?,
                     status_list_id,
                     index,
-                    did_method: get_preferred_did_method().to_string(),
-                    algorithm: get_preferred_signing_algorithm(),
+                    did_method: get_preferred_did_method(),
+                    preferred_algorithm: get_preferred_signing_algorithm(),
                 };
                 let decider = sign_credential(size(), services, Arc::clone(&self.issuer));
                 decide(&decider, history, command).await
@@ -329,13 +336,27 @@ fn status_of(status_list_id: &str, index: usize) -> (Value, Value) {
     )
 }
 
+/// The DID and the verification method `subject` signs with for the preferred DID method and `algorithm`.
+async fn signs_as(subject: &Subject, algorithm: jsonwebtoken::Algorithm) -> (String, String) {
+    let did_method = get_preferred_did_method().to_string();
+    (
+        subject.identifier(&did_method, algorithm).await.unwrap(),
+        subject.key_id(&did_method, algorithm).await.unwrap(),
+    )
+}
+
 /// The fixtures of the scenarios, for an issuer whose DID is `issuer_did` and whose verification method is `kid`,
-/// signing at `time`.
-fn fixtures(subject: &Arc<Subject>, issuer_did: &str, kid: &str, time: DateTime<Utc>) -> Fixtures {
+/// signing at `time`, and which signs with `ES256` as `es256`, a DID and a verification method.
+fn fixtures(
+    subject: &Arc<Subject>,
+    (issuer_did, kid): (&str, &str),
+    es256: (&str, &str),
+    time: DateTime<Utc>,
+) -> Fixtures {
     let urn = format!("urn:uuid:{CREDENTIAL_ID}");
     let signing_time = time.timestamp();
     let signing_date = time.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-    let jwt_vc_json = |status_list_id: &str, index: usize| {
+    let jwt_vc_json = |issuer_did: &str, status_list_id: &str, index: usize| {
         let (credential_status, status) = status_of(status_list_id, index);
         json!({
             "iss": issuer_did,
@@ -406,11 +427,20 @@ fn fixtures(subject: &Arc<Subject>, issuer_did: &str, kid: &str, time: DateTime<
         .value("<key proof of did:example:holder#key-1>", key_proof())
         .matcher(
             "<jwt_vc_json credential signed for did:example:holder at index 123 of status-list-1>",
-            signer("JWT", jwt_vc_json("status-list-1", 123)),
+            signer("JWT", jwt_vc_json(issuer_did, "status-list-1", 123)),
+        )
+        .matcher(
+            "<jwt_vc_json credential signed with ES256 for did:example:holder at index 123 of status-list-1>",
+            signed_credential(
+                Arc::clone(subject),
+                es256.1.to_string(),
+                "JWT",
+                jwt_vc_json(es256.0, "status-list-1", 123),
+            ),
         )
         .matcher(
             "<jwt_vc_json credential signed for did:example:holder at index 7 of status-list-2>",
-            signer("JWT", jwt_vc_json("status-list-2", 7)),
+            signer("JWT", jwt_vc_json(issuer_did, "status-list-2", 7)),
         )
         .matcher(
             "<vc+sd-jwt credential signed for did:example:holder at index 123 of status-list-1, bound to did:example:holder#key-1>",
@@ -446,15 +476,12 @@ async fn credential_behaves_as_modelled(feature: &str, issuer: Subject, fixtures
 #[tokio::test(flavor = "multi_thread")]
 #[serial_test::serial]
 async fn credential_behaves_as_modelled_with_the_test_subject() {
-    use oid4vc_core::{Sign as _, Subject as _};
-
     let subject = Arc::new(Subject::test_subject().await);
-    let did_method = get_preferred_did_method().to_string();
-    let algorithm = get_preferred_signing_algorithm();
-    let issuer_did = subject.identifier(&did_method, algorithm).await.unwrap();
-    let kid = subject.key_id(&did_method, algorithm).await.unwrap();
+    let (issuer_did, kid) = signs_as(&subject, get_preferred_signing_algorithm()).await;
+    let (es256_did, es256_kid) = signs_as(&subject, jsonwebtoken::Algorithm::ES256).await;
+    assert_ne!(kid, es256_kid);
     let (time, services) = services_at_a_whole_second();
-    let fixtures = fixtures(&subject, &issuer_did, &kid, time);
+    let fixtures = fixtures(&subject, (&issuer_did, &kid), (&es256_did, &es256_kid), time);
     credential_behaves_as_modelled("credential", Subject::test_subject().await, fixtures, services).await;
 }
 
@@ -472,7 +499,7 @@ async fn credential_behaves_as_modelled_without_issuer_did() {
 async fn credential_behaves_as_modelled_with_unavailable_issuer_key() {
     let subject = Subject::test_subject().await;
     for did_method in [SupportedDidMethod::Key, SupportedDidMethod::Jwk] {
-        for algorithm in [Algorithm::ES256, Algorithm::EdDSA] {
+        for algorithm in [JwsAlgorithm::ES256, JwsAlgorithm::EdDSA] {
             let method = subject
                 .get_verification_method_id(StorageKey::new(did_method, algorithm))
                 .await

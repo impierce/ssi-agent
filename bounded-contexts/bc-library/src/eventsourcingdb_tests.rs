@@ -369,6 +369,7 @@ async fn a_creation_racing_another_under_the_same_id_fails_with_a_conflict() {
         schema: Box::new(None),
         schema_properties_attributes: None,
         holder_authorization: agent_shared::config::Authorization::default(),
+        signing_algorithm: None,
         origin: None,
     };
     let first = created("First");
@@ -406,6 +407,7 @@ async fn a_creation_racing_another_under_the_same_id_fails_with_a_conflict() {
         schema: None,
         schema_properties_attributes: None,
         holder_authorization: agent_shared::config::Authorization::default(),
+        signing_algorithm: None,
         origin: None,
     };
     let error = library.execute(&racing, command).await.unwrap_err();

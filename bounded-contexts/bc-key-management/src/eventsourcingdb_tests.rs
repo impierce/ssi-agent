@@ -1288,6 +1288,29 @@ async fn refuses_an_algorithm_it_does_not_create_keys_for() {
     assert!(!provider.calls().contains(&"create_key"));
 }
 
+/// The keys of every ML-DSA parameter set have the type `AKP`, so the algorithm is that of the key's `alg`.
+#[tokio::test]
+async fn adopts_an_akp_key_by_its_alg() {
+    let database = Database::start().await;
+    let provider = Arc::new(FakeProvider::default());
+    let key_management = with_provider(&database, &provider).await;
+    for algorithm in [JwsAlgorithm::MlDsa44, JwsAlgorithm::MlDsa65, JwsAlgorithm::MlDsa87] {
+        provider
+            .store
+            .generate(KeySpec::new(KeyType::Akp, algorithm).with_label(algorithm.as_str()))
+            .await
+            .unwrap();
+
+        let key = key_management
+            .adopt_key(internal(), IN_MEMORY, algorithm.as_str().to_string())
+            .await
+            .unwrap();
+
+        assert_eq!(key.reference.algorithm, algorithm);
+        assert!(key_management.signing_key(&key.id).await.is_ok());
+    }
+}
+
 #[tokio::test]
 async fn adopts_an_ed25519_key_for_eddsa() {
     let database = Database::start().await;

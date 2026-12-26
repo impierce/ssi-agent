@@ -28,7 +28,7 @@ use agent_shared::config::{get_preferred_signing_algorithm, SupportedDidMethod};
 use architecturekit::testing::{given, project, stored_events_at};
 use architecturekit::{Command, Decider, Events, ExecuteError, State};
 use eventsourcingdb::EventSize;
-use jsonwebtoken::Algorithm;
+use identity_kit::jose::JwsAlgorithm;
 use model_conformance::scenario::error_variant;
 use model_conformance::scenario_data::{scenario_data, validate, DataOf};
 use model_conformance::{
@@ -233,7 +233,7 @@ fn by_reference(client_id: &str, state: &str) -> String {
 fn request_object(
     response_type: &'static str,
     kid: String,
-    algorithm: Algorithm,
+    algorithm: jsonwebtoken::Algorithm,
     public_key: Vec<u8>,
 ) -> impl Fn(&Value) -> Result<(), String> {
     move |value| {
@@ -513,7 +513,7 @@ async fn authorization_request_behaves_as_modelled() {
 pub(crate) async fn subject_without_signing_keys() -> Subject {
     let subject = Subject::test_subject().await;
     for did_method in [SupportedDidMethod::Key, SupportedDidMethod::Jwk] {
-        for algorithm in [Algorithm::ES256, Algorithm::EdDSA] {
+        for algorithm in [JwsAlgorithm::ES256, JwsAlgorithm::EdDSA] {
             let method = subject
                 .get_verification_method_id(StorageKey::new(did_method, algorithm))
                 .await

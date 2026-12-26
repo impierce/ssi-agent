@@ -4,7 +4,9 @@
 use crate::error::TemplateError;
 use crate::json_schema_validation::template_schema_validator;
 use crate::open_badges::open_badges_required_leaf_paths;
-use crate::values::{DataModel, Expiration, PropertyAttribute, Status};
+use crate::values::{DataModel, Expiration, HolderType, PropertyAttribute, Status};
+use agent_shared::signing_algorithms::{CREDENTIAL_SIGNING_ALGORITHMS, JWT_VC_JSON_SIGNING_ALGORITHMS};
+use identity_kit::jose::JwsAlgorithm;
 use std::collections::{HashMap, HashSet};
 
 pub(crate) fn validate_json_schema(schema: &serde_json::Value) -> Result<(), TemplateError> {
@@ -239,6 +241,32 @@ fn collect_paths_with_prefix(
             paths.insert(path);
         }
     }
+}
+
+/// Whether the credentials of a template of `data_model` for holders of `holder_type` are issued as `jwt_vc_json`.
+/// Neither changes during a template's life.
+#[must_use]
+pub fn issues_jwt_vc_json(data_model: &DataModel, holder_type: &HolderType) -> bool {
+    *data_model == DataModel::W3CVcDataModelV1_1 || *holder_type == HolderType::Organization
+}
+
+/// Refuses an algorithm `UniCore` doesn't sign credentials with, or not in the format the template's credentials are
+/// issued in. Whether a key signs with it is checked when a credential is created.
+pub(crate) fn validate_signing_algorithm(
+    signing_algorithm: JwsAlgorithm,
+    data_model: &DataModel,
+    holder_type: &HolderType,
+) -> Result<(), TemplateError> {
+    if !CREDENTIAL_SIGNING_ALGORITHMS.contains(&signing_algorithm) {
+        return Err(TemplateError::UnsupportedSigningAlgorithm(signing_algorithm));
+    }
+    if issues_jwt_vc_json(data_model, holder_type) && !JWT_VC_JSON_SIGNING_ALGORITHMS.contains(&signing_algorithm) {
+        return Err(TemplateError::UnsupportedSigningAlgorithmForFormat {
+            algorithm: signing_algorithm,
+            format: "jwt_vc_json",
+        });
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_schema_properties_attributes(

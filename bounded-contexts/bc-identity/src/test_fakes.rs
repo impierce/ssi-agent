@@ -301,6 +301,10 @@ pub const UNAVAILABLE_METHOD: &str = "did:web:my-domain.example.org#unavailable-
 /// The origins the service scenarios link.
 pub const ORIGINS: [&str; 2] = ["https://a.example", "https://b.example"];
 
+fn timestamp(time: chrono::DateTime<chrono::Utc>) -> identity_kit::vc::Timestamp {
+    std::time::SystemTime::from(time).try_into().unwrap()
+}
+
 /// A Domain Linkage Credential claiming `origin` for the test `did:web`, valid from `from` to `until`, with a
 /// signature that verifies nothing.
 #[must_use]
@@ -312,9 +316,14 @@ pub fn unsigned_credential(
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
     use identity_kit::domain_linkage::DomainLinkageCredentialBuilder;
 
-    let claims = DomainLinkageCredentialBuilder::new(DID_WEB.parse().unwrap(), &origin.parse().unwrap(), from, until)
-        .unwrap()
-        .jwt_claims();
+    let claims = DomainLinkageCredentialBuilder::new(
+        DID_WEB.parse().unwrap(),
+        &origin.parse().unwrap(),
+        timestamp(from),
+        timestamp(until),
+    )
+    .unwrap()
+    .jwt_claims();
     Value::String(format!(
         "eyJhbGciOiJFUzI1NiJ9.{}.c2lnbmF0dXJl",
         URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap())
@@ -341,7 +350,7 @@ pub fn signed_credential(
             .map_err(|error| format!("the signature does not verify with the key of `{method}`: {error}"))?;
         let jwt = text.parse().map_err(|error| format!("no JWT: {error}"))?;
         let linkage = UnverifiedLinkage::from_jwt(&jwt).map_err(|error| format!("no linkage: {error}"))?;
-        let expected_expiry = chrono::DateTime::UNIX_EPOCH + chrono::TimeDelta::days(365);
+        let expected_expiry = timestamp(chrono::DateTime::UNIX_EPOCH + chrono::TimeDelta::days(365));
         match (linkage.origin.as_str(), linkage.did.as_str(), linkage.expires) {
             (claimed, DID_WEB, Some(expires)) if claimed == origin && expires == expected_expiry => Ok(()),
             other => Err(format!(
@@ -362,11 +371,7 @@ pub async fn presentations(services: &crate::services::IdentityServices) -> Vec<
 
     let holder: identity_kit::did::Did = DID_WEB.parse().unwrap();
     let method: identity_kit::did::DidUrl = ES256_METHOD.parse().unwrap();
-    let signer = services
-        .subject
-        .issuer_signer(jsonwebtoken::Algorithm::ES256)
-        .await
-        .unwrap();
+    let signer = services.subject.issuer_signer(JwsAlgorithm::ES256).await.unwrap();
     let credential = |subject: &str| {
         Credential::new(
             holder.clone(),

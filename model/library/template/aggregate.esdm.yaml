@@ -41,6 +41,7 @@ state:
     schema: { type: [object, "null"] }
     schema_properties_attributes: { type: [object, "null"] }
     holder_authorization: { type: object }
+    signing_algorithm: { enum: [ES256, EdDSA, ML-DSA-44, ML-DSA-65, ML-DSA-87, null], default: null }
     origin: { type: [object, "null"] }
   required: [created, status, data_model, holder_type, visibility]
 invariants:
@@ -71,6 +72,15 @@ invariants:
     rule: >-
       An origin has an absolute URI as `publisherUri`, a `sourceTemplateId` that is not blank, and a `digest` of
       `sha256-` and 64 lowercase hexadecimal digits (`TemplateError::InvalidOrigin`). Nothing is fetched.
+  - name: signing-algorithm-supported
+    rule: >-
+      A template's signing algorithm is `ES256`, `EdDSA`, `ML-DSA-44`, `ML-DSA-65` or `ML-DSA-87`
+      (`TemplateError::UnsupportedSigningAlgorithm`). Whether a key signs with it is not checked here: creating a
+      credential is refused without one.
+  - name: signing-algorithm-fits-format
+    rule: >-
+      A template whose credentials are issued as `jwt_vc_json`, one of the W3C VCDM 1.1 or with an organization as
+      holder, is signed with `ES256` or `EdDSA` (`TemplateError::UnsupportedSigningAlgorithmForFormat`).
   - name: schema-valid
     rule: >-
       A template's schema is a JSON Schema the template schema validator accepts, refers to no other document, and
