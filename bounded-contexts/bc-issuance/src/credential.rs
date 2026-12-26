@@ -534,8 +534,9 @@ pub fn create_signed_credential(size: EventSize, services: Services) -> Credenti
 
 /// Signs a credential with the key of `issuer` for the DID method of the command and the credential's algorithm, or the
 /// preferred one of the command without, at the time of the clock, on the entry of the command: writes nothing for a
-/// signed credential without `overwrite`; refuses, in this order, an issuer without key for the algorithm, a credential without data or `id`, and data that cannot be built or signed. Signed
-/// again on the entry it has, the credential keeps its status there.
+/// signed credential without `overwrite`; refuses, in this order, an issuer without key for the algorithm, a credential
+/// without data or `id`, and data that cannot be built or signed. Signed again on the entry it has, the credential
+/// keeps its status there.
 #[must_use]
 pub fn sign_credential(size: EventSize, services: Services, issuer: Arc<Issuer>) -> CredentialDecider<SignCredential> {
     Decider::new(move |command: SignCredential, credential: Credential| {

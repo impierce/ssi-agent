@@ -814,8 +814,8 @@ mod server_config {
     /// A start on a server config that differs from the configuration brings it in line with it, in each way a server
     /// config can differ: the issuer and the endpoints move to the configured public URL, the display, the binding
     /// methods and the signing algorithms become the configured ones, and the credential configuration follows the
-    /// binding methods and the proof signing algorithms; its credential signing algorithm is its template's. Each difference is written as one event, and
-    /// the metadata routes show the result; a further start writes nothing.
+    /// binding methods and the proof signing algorithms; its credential signing algorithm is its template's. Each
+    /// difference is written as one event, and the metadata routes show the result; a further start writes nothing.
     #[tokio::test]
     async fn the_start_brings_a_server_config_that_differs_in_line_with_the_configuration() {
         let access = Access::internal();

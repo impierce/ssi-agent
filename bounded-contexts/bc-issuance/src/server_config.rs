@@ -215,7 +215,8 @@ impl ServerConfig {
     }
 
     /// The object a configuration of a template gets: the binding methods and proof signing algorithms of the state,
-    /// its template's credential signing algorithm, or `preferred` without one, and, for `dc+sd-jwt`, the `vct` under `public_url`.
+    /// its template's credential signing algorithm, or `preferred` without one, and, for `dc+sd-jwt`, the `vct` under
+    /// `public_url`.
     ///
     /// # Errors
     ///
