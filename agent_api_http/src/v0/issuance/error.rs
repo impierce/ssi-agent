@@ -893,6 +893,22 @@ pub mod tests {
                 None,
             ),
             (
+                CredentialEndpointError::Credential(CredentialError::SigningError("error".to_string())).into(),
+                "a key that cannot sign",
+                StatusCode::INTERNAL_SERVER_ERROR,
+                None,
+            ),
+            (
+                CredentialEndpointError::Credential(CredentialError::NoSigningKeyForAlgorithm {
+                    algorithm: identity_kit::jose::JwsAlgorithm::MlDsa65,
+                    did_method: agent_shared::config::SupportedDidMethod::Web,
+                })
+                .into(),
+                "no key for the algorithm",
+                StatusCode::INTERNAL_SERVER_ERROR,
+                None,
+            ),
+            (
                 NotificationEndpointError::InvalidNotificationId.into(),
                 "unknown notification ID",
                 StatusCode::BAD_REQUEST,
