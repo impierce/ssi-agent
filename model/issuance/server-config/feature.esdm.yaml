@@ -372,8 +372,7 @@ scenarios:
         cryptographic_binding_methods_supported:
         - did:key
 - name: update-signing-algorithms
-  description: The configurations sign with the preferred signing algorithm `EdDSA` of the test configuration, whichever algorithms
-    are enabled.
+  description: The configurations keep their credential signing algorithm, whichever algorithms are enabled.
   given:
   - event: server-metadata-initialized
     data:
@@ -431,8 +430,6 @@ scenarios:
       data:
         signing_algorithms_supported:
         - ES256
-        credential_signing_alg_values_supported:
-        - EdDSA
 - name: add-vc-sd-jwt-credential-configuration
   given:
   - event: server-metadata-initialized
@@ -696,6 +693,92 @@ scenarios:
           - did:key
           credential_signing_alg_values_supported:
           - EdDSA
+          proof_types_supported:
+            jwt:
+              proof_signing_alg_values_supported:
+              - EdDSA
+              - ES256
+          credential_metadata: {}
+        authorization:
+          pre_authorized: true
+- name: add-credential-configuration-with-signing-algorithm
+  description: The configuration advertises the signing algorithm of its template, not the preferred one.
+  given:
+  - event: server-metadata-initialized
+    data:
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+        authorization_endpoint: https://my-domain.example.org/auth/authorize
+        token_endpoint: https://my-domain.example.org/auth/token
+        pushed_authorization_request_endpoint: https://my-domain.example.org/auth/par
+        require_pushed_authorization_requests: true
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        nonce_endpoint: https://my-domain.example.org/openid4vci/nonce
+        credential_configurations_supported: {}
+      cryptographic_binding_methods_supported:
+      - did:jwk
+      - did:key
+      signing_algorithms_supported:
+      - EdDSA
+      - ES256
+  - event: credential-configuration-updated
+    data:
+      credential_configuration_id: template-1
+      provisioned: false
+      credential_configuration:
+        format: vc+sd-jwt
+        credential_definition:
+          type:
+          - VerifiableCredential
+          - ExampleCredential
+        cryptographic_binding_methods_supported:
+        - did:jwk
+        - did:key
+        credential_signing_alg_values_supported:
+        - EdDSA
+        proof_types_supported:
+          jwt:
+            proof_signing_alg_values_supported:
+            - EdDSA
+            - ES256
+        credential_metadata:
+          display:
+          - name: Example
+      authorization:
+        pre_authorized: true
+  when:
+    command: update-credential-configuration
+    actor: instance
+    data:
+      credential_configuration:
+        credential_configuration_id: template-2
+        format: vc+sd-jwt
+        type:
+        - VerifiableCredential
+        - ExampleCredential
+        authorization:
+          pre_authorized: true
+        signing_algorithm: ML-DSA-65
+      provisioned: false
+  then:
+    events:
+    - event: credential-configuration-updated
+      data:
+        credential_configuration_id: template-2
+        provisioned: false
+        credential_configuration:
+          format: vc+sd-jwt
+          credential_definition:
+            type:
+            - VerifiableCredential
+            - ExampleCredential
+          cryptographic_binding_methods_supported:
+          - did:jwk
+          - did:key
+          credential_signing_alg_values_supported:
+          - ML-DSA-65
           proof_types_supported:
             jwt:
               proof_signing_alg_values_supported:

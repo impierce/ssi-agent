@@ -724,7 +724,7 @@ async fn serves_the_use_cases_of_documents() {
     identity.select_signing_key(&access, &method).await.unwrap();
     let signing = services
         .subject
-        .get_verification_method_id(StorageKey::new(SupportedDidMethod::Web, Algorithm::ES256))
+        .get_verification_method_id(StorageKey::new(SupportedDidMethod::Web, JwsAlgorithm::ES256))
         .await;
     assert_eq!(signing, Some(method.clone()), "the signing cache follows the selection");
     let keys_now = identity.signing_keys(&access).await.unwrap();
@@ -740,11 +740,14 @@ async fn serves_the_use_cases_of_documents() {
         ),
         "{refused:?}"
     );
-    identity.deselect_signing_key(&access, Algorithm::ES256).await.unwrap();
+    identity
+        .deselect_signing_key(&access, JwsAlgorithm::ES256)
+        .await
+        .unwrap();
     assert_ne!(
         services
             .subject
-            .get_verification_method_id(StorageKey::new(SupportedDidMethod::Web, Algorithm::ES256))
+            .get_verification_method_id(StorageKey::new(SupportedDidMethod::Web, JwsAlgorithm::ES256))
             .await,
         Some(method.clone()),
         "the configured key signs again"

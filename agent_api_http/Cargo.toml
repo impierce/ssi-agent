@@ -78,6 +78,7 @@ verification-authorization = { path = "../infrastructure/adapters/verification-a
 ] }
 
 async-trait.workspace = true
+ed25519-dalek = "2"
 flate2.workspace = true
 futures.workspace = true
 lazy_static.workspace = true

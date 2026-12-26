@@ -73,6 +73,7 @@ data:
         pre_authorized: {type: boolean}
         tx_code_constraints: {type: object}
       required: [pre_authorized]
+    signing_algorithm: {type: [string, 'null'], description: 'The name of a JWS algorithm; `null` signs with the preferred signing algorithm.'}
     origin:
       oneOf:
       - {type: 'null'}
@@ -579,6 +580,36 @@ metadata:
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: command
+name: update-signing-algorithm
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: template
+description: >-
+  Replaces the algorithm the credentials of a template are signed with; `null` signs with the preferred signing
+  algorithm again.
+data:
+  type: object
+  properties:
+    template_id: {type: string}
+    signing_algorithm: {type: [string, 'null'], description: 'The name of a JWS algorithm; `null` signs with the preferred signing algorithm.'}
+  required: [template_id, signing_algorithm]
+publishes: [signing-algorithm-updated]
+actors: [api-client]
+constraints:
+- name: sent-by-update-template
+  rule: >-
+    `POST /v0/update-template` decides the field `signingAlgorithm` as this command does, within `update-template`.
+- name: unchanged-publishes-nothing
+  rule: Nothing is published if the value does not change.
+metadata:
+  annotations:
+    unicore.rust-type: bc_library::template::UpdateSigningAlgorithm
+    unicore.operation: library.templates.signing_algorithm.update
+    unicore.openapi-operation-id: update_template
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
 name: update-origin
 scope:
   domain: unicore
@@ -710,6 +741,9 @@ data:
         pre_authorized: {type: boolean}
         tx_code_constraints: {type: object}
       required: [pre_authorized]
+    signing_algorithm:
+      type: [string, 'null']
+      description: 'The name of a JWS algorithm; `null` signs with the preferred signing algorithm again; an absent one keeps it.'
     origin:
       description: '`null` removes the origin; an absent one keeps it.'
       oneOf:
@@ -724,7 +758,7 @@ data:
   required: [template_id]
 publishes: [title-updated, display-updated, tags-updated, status-updated, visibility-updated, credential-expiration-updated,
   description-updated, type-updated, schema-updated, schema-properties-attributes-updated, holder-authorization-updated,
-  origin-updated]
+  signing-algorithm-updated, origin-updated]
 actors: [api-client]
 constraints:
 - name: origin-checked-first
@@ -733,7 +767,7 @@ constraints:
   rule: >-
     Each given field is decided as its own update command decides it, in this order: title, display, tags, status,
     visibility, credential expiration, description, type, schema, schema properties attributes, holder authorization,
-    origin; each against the template the earlier ones left. A refusal of any field refuses the whole command, and
+    signing algorithm, origin; each against the template the earlier ones left. A refusal of any field refuses the whole command, and
     nothing is written. A field that is not given is not decided. Without fields, nothing is published.
 - name: sent-by-api
   rule: >-

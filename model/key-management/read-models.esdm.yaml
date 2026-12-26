@@ -55,7 +55,7 @@ schema:
       settings: { type: object }
       provider_key_id: { type: string }
       label: { type: [string, "null"] }
-      algorithm: { enum: [ES256, EdDSA] }
+      algorithm: { enum: [ES256, EdDSA, ML-DSA-44, ML-DSA-65, ML-DSA-87] }
       public_key: { type: object }
     required: [provider_type, provider_key_id, label, algorithm, public_key]
 projections:

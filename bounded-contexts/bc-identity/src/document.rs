@@ -21,7 +21,7 @@ use agent_shared::config::{config, get_all_enabled_signing_algorithms_supported,
 use architecturekit::{Command, Decider, Events, Precondition, State, Subject};
 use eventsourcingdb::EventSize;
 use identity_kit::did::{Did, DidDocument, DidUrl, MethodType, Service as DocumentService, VerificationRelationship};
-use identity_kit::jose::Jwk;
+use identity_kit::jose::{Jwk, JwsAlgorithm};
 use identity_kit::keys::KeyId;
 use identity_kit::methods::{jwk::DidJwk, key::DidKey};
 use jsonwebtoken::Algorithm;
@@ -108,7 +108,7 @@ event!(
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SigningKeySelected {
     pub document_id: String,
-    pub algorithm: Algorithm,
+    pub algorithm: JwsAlgorithm,
     pub verification_method_id: DidUrl,
 }
 event!(
@@ -119,7 +119,7 @@ event!(
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SigningKeyDeselected {
     pub document_id: String,
-    pub algorithm: Algorithm,
+    pub algorithm: JwsAlgorithm,
 }
 event!(
     SigningKeyDeselected,
@@ -344,7 +344,7 @@ document_command!(SelectSigningKey, "identity.documents.signing_keys.select");
 #[derive(Clone, Debug)]
 pub struct DeselectSigningKey {
     pub document_id: Id,
-    pub algorithm: Algorithm,
+    pub algorithm: JwsAlgorithm,
 }
 document_command!(DeselectSigningKey, "identity.documents.signing_keys.deselect");
 

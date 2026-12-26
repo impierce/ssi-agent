@@ -108,6 +108,13 @@ pub enum TemplateIntegrationEvent {
         #[integration_event(subject)]
         template_id: String,
     },
+    /// Credential template signing algorithm updated.
+    #[serde(rename = "com.impierce.unicore.template.signing_algorithm_updated")]
+    SigningAlgorithmUpdated {
+        /// Unique identifier of the updated template.
+        #[integration_event(subject)]
+        template_id: String,
+    },
     /// Credential template origin metadata updated.
     #[serde(rename = "com.impierce.unicore.template.origin_updated")]
     OriginUpdated {
@@ -182,6 +189,9 @@ impl From<&TemplateEvent> for TemplateIntegrationEvent {
                 template_id: updated.template_id.clone(),
             },
             TemplateEvent::HolderAuthorizationUpdated(updated) => Self::HolderAuthorizationUpdated {
+                template_id: updated.template_id.clone(),
+            },
+            TemplateEvent::SigningAlgorithmUpdated(updated) => Self::SigningAlgorithmUpdated {
                 template_id: updated.template_id.clone(),
             },
             TemplateEvent::OriginUpdated(updated) => Self::OriginUpdated {

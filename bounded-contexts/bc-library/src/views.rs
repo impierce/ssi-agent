@@ -9,6 +9,7 @@ use crate::values::{
 };
 use agent_shared::config::Authorization;
 use chrono::{DateTime, Utc};
+use identity_kit::jose::JwsAlgorithm;
 use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
 use shared_kernel::authorization::QueryOperation;
@@ -37,6 +38,10 @@ pub struct Template {
     pub schema: Box<Option<serde_json::Value>>,
     pub schema_properties_attributes: Option<HashMap<String, PropertyAttribute>>,
     pub holder_authorization: Authorization,
+    /// The algorithm credentials of this template are signed with. Without one, they are signed with the preferred
+    /// signing algorithm.
+    #[serde(default)]
+    pub signing_algorithm: Option<JwsAlgorithm>,
     /// Where the template was imported from. Unrelated to `source_template_id`.
     #[serde(default)]
     pub origin: Option<TemplateOrigin>,

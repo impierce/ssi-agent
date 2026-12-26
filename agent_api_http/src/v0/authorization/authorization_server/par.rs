@@ -460,6 +460,29 @@ pub mod tests {
             }
         }
 
+        /// Security regression: a request that announces PKCE (a `code_challenge_method`) but carries no
+        /// `code_challenge` must be rejected for a client with `require_pkce`. Otherwise the authorization code it
+        /// yields is redeemable with no `code_verifier`, which removes the PKCE binding the client declared.
+        #[tokio::test]
+        async fn a_pkce_method_without_a_code_challenge_is_rejected() {
+            let (app, _database) = app().await;
+
+            let without_code_challenge = AuthorizationRequest {
+                code_challenge: None,
+                code_challenge_method: Some(CodeChallengeMethod::S256),
+                ..authorization_request()
+            };
+
+            for (case, body) in [
+                ("pushed", json!(without_code_challenge)),
+                ("interactive", interactive_request(without_code_challenge)),
+            ] {
+                let (status, body) = post_par(&app, &body).await;
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{case}: {body}");
+                assert_eq!(body["error"], "invalid_request", "{case}");
+            }
+        }
+
         #[tokio::test]
         async fn follow_up_requests_need_a_known_session_and_a_valid_presentation() {
             let (app, _database) = app().await;

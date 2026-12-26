@@ -67,13 +67,9 @@ async fn add_key(app: &Router) -> (Value, Value) {
 /// Whether what `subject` signs for the `did:web` document with ES256, as issuance and verification sign, verifies with
 /// `public_key`.
 async fn signs_with(subject: &Arc<Subject>, public_key: &Jwk) -> bool {
-    let signer = SubjectSigner::new(
-        Arc::clone(subject),
-        SupportedDidMethod::Web.to_string(),
-        jsonwebtoken::Algorithm::ES256,
-    )
-    .await
-    .unwrap();
+    let signer = SubjectSigner::new(Arc::clone(subject), SupportedDidMethod::Web, JwsAlgorithm::ES256)
+        .await
+        .unwrap();
     let signature = signer.sign(b"message").await.unwrap();
     DefaultVerifier
         .verify(JwsAlgorithm::ES256, b"message", &signature, public_key)
@@ -124,7 +120,7 @@ async fn signs_through_the_cache_after_the_start_and_after_key_changes() {
     let subject = Arc::new(Subject::test_subject().await);
     let app = start(&subject).await;
     let configured = subject
-        .issuer_signer(jsonwebtoken::Algorithm::ES256)
+        .issuer_signer(JwsAlgorithm::ES256)
         .await
         .unwrap()
         .public_jwk()
@@ -191,7 +187,7 @@ async fn a_key_that_cannot_sign_cannot_be_selected() {
 
     assert_eq!(status, StatusCode::CONFLICT, "{problem}");
     let configured = subject
-        .issuer_signer(jsonwebtoken::Algorithm::ES256)
+        .issuer_signer(JwsAlgorithm::ES256)
         .await
         .unwrap()
         .public_jwk()

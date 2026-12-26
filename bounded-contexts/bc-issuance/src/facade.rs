@@ -59,6 +59,7 @@ use architecturekit::{
 };
 use eventsourcingdb::{classify, error_chain, EventSize, StoreFailure, Supervision};
 use identity_kit::status_list::{StatusListToken, StatusType};
+use identity_kit::vc::Timestamp;
 use shared_kernel::authorization::{AuthorizationError, CommandOperation};
 use std::collections::HashSet;
 use std::convert::Infallible;
@@ -168,6 +169,7 @@ pub(crate) async fn signed_token(
     list: identity_kit::status_list::StatusList,
     iat: chrono::DateTime<chrono::Utc>,
 ) -> Result<String, StatusListTokenError> {
+    let iat = Timestamp::from_unix_seconds(iat.timestamp()).ok_or(StatusListTokenError::JwtEncodeError)?;
     let token = StatusListToken::new(status_list_url(id)?.to_string(), iat, list);
     signer
         .sign(&token)
@@ -245,7 +247,7 @@ impl Deciders {
             add_index: add_index(size.clone(), services.clone()),
             update_index: update_index(size.clone(), services.clone()),
             server_config: crate::server_config::decide(size.clone(), services.clone()),
-            create_unsigned_credential: create_unsigned_credential(size.clone(), services.clone()),
+            create_unsigned_credential: create_unsigned_credential(size.clone(), services.clone(), Arc::clone(issuer)),
             create_signed_credential: create_signed_credential(size.clone(), services.clone()),
             sign_credential: sign_credential(size.clone(), services.clone(), Arc::clone(issuer)),
             add_notification: add_notification(size.clone(), services.clone()),
@@ -989,10 +991,7 @@ impl Issuance {
         access: &Access,
         deadline: tokio::time::Instant,
     ) -> Result<(), Failure<ServerConfigError>> {
-        use agent_shared::config::{
-            config, get_all_enabled_did_methods, get_all_enabled_signing_algorithms_supported,
-            get_preferred_signing_algorithm,
-        };
+        use agent_shared::config::{config, get_all_enabled_did_methods, get_all_enabled_signing_algorithms_supported};
         use agent_shared::UrlAppendHelpers as _;
         use oid4vci::credential_issuer::authorization_server_metadata::AuthorizationServerMetadata;
         use oid4vci::credential_issuer::credential_issuer_metadata::CredentialIssuerMetadata;
@@ -1076,7 +1075,6 @@ impl Issuance {
             access,
             ServerConfigCommand::UpdateSigningAlgorithms {
                 signing_algorithms_supported,
-                preferred_signing_algorithm: get_preferred_signing_algorithm(),
             },
             deadline,
         )

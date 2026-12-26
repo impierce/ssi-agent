@@ -39,6 +39,7 @@ pub struct KeyDto {
     pub provider_key_id: String,
     /// The label the key was created with, which also names it in the provider unless it is moved to another key.
     pub label: Option<String>,
+    #[schema(schema_with = agent_shared::signing_algorithms::credential_signing_algorithm_schema)]
     pub algorithm: JwsAlgorithm,
     pub public_key: Jwk,
     /// The settings the provider had when the key was recorded, which say where in the provider the key is.

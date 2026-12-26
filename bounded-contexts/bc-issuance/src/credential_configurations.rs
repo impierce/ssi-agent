@@ -14,9 +14,10 @@ use crate::facade::{Failure, Issuance};
 use agent_shared::config::CredentialConfiguration;
 use architecturekit::{Categorized, Category};
 use bc_library::is_array_schema;
+use bc_library::issues_jwt_vc_json;
 use bc_library::open_badges::is_open_badges_standard_property;
 use bc_library::template::TemplateEvent;
-use bc_library::values::{DataModel, Display, FormFieldType, HolderType, PropertyAttribute, Status};
+use bc_library::values::{DataModel, Display, FormFieldType, PropertyAttribute, Status};
 use bc_library::views::Template;
 use eventsourcingdb::StoreFailure;
 use oid4vc_core::claim_path_pointer::{ClaimPathElement, ClaimPathPointer};
@@ -117,7 +118,8 @@ impl CredentialConfigurationProjection {
             | TemplateEvent::TypeUpdated(_)
             | TemplateEvent::SchemaUpdated(_)
             | TemplateEvent::SchemaPropertiesAttributesUpdated(_)
-            | TemplateEvent::HolderAuthorizationUpdated(_) => self.sync(template).await,
+            | TemplateEvent::HolderAuthorizationUpdated(_)
+            | TemplateEvent::SigningAlgorithmUpdated(_) => self.sync(template).await,
 
             // When a template is deleted, remove the corresponding credential configuration.
             TemplateEvent::Deleted(_) => self.remove_credential_configuration(template_id).await,
@@ -263,10 +265,10 @@ fn refusal(
 /// Narrow fallbacks are only used when the template does not yet provide any type values.
 #[must_use]
 pub fn credential_configuration_from_template(template: &Template) -> CredentialConfiguration {
-    let format = match template.data_model {
-        DataModel::W3CVcDataModelV1_1 => "jwt_vc_json",
-        _ if template.holder_type == HolderType::Organization => "jwt_vc_json",
-        _ => "vc+sd-jwt",
+    let format = if issues_jwt_vc_json(&template.data_model, &template.holder_type) {
+        "jwt_vc_json"
+    } else {
+        "vc+sd-jwt"
     }
     .to_string();
 
@@ -315,6 +317,7 @@ pub fn credential_configuration_from_template(template: &Template) -> Credential
         type_,
         credential_metadata: CredentialMetadata { display, claims },
         authorization: template.holder_authorization.clone(),
+        signing_algorithm: template.signing_algorithm,
     }
 }
 
@@ -534,7 +537,7 @@ fn has_only_type(schema: &serde_json::Value, expected: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bc_library::values::Logo;
+    use bc_library::values::{HolderType, Logo};
     use eventsourcingdb::WriteRefusal;
 
     /// A conflict, a database that accepts no further events and a write whose outcome is unknown may pass, so the run

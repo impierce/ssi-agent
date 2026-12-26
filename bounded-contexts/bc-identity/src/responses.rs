@@ -86,7 +86,7 @@ impl From<ConnectionAdded> for ConnectionDto {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SigningKeyDto {
-    pub algorithm: jsonwebtoken::Algorithm,
+    pub algorithm: identity_kit::jose::JwsAlgorithm,
     pub verification_method_id: identity_kit::did::DidUrl,
     pub selected_verification_method_id: Option<identity_kit::did::DidUrl>,
     pub problem: Option<String>,

@@ -210,6 +210,7 @@ pub(crate) fn unsigned_credential_created(length: usize) -> Vec<crate::credentia
         credential_configuration: Box::new(configuration),
         created_at: Some(worst_time()),
         expires_at: None,
+        signing_algorithm: None,
     })]
 }
 

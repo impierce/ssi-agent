@@ -3,7 +3,7 @@ use identity_kit::{
     sd_jwt_vc::{SdJwt, SdJwtCredentialV2, SdJwtCredentialValidator, SdJwtValidationOptions},
     vc::{
         validation::{KeyResolver, StatusPolicy, TimeOptions},
-        Jwt,
+        Jwt, Timestamp,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -86,6 +86,8 @@ pub async fn verify_sd_jwt_credential_at(
 ) -> Result<SdJwtCredentialV2, SdJwtCredentialError> {
     let credential = SdJwtCredentialV2::from_sd_jwt(sd_jwt.clone())
         .map_err(|error| SdJwtCredentialError::UnsupportedFormat(error.to_string()))?;
+    let now = Timestamp::try_from(std::time::SystemTime::from(now))
+        .map_err(|error| SdJwtCredentialError::Invalid(error.to_string()))?;
     let options = SdJwtValidationOptions::new()
         .with_status(StatusPolicy::SkipAll)
         .with_time(TimeOptions::at(now));
@@ -133,17 +135,24 @@ pub async fn issue_vc_sd_jwt_valid_from(
     };
     use oid4vc_core::{Sign as _, Subject as _};
 
+    let timestamp =
+        |time: chrono::DateTime<chrono::Utc>| Timestamp::try_from(std::time::SystemTime::from(time)).unwrap();
     let algorithm = jsonwebtoken::Algorithm::EdDSA;
     let did: Did = holder.identifier("did:key", algorithm).await.unwrap().parse().unwrap();
     let kid = holder.key_id("did:key", algorithm).await.unwrap();
     let credential = CredentialV2::new(did.clone(), Subject::new(did).with_property("name", "Example LLC"))
         .with_type("OrganizationCredential")
-        .with_valid_from(valid_from)
-        .with_valid_until(valid_until);
+        .with_valid_from(timestamp(valid_from))
+        .with_valid_until(timestamp(valid_until));
     SdJwtCredentialV2Builder::new(credential)
         .with_kid(kid)
         .conceal(["credentialSubject", "name"])
-        .sign(&holder.issuer_signer(algorithm).await.unwrap())
+        .sign(
+            &holder
+                .issuer_signer(identity_kit::jose::JwsAlgorithm::EdDSA)
+                .await
+                .unwrap(),
+        )
         .await
         .unwrap()
         .into_sd_jwt()

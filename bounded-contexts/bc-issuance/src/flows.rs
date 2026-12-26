@@ -475,6 +475,8 @@ impl Issuance {
             credential_configuration: Box::new(resolved.credential_configuration.clone()),
             expires_at,
             issuer_name: issuer_name(),
+            signing_algorithm: resolved.template.signing_algorithm,
+            did_method: get_preferred_did_method(),
         })
     }
 
@@ -647,8 +649,8 @@ impl Issuance {
             status_list_id: entry.status_list_id.to_string(),
             index: entry.index,
             status_list_url,
-            did_method: get_preferred_did_method().to_string(),
-            algorithm: get_preferred_signing_algorithm(),
+            did_method: get_preferred_did_method(),
+            preferred_algorithm: get_preferred_signing_algorithm(),
         };
         Ok(self
             .inner
@@ -1193,6 +1195,8 @@ impl Issuance {
             credential_configuration: Box::new(credential_configuration),
             expires_at,
             issuer_name: issuer_name(),
+            signing_algorithm: template.signing_algorithm,
+            did_method: get_preferred_did_method(),
         };
         let mut all_written = self.create_unsigned(access, create_credential).await?;
         if self

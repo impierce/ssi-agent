@@ -88,9 +88,7 @@ impl VerificationServices {
             .unwrap(),
             siopv2_client_metadata,
             oid4vp_client_metadata,
-            credential_status_checker: Arc::new(CredentialStatusChecker {
-                key_resolver: verifier.clone(),
-            }),
+            credential_status_checker: Arc::new(CredentialStatusChecker::new(verifier.clone())),
         }
     }
 }

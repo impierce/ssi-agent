@@ -338,7 +338,12 @@ pub async fn serve_status_list(holder: &Subject, revoked_index: u64) -> String {
     let status_list_token = sign_jwt(
         holder,
         StatusListToken::TYP,
-        &serde_json::to_value(StatusListToken::new(&status_list_uri, chrono::Utc::now(), status_list)).unwrap(),
+        &serde_json::to_value(StatusListToken::new(
+            &status_list_uri,
+            identity_kit::vc::Timestamp::now(),
+            status_list,
+        ))
+        .unwrap(),
     )
     .await;
     let router = axum::Router::new().route(

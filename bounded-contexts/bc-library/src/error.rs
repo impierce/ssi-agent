@@ -4,6 +4,7 @@
 //! `model/library/BEHAVIOUR-CHANGES.md`. Each enum implements [`Categorized`]: every refusal is `Domain`.
 
 use architecturekit::{Categorized, Category};
+use identity_kit::jose::JwsAlgorithm;
 use thiserror::Error;
 
 #[derive(Error, Debug, Clone, PartialEq, Eq)]
@@ -78,6 +79,15 @@ pub enum TemplateError {
     HolderTypeImmutable,
     #[error("A template has already been created with id: `{0}`")]
     TemplateAlreadyCreated(String),
+    /// `UniCore` doesn't sign credentials with the algorithm (see `CREDENTIAL_SIGNING_ALGORITHMS`).
+    #[error("Credentials can't be signed with {0}; use ES256, EdDSA, ML-DSA-44, ML-DSA-65 or ML-DSA-87")]
+    UnsupportedSigningAlgorithm(JwsAlgorithm),
+    /// The template's credentials are issued in a format the algorithm can't sign.
+    #[error("The template's credentials are issued as `{format}`, which can't be signed with {algorithm}; use ES256 or EdDSA")]
+    UnsupportedSigningAlgorithmForFormat {
+        algorithm: JwsAlgorithm,
+        format: &'static str,
+    },
     #[error("The template is too large to be kept")]
     TemplateTooLarge,
 }

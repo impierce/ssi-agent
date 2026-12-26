@@ -11,12 +11,14 @@ use axum::{
 };
 use bc_library::facade::NewTemplate;
 use bc_library::origin::TemplateOrigin;
+use bc_library::responses::signing_algorithm_schema;
 pub use bc_library::responses::TemplateDto;
 use bc_library::template::TemplateChanges;
 use bc_library::values::{DataModel, Display, Expiration, HolderType, PropertyAttribute, Status, Visibility};
 use bc_library::views::Template;
 use http_api_problem::ApiError;
 use hyper::{header, StatusCode};
+use identity_kit::jose::JwsAlgorithm;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, sync::Arc};
 
@@ -35,6 +37,12 @@ pub struct CreateNewTemplateRequestBody {
     pub status: Status,
     pub visibility: Visibility,
     pub credential_expiration: Option<Expiration>,
+    /// The algorithm the template's credentials are signed with. Without one, they are signed with the preferred
+    /// signing algorithm. A template of the data model `w3c_vc_data_model_v1-1`, or for holders of the type
+    /// `organization`, issues `jwt_vc_json` credentials and takes `ES256` and `EdDSA` only. Creating a credential fails
+    /// while the organisation's DID document has no signing key for the template's algorithm.
+    #[schema(schema_with = signing_algorithm_schema)]
+    pub signing_algorithm: Option<JwsAlgorithm>,
     pub description: Option<String>,
     pub r#type: Vec<String>,
     pub schema: Option<serde_json::Value>,
@@ -100,6 +108,7 @@ pub(crate) async fn create_template(
         status,
         visibility,
         credential_expiration,
+        signing_algorithm,
         description,
         r#type,
         schema,
@@ -126,6 +135,7 @@ pub(crate) async fn create_template(
                 schema,
                 schema_properties_attributes,
                 holder_authorization,
+                signing_algorithm,
                 origin,
             },
         )
@@ -210,6 +220,11 @@ pub struct UpdateTemplateEndpointRequest {
     pub schema: Option<serde_json::Value>,
     pub schema_properties_attributes: Option<HashMap<String, PropertyAttribute>>,
     pub holder_authorization: Option<Authorization>,
+    /// Replaces the signing algorithm; `null` signs with the preferred signing algorithm again.
+    #[serde(with = "::serde_with::rust::double_option", skip_serializing_if = "Option::is_none")]
+    // Without the `null` default the other fields get: `null` clears the algorithm, an absent one keeps it.
+    #[schema(schema_with = signing_algorithm_schema)]
+    pub signing_algorithm: Option<Option<JwsAlgorithm>>,
     /// Replaces the origin; `null` removes it. Applied after all other fields.
     #[serde(with = "::serde_with::rust::double_option", skip_serializing_if = "Option::is_none")]
     // Without the `null` default the other fields get: `null` removes the origin, an absent one keeps it.
@@ -265,6 +280,7 @@ pub(crate) async fn update_template(
         schema,
         schema_properties_attributes,
         holder_authorization,
+        signing_algorithm,
         origin,
     }): JsonBody<UpdateTemplateEndpointRequest>,
 ) -> Result<Response, ApiError> {
@@ -286,6 +302,7 @@ pub(crate) async fn update_template(
                 schema,
                 schema_properties_attributes,
                 holder_authorization,
+                signing_algorithm,
                 origin,
             },
         )
@@ -441,6 +458,7 @@ mod tests {
                     })),
                     schema_properties_attributes: None,
                     holder_authorization: Authorization::default(),
+                    signing_algorithm: None,
                     origin: None,
                 },
             )
@@ -531,6 +549,7 @@ mod tests {
             status: Status::Draft,
             visibility: Visibility::Private,
             credential_expiration: Expiration::Never,
+            signing_algorithm: None,
             description: None,
             r#type: vec!["VerifiableCredential".to_string()],
             schema: Box::new(None),
@@ -560,6 +579,7 @@ mod tests {
             status: Status::Draft,
             visibility: Visibility::Private,
             credential_expiration: Expiration::Never,
+            signing_algorithm: None,
             description: None,
             r#type: vec!["VerifiableCredential".to_string()],
             schema: Box::new(None),
@@ -660,6 +680,7 @@ mod tests {
                 status: Status::Draft,
                 visibility: Visibility::Private,
                 credential_expiration: Some(Expiration::Never),
+                signing_algorithm: None,
                 description: Some("Created description".to_string()),
                 r#type: vec!["EmployeeCredential".to_string()],
                 schema: None,
@@ -700,6 +721,7 @@ mod tests {
                 status: Status::Draft,
                 visibility: Visibility::Private,
                 credential_expiration: Some(Expiration::Never),
+                signing_algorithm: None,
                 description: None,
                 r#type: vec![],
                 schema: None,
@@ -732,6 +754,7 @@ mod tests {
                 status: None,
                 visibility: None,
                 credential_expiration: None,
+                signing_algorithm: None,
                 description: None,
                 r#type: None,
                 schema: None,
@@ -774,6 +797,7 @@ mod tests {
                 status: None,
                 visibility: None,
                 credential_expiration: None,
+                signing_algorithm: None,
                 description: None,
                 r#type: None,
                 schema: None,
@@ -847,6 +871,7 @@ mod tests {
                 status: None,
                 visibility: None,
                 credential_expiration: Some(Expiration::Duration("P30D".to_string())),
+                signing_algorithm: None,
                 description: Some("Updated description".to_string()),
                 r#type: Some(vec!["EmployeeCredential".to_string()]),
                 schema: None,
@@ -894,6 +919,7 @@ mod tests {
                 status: None,
                 visibility: None,
                 credential_expiration: None,
+                signing_algorithm: None,
                 description: None,
                 r#type: None,
                 schema: None,
@@ -928,6 +954,7 @@ mod tests {
                 status: None,
                 visibility: None,
                 credential_expiration: None,
+                signing_algorithm: None,
                 description: None,
                 r#type: None,
                 schema: None,
@@ -967,6 +994,7 @@ mod tests {
                 status: None,
                 visibility: None,
                 credential_expiration: None,
+                signing_algorithm: None,
                 description: None,
                 r#type: None,
                 schema: None,
@@ -998,6 +1026,7 @@ mod tests {
                 status: None,
                 visibility: None,
                 credential_expiration: None,
+                signing_algorithm: None,
                 description: None,
                 r#type: None,
                 schema: None,
@@ -1070,6 +1099,7 @@ mod tests {
                     schema: None,
                     schema_properties_attributes: None,
                     holder_authorization: Authorization::default(),
+                    signing_algorithm: None,
                     origin: None,
                 },
             )
@@ -1225,6 +1255,7 @@ mod tests {
                 status: Status::Draft,
                 visibility: Visibility::Private,
                 credential_expiration: None,
+                signing_algorithm: None,
                 description: None,
                 r#type: vec![],
                 schema: Some(json!({
@@ -1308,6 +1339,33 @@ mod tests {
             .await
             .unwrap()
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn template_api_returns_the_signing_algorithm() {
+        let state = crate::tests::TestLibrary::start().await;
+
+        let template = create_from_json(&state, json!({ "title": "Diploma", "signingAlgorithm": "ML-DSA-65" })).await;
+
+        assert_eq!(template["signingAlgorithm"], json!("ML-DSA-65"));
+    }
+
+    #[test]
+    fn update_template_request_tells_absent_signing_algorithm_from_null() {
+        let parse = |body| {
+            serde_json::from_value::<UpdateTemplateEndpointRequest>(body)
+                .unwrap()
+                .signing_algorithm
+        };
+
+        assert_eq!(
+            [
+                parse(json!({ "id": "template-id" })),
+                parse(json!({ "id": "template-id", "signingAlgorithm": null })),
+                parse(json!({ "id": "template-id", "signingAlgorithm": "ES256" })),
+            ],
+            [None, Some(None), Some(Some(JwsAlgorithm::ES256))]
+        );
     }
 
     #[test]

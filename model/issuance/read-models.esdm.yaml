@@ -184,7 +184,7 @@ projections:
   - boundedContext: issuance
     aggregate: server-config
     event: signing-algorithms-updated
-    rule: Set the signing algorithms; every configuration gets their proof signing algorithms and the credential signing algorithms of the event.
+    rule: Set the signing algorithms; every configuration gets their proof signing algorithms and keeps its credential signing algorithm.
   - boundedContext: issuance
     aggregate: server-config
     event: credential-configuration-updated

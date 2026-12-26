@@ -25,6 +25,7 @@ tracing.workspace = true
 base64.workspace = true
 ed25519-dalek = { version = "3.0", features = ["alloc", "pkcs8"] }
 identity-kit = { workspace = true, features = ["test-vectors"] }
+ml-dsa = { version = "0.1.2", default-features = false, features = ["alloc", "pkcs8"] }
 p256 = { version = "0.14", features = ["ecdsa", "pkcs8"] }
 serde_json.workspace = true
 wiremock.workspace = true

@@ -18,6 +18,7 @@ use agent_shared::UrlAppendHelpers as _;
 use architecturekit::{Command, Decider, Events, Precondition, State, Subject};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use eventsourcingdb::EventSize;
+use identity_kit::jose::JwsAlgorithm;
 use jsonwebtoken::Algorithm;
 use oid4vci::credential_format_profiles::vc_jose_cose::vc_sd_jwt;
 use oid4vci::credential_format_profiles::w3c_verifiable_credentials::jwt_vc_json;
@@ -76,12 +77,11 @@ event!(
     "com.impierce.unicore.issuance.server-config.cryptographic-binding-methods-updated"
 );
 
-/// The signing algorithms were replaced; every configuration got their proof signing algorithms and the credential
-/// signing algorithms of the event.
+/// The signing algorithms were replaced; every configuration got their proof signing algorithms. Its credential signing
+/// algorithm is its template's, so it stays.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SigningAlgorithmsUpdated {
     pub signing_algorithms_supported: Vec<Algorithm>,
-    pub credential_signing_alg_values_supported: Vec<AlgIdentifier>,
 }
 event!(
     SigningAlgorithmsUpdated,
@@ -165,10 +165,16 @@ fn proof_types_supported(algorithms: &[Algorithm]) -> HashMap<ProofType, KeyProo
     )])
 }
 
-/// The credential signing algorithms of configurations: the preferred one only, as credentials are signed with it.
-#[must_use]
-pub fn credential_signing_alg_values_supported(preferred: Algorithm) -> Vec<AlgIdentifier> {
-    alg_identifiers(&[preferred])
+/// The one algorithm credentials of a configuration are signed with: `signing_algorithm`, its template's, or else the
+/// `preferred` one.
+fn credential_signing_alg_values_supported(
+    signing_algorithm: Option<JwsAlgorithm>,
+    preferred: Algorithm,
+) -> Vec<AlgIdentifier> {
+    match signing_algorithm {
+        Some(signing_algorithm) => vec![AlgIdentifier::String(signing_algorithm.as_str().to_string())],
+        None => alg_identifiers(&[preferred]),
+    }
 }
 
 impl ServerConfig {
@@ -209,7 +215,8 @@ impl ServerConfig {
     }
 
     /// The object a configuration of a template gets: the binding methods and proof signing algorithms of the state,
-    /// `preferred` as credential signing algorithm and, for `dc+sd-jwt`, the `vct` under `public_url`.
+    /// its template's credential signing algorithm, or `preferred` without one, and, for `dc+sd-jwt`, the `vct` under
+    /// `public_url`.
     ///
     /// # Errors
     ///
@@ -256,7 +263,10 @@ impl ServerConfig {
         Ok(CredentialConfigurationsSupportedObject {
             credential_format,
             cryptographic_binding_methods_supported: self.cryptographic_binding_methods_supported.clone(),
-            credential_signing_alg_values_supported: credential_signing_alg_values_supported(preferred),
+            credential_signing_alg_values_supported: credential_signing_alg_values_supported(
+                credential_configuration.signing_algorithm,
+                preferred,
+            ),
             proof_types_supported: proof_types_supported(&self.signing_algorithms_supported),
             credential_metadata: Some(credential_configuration.credential_metadata.clone()),
             ..Default::default()
@@ -309,9 +319,6 @@ impl State for ServerConfig {
                 self.signing_algorithms_supported
                     .clone_from(&updated.signing_algorithms_supported);
                 for (_, configuration, _) in self.credential_configurations.values_mut() {
-                    configuration
-                        .credential_signing_alg_values_supported
-                        .clone_from(&updated.credential_signing_alg_values_supported);
                     configuration.proof_types_supported = proof_types_supported(&updated.signing_algorithms_supported);
                 }
             }
@@ -351,7 +358,6 @@ pub enum ServerConfigCommand {
     },
     UpdateSigningAlgorithms {
         signing_algorithms_supported: Vec<Algorithm>,
-        preferred_signing_algorithm: Algorithm,
     },
     UpdateCredentialConfiguration {
         credential_configuration: Box<CredentialConfiguration>,
@@ -446,12 +452,8 @@ fn events_of(command: ServerConfigCommand, state: &ServerConfig) -> Result<Vec<S
         )),
         C::UpdateSigningAlgorithms {
             signing_algorithms_supported,
-            preferred_signing_algorithm,
         } => changed(E::SigningAlgorithmsUpdated(SigningAlgorithmsUpdated {
             signing_algorithms_supported,
-            credential_signing_alg_values_supported: credential_signing_alg_values_supported(
-                preferred_signing_algorithm,
-            ),
         })),
         C::UpdateCredentialConfiguration {
             credential_configuration,

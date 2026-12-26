@@ -9,7 +9,9 @@ use crate::values::{
 };
 use crate::views::{CatalogView, Template};
 use agent_shared::config::Authorization;
+use agent_shared::signing_algorithms::credential_signing_algorithm_schema;
 use chrono::{DateTime, Utc};
+use identity_kit::jose::JwsAlgorithm;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -30,6 +32,10 @@ pub struct TemplateDto {
     pub status: Status,
     pub visibility: Visibility,
     pub credential_expiration: Expiration,
+    /// The algorithm the template's credentials are signed with; `null` signs them with the preferred signing
+    /// algorithm.
+    #[schema(schema_with = signing_algorithm_schema)]
+    pub signing_algorithm: Option<JwsAlgorithm>,
     pub description: Option<String>,
     pub r#type: Vec<String>,
     pub schema: Option<serde_json::Value>,
@@ -58,6 +64,7 @@ impl From<Template> for TemplateDto {
             status: value.status,
             visibility: value.visibility,
             credential_expiration: value.credential_expiration,
+            signing_algorithm: value.signing_algorithm,
             description: value.description,
             r#type: value.r#type,
             schema: *value.schema,
@@ -68,8 +75,19 @@ impl From<Template> for TemplateDto {
     }
 }
 
-// Compared to the internal `TemplateDto` this omits `sourceTemplateId`, `origin`, and
-// `holderAuthorization` (issuance-side configuration). `status` and `visibility` are omitted as
+/// A credential signing algorithm, or `null` for the preferred signing algorithm.
+#[must_use]
+pub fn signing_algorithm_schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+    utoipa::openapi::schema::OneOfBuilder::new()
+        .item(credential_signing_algorithm_schema())
+        .item(utoipa::openapi::schema::Object::with_type(
+            utoipa::openapi::schema::Type::Null,
+        ))
+        .into()
+}
+
+// Compared to the internal `TemplateDto` this omits `sourceTemplateId`, `origin`,
+// `signingAlgorithm` and `holderAuthorization` (issuance-side configuration). `status` and `visibility` are omitted as
 // well: every template returned here is by definition published and public, so both fields would
 // be constants. `modifiedAt` is kept because, absent a versioning system, it is the only signal a
 // reader has of how fresh a template is.

@@ -64,7 +64,7 @@ This error occurs when the provider can't create a key of the requested type or 
 
 ## Key Algorithm Refused By Provider
 
-This error occurs when the provider can sign with the requested algorithm, but not in a way credentials can rely on. AWS KMS signs at most 4096 bytes with an Ed25519 (`EdDSA`) key, as it must be given the whole message, which credentials such as Open Badges with embedded images exceed. Create an `ES256` key instead.
+This error occurs when the provider can sign with the requested algorithm, but not in a way credentials can rely on. AWS KMS signs at most 4096 bytes with an Ed25519 (`EdDSA`) key, as it must be given the whole message, which credentials such as Open Badges with embedded images exceed. Create an `ES256` or ML-DSA key instead.
 
 ## Unsupported Key Algorithm
 
@@ -72,7 +72,7 @@ This error occurs when keys can't be created for the requested algorithm at all.
 
 ## Unsupported Key
 
-This error occurs when `adopt-key` names a key that is neither a P-256 nor an Ed25519 key.
+This error occurs when `adopt-key` names a key that is not an `ES256` (P-256), `EdDSA` (Ed25519), `ML-DSA-44`, `ML-DSA-65` or `ML-DSA-87` key.
 
 ## Invalid Key Label
 

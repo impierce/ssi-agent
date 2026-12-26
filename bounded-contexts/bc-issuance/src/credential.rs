@@ -9,24 +9,30 @@
 //! command declares "state as read".
 
 use crate::error::CredentialError::{
-    self, BuildCredentialError, InvalidCredentialDataError, InvalidCredentialPayloadError, InvalidIssuerDidError,
+    self, BuildCredentialError, InvalidCredentialDataError, InvalidCredentialPayloadError, NoSigningKeyForAlgorithm,
     NoStatusListEntry, NotFound, SigningError, TooLarge, UnsupportedCredentialFormat,
+    UnsupportedPreferredSigningAlgorithm, UnsupportedSigningAlgorithmForFormat,
 };
 use crate::schemas::event;
 use crate::services::Services;
 use crate::subjects::{self, CredentialId};
 use agent_secret_manager::signer::SubjectSigner;
 use agent_secret_manager::subject::Subject as Issuer;
+use agent_shared::config::SupportedDidMethod;
 use agent_shared::serde_json_value_ext::SerdeJsonValueExt as _;
+use agent_shared::signing_algorithms::credential_signing_algorithm_schema;
 use architecturekit::{Command, Decider, Events, Precondition, State, Subject};
 use bc_library::json_schema_validation::{CredentialType, JsonSchemaError};
 use chrono::{DateTime, Utc};
 use eventsourcingdb::EventSize;
-use identity_kit::jose::{JwsHeader, Signer as _};
-use identity_kit::sd_jwt_vc::{Confirmation, SdJwtBuilder, SdJwtCredentialV2, SdJwtVcBuilder, SdJwtVcClaims};
+use identity_kit::jose::{JwsAlgorithm, JwsError, JwsHeader, Signer as _};
+use identity_kit::sd_jwt_vc::{
+    Confirmation, SdJwtBuilder, SdJwtCredentialV2, SdJwtError, SdJwtVcBuilder, SdJwtVcClaims, SdJwtVcError,
+};
 use identity_kit::status_list::{StatusListRef, StatusListToken, StatusType};
+use identity_kit::vc::Timestamp;
 use jsonwebtoken::{Algorithm, Header};
-use oid4vc_core::{jwt, Subject as _};
+use oid4vc_core::jwt;
 use oid4vci::credential_format_profiles::ietf_sd_jwt_vc::dc_sd_jwt::{DcSdJwt, DcSdJwtParameters};
 use oid4vci::credential_format_profiles::vc_jose_cose::vc_sd_jwt::{self, VcSdJwt, VcSdJwtParameters};
 use oid4vci::credential_format_profiles::w3c_verifiable_credentials::jwt_vc_json::{
@@ -119,6 +125,10 @@ pub struct UnsignedCredentialCreated {
     pub credential_configuration: Box<CredentialConfigurationsSupportedObject>,
     pub created_at: Option<DateTime<Utc>>,
     pub expires_at: Option<DateTime<Utc>>,
+    /// The algorithm the credential is signed with, its template's. Absent: the preferred signing algorithm at the time
+    /// it is signed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signing_algorithm: Option<JwsAlgorithm>,
 }
 event!(
     UnsignedCredentialCreated,
@@ -219,6 +229,11 @@ pub struct Credential {
     pub created_at: Option<DateTime<Utc>>,
     #[schema(value_type = Option<String>)]
     pub expires_at: Option<DateTime<Utc>>,
+    /// The algorithm the credential is signed with, its template's. Absent: the preferred signing algorithm at the time
+    /// it is signed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(schema_with = credential_signing_algorithm_schema)]
+    pub signing_algorithm: Option<JwsAlgorithm>,
     /// Whether the credential was created, unsigned or signed.
     #[serde(skip)]
     #[schema(ignore)]
@@ -238,6 +253,7 @@ impl State for Credential {
                 self.notification_id.clone_from(&created.notification_id);
                 self.created_at = created.created_at;
                 self.expires_at = created.expires_at;
+                self.signing_algorithm = created.signing_algorithm;
                 self.created = true;
             }
             CredentialEvent::SignedCredentialCreated(created) => {
@@ -267,7 +283,7 @@ impl State for Credential {
 }
 
 /// Creates a credential to be signed when a wallet redeems its offer. `issuer_name` is the name of the first display
-/// entry of the configuration, which the facade reads.
+/// entry of the configuration and `did_method` its preferred DID method, which the facade reads.
 #[derive(Clone, Debug)]
 pub struct CreateUnsignedCredential {
     pub credential_id: CredentialId,
@@ -276,6 +292,10 @@ pub struct CreateUnsignedCredential {
     pub credential_configuration: Box<CredentialConfigurationsSupportedObject>,
     pub expires_at: CredentialExpiry,
     pub issuer_name: Option<String>,
+    /// The algorithm the credential is signed with, its template's; without one, the preferred signing algorithm at the
+    /// time it is signed.
+    pub signing_algorithm: Option<JwsAlgorithm>,
+    pub did_method: SupportedDidMethod,
 }
 
 /// Keeps a credential the API client signed.
@@ -287,7 +307,8 @@ pub struct CreateSignedCredential {
 }
 
 /// Signs a credential on a status list entry, for a holder or without holder binding. The status list URL, the DID
-/// method and the signing algorithm are those of the configuration, which the facade reads.
+/// method and the preferred signing algorithm, which signs a credential without one of its own, are those of the
+/// configuration, which the facade reads.
 #[derive(Clone, Debug)]
 pub struct SignCredential {
     pub credential_id: CredentialId,
@@ -298,8 +319,8 @@ pub struct SignCredential {
     pub status_list_id: String,
     pub index: usize,
     pub status_list_url: Url,
-    pub did_method: String,
-    pub algorithm: Algorithm,
+    pub did_method: SupportedDidMethod,
+    pub preferred_algorithm: Algorithm,
 }
 
 /// Records a wallet's notification.
@@ -363,14 +384,27 @@ fn fitting(
 }
 
 /// Creates an unsigned credential with a random notification ID, at the time of the clock: the claims get what the
-/// format and the type of the configuration ask for, and a W3C credential is checked against the schema of its type.
+/// format and the type of the configuration ask for, and a W3C credential is checked against the schema of its type. A
+/// signing algorithm the format can't be signed with, or `issuer` has no key for, is refused: the credential could only
+/// fail once its offer is redeemed. Without one, the preferred algorithm signs, whose key is looked up on signing.
 #[must_use]
-pub fn create_unsigned_credential(size: EventSize, services: Services) -> CredentialDecider<CreateUnsignedCredential> {
+pub fn create_unsigned_credential(
+    size: EventSize,
+    services: Services,
+    issuer: Arc<Issuer>,
+) -> CredentialDecider<CreateUnsignedCredential> {
     Decider::new(move |command: CreateUnsignedCredential, _credential: Credential| {
         let size = size.clone();
         let services = services.clone();
+        let issuer = Arc::clone(&issuer);
         async move {
             services.decision_point().await;
+            if let (Some(algorithm), CredentialFormats::JwtVcJson(_)) = (
+                command.signing_algorithm,
+                &command.credential_configuration.credential_format,
+            ) {
+                jwt_vc_json_algorithm(algorithm)?;
+            }
             let notification_id = services.random_hex(32);
             let created_at = services.now();
             let expires_at = match command.expires_at {
@@ -384,6 +418,9 @@ pub fn create_unsigned_credential(size: EventSize, services: Services) -> Creden
                 expires_at,
                 command.issuer_name.as_deref(),
             )?;
+            if let Some(algorithm) = command.signing_algorithm {
+                signer_for(&issuer, command.did_method, algorithm).await?;
+            }
             let events = vec![CredentialEvent::UnsignedCredentialCreated(UnsignedCredentialCreated {
                 credential_id: command.credential_id.to_string(),
                 template_id: command.template_id,
@@ -392,6 +429,7 @@ pub fn create_unsigned_credential(size: EventSize, services: Services) -> Creden
                 credential_configuration: command.credential_configuration,
                 created_at: Some(created_at),
                 expires_at,
+                signing_algorithm: command.signing_algorithm,
             })];
             fitting(&size, &command.credential_id, events)
         }
@@ -494,10 +532,11 @@ pub fn create_signed_credential(size: EventSize, services: Services) -> Credenti
     })
 }
 
-/// Signs a credential with the key of `issuer` for the DID method and algorithm of the command, at the time of the
-/// clock, on the entry of the command: writes nothing for a signed credential without `overwrite`; refuses, in this
-/// order, an issuer without DID, a credential without data or `id`, and data that cannot be built or signed. Signed
-/// again on the entry it has, the credential keeps its status there.
+/// Signs a credential with the key of `issuer` for the DID method of the command and the credential's algorithm, or the
+/// preferred one of the command without, at the time of the clock, on the entry of the command: writes nothing for a
+/// signed credential without `overwrite`; refuses, in this order, an issuer without key for the algorithm, a credential
+/// without data or `id`, and data that cannot be built or signed. Signed again on the entry it has, the credential
+/// keeps its status there.
 #[must_use]
 pub fn sign_credential(size: EventSize, services: Services, issuer: Arc<Issuer>) -> CredentialDecider<SignCredential> {
     Decider::new(move |command: SignCredential, credential: Credential| {
@@ -551,13 +590,20 @@ async fn signed_credential(
     let created_at = now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let iat = now.timestamp();
 
+    let algorithm = match credential.signing_algorithm {
+        Some(algorithm) => algorithm,
+        None => JwsAlgorithm::try_from(command.preferred_algorithm)
+            .map_err(|_| UnsupportedPreferredSigningAlgorithm(command.preferred_algorithm))?,
+    };
+    let signer = signer_for(issuer, command.did_method, algorithm).await?;
+
     // iss is set to the issuer DID
-    let iss: Url = issuer
-        .identifier(&command.did_method, command.algorithm)
-        .await
-        .ok()
-        .and_then(|did| did.parse().ok())
-        .ok_or(InvalidIssuerDidError)?;
+    let iss: Url = signer
+        .method()
+        .did()
+        .as_str()
+        .parse()
+        .map_err(|error| BuildCredentialError(format!("The issuer DID is no URL: {error}")))?;
 
     // Status claim as per the IETF OAuth Token Status List specification.
     let status_list_url = &command.status_list_url;
@@ -642,17 +688,16 @@ async fn signed_credential(
             // jwt::encode sets the header by itself.
             Ok(json!(jwt::encode(
                 Arc::clone(issuer),
-                Header::new(command.algorithm),
+                Header::new(jwt_vc_json_algorithm(algorithm)?),
                 vc_jwt_object,
-                &command.did_method
+                &command.did_method.to_string()
             )
             .await
             .map_err(|error| SigningError(error.to_string()))?))
         }
         CredentialFormats::DcSdJwt(_) => {
             sign_dc_sd_jwt(
-                issuer,
-                command,
+                &signer,
                 credential_data,
                 jti,
                 &iss,
@@ -672,8 +717,6 @@ async fn signed_credential(
                 index,
                 status_list_url.as_str(),
             )?;
-
-            let signer = sd_jwt_signer(issuer, command).await?;
 
             let mut claims = credential_data.as_object().cloned().ok_or(BuildCredentialError(
                 "Failed to convert credential data to JSON object".to_string(),
@@ -708,10 +751,7 @@ async fn signed_credential(
             let mut header = JwsHeader::new(signer.alg()).with_typ(SdJwtCredentialV2::TYP);
             header.kid = signer.kid().map(str::to_owned);
 
-            let vc_sd_jwt_credential = builder
-                .sign(&header, &signer)
-                .await
-                .map_err(|error| BuildCredentialError(format!("Failed to build SD-JWT credential: {error}")))?;
+            let vc_sd_jwt_credential = builder.sign(&header, &signer).await.map_err(sd_jwt_error)?;
 
             Ok(json!(vc_sd_jwt_credential.to_string()))
         }
@@ -1115,19 +1155,40 @@ fn build_unsigned_w3c_credential_data(
     ))
 }
 
-/// The signer of SD-JWT credentials: the issuer's key for the DID method and signing algorithm of the command. An
-/// issuer without one is refused as without DID, as its DID is looked up before.
-async fn sd_jwt_signer(issuer: &Arc<Issuer>, command: &SignCredential) -> Result<SubjectSigner, CredentialError> {
-    SubjectSigner::new(Arc::clone(issuer), command.did_method.clone(), command.algorithm)
+/// The signer of the issuer's key of `did_method` for `algorithm`. Nothing else signs when the document has no key for
+/// the algorithm.
+async fn signer_for(
+    issuer: &Arc<Issuer>,
+    did_method: SupportedDidMethod,
+    algorithm: JwsAlgorithm,
+) -> Result<SubjectSigner, CredentialError> {
+    SubjectSigner::new(Arc::clone(issuer), did_method, algorithm)
         .await
-        .ok_or(InvalidIssuerDidError)
+        .ok_or(NoSigningKeyForAlgorithm { algorithm, did_method })
+}
+
+/// The `jsonwebtoken` algorithm of a `jwt_vc_json` credential signed with `algorithm`. `jsonwebtoken` signs these
+/// credentials and has no ML-DSA, so an ML-DSA algorithm is refused rather than signed with another.
+fn jwt_vc_json_algorithm(algorithm: JwsAlgorithm) -> Result<Algorithm, CredentialError> {
+    Algorithm::try_from(algorithm).map_err(|_| UnsupportedSigningAlgorithmForFormat {
+        algorithm,
+        format: "jwt_vc_json",
+    })
+}
+
+/// A failure of the signer is the key's ([`SigningError`]); any other failure to build the SD-JWT is
+/// [`BuildCredentialError`].
+fn sd_jwt_error(error: SdJwtError) -> CredentialError {
+    match error {
+        SdJwtError::Jws(JwsError::Signer(error)) => SigningError(error.to_string()),
+        error => BuildCredentialError(format!("Failed to build SD-JWT credential: {error}")),
+    }
 }
 
 /// Signs an IETF Digital Credentials SD-JWT (DC SD-JWT) credential.
 #[allow(clippy::too_many_arguments, reason = "ported as it was")]
 async fn sign_dc_sd_jwt(
-    issuer: &Arc<Issuer>,
-    command: &SignCredential,
+    signer: &SubjectSigner,
     credential_data: Value,
     jti: Url,
     iss: &Url,
@@ -1136,7 +1197,11 @@ async fn sign_dc_sd_jwt(
     expires_at: Option<DateTime<Utc>>,
     holder_kid: Option<String>,
 ) -> Result<Value, CredentialError> {
-    let signer = sd_jwt_signer(issuer, command).await?;
+    let timestamp = |time: DateTime<Utc>| {
+        Timestamp::from_unix_seconds(time.timestamp())
+            .ok_or_else(|| BuildCredentialError(format!("Timestamp out of range: {time}")))
+    };
+    let iat = timestamp(iat)?;
 
     let claims: SdJwtVcClaims = serde_json::from_value(credential_data)
         .map_err(|error| BuildCredentialError(format!("Failed to extract SD-JWT VC claims: {error}")))?;
@@ -1152,7 +1217,7 @@ async fn sign_dc_sd_jwt(
         .with_status(status_claim);
 
     if let Some(expires_at) = expires_at {
-        builder = builder.with_expires_at(expires_at);
+        builder = builder.with_expires_at(timestamp(expires_at)?);
     }
 
     // This sets the `cnf` claim
@@ -1164,10 +1229,10 @@ async fn sign_dc_sd_jwt(
         builder = builder.conceal([path.as_str()]);
     }
 
-    let sd_jwt_credential = builder
-        .sign(&signer)
-        .await
-        .map_err(|error| BuildCredentialError(format!("Failed to build SD-JWT credential: {error}")))?;
+    let sd_jwt_credential = builder.sign(signer).await.map_err(|error| match error {
+        SdJwtVcError::SdJwt(error) => sd_jwt_error(error),
+        error => BuildCredentialError(format!("Failed to build SD-JWT credential: {error}")),
+    })?;
 
     Ok(json!(sd_jwt_credential.to_string()))
 }
@@ -1193,6 +1258,19 @@ fn filter_schema_errors(errors: &mut JsonSchemaError) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jwt_vc_json_is_signed_with_the_algorithms_templates_accept_for_it() {
+        use agent_shared::signing_algorithms::{CREDENTIAL_SIGNING_ALGORITHMS, JWT_VC_JSON_SIGNING_ALGORITHMS};
+
+        for algorithm in CREDENTIAL_SIGNING_ALGORITHMS {
+            assert_eq!(
+                jwt_vc_json_algorithm(algorithm).is_ok(),
+                JWT_VC_JSON_SIGNING_ALGORITHMS.contains(&algorithm),
+                "{algorithm}"
+            );
+        }
+    }
 
     /// Ported from `agent_issuance` (`credential/aggregate.rs`, `status_list_id_of_reads_the_id_get_status_list_url_puts_in`).
     #[test]

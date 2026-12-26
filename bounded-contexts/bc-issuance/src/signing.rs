@@ -5,6 +5,7 @@ use agent_secret_manager::signer::SubjectSigner;
 use agent_secret_manager::subject::Subject;
 use agent_shared::config::{get_preferred_did_method, get_preferred_signing_algorithm};
 use async_trait::async_trait;
+use identity_kit::jose::JwsAlgorithm;
 use identity_kit::status_list::StatusListToken;
 use std::sync::Arc;
 
@@ -40,13 +41,10 @@ impl InstanceSigner {
 #[async_trait]
 impl StatusListSigner for InstanceSigner {
     async fn sign(&self, token: &StatusListToken) -> Result<String, SigningFailed> {
-        let signer = SubjectSigner::new(
-            Arc::clone(&self.subject),
-            get_preferred_did_method().to_string(),
-            get_preferred_signing_algorithm(),
-        )
-        .await
-        .ok_or(SigningFailed)?;
+        let algorithm = JwsAlgorithm::try_from(get_preferred_signing_algorithm()).map_err(|_| SigningFailed)?;
+        let signer = SubjectSigner::new(Arc::clone(&self.subject), get_preferred_did_method(), algorithm)
+            .await
+            .ok_or(SigningFailed)?;
         let jwt = token.sign(&signer).await.map_err(|_| SigningFailed)?;
         Ok(jwt.as_str().to_owned())
     }

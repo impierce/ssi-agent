@@ -13,6 +13,8 @@ agent_shared = { path = "../../agent_shared" }
 eventsourcingdb = { path = "../../infrastructure/stores/eventsourcingdb" }
 shared-kernel.workspace = true
 
+identity-kit.workspace = true
+
 architecturekit = "1.0.2"
 chrono.workspace = true
 futures.workspace = true

@@ -189,8 +189,9 @@ event publishing shares.
   breaks between releases by decision, with databases set up anew, so a released schema may change, but only
   deliberately: either the change comes as a new event type and the released one stays as it is, or the snapshot is
   written again (`cargo test -p agent_application write_released_schemas -- --ignored`) and the migration guide of the
-  release states that databases have to be set up anew. Writing the snapshot for a release adds the event types new in
-  that release.
+  release states that databases have to be set up anew. The sync with `beta` that brought ML-DSA signing changed
+  released schemas and wrote the snapshot again, so a database written before it is set up anew.
+  Writing the snapshot for a release adds the event types new in that release.
 - A state a single event type resets completely is read from its latest event of that type on (`State::from_latest`):
   so far the verification context's request (`created`) and the issuance context's status list (`index-added`, which carries the whole list and every index in use; `model/issuance/FINDINGS.md`, section 8). No other state is read that way, and no context keeps a
   state cache or snapshots: a command reads its subject from the first event. In the authorization and key management

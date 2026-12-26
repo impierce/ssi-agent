@@ -295,7 +295,6 @@ fn server_config_command(name: &str, when: Value) -> Result<ServerConfigCommand,
         },
         "update-signing-algorithms" => ServerConfigCommand::UpdateSigningAlgorithms {
             signing_algorithms_supported: data::<Algorithms>(when)?.signing_algorithms_supported,
-            preferred_signing_algorithm: get_preferred_signing_algorithm(),
         },
         "update-credential-configuration" => {
             let Update {

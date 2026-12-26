@@ -8,11 +8,10 @@ use crate::values::document::{key_algorithm, Document, Status};
 use agent_secret_manager::subject::{MethodKey, StorageKey, Subject};
 use agent_shared::config::SupportedDidMethod;
 use identity_kit::did::{DidUrl, VerificationMethod};
-use identity_kit::jose::Signer as _;
+use identity_kit::jose::{JwsAlgorithm, Signer as _};
 use indexmap::IndexMap;
 use itertools::Itertools;
-use jsonwebtoken::Algorithm;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use tracing::warn;
 
 /// What a retried key signs, to tell a key that is there but can't sign, such as one disabled in its provider.
@@ -27,7 +26,7 @@ const NOT_LOADED: &str = "its key isn't loaded yet";
 #[derive(Debug, Clone, PartialEq)]
 pub struct SigningKey {
     /// The algorithm the key signs for.
-    pub algorithm: Algorithm,
+    pub algorithm: JwsAlgorithm,
     /// The verification method that signs now.
     pub verification_method_id: DidUrl,
     /// The verification method selected to sign. When it differs from `verification_method_id`, it can't sign, and
@@ -49,7 +48,7 @@ pub async fn signing_keys_of(documents: &IndexMap<String, Document>, subject: &S
         return Vec::new();
     };
 
-    let algorithms: Vec<Algorithm> = did_document.methods(None).filter_map(key_algorithm).unique().collect();
+    let algorithms: Vec<JwsAlgorithm> = did_document.methods(None).filter_map(key_algorithm).unique().collect();
     let mut keys = Vec::new();
     for algorithm in algorithms {
         let Some(signing) = subject
@@ -122,8 +121,8 @@ pub async fn set_loaded_keys(subject: &Subject, loaded: Vec<(DidUrl, MethodKey)>
 }
 
 /// Makes `subject` agree with `documents`: it forgets the keys of verification methods that left them, withholds the
-/// key of every added method it holds no key for, and points the signing cache of every enabled document at the method
-/// that signs for each algorithm (see [`signing_methods`]).
+/// key of every added method it holds no key for, and points the signing cache of every DID method at the method that
+/// signs for each algorithm in its enabled documents (see [`signing_methods`]).
 pub async fn synchronize_subject_with(documents: &IndexMap<String, Document>, subject: &Subject) {
     let added: HashSet<&DidUrl> = documents
         .values()
@@ -138,6 +137,9 @@ pub async fn synchronize_subject_with(documents: &IndexMap<String, Document>, su
         }
     }
 
+    // `did:key` and `did:jwk` have a document per algorithm, so a DID method's signing cache is set from all of its
+    // documents at once.
+    let mut methods_by_did_method: HashMap<SupportedDidMethod, Vec<(JwsAlgorithm, DidUrl)>> = HashMap::new();
     for document in documents
         .values()
         .filter(|document| document.status != Status::Disabled)
@@ -145,15 +147,21 @@ pub async fn synchronize_subject_with(documents: &IndexMap<String, Document>, su
         let Some(did_method) = document.did_method else {
             continue;
         };
-        subject
-            .set_signing_methods(did_method, signing_methods(document, subject).await)
-            .await;
+        methods_by_did_method
+            .entry(did_method)
+            .or_default()
+            .extend(signing_methods(document, subject).await);
+    }
+    for (did_method, methods) in methods_by_did_method {
+        subject.set_signing_methods(did_method, methods).await;
     }
 }
 
-/// The verification method each algorithm of `document` signs with: the selected one while it can sign (see
-/// [`obstacle`]), else the one of the configured issuer key.
-async fn signing_methods(document: &Document, subject: &Subject) -> Vec<(Algorithm, DidUrl)> {
+/// The verification method each algorithm of `document` signs with. An algorithm with a configured issuer key signs
+/// with its selected method while that can sign (see [`obstacle`]), else with the configured one. An algorithm without
+/// one, such as ML-DSA, signs with its selected method whatever the state of its key: nothing else can sign for it,
+/// so a key that can't sign fails the signature rather than leaving the algorithm without a method.
+async fn signing_methods(document: &Document, subject: &Subject) -> Vec<(JwsAlgorithm, DidUrl)> {
     let Some(did_document) = &document.document else {
         return Vec::new();
     };
@@ -175,6 +183,14 @@ async fn signing_methods(document: &Document, subject: &Subject) -> Vec<(Algorit
         }
         methods.push((algorithm, signing.clone()));
     }
+    let configured: HashSet<JwsAlgorithm> = methods.iter().map(|(algorithm, _)| *algorithm).collect();
+    methods.extend(
+        document
+            .signing_methods
+            .iter()
+            .filter(|(algorithm, _)| !configured.contains(*algorithm))
+            .map(|(algorithm, selected)| (*algorithm, selected.clone())),
+    );
     methods
 }
 

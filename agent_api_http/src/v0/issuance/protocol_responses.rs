@@ -81,6 +81,7 @@ mod setup {
                         pre_authorized: true,
                         tx_code_constraints: None,
                     },
+                    signing_algorithm: None,
                     origin: None,
                 },
             )

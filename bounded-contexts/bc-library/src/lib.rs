@@ -44,7 +44,7 @@ pub mod views;
 #[cfg(feature = "test_utils")]
 pub use eventsourcingdb::test_database;
 pub use eventsourcingdb::IdError;
-pub use rules::is_array_schema;
+pub use rules::{is_array_schema, issues_jwt_vc_json};
 
 /// The ID of a catalog or template (see [`eventsourcingdb::SubjectId`]): at most as long as keeps every subject of
 /// the context within the 1,024 characters the database allows, less the longest prefix of a subject of the context,

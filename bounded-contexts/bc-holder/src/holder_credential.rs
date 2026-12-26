@@ -132,12 +132,10 @@ pub fn add_credential(
             }
 
             if let Some(status_claim) = status_claim {
-                CredentialStatusChecker {
-                    key_resolver: services.holder.clone(),
-                }
-                .check_credential_status_at(status_claim, now)
-                .await
-                .map_err(|_| InvalidCredentialStatus)?;
+                CredentialStatusChecker::new(services.holder.clone())
+                    .check_credential_status_at(status_claim, now)
+                    .await
+                    .map_err(|_| InvalidCredentialStatus)?;
             }
 
             Ok(vec![HolderCredentialEvent::CredentialAdded(added)])

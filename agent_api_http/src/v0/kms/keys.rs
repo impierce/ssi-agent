@@ -15,11 +15,18 @@ use identity_kit::jose::JwsAlgorithm;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-/// The algorithms a key can be created for.
+/// The algorithms a key can be created for. A provider may still refuse one, such as STACKIT KMS every algorithm but
+/// `ES256`.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, utoipa::ToSchema)]
 pub enum CreateKeyAlgorithm {
     ES256,
     EdDSA,
+    #[serde(rename = "ML-DSA-44")]
+    MlDsa44,
+    #[serde(rename = "ML-DSA-65")]
+    MlDsa65,
+    #[serde(rename = "ML-DSA-87")]
+    MlDsa87,
 }
 
 impl From<CreateKeyAlgorithm> for JwsAlgorithm {
@@ -27,6 +34,9 @@ impl From<CreateKeyAlgorithm> for JwsAlgorithm {
         match algorithm {
             CreateKeyAlgorithm::ES256 => JwsAlgorithm::ES256,
             CreateKeyAlgorithm::EdDSA => JwsAlgorithm::EdDSA,
+            CreateKeyAlgorithm::MlDsa44 => JwsAlgorithm::MlDsa44,
+            CreateKeyAlgorithm::MlDsa65 => JwsAlgorithm::MlDsa65,
+            CreateKeyAlgorithm::MlDsa87 => JwsAlgorithm::MlDsa87,
         }
     }
 }

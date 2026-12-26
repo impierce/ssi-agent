@@ -770,17 +770,10 @@ mod server_config {
 
     /// What a start under another configuration had stored, each with the command that stores it and the event that
     /// brings the server config in line with the configuration.
-    fn differences() -> [(&'static str, ServerConfigCommand, &'static str); 6] {
-        use agent_shared::config::{get_all_enabled_signing_algorithms_supported, get_preferred_signing_algorithm};
+    fn differences() -> [(&'static str, ServerConfigCommand, &'static str); 5] {
         use jsonwebtoken::Algorithm;
         use ServerConfigCommand as Command;
 
-        let preferred = get_preferred_signing_algorithm();
-        let enabled = get_all_enabled_signing_algorithms_supported();
-        let not_preferred = *enabled
-            .iter()
-            .find(|algorithm| **algorithm != preferred)
-            .expect("the test configuration enables two signing algorithms");
         [
             (
                 "another public URL",
@@ -812,15 +805,6 @@ mod server_config {
                 "other signing algorithms",
                 Command::UpdateSigningAlgorithms {
                     signing_algorithms_supported: vec![Algorithm::ES384],
-                    preferred_signing_algorithm: preferred,
-                },
-                "server-config.signing-algorithms-updated",
-            ),
-            (
-                "another preferred signing algorithm",
-                Command::UpdateSigningAlgorithms {
-                    signing_algorithms_supported: enabled,
-                    preferred_signing_algorithm: not_preferred,
                 },
                 "server-config.signing-algorithms-updated",
             ),
@@ -830,8 +814,8 @@ mod server_config {
     /// A start on a server config that differs from the configuration brings it in line with it, in each way a server
     /// config can differ: the issuer and the endpoints move to the configured public URL, the display, the binding
     /// methods and the signing algorithms become the configured ones, and the credential configuration follows the
-    /// binding methods, the signing algorithms and the preferred one. Each difference is written as one event, and
-    /// the metadata routes show the result; a further start writes nothing.
+    /// binding methods and the proof signing algorithms; its credential signing algorithm is its template's. Each
+    /// difference is written as one event, and the metadata routes show the result; a further start writes nothing.
     #[tokio::test]
     async fn the_start_brings_a_server_config_that_differs_in_line_with_the_configuration() {
         let access = Access::internal();

@@ -72,7 +72,7 @@ use futures::StreamExt as _;
 use identity_kit::did::Did;
 use identity_kit::did::{DidDocument, DidUrl};
 use identity_kit::domain_linkage::DomainLinkageConfiguration;
-use identity_kit::jose::Signer as _;
+use identity_kit::jose::{JwsAlgorithm, Signer as _};
 use identity_kit::vc::Jwt;
 use indexmap::IndexMap;
 use jsonwebtoken::Algorithm;
@@ -1323,7 +1323,7 @@ impl Identity {
     /// # Errors
     ///
     /// If there is no enabled `did:web` document, the caller may not, the command is refused, or the store fails.
-    pub async fn deselect_signing_key(&self, access: &Access, algorithm: Algorithm) -> Result<(), IdentityError> {
+    pub async fn deselect_signing_key(&self, access: &Access, algorithm: JwsAlgorithm) -> Result<(), IdentityError> {
         let inner = &self.inner;
         let document = inner.did_web_document().await.ok_or(IdentityError::NoDidWebDocument)?;
         access

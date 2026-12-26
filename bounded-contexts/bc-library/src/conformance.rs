@@ -16,7 +16,8 @@ use crate::subjects::{CATALOGS, TEMPLATES};
 use crate::template::{
     create_new_template, delete_template, replace_content, update_credential_expiration, update_description,
     update_display, update_holder_authorization, update_origin, update_schema, update_schema_properties_attributes,
-    update_status, update_tags, update_template, update_title, update_type, update_visibility, TemplateEvent,
+    update_signing_algorithm, update_status, update_tags, update_template, update_title, update_type,
+    update_visibility, TemplateEvent,
 };
 use crate::Id;
 use architecturekit::testing::{given, project, stored_events_at};
@@ -52,7 +53,7 @@ const CATALOG_COMMANDS: [&str; 7] = [
     "remove-template-ids",
     "delete-catalog",
 ];
-const TEMPLATE_COMMANDS: [&str; 16] = [
+const TEMPLATE_COMMANDS: [&str; 17] = [
     "create-new-template",
     "update-title",
     "update-display",
@@ -65,6 +66,7 @@ const TEMPLATE_COMMANDS: [&str; 16] = [
     "update-schema-properties-attributes",
     "update-credential-expiration",
     "update-holder-authorization",
+    "update-signing-algorithm",
     "update-template",
     "replace-content",
     "update-origin",
@@ -202,6 +204,7 @@ impl ScenarioAdapter for Adapter {
                     "update-holder-authorization" => decide(&update_holder_authorization(size()), history, data).await,
                     "update-template" => decide(&update_template(size()), history, data).await,
                     "replace-content" => decide(&replace_content(size()), history, data).await,
+                    "update-signing-algorithm" => decide(&update_signing_algorithm(size()), history, data).await,
                     "update-origin" => decide(&update_origin(size()), history, data).await,
                     "delete-template" => decide(&delete_template(), history, data).await,
                     other => Err(format!("no command `{other}` of `template`")),

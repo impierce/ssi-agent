@@ -135,9 +135,8 @@ scope:
   boundedContext: issuance
   aggregate: server-config
 description: The signing algorithms were replaced; every credential configuration got the proof signing algorithms of them
-  and the credential signing algorithms of the event, the preferred signing algorithm of the configuration at the time of
-  the command. `agent_issuance` writes the whole credential issuer metadata and every configuration instead of the credential
-  signing algorithms.
+  and keeps its credential signing algorithm, its template's or the preferred one. `agent_issuance` writes the whole credential
+  issuer metadata and every configuration besides.
 data:
   type: object
   properties:
@@ -145,13 +144,8 @@ data:
       type: array
       items:
         type: string
-    credential_signing_alg_values_supported:
-      type: array
-      items:
-        type: string
   required:
   - signing_algorithms_supported
-  - credential_signing_alg_values_supported
   additionalProperties: false
 metadata:
   annotations:
