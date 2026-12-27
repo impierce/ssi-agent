@@ -1207,7 +1207,7 @@ paths:
         '415':
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
-          description: Template not published, or no row could be created (`results` says why for each)
+          description: Template not published, it can't issue in `credentialFormat`, or no row could be created (`results` says why for each)
           content:
             application/problem+json:
               schema:
@@ -1455,12 +1455,14 @@ paths:
           description: Missing or empty `templateId`
         '404':
           description: Template not found
+        '409':
+          description: The offer already offers the template in another format
         '413':
           description: Request body larger than `max_request_body_bytes` (2 MiB by default)
         '415':
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
-          description: Request body does not match the expected schema
+          description: Request body does not match the expected schema, or the template can't issue in `credentialFormat`
   /v0/credentials/{credential_id}:
     get:
       tags:
@@ -2576,7 +2578,7 @@ paths:
         '415':
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
-          description: A template was not found or is not published
+          description: A template was not found, is not published or can't issue in `credentialFormat`
   /v0/offers/send-offer-to-individual:
     post:
       tags:
@@ -3182,7 +3184,7 @@ paths:
         '415':
           description: Missing or unsupported `Content-Type`; the request body must be `application/json`
         '422':
-          description: Template not published
+          description: Template not published, or it can't issue in `credentialFormat`
   /v0/verify-linked-domains:
     get:
       tags:
@@ -3693,6 +3695,13 @@ components:
       - templateId
       - credentials
       properties:
+        credentialFormat:
+          oneOf:
+          - $ref: '#/components/schemas/CredentialFormat'
+            description: |-
+              The format to issue in, one the template offers. Defaults to the template's: `jwt_vc_json` for W3C VC 1.1 and
+              organisation templates, `vc+sd-jwt` for the others. W3C VC 2.0 templates for individuals also offer `dc+sd-jwt`.
+          - type: 'null'
         credentials:
           type: array
           items:
@@ -4548,6 +4557,12 @@ components:
         format: date-time
       - type: 'null'
         default: null
+    CredentialFormat:
+      type: string
+      enum:
+      - jwt_vc_json
+      - vc+sd-jwt
+      - dc+sd-jwt
     CredentialFormats:
       oneOf:
       - allOf:
@@ -5016,7 +5031,17 @@ components:
       - offerId
       - credential
       properties:
-        credential: {}
+        credential:
+          description: |-
+            A signed credential as a string, or the content of one to sign: the claims under `credentialSubject`, or for
+            `dc+sd-jwt` at the top level.
+        credentialFormat:
+          oneOf:
+          - $ref: '#/components/schemas/CredentialFormat'
+            description: |-
+              The format to issue in, one the template offers. Defaults to the template's: `jwt_vc_json` for W3C VC 1.1 and
+              organisation templates, `vc+sd-jwt` for the others. W3C VC 2.0 templates for individuals also offer `dc+sd-jwt`.
+          - type: 'null'
         expiresAt:
           oneOf:
           - $ref: '#/components/schemas/CredentialExpiry'
@@ -6325,6 +6350,14 @@ components:
       - offerId
       - templateIds
       properties:
+        credentialFormat:
+          oneOf:
+          - $ref: '#/components/schemas/CredentialFormat'
+            description: |-
+              The format to offer the templates in, one all of them offer. Defaults to that of each template: `jwt_vc_json` for
+              W3C VC 1.1 and organisation templates, `vc+sd-jwt` for the others. W3C VC 2.0 templates for individuals also
+              offer `dc+sd-jwt`. Credentials added to the offer later need the same format.
+          - type: 'null'
         deliveryOptions:
           oneOf:
           - $ref: '#/components/schemas/DeliveryOptions'

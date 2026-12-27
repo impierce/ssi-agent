@@ -3,9 +3,10 @@ use agent_library::{
     json_schema_validation::template_schema_validator,
     queries,
     state::LibraryState,
-    template::aggregate::{Expiration, Status, Template},
+    template::aggregate::{credential_formats, Expiration, Status, Template},
 };
 use agent_shared::handlers::QueryHandlerError;
+use agent_shared::signed_credential_format::SignedCredentialFormat;
 use serde_json::Value;
 use shared_kernel::authorization::Caller;
 
@@ -27,6 +28,12 @@ pub enum TemplateIssuanceError {
     TemplateNotFound(String),
     #[error("Credential issuance requires the template to be Published.")]
     TemplateNotPublished,
+    #[error("Template `{template_id}` can't issue credentials as `{}`, only as {supported}", requested.as_str())]
+    CredentialFormatNotAvailable {
+        template_id: String,
+        requested: SignedCredentialFormat,
+        supported: String,
+    },
     #[error("Invalid template expiration: {0}")]
     InvalidExpiration(String),
     #[error("The template requires an expiration date not after {0}")]
@@ -55,6 +62,27 @@ pub async fn published_template(
         return Err(TemplateIssuanceError::TemplateNotPublished);
     }
     Ok(template)
+}
+
+/// The format to issue a credential of the template in: the requested one, or without one the template's default.
+pub fn issued_credential_format(
+    template: &Template,
+    requested: Option<SignedCredentialFormat>,
+) -> Result<SignedCredentialFormat, TemplateIssuanceError> {
+    let formats = credential_formats(&template.data_model, &template.holder_type);
+    let format = requested.unwrap_or(formats[0]);
+    if formats.contains(&format) {
+        return Ok(format);
+    }
+    Err(TemplateIssuanceError::CredentialFormatNotAvailable {
+        template_id: template.template_id.clone(),
+        requested: format,
+        supported: formats
+            .iter()
+            .map(|format| format!("`{}`", format.as_str()))
+            .collect::<Vec<_>>()
+            .join(" or "),
+    })
 }
 
 pub fn validate_credential_against_template(

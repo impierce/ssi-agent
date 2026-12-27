@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use agent_shared::config::Authorization;
+use agent_shared::signed_credential_format::SignedCredentialFormat;
 use agent_shared::signing_algorithms::{CREDENTIAL_SIGNING_ALGORITHMS, JWT_VC_JSON_SIGNING_ALGORITHMS};
 use cqrs_es::{event_sink::EventSink, Aggregate};
 use identity_kit::jose::JwsAlgorithm;
@@ -1228,6 +1229,20 @@ fn status_name(status: &Status) -> &'static str {
 /// Neither changes during a template's life.
 pub fn issues_jwt_vc_json(data_model: &DataModel, holder_type: &HolderType) -> bool {
     *data_model == DataModel::W3CVcDataModelV1_1 || *holder_type == HolderType::Organization
+}
+
+/// The formats the credentials of a template can be issued in, the default one first.
+///
+/// Only W3C VC 2.0 templates for individuals can also be issued as `dc+sd-jwt`: an SD-JWT VC is no W3C credential, so
+/// an Open Badge or a European Digital Credential issued as one would no longer be one.
+pub fn credential_formats(data_model: &DataModel, holder_type: &HolderType) -> &'static [SignedCredentialFormat] {
+    if issues_jwt_vc_json(data_model, holder_type) {
+        &[SignedCredentialFormat::JwtVcJson]
+    } else if *data_model == DataModel::W3CVcDataModelV2_0 {
+        &[SignedCredentialFormat::VcSdJwt, SignedCredentialFormat::DcSdJwt]
+    } else {
+        &[SignedCredentialFormat::VcSdJwt]
+    }
 }
 
 /// Refuses an algorithm UniCore doesn't sign credentials with, or not in the format the template's credentials are

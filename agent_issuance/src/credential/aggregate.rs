@@ -90,6 +90,36 @@ impl Default for CredentialStatus {
     }
 }
 
+/// The names a claim of a `dc+sd-jwt` credential can't have: those UniCore sets on signing, those SD-JWT and SD-JWT VC
+/// define, and `credentialSubject`, which only W3C credentials have. `vct` is absent, since it is always overwritten.
+const RESERVED_DC_SD_JWT_CLAIMS: [&str; 14] = [
+    "iss",
+    "sub",
+    "jti",
+    "iat",
+    "nbf",
+    "exp",
+    "cnf",
+    "status",
+    "vct#integrity",
+    "aka_vcts",
+    "_sd",
+    "_sd_alg",
+    "...",
+    "credentialSubject",
+];
+
+/// Refuses the content of a `dc+sd-jwt` credential with a claim that has a reserved name.
+pub fn ensure_no_reserved_claims(credential_data: &serde_json::Value) -> Result<(), CredentialError> {
+    match RESERVED_DC_SD_JWT_CLAIMS
+        .iter()
+        .find(|claim| credential_data.get(claim).is_some())
+    {
+        Some(claim) => Err(ReservedClaimError(claim.to_string())),
+        None => Ok(()),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, utoipa::ToSchema)]
 pub struct Credential {
     #[serde(rename = "id")]
@@ -195,6 +225,7 @@ impl Aggregate for Credential {
                     CredentialFormats::DcSdJwt(Parameters::<DcSdJwt> {
                         parameters: DcSdJwtParameters { vct },
                     }) => {
+                        ensure_no_reserved_claims(&credential_data)?;
                         credential_data.insert_at_path(&["vct"], json!(vct));
 
                         credential_data
@@ -305,16 +336,19 @@ impl Aggregate for Credential {
                     index as u64,
                 ));
 
-                // Use the credential root `id` as `jti`. DC SD-JWTs have no root `id`, so derive the same
-                // `urn:uuid:` identifier that W3C credentials receive during unsigned credential creation.
-                let jti: Url = match self.data.as_ref().and_then(|data| data.raw.get("id")) {
-                    Some(id) => id.as_str().and_then(|id| Url::parse(id).ok()),
-                    None => match &self.credential_configuration.credential_format {
-                        CredentialFormats::DcSdJwt(_) => uuid::Uuid::parse_str(&credential_id)
-                            .ok()
-                            .and_then(|id| Url::parse(&format!("urn:uuid:{id}")).ok()),
-                        _ => None,
-                    },
+                // Use the credential root `id` as `jti`. A root `id` of a DC SD-JWT is a claim of the holder, such as a
+                // student number, so derive the same `urn:uuid:` identifier that W3C credentials receive during
+                // unsigned credential creation.
+                let jti: Url = match &self.credential_configuration.credential_format {
+                    CredentialFormats::DcSdJwt(_) => uuid::Uuid::parse_str(&credential_id)
+                        .ok()
+                        .and_then(|id| Url::parse(&format!("urn:uuid:{id}")).ok()),
+                    _ => self
+                        .data
+                        .as_ref()
+                        .and_then(|data| data.raw.get("id"))
+                        .and_then(|id| id.as_str())
+                        .and_then(|id| Url::parse(id).ok()),
                 }
                 .ok_or(InvalidCredentialDataError)?;
 

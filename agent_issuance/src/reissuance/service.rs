@@ -1,4 +1,5 @@
 use crate::application::{
+    credential_configuration_id::template_id_of,
     credential_offer::{ensure_offer_contains_credential, OfferCreation, PrepareOfferError},
     signing_at_creation::{sign_at_creation, SigningAtCreationError},
     template_issuance::{
@@ -159,7 +160,13 @@ where
         {
             return Err(ReissuanceServiceError::CredentialConfigurationMismatch);
         }
-        let template = published_template(library_state, caller.clone(), &request.credential_configuration_id).await?;
+        // The template is behind the configuration's ID, which has a suffix for the `dc+sd-jwt` format of a template.
+        let template_id = match &credential_configuration.credential_format {
+            CredentialFormats::DcSdJwt(_) => template_id_of(&request.credential_configuration_id),
+            _ => &request.credential_configuration_id,
+        }
+        .to_owned();
+        let template = published_template(library_state, caller.clone(), &template_id).await?;
         validate_credential_against_template(&request.credential, &template)?;
         let expires_at = template_credential_expiry(&template, request.expires_at)?;
 
@@ -196,7 +203,7 @@ where
 
         let create_credential_command = CredentialCommand::CreateUnsignedCredential {
             credential_id: request.new_credential_id.clone(),
-            template_id: Some(request.credential_configuration_id.clone()),
+            template_id: Some(template_id.clone()),
             data: Data {
                 raw: request.credential,
             },
@@ -214,11 +221,7 @@ where
         )
         .await?;
 
-        if state
-            .signing_at_creation
-            .signs_at_creation(&request.credential_configuration_id)
-            .await
-        {
+        if state.signing_at_creation.signs_at_creation(&template_id).await {
             sign_at_creation(state, &request.new_credential_id).await?;
         }
 

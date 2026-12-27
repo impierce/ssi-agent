@@ -283,6 +283,7 @@ pub mod tests {
         http::{self, Request},
         Router,
     };
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
     use oid4vc_core::utils::jwt::get_unverified_jwt_claims;
     use rstest::rstest;
     use serde_json::{json, Value};
@@ -360,6 +361,7 @@ pub mod tests {
                                         offer_id: offer_id.clone(),
                                         credential: json!(CREDENTIAL_JWT),
                                         is_signed: true,
+                                        credential_format: None,
                                         expires_at: Some(CredentialExpiry::Never),
                                     }
                                 } else {
@@ -375,6 +377,7 @@ pub mod tests {
                                             }
                                         }),
                                         is_signed: false,
+                                        credential_format: None,
                                         expires_at: Some(CredentialExpiry::Never),
                                     }
                                 };
@@ -847,5 +850,131 @@ pub mod tests {
             StatusCode::UNAUTHORIZED,
             "an access token signed by a key UniCore does not control must be rejected"
         );
+    }
+
+    /// A wallet redeems an offer of each SD-JWT format of one template, and gets a credential of the format it asked for.
+    #[rstest]
+    #[case::vc_sd_jwt("vc+sd-jwt", json!({ "credentialSubject": { "id": "S-1024", "first_name": "Ferris", "last_name": "Rustacean" } }))]
+    #[case::dc_sd_jwt("dc+sd-jwt", json!({ "id": "S-1024", "first_name": "Ferris", "last_name": "Rustacean" }))]
+    #[serial_test::serial]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn wallet_redeems_offer_in_either_sd_jwt_format(#[case] format: &str, #[case] claims: Value) {
+        use crate::v0::issuance::credentials::tests::{batch_request, create_test_template_with_status_and_format};
+        use agent_library::template::aggregate::{Expiration, Status};
+        use identity_kit::sd_jwt_vc::{SdJwtCredentialV2, SdJwtVc};
+        use oid4vci::credential_offer::CredentialOffer;
+
+        let event_bus = shared_kernel::event_bus::EventBusHandle::default();
+        let issuance_state = Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &event_bus).await);
+        agent_issuance::state::initialize(&issuance_state).await.unwrap();
+        let library_state = setup_library_state(&issuance_state).await;
+        let template_id = create_test_template_with_status_and_format(
+            &library_state,
+            Status::Published,
+            Some(Expiration::Never),
+            "vc+sd-jwt",
+        )
+        .await;
+        let mut issuance_app = router((issuance_state.clone(), library_state));
+
+        let response = batch_request(
+            &mut issuance_app,
+            "/credentials",
+            &json!({
+                "templateId": template_id,
+                "offerId": OFFER_ID,
+                "credential": claims.clone(),
+                "credentialFormat": format
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+
+        let offer = agent_shared::handlers::public_query_handler(OFFER_ID, &issuance_state.query.offer)
+            .await
+            .unwrap()
+            .unwrap();
+        let credential_id = offer.credential_ids[0].clone();
+        let Some(CredentialOffer::CredentialOffer(credential_offer)) = offer.credential_offer else {
+            panic!("no credential offer");
+        };
+        let configuration_id = credential_offer.credential_configuration_ids[0].clone();
+        let grants = credential_offer.grants.unwrap();
+
+        let authorization_state = Arc::new(
+            authorization_state(
+                &InMemory,
+                AuthorizationServices::default().await,
+                &event_bus,
+                Default::default(),
+            )
+            .await,
+        );
+        agent_authorization::state::initialize(&authorization_state)
+            .await
+            .unwrap();
+        let mut authorization_app = authorization::router((authorization_state, issuance_state.clone()));
+        let access_token: String = token(
+            &mut authorization_app,
+            true,
+            (grants.authorization_code, grants.pre_authorized_code),
+        )
+        .await;
+        let nonce = generate_nonce(&issuance_state).await;
+        let proof = key_proof("did:key", Some(holder_did("did:key").await), &nonce).await;
+
+        let response = issuance_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(http::Method::POST)
+                    .uri("/openid4vci/credential")
+                    .header(http::header::CONTENT_TYPE, mime::APPLICATION_JSON.as_ref())
+                    .header(http::header::AUTHORIZATION, format!("Bearer {access_token}"))
+                    .body(Body::from(
+                        serde_json::to_vec(&json!({
+                            "credential_configuration_id": configuration_id,
+                            "proofs": { "jwt": [proof] }
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        let credential = body["credentials"][0]["credential"].as_str().unwrap();
+
+        let holder = holder_did("did:key").await;
+        if format == "dc+sd-jwt" {
+            let credential = SdJwtVc::parse(credential).unwrap();
+            assert_eq!(credential.header().typ.as_deref(), Some("dc+sd-jwt"));
+            let issued = serde_json::to_value(credential.claims()).unwrap();
+            let type_id = URL_SAFE_NO_PAD.encode(&configuration_id);
+            assert_eq!(issued["vct"], json!(format!("{}vct/{type_id}/0", config().public_url)));
+            assert_eq!(issued["first_name"], "Ferris");
+            assert_eq!(issued["id"], "S-1024");
+            assert!(issued["cnf"]["kid"].as_str().unwrap().starts_with(&holder));
+            assert!(issued["status"]["status_list"]["uri"].is_string());
+        } else {
+            let credential = serde_json::to_value(SdJwtCredentialV2::parse(credential).unwrap().payload()).unwrap();
+            assert_eq!(credential["credentialSubject"]["first_name"], "Ferris");
+            assert!(credential.get("vct").is_none());
+        }
+
+        // The issued credential can be reissued in the format it has.
+        let response = batch_request(
+            &mut issuance_app,
+            "/reissue-credential",
+            &json!({
+                "originalCredentialId": credential_id,
+                "credentialConfigurationId": configuration_id,
+                "credential": claims
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
     }
 }
