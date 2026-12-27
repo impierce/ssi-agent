@@ -16,7 +16,7 @@ use agent_issuance::application::{
 use agent_issuance::status_list::command::StatusListCommand;
 use agent_issuance::{
     credential::{
-        aggregate::{Credential, CredentialExpiry, CredentialStatus},
+        aggregate::{ensure_no_reserved_claims, Credential, CredentialExpiry, CredentialStatus},
         command::CredentialCommand,
         entity::Data,
     },
@@ -326,6 +326,13 @@ impl ResolvedTemplate {
                 .finish());
         }
 
+        // Also checked when the credential is created, but verifying a batch creates none.
+        if matches!(
+            self.credential_configuration.credential_format,
+            CredentialFormats::DcSdJwt(_)
+        ) {
+            ensure_no_reserved_claims(credential).map_err(IntoApiErrorExt::into_api_error)?;
+        }
         validate_credential_against_template(credential, &self.template).map_err(IntoApiErrorExt::into_api_error)?;
         let expires_at =
             template_credential_expiry(&self.template, expires_at.clone()).map_err(IntoApiErrorExt::into_api_error)?;
@@ -2856,5 +2863,18 @@ pub mod tests {
             assert_eq!(response.status(), StatusCode::BAD_REQUEST);
             assert_eq!(json_body(response).await["title"], "Reserved Claim");
         }
+
+        let mut row = valid_row();
+        row["claims"]["status"] = json!("graduated");
+        let response = batch_request(
+            &mut app,
+            "/verify-credentials-batch",
+            &json!({ "templateId": template_id, "credentialFormat": "dc+sd-jwt", "credentials": [row, valid_row()] }),
+        )
+        .await;
+        let results = json_body(response).await;
+        assert_eq!(results[0]["status"], 400);
+        assert_eq!(results[0]["error"]["title"], "Reserved Claim");
+        assert_eq!(results[1]["status"], 200);
     }
 }

@@ -166,7 +166,7 @@ This error occurs when a credential is added to an existing offer that already o
 
 ### Resolution
 
-Send the `credentialFormat` the offer was created with, or use a new `offerId`.
+Send the `credentialFormat` in which the offer lists this template, or use a new `offerId`.
 
 ## Reserved Claim
 

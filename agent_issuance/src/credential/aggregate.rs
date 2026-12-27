@@ -109,6 +109,17 @@ const RESERVED_DC_SD_JWT_CLAIMS: [&str; 14] = [
     "credentialSubject",
 ];
 
+/// Refuses the content of a `dc+sd-jwt` credential with a claim that has a reserved name.
+pub fn ensure_no_reserved_claims(credential_data: &serde_json::Value) -> Result<(), CredentialError> {
+    match RESERVED_DC_SD_JWT_CLAIMS
+        .iter()
+        .find(|claim| credential_data.get(claim).is_some())
+    {
+        Some(claim) => Err(ReservedClaimError(claim.to_string())),
+        None => Ok(()),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, utoipa::ToSchema)]
 pub struct Credential {
     #[serde(rename = "id")]
@@ -214,12 +225,7 @@ impl Aggregate for Credential {
                     CredentialFormats::DcSdJwt(Parameters::<DcSdJwt> {
                         parameters: DcSdJwtParameters { vct },
                     }) => {
-                        if let Some(claim) = RESERVED_DC_SD_JWT_CLAIMS
-                            .iter()
-                            .find(|claim| credential_data.get(claim).is_some())
-                        {
-                            return Err(ReservedClaimError(claim.to_string()));
-                        }
+                        ensure_no_reserved_claims(&credential_data)?;
                         credential_data.insert_at_path(&["vct"], json!(vct));
 
                         credential_data
