@@ -158,25 +158,17 @@ mod tests {
     use serde_json::Value;
     use tower::ServiceExt;
 
-    /// Returns the issuance router and the ID of its only credential configuration, which uses the `vc+sd-jwt` format
-    /// since only SD-JWT credential configurations describe their claims.
+    /// Returns the issuance router and the ID of a published W3C VC 2.0 template, which has a `vc+sd-jwt` and a
+    /// `dc+sd-jwt` credential configuration.
     async fn setup() -> (Router, String) {
         let issuance_state =
             Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
         agent_issuance::state::initialize(&issuance_state).await.unwrap();
         let library_state = setup_library_state(&issuance_state).await;
-        create_test_template_with_status_and_format(&library_state, Status::Published, None, "vc+sd-jwt").await;
+        let template_id =
+            create_test_template_with_status_and_format(&library_state, Status::Published, None, "vc+sd-jwt").await;
 
-        let credential_configuration_id = public_query_handler(SERVER_CONFIG_ID, &issuance_state.query.server_config)
-            .await
-            .unwrap()
-            .unwrap()
-            .credential_configurations
-            .into_keys()
-            .next()
-            .unwrap();
-
-        (router((issuance_state, library_state)), credential_configuration_id)
+        (router((issuance_state, library_state)), template_id)
     }
 
     async fn get(app: &Router, encoded_credential_configuration_id: &str) -> (StatusCode, Value) {
@@ -195,9 +187,18 @@ mod tests {
         (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
     }
 
+    #[rstest::rstest]
+    #[case::vc_sd_jwt("", serde_json::json!(["credentialSubject"]))]
+    #[case::dc_sd_jwt(":dc", serde_json::json!([]))]
     #[tokio::test]
-    async fn type_metadata_is_derived_from_the_credential_configuration() {
-        let (app, credential_configuration_id) = setup().await;
+    async fn type_metadata_is_derived_from_the_credential_configuration(#[case] suffix: &str, #[case] prefix: Value) {
+        let (app, template_id) = setup().await;
+        let credential_configuration_id = format!("{template_id}{suffix}");
+        let path = |name: &str| {
+            let mut path = prefix.as_array().unwrap().clone();
+            path.push(name.into());
+            path
+        };
 
         let encoded_credential_configuration_id = URL_SAFE_NO_PAD.encode(&credential_configuration_id);
         let (status, type_metadata) = get(&app, &encoded_credential_configuration_id).await;
@@ -211,9 +212,9 @@ mod tests {
                 "display": [{ "locale": "", "name": "Verifiable Credential" }],
                 // The template's schema requires `first_name` and `last_name`.
                 "claims": [
-                    { "path": ["credentialSubject", "id"], "sd": "always" },
-                    { "path": ["credentialSubject", "first_name"], "mandatory": true, "sd": "always" },
-                    { "path": ["credentialSubject", "last_name"], "mandatory": true, "sd": "always" },
+                    { "path": path("id"), "sd": "always" },
+                    { "path": path("first_name"), "mandatory": true, "sd": "always" },
+                    { "path": path("last_name"), "mandatory": true, "sd": "always" },
                 ]
             })
         );

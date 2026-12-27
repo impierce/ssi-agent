@@ -6,6 +6,9 @@ use crate::{
     handlers::{caller, command_handler, query_handler},
 };
 use agent_issuance::{
+    application::{
+        credential_configuration_id::credential_configuration_id, template_issuance::issued_credential_format,
+    },
     offer::{aggregate::DeliveryOptions, command::OfferCommand, views::OfferView},
     state::IssuanceState,
 };
@@ -14,6 +17,7 @@ use agent_library::{
     state::LibraryState,
     template::aggregate::{Status as TemplateStatus, Template},
 };
+use agent_shared::signed_credential_format::SignedCredentialFormat;
 use axum::{
     extract::{Json, State},
     http::StatusCode,
@@ -37,6 +41,11 @@ pub struct OffersEndpointRequest {
     /// request; they do not identify credential instances or provide credential claim data.
     #[schema(min_items = 1)]
     pub template_ids: Vec<String>,
+    /// The format to offer the templates in, one all of them offer. Defaults to that of each template: `jwt_vc_json` for
+    /// W3C VC 1.1 and organisation templates, `vc+sd-jwt` for the others. W3C VC 2.0 templates for individuals also
+    /// offer `dc+sd-jwt`. Credentials added to the offer later need the same format.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_format: Option<SignedCredentialFormat>,
     /// Optional delivery settings associated with the offer.
     #[serde(default)]
     pub delivery_options: Option<DeliveryOptions>,
@@ -73,7 +82,7 @@ pub struct OffersEndpointRequest {
             content_type = "application/x-www-form-urlencoded"
         ),
         (status = 400, description = "Template IDs are missing or invalid"),
-        (status = 422, description = "A template was not found or is not published"),
+        (status = 422, description = "A template was not found, is not published or can't issue in `credentialFormat`"),
     )
 )]
 #[axum_macros::debug_handler]
@@ -84,6 +93,7 @@ pub(crate) async fn offers(
     JsonBody(OffersEndpointRequest {
         offer_id,
         template_ids,
+        credential_format,
         delivery_options,
     }): JsonBody<OffersEndpointRequest>,
 ) -> Result<Response, ApiError> {
@@ -97,6 +107,7 @@ pub(crate) async fn offers(
 
     // Validate and load all templates.
     let mut templates = Vec::with_capacity(template_ids.len());
+    let mut credential_configuration_ids = Vec::with_capacity(template_ids.len());
 
     for template_id in &template_ids {
         let template: Template = queries::get_template(&library_state, caller(actor.clone()), template_id)
@@ -121,6 +132,9 @@ pub(crate) async fn offers(
                 .finish());
         }
 
+        let credential_format =
+            issued_credential_format(&template, credential_format).map_err(IntoApiErrorExt::into_api_error)?;
+        credential_configuration_ids.push(credential_configuration_id(template_id, credential_format));
         templates.push(template);
     }
 
@@ -153,7 +167,7 @@ pub(crate) async fn offers(
     {
         let command = OfferCommand::CreateCredentialOffer {
             offer_id: offer_id.clone(),
-            template_ids,
+            template_ids: credential_configuration_ids,
             grant_types,
             tx_code_constraints,
             delivery_options,

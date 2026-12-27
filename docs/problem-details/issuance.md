@@ -150,7 +150,32 @@ This error occurs when the `format` specified in a credential configuration is n
 
 ### Resolution
 
-Ensure that the `format` field in the credential configuration is set to a supported value. Supported values include: `jwt_vc_json` and `dc+sd-jwt`.
+Ensure that the `format` field in the credential configuration is set to a supported value. Supported values are `jwt_vc_json`, `vc+sd-jwt` and `dc+sd-jwt`.
+
+## Credential Format Not Available
+
+This error occurs when `credentialFormat` names a format the template can't issue in. The message lists the formats it can. A template of the W3C VC 2.0 data model with individual holders offers `vc+sd-jwt` and `dc+sd-jwt`; every other template offers one format.
+
+### Resolution
+
+Leave `credentialFormat` out to use the default format of the template, or use one of the formats in the message.
+
+## Offer Has Another Credential Format
+
+This error occurs when a credential is added to an existing offer that already offers the same template in another format. An offer has a template in one format, since a wallet requests every credential an offer lists. No credential is created.
+
+### Resolution
+
+Send the `credentialFormat` the offer was created with, or use a new `offerId`.
+
+## Reserved Claim
+
+This error occurs when a `dc+sd-jwt` credential has a claim whose name UniCore or the format uses: `iss`, `sub`, `jti`, `iat`, `nbf`, `exp`, `cnf`, `status`, `vct#integrity`, `aka_vcts`, `_sd`, `_sd_alg`, `...` or `credentialSubject`. The claims of a `dc+sd-jwt` credential are at the top level of `credential`, next to these. No credential is created.
+
+### Resolution
+
+- Send the claims at the top level of `credential`, not under `credentialSubject`.
+- If the schema of the template has a property with one of these names, rename the property, or issue the credential as `vc+sd-jwt`.
 
 ## Missing Template ID
 

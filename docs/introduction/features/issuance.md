@@ -18,10 +18,36 @@ Due to certain restrictions in the above mentioned formats, not all data formats
 | W3C Verifiable Credentials 1.1 | VC DM 1.1 |
 | W3C Verifiable Credentials 1.1 | OB 3.0 |
 | W3C Verifiable Credentials 1.1 | ELM 3.3 |
-| SD-JWT VC | SD-JWT VC |
+| SD-JWT VC | VC DM 2.0 |
 | VC DM 2.0 SD-JWT | VC DM 2.0 |
 | VC DM 2.0 SD-JWT | OB 3.0 |
 | VC DM 2.0 SD-JWT | ELM 3.3 |
+
+## Credential format
+
+A template issues in one format by default: `jwt_vc_json` for the VC DM 1.1 data model and for organisation holders,
+`vc+sd-jwt` for everything else. Templates of the VC DM 2.0 data model with individual holders can also issue
+`dc+sd-jwt`. To get it, set `"credentialFormat": "dc+sd-jwt"` when creating a credential (`POST /v0/credentials`), a
+batch (`POST /v0/create-credentials-batch`) or an offer (`POST /v0/offers`).
+
+- The issuer metadata lists a credential configuration per format: the ID of the template for the default format, and
+  that ID followed by `:dc` for `dc+sd-jwt`.
+- An offer lists a template in one format. OpenID4VCI has no way to mark two configurations of an offer as
+  alternatives, so a wallet would request both.
+- The claims of a `dc+sd-jwt` credential are at the top level of `credential` instead of under `credentialSubject`. The
+  `claims` of a batch row are the same for both formats.
+
+```http
+POST /v0/credentials
+Content-Type: application/json
+
+{
+  "templateId": "550e8400-e29b-41d4-a716-446655440000",
+  "offerId": "c86289fa-b105-4ec3-9326-a02436788f11",
+  "credentialFormat": "dc+sd-jwt",
+  "credential": { "first_name": "Ferris", "last_name": "Rustacean" }
+}
+```
 
 ## Manual credential reissuance
 
@@ -31,7 +57,7 @@ returned offer through the normal OpenID4VCI flow; preparing the replacement doe
 immediately issue it.
 
 The original must already be Issued. The requested `credentialConfigurationId` is the
-backing template ID and must resolve to the same credential format and type as the
+backing template ID, followed by `:dc` for a `dc+sd-jwt` credential, and must resolve to the same credential format and type as the
 original, including its SD-JWT type parameters. Supported formats are `dc+sd-jwt` and
 `vc+sd-jwt`. Display metadata may change between issuances. The template must exist,
 remain Published, and accept the supplied payload under its current JSON Schema.

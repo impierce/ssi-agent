@@ -1,14 +1,16 @@
+use crate::application::credential_configuration_id::credential_configuration_id;
 use crate::server_config::command::ServerConfigCommand;
 use crate::server_config::views::ServerConfigView;
 use crate::state::{IssuanceState, SERVER_CONFIG_ID};
 use agent_library::state::LibraryState;
 use agent_library::template::aggregate::{
-    is_array_schema, is_open_badges_standard_property, issues_jwt_vc_json, DataModel, Display, FormFieldType,
+    credential_formats, is_array_schema, is_open_badges_standard_property, DataModel, Display, FormFieldType,
     PropertyAttribute, Template,
 };
 use agent_library::template::views::TemplateView;
 use agent_shared::config::CredentialConfiguration;
 use agent_shared::handlers::{command_handler, public_query_handler};
+use agent_shared::signed_credential_format::SignedCredentialFormat;
 use async_trait::async_trait;
 use cqrs_es::{EventEnvelope, Query};
 use oid4vc_core::claim_path_pointer::{ClaimPathElement, ClaimPathPointer};
@@ -51,7 +53,7 @@ impl CredentialConfigurationProjection {
     }
 
     /// Re-queries the current template state from the view repository and keeps the corresponding
-    /// credential configuration synchronized for published templates only.
+    /// credential configurations synchronized for published templates only.
     async fn sync_from_view(&self, template_id: &str) {
         use agent_library::template::aggregate::Status;
 
@@ -62,14 +64,10 @@ impl CredentialConfigurationProjection {
         match public_query_handler(template_id, view).await {
             Ok(Some(template)) => match template.status {
                 Status::Published => {
-                    self.update_credential_configuration(
-                        template_id,
-                        credential_configuration_from_template(&template),
-                    )
-                    .await;
+                    self.update_credential_configurations(&template).await;
                 }
-                Status::Draft => self.remove_listed_credential_configuration(template_id).await,
-                Status::Archived | Status::Deleted => self.remove_credential_configuration(template_id).await,
+                Status::Draft => self.remove_listed_credential_configurations(template_id).await,
+                Status::Archived | Status::Deleted => self.remove_credential_configurations(template_id).await,
             },
             Ok(None) => {
                 warn!("Template `{template_id}` not found when trying to sync credential configuration");
@@ -80,7 +78,15 @@ impl CredentialConfigurationProjection {
         }
     }
 
-    /// Adds or replaces the credential configuration of a template, unless the server config already
+    /// Adds or replaces the credential configurations of a template, one per format it can be issued in.
+    async fn update_credential_configurations(&self, template: &Template) {
+        for credential_configuration in credential_configurations_from_template(template) {
+            self.update_credential_configuration(&template.template_id, credential_configuration)
+                .await;
+        }
+    }
+
+    /// Adds or replaces a credential configuration of a template, unless the server config already
     /// holds and advertises exactly this configuration.
     async fn update_credential_configuration(
         &self,
@@ -127,42 +133,53 @@ impl CredentialConfigurationProjection {
             .flatten()
     }
 
-    /// Removes the credential configuration of a draft template, unless the server config does not
-    /// list it. Drafts sync on every edit, and a draft was never published, so this skips a server
+    /// Removes the credential configurations of a draft template, unless the server config does not
+    /// list any. Drafts sync on every edit, and a draft was never published, so this skips a server
     /// config command per edit.
-    async fn remove_listed_credential_configuration(&self, template_id: &str) {
+    async fn remove_listed_credential_configurations(&self, template_id: &str) {
         if self.server_config_view().await.is_some_and(|server_config| {
             server_config.advertises_credential_configurations()
-                && !server_config.credential_configurations.contains_key(template_id)
+                && !possible_credential_configuration_ids(template_id)
+                    .iter()
+                    .any(|id| server_config.credential_configurations.contains_key(id))
         }) {
             return;
         }
 
-        self.remove_credential_configuration(template_id).await;
+        self.remove_credential_configurations(template_id).await;
     }
 
-    /// Removes the credential configuration associated with the given template ID.
+    /// Removes the credential configurations associated with the given template ID.
     ///
     /// Archiving and deleting do not check the server config view: it can still lack the
     /// configuration of a publish whose view write has not landed yet, and an archived or deleted
     /// template gets no later sync that would remove it.
-    async fn remove_credential_configuration(&self, template_id: &str) {
-        let command = ServerConfigCommand::RemoveCredentialConfiguration {
-            credential_configuration_id: template_id.to_string(),
-            provisioned: false,
-        };
-        if let Err(e) = command_handler(
-            self.issuance_state.authorization_checker.clone(),
-            Caller::Internal,
-            SERVER_CONFIG_ID,
-            &self.issuance_state.command.server_config,
-            command,
-        )
-        .await
-        {
-            warn!("Failed to remove credential configuration for template `{template_id}`: {e}");
+    async fn remove_credential_configurations(&self, template_id: &str) {
+        for credential_configuration_id in possible_credential_configuration_ids(template_id) {
+            let command = ServerConfigCommand::RemoveCredentialConfiguration {
+                credential_configuration_id,
+                provisioned: false,
+            };
+            if let Err(e) = command_handler(
+                self.issuance_state.authorization_checker.clone(),
+                Caller::Internal,
+                SERVER_CONFIG_ID,
+                &self.issuance_state.command.server_config,
+                command,
+            )
+            .await
+            {
+                warn!("Failed to remove credential configuration for template `{template_id}`: {e}");
+            }
         }
     }
+}
+
+/// The IDs of the credential configurations a template can have, whatever its data model.
+fn possible_credential_configuration_ids(template_id: &str) -> [String; 2] {
+    // `jwt_vc_json` and `vc+sd-jwt` share the ID of the template.
+    [SignedCredentialFormat::VcSdJwt, SignedCredentialFormat::DcSdJwt]
+        .map(|format| credential_configuration_id(template_id, format))
 }
 
 /// Derives the credential configuration of every published template again.
@@ -182,16 +199,22 @@ pub async fn resync_credential_configurations(issuance_state: Arc<IssuanceState>
     };
 
     let (projection, _) = CredentialConfigurationProjection::new(issuance_state);
-    for (template_id, template) in &all_templates.templates {
+    for template in all_templates.templates.values() {
         if template.status == Status::Published {
-            projection
-                .update_credential_configuration(template_id, credential_configuration_from_template(template))
-                .await;
+            projection.update_credential_configurations(template).await;
         }
     }
 }
 
-/// Derives a `CredentialConfiguration` from a `Template`.
+/// Derives a `CredentialConfiguration` from a `Template` for each format its credentials can be issued in.
+fn credential_configurations_from_template(template: &Template) -> Vec<CredentialConfiguration> {
+    credential_formats(&template.data_model, &template.holder_type)
+        .iter()
+        .map(|format| credential_configuration_from_template(template, *format))
+        .collect()
+}
+
+/// Derives the `CredentialConfiguration` of a `Template` for one format.
 ///
 /// The display name is taken from `template.display.name` if set, falling back to `template.title`.
 /// An empty (or whitespace-only) `display.name` counts as unset: `Display.name` cannot currently
@@ -199,19 +222,15 @@ pub async fn resync_credential_configurations(issuance_state: Arc<IssuanceState>
 /// instance when uploading a logo first) end up storing `""`. Resolving the fallback here rather
 /// than materializing it into the aggregate keeps the link live: as long as no explicit display
 /// name was given, later title updates keep flowing into the issuer metadata.
-/// When the format is "vc+sd-jwt", claims are derived from `schema.properties`, and are mandatory where the
+/// For the SD-JWT formats, claims are derived from `schema.properties`, and are mandatory where the
 /// schema requires them.
 ///
 /// The `credential_definition.type` array prefers the template's explicit `type` values.
 /// Narrow fallbacks are only used when the template does not yet provide any type values.
-fn credential_configuration_from_template(template: &Template) -> CredentialConfiguration {
-    let format = if issues_jwt_vc_json(&template.data_model, &template.holder_type) {
-        "jwt_vc_json"
-    } else {
-        "vc+sd-jwt"
-    }
-    .to_string();
-
+fn credential_configuration_from_template(
+    template: &Template,
+    format: SignedCredentialFormat,
+) -> CredentialConfiguration {
     let type_ = if template.r#type.is_empty() {
         match template.data_model {
             DataModel::W3CVcDataModelV1_1 | DataModel::W3CVcDataModelV2_0 => {
@@ -243,17 +262,15 @@ fn credential_configuration_from_template(template: &Template) -> CredentialConf
         text_color: None,
     }]);
 
-    let claims = if format == "vc+sd-jwt" {
-        build_claims_from_schema(template, Some("credentialSubject."))
-    } else if format == "dc+sd-jwt" {
-        build_claims_from_schema(template, None)
-    } else {
-        None
+    let claims = match format {
+        SignedCredentialFormat::JwtVcJson => None,
+        SignedCredentialFormat::VcSdJwt => build_claims_from_schema(template, Some("credentialSubject.")),
+        SignedCredentialFormat::DcSdJwt => build_claims_from_schema(template, None),
     };
 
     CredentialConfiguration {
-        credential_configuration_id: template.template_id.clone(),
-        format,
+        credential_configuration_id: credential_configuration_id(&template.template_id, format),
+        format: format.as_str().to_string(),
         type_,
         credential_metadata: CredentialMetadata { display, claims },
         authorization: template.holder_authorization.clone(),
@@ -529,20 +546,16 @@ impl Query<Template> for CredentialConfigurationProjection {
                         origin: None,
                     };
 
-                    self.update_credential_configuration(
-                        template_id,
-                        credential_configuration_from_template(&template),
-                    )
-                    .await;
+                    self.update_credential_configurations(&template).await;
                 }
 
-                // When the status changes to Archived or Deleted, remove the credential configuration;
+                // When the status changes to Archived or Deleted, remove the credential configurations;
                 // for any other transition (e.g. Draft → Published) re-query and sync.
                 StatusUpdated {
                     template_id, status, ..
                 } => {
                     if matches!(status, Status::Archived | Status::Deleted) {
-                        self.remove_credential_configuration(template_id).await;
+                        self.remove_credential_configurations(template_id).await;
                         continue;
                     }
                     self.sync_from_view(template_id).await;
@@ -560,9 +573,9 @@ impl Query<Template> for CredentialConfigurationProjection {
                     self.sync_from_view(template_id).await;
                 }
 
-                // When a template is deleted, remove the corresponding credential configuration.
+                // When a template is deleted, remove the corresponding credential configurations.
                 TemplateDeleted { template_id } => {
-                    self.remove_credential_configuration(template_id).await;
+                    self.remove_credential_configurations(template_id).await;
                 }
 
                 _ => {}
@@ -576,6 +589,92 @@ mod tests {
     use super::*;
     use agent_library::template::aggregate::{DataModel, Display, HolderType, Logo};
 
+    /// The credential configuration of the default format of the template.
+    fn default_credential_configuration(template: &Template) -> CredentialConfiguration {
+        credential_configurations_from_template(template).remove(0)
+    }
+
+    #[test]
+    fn only_w3c_vc_2_0_templates_for_individuals_are_also_issued_as_dc_sd_jwt() {
+        for (data_model, holder_type, expected) in [
+            (
+                DataModel::W3CVcDataModelV2_0,
+                HolderType::Individual,
+                vec![("t1", "vc+sd-jwt"), ("t1:dc", "dc+sd-jwt")],
+            ),
+            (
+                DataModel::W3CVcDataModelV2_0,
+                HolderType::Organization,
+                vec![("t1", "jwt_vc_json")],
+            ),
+            (
+                DataModel::W3CVcDataModelV1_1,
+                HolderType::Individual,
+                vec![("t1", "jwt_vc_json")],
+            ),
+            (
+                DataModel::OpenBadges3_0,
+                HolderType::Individual,
+                vec![("t1", "vc+sd-jwt")],
+            ),
+            (
+                DataModel::EuropeanLearningModelV3_3,
+                HolderType::Individual,
+                vec![("t1", "vc+sd-jwt")],
+            ),
+        ] {
+            let template = Template {
+                template_id: "t1".to_string(),
+                data_model,
+                holder_type,
+                ..Default::default()
+            };
+
+            let configurations = credential_configurations_from_template(&template);
+
+            let actual: Vec<(&str, &str)> = configurations
+                .iter()
+                .map(|configuration| {
+                    (
+                        configuration.credential_configuration_id.as_str(),
+                        configuration.format.as_str(),
+                    )
+                })
+                .collect();
+            assert_eq!(actual, expected);
+        }
+    }
+
+    /// An SD-JWT VC has its claims at the top level, not in a `credentialSubject`.
+    #[test]
+    fn dc_sd_jwt_claims_are_described_at_the_top_level() {
+        let template = Template {
+            template_id: "t1".to_string(),
+            data_model: DataModel::W3CVcDataModelV2_0,
+            schema: Box::new(Some(serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "address": { "type": "object", "properties": { "street": { "type": "string" } } }
+                }
+            }))),
+            ..Default::default()
+        };
+
+        let configuration = credential_configuration_from_template(&template, SignedCredentialFormat::DcSdJwt);
+
+        let paths: Vec<serde_json::Value> = configuration
+            .credential_metadata
+            .claims
+            .unwrap()
+            .iter()
+            .map(|claim| serde_json::json!(claim.path))
+            .collect();
+        assert_eq!(
+            paths,
+            vec![serde_json::json!(["address"]), serde_json::json!(["address", "street"])]
+        );
+    }
+
     #[test]
     fn test_v1_data_model_produces_jwt_vc_json_format() {
         let template = Template {
@@ -584,7 +683,7 @@ mod tests {
             r#type: vec!["VerifiableCredential".to_string()],
             ..Default::default()
         };
-        let config = credential_configuration_from_template(&template);
+        let config = default_credential_configuration(&template);
         assert_eq!(config.format, "jwt_vc_json");
     }
 
@@ -596,7 +695,7 @@ mod tests {
             r#type: vec!["VerifiableCredential".to_string()],
             ..Default::default()
         };
-        let config = credential_configuration_from_template(&template);
+        let config = default_credential_configuration(&template);
         assert_eq!(config.format, "vc+sd-jwt");
     }
 
@@ -611,7 +710,7 @@ mod tests {
             title: "Fallback Title".to_string(),
             ..Default::default()
         };
-        let config = credential_configuration_from_template(&template);
+        let config = default_credential_configuration(&template);
         let name = config
             .credential_metadata
             .display
@@ -632,7 +731,7 @@ mod tests {
             title: "My Title".to_string(),
             ..Default::default()
         };
-        let config = credential_configuration_from_template(&template);
+        let config = default_credential_configuration(&template);
         let name = config
             .credential_metadata
             .display
@@ -660,7 +759,7 @@ mod tests {
                 title: "My Title".to_string(),
                 ..Default::default()
             };
-            let config = credential_configuration_from_template(&template);
+            let config = default_credential_configuration(&template);
             let display = config.credential_metadata.display.as_ref().unwrap().first().unwrap();
 
             assert_eq!(display.name, "My Title");
@@ -699,7 +798,7 @@ mod tests {
             ..Default::default()
         };
 
-        let config = credential_configuration_from_template(&template);
+        let config = default_credential_configuration(&template);
         assert_eq!(config.format, "vc+sd-jwt");
 
         let claims = config.credential_metadata.claims.expect("claims should be present");
@@ -749,7 +848,7 @@ mod tests {
             ..Default::default()
         };
 
-        let config = credential_configuration_from_template(&template);
+        let config = default_credential_configuration(&template);
         let claim = config
             .credential_metadata
             .claims
@@ -773,7 +872,7 @@ mod tests {
             schema_properties_attributes: attributes,
             ..Default::default()
         };
-        credential_configuration_from_template(&template)
+        default_credential_configuration(&template)
             .credential_metadata
             .claims
             .expect("claims should be present")
@@ -1054,7 +1153,7 @@ mod tests {
             ..Default::default()
         };
 
-        let claims = credential_configuration_from_template(&template)
+        let claims = default_credential_configuration(&template)
             .credential_metadata
             .claims
             .expect("claims should be present");
@@ -1314,7 +1413,7 @@ mod tests {
             ..Default::default()
         };
 
-        let config = credential_configuration_from_template(&template);
+        let config = default_credential_configuration(&template);
         let claims = config.credential_metadata.claims.unwrap_or_default();
         assert_eq!(
             config.format == "vc+sd-jwt",
@@ -1343,7 +1442,7 @@ mod tests {
             ..Default::default()
         };
 
-        let config = credential_configuration_from_template(&template);
+        let config = default_credential_configuration(&template);
         assert_eq!(config.format, "jwt_vc_json");
         assert!(config.credential_metadata.claims.is_none());
     }
@@ -1357,7 +1456,7 @@ mod tests {
             ..Default::default()
         };
 
-        let config = credential_configuration_from_template(&template);
+        let config = default_credential_configuration(&template);
         assert!(config.credential_metadata.claims.is_none());
     }
 
@@ -1368,7 +1467,7 @@ mod tests {
             data_model: DataModel::W3CVcDataModelV1_1,
             ..Default::default()
         };
-        let config = credential_configuration_from_template(&template);
+        let config = default_credential_configuration(&template);
         assert_eq!(config.type_, vec!["VerifiableCredential".to_string()]);
     }
 
@@ -1379,7 +1478,7 @@ mod tests {
             data_model: DataModel::W3CVcDataModelV2_0,
             ..Default::default()
         };
-        let config = credential_configuration_from_template(&template);
+        let config = default_credential_configuration(&template);
         assert_eq!(config.type_, vec!["VerifiableCredential".to_string()]);
     }
 
@@ -1395,7 +1494,7 @@ mod tests {
             ..Default::default()
         };
 
-        let config = credential_configuration_from_template(&template);
+        let config = default_credential_configuration(&template);
         assert_eq!(
             config.type_,
             vec![
@@ -1421,7 +1520,7 @@ mod tests {
             ..Default::default()
         };
 
-        let config = credential_configuration_from_template(&template);
+        let config = default_credential_configuration(&template);
         let claims = config.credential_metadata.claims.expect("claims should be present");
         assert_eq!(claims.len(), 1);
         assert_eq!(
@@ -1440,7 +1539,7 @@ mod tests {
             data_model: DataModel::OpenBadges3_0,
             ..Default::default()
         };
-        let config = credential_configuration_from_template(&template);
+        let config = default_credential_configuration(&template);
         assert_eq!(
             config.type_,
             vec!["VerifiableCredential".to_string(), "OpenBadgeCredential".to_string(),]
@@ -1456,7 +1555,7 @@ mod tests {
             ..Default::default()
         };
 
-        let config = credential_configuration_from_template(&template);
+        let config = default_credential_configuration(&template);
         assert_eq!(
             config.type_,
             vec!["VerifiableCredential".to_string(), "AchievementCredential".to_string(),]

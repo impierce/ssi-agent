@@ -6,9 +6,12 @@ use crate::handlers::{
 use crate::API_VERSION;
 pub use agent_issuance::application::template_issuance::SchemaViolation;
 use agent_issuance::application::{
+    credential_configuration_id::{credential_configuration_id, template_id_of},
     credential_offer::create_credential_offer_command,
     signing_at_creation,
-    template_issuance::{published_template, template_credential_expiry, validate_credential_against_template},
+    template_issuance::{
+        issued_credential_format, published_template, template_credential_expiry, validate_credential_against_template,
+    },
 };
 use agent_issuance::status_list::command::StatusListCommand;
 use agent_issuance::{
@@ -20,6 +23,7 @@ use agent_issuance::{
     offer::{
         aggregate::{DeliveryMethod, DeliveryOptions},
         command::OfferCommand,
+        views::OfferView,
     },
     state::{IssuanceState, SERVER_CONFIG_ID},
 };
@@ -39,6 +43,7 @@ use identity_kit::status_list::StatusType;
 use oid4vci::{
     credential_format_profiles::CredentialFormats,
     credential_issuer::credential_configurations_supported::CredentialConfigurationsSupportedObject,
+    credential_offer::CredentialOffer,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -84,7 +89,13 @@ pub struct CredentialsEndpointRequest {
     #[schema(min_length = 1)]
     pub template_id: String,
     pub offer_id: String,
+    /// A signed credential as a string, or the content of one to sign: the claims under `credentialSubject`, or for
+    /// `dc+sd-jwt` at the top level.
     pub credential: Value,
+    /// The format to issue in, one the template offers. Defaults to the template's: `jwt_vc_json` for W3C VC 1.1 and
+    /// organisation templates, `vc+sd-jwt` for the others. W3C VC 2.0 templates for individuals also offer `dc+sd-jwt`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_format: Option<SignedCredentialFormat>,
     #[serde(default)]
     pub is_signed: bool,
     #[serde(default)]
@@ -109,6 +120,10 @@ pub struct BatchCredentialsRequest {
     /// The published template every row is validated against and issued from.
     #[schema(min_length = 1)]
     pub template_id: String,
+    /// The format to issue in, one the template offers. Defaults to the template's: `jwt_vc_json` for W3C VC 1.1 and
+    /// organisation templates, `vc+sd-jwt` for the others. W3C VC 2.0 templates for individuals also offer `dc+sd-jwt`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_format: Option<SignedCredentialFormat>,
     /// Expiry applied to every credential; defaults to the template's credential expiration.
     #[serde(default)]
     pub expires_at: Option<CredentialExpiry>,
@@ -226,21 +241,26 @@ pub struct BatchFailedProblem {
 /// A published template together with the credential configuration derived from it.
 struct ResolvedTemplate {
     template: Template,
+    credential_configuration_id: String,
     credential_configuration: CredentialConfigurationsSupportedObject,
     authorization: Authorization,
     signs_at_creation: bool,
 }
 
-/// Loads the template and its credential configuration, rejecting templates that cannot issue.
+/// Loads the template and its credential configuration for the format, rejecting templates that cannot issue in it.
 async fn resolve_template(
     state: &Arc<IssuanceState>,
     actor: &Option<Actor>,
     library_state: &Arc<LibraryState>,
     template_id: &str,
+    credential_format: Option<SignedCredentialFormat>,
 ) -> Result<ResolvedTemplate, ApiError> {
     let template = published_template(library_state, caller(actor.clone()), template_id)
         .await
         .map_err(IntoApiErrorExt::into_api_error)?;
+    let credential_format =
+        issued_credential_format(&template, credential_format).map_err(IntoApiErrorExt::into_api_error)?;
+    let credential_configuration_id = credential_configuration_id(template_id, credential_format);
 
     let (_, credential_configuration, authorization) = query_handler(
         state.authorization_checker.clone(),
@@ -250,12 +270,19 @@ async fn resolve_template(
         &state.query.server_config,
     )
     .await?
-    .and_then(|server_config_view| server_config_view.credential_configurations.get(template_id).cloned())
+    .and_then(|server_config_view| {
+        server_config_view
+            .credential_configurations
+            .get(&credential_configuration_id)
+            .cloned()
+    })
     .ok_or_else(|| {
         ApiError::builder(StatusCode::NOT_FOUND)
             .title("No Credential Configuration Found")
             .type_url(type_url("issuance#no-credential-configuration-found"))
-            .message(format!("No Credential Configuration found with id: `{template_id}`"))
+            .message(format!(
+                "No Credential Configuration found with id: `{credential_configuration_id}`"
+            ))
             .finish()
     })?;
 
@@ -263,6 +290,7 @@ async fn resolve_template(
 
     Ok(ResolvedTemplate {
         template,
+        credential_configuration_id,
         credential_configuration,
         authorization,
         signs_at_creation,
@@ -340,7 +368,7 @@ impl ResolvedTemplate {
     fn create_offer_command(&self, offer_id: &str, delivery_options: Option<DeliveryOptions>) -> OfferCommand {
         create_credential_offer_command(
             offer_id,
-            &self.template.template_id,
+            &self.credential_configuration_id,
             &self.authorization,
             delivery_options,
         )
@@ -350,7 +378,32 @@ impl ResolvedTemplate {
         OfferCommand::AddCredentials {
             offer_id: offer_id.to_owned(),
             credential_ids: vec![credential_id.to_owned()],
-            template_ids: vec![self.template.template_id.clone()],
+            template_ids: vec![self.credential_configuration_id.clone()],
+        }
+    }
+
+    /// Refuses an existing offer that offers the template in another format. A wallet takes the configurations of an
+    /// offer for different credentials, so it would request both, and one of them would not match its format.
+    #[allow(clippy::result_large_err)]
+    fn ensure_offered_in_this_format(&self, offer: &OfferView) -> Result<(), ApiError> {
+        let Some(CredentialOffer::CredentialOffer(credential_offer)) = &offer.credential_offer else {
+            return Ok(());
+        };
+        let other_format = credential_offer
+            .credential_configuration_ids
+            .iter()
+            .find(|id| **id != self.credential_configuration_id && template_id_of(id) == self.template.template_id);
+
+        match other_format {
+            None => Ok(()),
+            Some(id) => Err(ApiError::builder(StatusCode::CONFLICT)
+                .title("Offer Has Another Credential Format")
+                .type_url(type_url("issuance#offer-has-another-credential-format"))
+                .message(format!(
+                    "The offer already offers this template as `{id}`, so it can't also offer it as `{}`.",
+                    self.credential_configuration_id
+                ))
+                .finish()),
         }
     }
 }
@@ -508,7 +561,8 @@ async fn execute(
         ),
         (status = 400, description = "Missing or empty `templateId`"),
         (status = 404, description = "Template not found"),
-        (status = 422, description = "Request body does not match the expected schema"),
+        (status = 409, description = "The offer already offers the template in another format"),
+        (status = 422, description = "Request body does not match the expected schema, or the template can't issue in `credentialFormat`"),
     )
 )]
 #[axum_macros::debug_handler]
@@ -520,7 +574,26 @@ pub(crate) async fn credentials(
 ) -> Result<Response, ApiError> {
     let is_signed = request.is_signed;
 
-    let resolved = resolve_template(&state, &actor, &library_state, &request.template_id).await?;
+    let resolved = resolve_template(
+        &state,
+        &actor,
+        &library_state,
+        &request.template_id,
+        request.credential_format,
+    )
+    .await?;
+
+    if let Some(offer) = query_handler(
+        state.authorization_checker.clone(),
+        actor.clone(),
+        &request.offer_id,
+        Some(&request.offer_id),
+        &state.query.offer,
+    )
+    .await?
+    {
+        resolved.ensure_offered_in_this_format(&offer)?;
+    }
 
     let credential_id = uuid::Uuid::new_v4().to_string();
     let create_credential = if is_signed {
@@ -586,7 +659,7 @@ const MAX_BATCH_SIZE: usize = 1000;
         (status = 200, description = "The outcome of every row, in request order", body = [BatchItemResult]),
         (status = 400, description = "Missing `templateId`, empty batch, or batch exceeds size limit"),
         (status = 404, description = "Template or its credential configuration not found"),
-        (status = 422, description = "Template not published"),
+        (status = 422, description = "Template not published, or it can't issue in `credentialFormat`"),
     )
 )]
 #[axum_macros::debug_handler]
@@ -625,7 +698,7 @@ pub(crate) async fn verify_credentials_batch(
         (status = 207, description = "Some rows succeeded and some failed; see each row's `status`", body = [BatchItemResult]),
         (status = 400, description = "Missing `templateId`, empty batch, or batch exceeds size limit"),
         (status = 404, description = "Template or its credential configuration not found"),
-        (status = 422, description = "Template not published, or no row could be created (`results` says why for each)",
+        (status = 422, description = "Template not published, it can't issue in `credentialFormat`, or no row could be created (`results` says why for each)",
             body = BatchFailedProblem, content_type = "application/problem+json"),
     )
 )]
@@ -694,7 +767,14 @@ async fn validate_batch(
             .finish());
     }
 
-    let resolved = resolve_template(state, actor, library_state, &request.template_id).await?;
+    let resolved = resolve_template(
+        state,
+        actor,
+        library_state,
+        &request.template_id,
+        request.credential_format,
+    )
+    .await?;
 
     let mut validated = Vec::with_capacity(request.credentials.len());
     let mut results = Vec::new();
@@ -2581,6 +2661,200 @@ pub mod tests {
             let credential = credential_by_id(&mut app, result["credentialId"].as_str().unwrap()).await;
             assert_signed_at_creation(&credential);
             assert!(result["credentialOffer"].is_string(), "the offer is still created");
+        }
+    }
+
+    async fn app_with_template(data_model: DataModel) -> (Router, Arc<IssuanceState>, Arc<LibraryState>, String) {
+        let issuance_state =
+            Arc::new(issuance_state(&InMemory, IssuanceServices::default().await, &Default::default()).await);
+        initialize(&issuance_state).await.unwrap();
+        let library_state = setup_library_state(&issuance_state).await;
+        let template_id = create_new_template(
+            &library_state,
+            Status::Published,
+            Some(Expiration::Never),
+            true,
+            data_model,
+        )
+        .await;
+        let app = router((issuance_state.clone(), library_state.clone()));
+        (app, issuance_state, library_state, template_id)
+    }
+
+    async fn advertised_configuration_ids(issuance_state: &IssuanceState) -> Vec<String> {
+        let mut ids: Vec<String> =
+            agent_shared::handlers::public_query_handler(SERVER_CONFIG_ID, &issuance_state.query.server_config)
+                .await
+                .unwrap()
+                .unwrap()
+                .credential_issuer_metadata
+                .credential_configurations_supported
+                .into_keys()
+                .collect();
+        ids.sort();
+        ids
+    }
+
+    async fn offered_configuration_ids(issuance_state: &Arc<IssuanceState>, offer_id: &str) -> Vec<String> {
+        let offer = offer_view(issuance_state, offer_id).await.unwrap();
+        let Some(CredentialOffer::CredentialOffer(credential_offer)) = offer.credential_offer else {
+            panic!("no credential offer");
+        };
+        credential_offer.credential_configuration_ids.to_vec()
+    }
+
+    #[tokio::test]
+    async fn w3c_vc_2_0_template_is_advertised_in_both_sd_jwt_formats_until_it_is_archived() {
+        let (_app, issuance_state, library_state, template_id) = app_with_template(DataModel::W3CVcDataModelV2_0).await;
+
+        assert_eq!(
+            advertised_configuration_ids(&issuance_state).await,
+            vec![template_id.clone(), format!("{template_id}:dc")]
+        );
+
+        update_template_status(&library_state, &template_id, Status::Archived).await;
+
+        assert!(advertised_configuration_ids(&issuance_state).await.is_empty());
+    }
+
+    /// An offer never lists both formats: a wallet takes them for two credentials and requests both.
+    #[tokio::test]
+    async fn credential_is_offered_in_the_requested_format_only() {
+        let (mut app, issuance_state, _, template_id) = app_with_template(DataModel::W3CVcDataModelV2_0).await;
+
+        for (format, claims, configuration_id) in [
+            (
+                None,
+                json!({ "credentialSubject": CREDENTIAL_SUBJECT.clone() }),
+                template_id.clone(),
+            ),
+            (
+                Some("vc+sd-jwt"),
+                json!({ "credentialSubject": CREDENTIAL_SUBJECT.clone() }),
+                template_id.clone(),
+            ),
+            (
+                Some("dc+sd-jwt"),
+                CREDENTIAL_SUBJECT.clone(),
+                format!("{template_id}:dc"),
+            ),
+        ] {
+            let offer_id = uuid::Uuid::new_v4().to_string();
+            let mut request = json!({ "templateId": template_id, "offerId": offer_id, "credential": claims });
+            if let Some(format) = format {
+                request["credentialFormat"] = json!(format);
+            }
+
+            let response = batch_request(&mut app, "/credentials", &request).await;
+
+            assert_eq!(response.status(), StatusCode::CREATED, "{format:?}");
+            assert_eq!(
+                offered_configuration_ids(&issuance_state, &offer_id).await,
+                vec![configuration_id]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn batch_issues_flat_claims_as_dc_sd_jwt() {
+        let (mut app, issuance_state, _, template_id) = app_with_template(DataModel::W3CVcDataModelV2_0).await;
+
+        let response = batch_request(
+            &mut app,
+            "/create-credentials-batch",
+            &json!({ "templateId": template_id, "credentialFormat": "dc+sd-jwt", "credentials": [valid_row()] }),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let results = json_body(response).await;
+        let credential = credential_by_id(&mut app, results[0]["credentialId"].as_str().unwrap()).await;
+        assert_eq!(credential["credential_configuration"]["format"], "dc+sd-jwt");
+        assert_eq!(credential["template_id"], json!(template_id));
+        assert!(credential["data"]["raw"].get("credentialSubject").is_none());
+        for (name, value) in valid_row()["claims"].as_object().unwrap() {
+            assert_eq!(&credential["data"]["raw"][name], value);
+        }
+        assert_eq!(
+            offered_configuration_ids(&issuance_state, results[0]["offerId"].as_str().unwrap()).await,
+            vec![format!("{template_id}:dc")]
+        );
+    }
+
+    #[tokio::test]
+    async fn format_the_template_does_not_offer_is_refused() {
+        for (data_model, format) in [
+            (DataModel::W3CVcDataModelV1_1, "dc+sd-jwt"),
+            (DataModel::W3CVcDataModelV2_0, "jwt_vc_json"),
+        ] {
+            let (mut app, _, _, template_id) = app_with_template(data_model.clone()).await;
+
+            for (path, request) in [
+                (
+                    "/credentials",
+                    json!({ "templateId": template_id, "offerId": OFFER_ID, "credential": {}, "credentialFormat": format }),
+                ),
+                (
+                    "/offers",
+                    json!({ "offerId": OFFER_ID, "templateIds": [template_id], "credentialFormat": format }),
+                ),
+            ] {
+                let response = batch_request(&mut app, path, &request).await;
+
+                assert_eq!(
+                    response.status(),
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "{data_model:?} {path}"
+                );
+                assert_eq!(json_body(response).await["title"], "Credential Format Not Available");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn credential_in_another_format_than_its_offer_is_refused() {
+        let (mut app, _, _, template_id) = app_with_template(DataModel::W3CVcDataModelV2_0).await;
+        let response = batch_request(
+            &mut app,
+            "/offers",
+            &json!({ "offerId": OFFER_ID, "templateIds": [template_id], "credentialFormat": "dc+sd-jwt" }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let response = unsigned_credentials_request_with_template(&mut app, &template_id).await;
+
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            json_body(response).await["title"],
+            "Offer Has Another Credential Format"
+        );
+        assert_eq!(credential_count(&mut app).await, 0);
+    }
+
+    /// Among them `credentialSubject`: a client that sends a W3C credential would get its claims nested.
+    #[tokio::test]
+    async fn dc_sd_jwt_with_a_reserved_claim_is_refused() {
+        let (mut app, _, _, template_id) = app_with_template(DataModel::W3CVcDataModelV2_0).await;
+
+        for credential in [
+            json!({ "credentialSubject": CREDENTIAL_SUBJECT.clone() }),
+            json!({ "first_name": "Ferris", "last_name": "Rustacean", "status": "graduated" }),
+        ] {
+            let response = batch_request(
+                &mut app,
+                "/credentials",
+                &json!({
+                    "templateId": template_id,
+                    "offerId": OFFER_ID,
+                    "credential": credential,
+                    "credentialFormat": "dc+sd-jwt"
+                }),
+            )
+            .await;
+
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(json_body(response).await["title"], "Reserved Claim");
         }
     }
 }

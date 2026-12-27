@@ -38,6 +38,11 @@ impl IntoApiErrorExt for CredentialError {
                 .type_url(type_url("issuance#invalid-credential-payload"))
                 .source(self)
                 .finish(),
+            ReservedClaimError(_) => ApiError::builder(StatusCode::BAD_REQUEST)
+                .title("Reserved Claim")
+                .type_url(type_url("issuance#reserved-claim"))
+                .source(self)
+                .finish(),
             InvalidIdentifierError => ApiError::builder(StatusCode::BAD_REQUEST)
                 .title("Invalid Identifier")
                 .type_url(type_url("issuance#invalid-identifier"))
@@ -285,6 +290,11 @@ impl IntoApiErrorExt for TemplateIssuanceError {
                 "Template Not Published",
                 "template-not-published",
             ),
+            CredentialFormatNotAvailable { .. } => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Credential Format Not Available",
+                "credential-format-not-available",
+            ),
             InvalidExpiration(_) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Invalid Template Expiration",
@@ -393,6 +403,7 @@ impl IntoPublicError for CredentialError {
         match self {
             UnsupportedCredentialFormat(_) => PublicError::InternalServerError,
             InvalidCredentialPayloadError(_) => PublicError::InternalServerError,
+            ReservedClaimError(_) => PublicError::InternalServerError,
             InvalidIdentifierError => PublicError::InternalServerError,
             InvalidCredentialDataError => PublicError::InternalServerError,
             InvalidExpirationDateError => PublicError::InternalServerError,
@@ -570,6 +581,11 @@ pub mod tests {
                 CredentialError::UnsupportedCredentialFormat(json!("ldp_vc")),
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Some("issuance#unsupported-credential-format"),
+            ),
+            (
+                CredentialError::ReservedClaimError("status".to_string()),
+                StatusCode::BAD_REQUEST,
+                Some("issuance#reserved-claim"),
             ),
             (
                 CredentialError::InvalidCredentialPayloadError(JsonSchemaError::InvalidJsonData("{".to_string())),
@@ -804,6 +820,7 @@ pub mod tests {
         assert_public_errors(
             [
                 CredentialError::UnsupportedCredentialFormat(json!("ldp_vc")),
+                CredentialError::ReservedClaimError("status".to_string()),
                 CredentialError::InvalidCredentialPayloadError(JsonSchemaError::InvalidJsonData("{".to_string())),
                 CredentialError::InvalidIdentifierError,
                 CredentialError::InvalidCredentialDataError,

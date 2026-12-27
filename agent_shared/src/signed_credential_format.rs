@@ -1,11 +1,16 @@
 use anyhow::{anyhow, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[schema(as = CredentialFormat)]
 pub enum SignedCredentialFormat {
+    #[serde(rename = "jwt_vc_json")]
     JwtVcJson,
+    #[serde(rename = "vc+sd-jwt")]
     VcSdJwt,
+    #[serde(rename = "dc+sd-jwt")]
     DcSdJwt,
 }
 

@@ -10,6 +10,9 @@ pub enum CredentialError {
     UnsupportedCredentialFormat(serde_json::Value),
     #[error("The credential data payload is invalid: {0}")]
     InvalidCredentialPayloadError(JsonSchemaError),
+    /// A `dc+sd-jwt` credential has its claims next to the ones UniCore and the SD-JWT format set.
+    #[error("A `dc+sd-jwt` credential can't have a claim named `{0}`")]
+    ReservedClaimError(String),
     #[error("The `id` value could not be parsed to a valid URI")]
     InvalidIdentifierError,
     #[error("Could not find valid data or missing data to be signed")]
