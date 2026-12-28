@@ -15,7 +15,9 @@ use crate::{
     state::{IssuanceState, SERVER_CONFIG_ID},
 };
 use agent_library::state::LibraryState;
-use agent_shared::handlers::{command_handler, query_handler, CommandHandlerError, QueryHandlerError};
+use agent_shared::handlers::{
+    command_handler, public_query_handler, query_handler, CommandHandlerError, QueryHandlerError,
+};
 use oid4vci::credential_format_profiles::CredentialFormats;
 use shared_kernel::authorization::Caller;
 
@@ -56,6 +58,8 @@ pub struct PreparedReissuance {
 /// [`create_credential`](crate::application::credential_creation::create_credential)) and the offer last, so a
 /// failed relation never leaves an issuable replacement. The writes are not transactional: a failure after the
 /// relation leaves a relation without a usable offer.
+///
+/// The recorded relation is returned to every caller who may create it; permission to query relations is not needed.
 pub async fn reissue_credential(
     state: &IssuanceState,
     library_state: &LibraryState,
@@ -206,16 +210,14 @@ pub async fn reissue_credential(
         .map_err(|error| command_failed(error, |error| ReissuanceError::Failed(error.to_string())))?;
     }
 
-    let relation = query_handler(
-        authorization_checker.clone(),
-        caller.clone(),
-        &reissuance_id,
-        Some(&reissuance_id),
-        &state.query.reissuance,
-    )
-    .await
-    .map_err(query_failed)?
-    .ok_or_else(|| ReissuanceError::Failed(format!("relation `{reissuance_id}` is missing after it was recorded")))?;
+    // Not authorized as a query: the caller was allowed to record this relation, and refusing here would hide a
+    // reissuance that is already stored.
+    let relation = public_query_handler(&reissuance_id, &state.query.reissuance)
+        .await
+        .map_err(ReissuanceError::Persistence)?
+        .ok_or_else(|| {
+            ReissuanceError::Failed(format!("relation `{reissuance_id}` is missing after it was recorded"))
+        })?;
     let credential_offer = query_handler(
         authorization_checker,
         caller,
@@ -267,7 +269,7 @@ mod tests {
     };
     use agent_secret_manager::service::Service;
     use agent_shared::config::CredentialConfiguration;
-    use agent_shared::handlers::{public_command_handler, public_query_handler};
+    use agent_shared::handlers::public_command_handler;
     use agent_store::in_memory::InMemory;
     use serde_json::{json, Value};
     use shared_kernel::authorization::{
@@ -726,19 +728,18 @@ mod tests {
         assert_eq!(replacement.status, Status::Issued);
     }
 
-    /// Denies recording reissuance relations, and allows everything else.
-    struct DenyRelations;
+    /// Denies the operation with this name, and allows everything else.
+    struct DenyOperation(&'static str);
 
     #[async_trait::async_trait]
-    impl AuthorizationChecker for DenyRelations {
+    impl AuthorizationChecker for DenyOperation {
         async fn is_authorized(&self, request: &AuthorizationRequest) -> Result<(), AuthorizationError> {
-            match request.operation {
-                AuthorizationOperation::Command {
-                    operation_name: "issuance.credential_reissuances.create",
-                    ..
-                } => Err(AuthorizationError::Forbidden),
-                _ => Ok(()),
+            let (AuthorizationOperation::Command { operation_name, .. }
+            | AuthorizationOperation::Query { operation_name, .. }) = &request.operation;
+            if *operation_name == self.0 {
+                return Err(AuthorizationError::Forbidden);
             }
+            Ok(())
         }
     }
 
@@ -746,7 +747,7 @@ mod tests {
     async fn a_failed_relation_never_leaves_an_issuable_replacement() {
         let mut state = test_state().await;
         issue_original(&state, DC_SD_JWT, json!({"first_name": "Ferris"})).await;
-        state.authorization_checker = Arc::new(DenyRelations);
+        state.authorization_checker = Arc::new(DenyOperation("issuance.credential_reissuances.create"));
 
         let error = reissue(
             &state,
@@ -761,6 +762,23 @@ mod tests {
             ReissuanceError::Authorization(AuthorizationError::Forbidden)
         ));
         assert_eq!(credentials_and_offers(&state).await, (1, 0));
+    }
+
+    #[tokio::test]
+    async fn preparing_a_reissuance_does_not_need_permission_to_query_relations() {
+        let mut state = test_state().await;
+        issue_original(&state, DC_SD_JWT, json!({"first_name": "Ferris"})).await;
+        state.authorization_checker = Arc::new(DenyOperation("issuance.credential_reissuances.get"));
+
+        let prepared = reissue(
+            &state,
+            &test_library_state().await,
+            replacement(DC_SD_JWT, json!({"first_name": "Ferris"})),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(prepared.relation.original_credential_id, ORIGINAL);
     }
 
     struct DenyEveryReissuance;

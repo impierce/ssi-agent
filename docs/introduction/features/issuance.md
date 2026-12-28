@@ -63,9 +63,14 @@ encoded offer to deliver to the holder). Query audit relations with
 `GET /v0/get-credential-reissuance/{id}` or `GET /v0/list-all-credential-reissuances`.
 These queries return the stored aggregate fields in snake_case, with `id` as the
 relation identifier. Trigger fields are optional audit metadata; `triggeredBy` does
-not establish authority. Each underlying command and query checks the request caller.
-Application integrations can inject a `ReissuancePolicy` into `ReissuanceService::new`
-for additional restrictions; the HTTP endpoint uses the default policy.
+not establish authority. Each underlying command and query checks the request caller,
+except that the relation just created is returned without permission to query relations.
+
+Applications that embed UniCore can restrict reissuance further with their own
+`ReissuancePolicy`. Set it as `reissuance_policy` in the `IssuancePorts` passed to
+`agent_application::state`; every reissuance, including through the HTTP endpoint, then
+asks it before anything is written. The default allows every reissuance that passes the
+checks above.
 
 Reissuance does not revoke or suspend the original. Use the existing credential-status
 update endpoint when that is required. `statusAction` is unsupported and is rejected
