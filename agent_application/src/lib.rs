@@ -158,7 +158,11 @@ pub async fn run() -> io::Result<()> {
     info!("Configuration loaded successfully");
 
     let subject = Arc::new(Subject::new().await);
+    // Stock UniCore installs the default ports, whose `RefuseEveryRefresh` refuses every refresh.
     let state = state(subject, IssuancePorts::default()).await?;
+    if let Some(issuance_state) = &state.api.issuance_state {
+        agent_issuance::state::warn_about_refreshable_configurations(issuance_state).await;
+    }
     state.verify_persisted_events().await;
 
     serve(router(state)).await
@@ -595,6 +599,39 @@ mod tests {
     use super::*;
     use agent_kms::key::usage::Unused;
     use agent_shared::config::set_config;
+
+    #[tokio::test]
+    #[tracing_test::traced_test]
+    async fn startup_warns_about_refreshable_configurations_while_the_hook_refuses() {
+        use agent_issuance::{server_config::command::ServerConfigCommand, services::IssuanceServices};
+        let issuance_state = issuance_state(
+            &InMemory,
+            Arc::new(IssuanceServices::new(Arc::new(Subject::test_subject().await))),
+            &Default::default(),
+        )
+        .await;
+        agent_issuance::state::initialize(&issuance_state).await.unwrap();
+        agent_shared::handlers::public_command_handler(
+            SERVER_CONFIG_ID,
+            &issuance_state.command.server_config,
+            ServerConfigCommand::UpdateCredentialConfiguration {
+                credential_configuration: serde_json::from_value(serde_json::json!({
+                    "credential_configuration_id": "refreshable",
+                    "format": "dc+sd-jwt",
+                    "refreshService": {"type": "VerifiableCredentialRefreshService2021"}
+                }))
+                .unwrap(),
+                provisioned: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        agent_issuance::state::warn_about_refreshable_configurations(&issuance_state).await;
+
+        assert!(logs_contain("configurations=\"refreshable\""));
+    }
+
     use serial_test::serial;
 
     #[tokio::test]
