@@ -1,6 +1,6 @@
 //! The Key Management System wired into the application: its keys sign for the `did:web` document.
 
-use agent_application::{router, state};
+use agent_application::{router, state, IssuancePorts};
 use agent_secret_manager::{signer::SubjectSigner, subject::Subject};
 use agent_shared::config::{config_mut, SupportedDidMethod, ToggleOptions};
 use axum::{body::Body, extract::Request, Router};
@@ -41,7 +41,7 @@ async fn a_kms_key_signs_with_the_key_its_provider_holds() {
     )]
     .into();
     let subject = Arc::new(Subject::test_subject().await);
-    let app = router(state(subject.clone()).await.unwrap());
+    let app = router(state(subject.clone(), IssuancePorts::default()).await.unwrap());
     post(
         &app,
         "/v0/add-key-provider",
