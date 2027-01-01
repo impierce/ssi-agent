@@ -359,7 +359,7 @@ fn model_has_every_aggregate_command_and_event() {
     );
 }
 
-/// The `operationId`s of an OpenAPI document.
+/// The operation IDs of an OpenAPI document.
 fn operation_ids(path: &str) -> BTreeSet<String> {
     let document: serde_json::Value = serde_norway::from_str(&fs::read_to_string(root().join(path)).unwrap()).unwrap();
     document["paths"]
