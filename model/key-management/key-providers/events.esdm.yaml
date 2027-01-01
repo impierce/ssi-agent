@@ -1,0 +1,51 @@
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: added
+scope:
+  domain: unicore
+  boundedContext: key-management
+  aggregate: key-providers
+description: A key provider was added.
+data:
+  type: object
+  properties:
+    provider_type: { enum: [in_memory, aws_kms_ambient, stackit_kms] }
+    name: { type: string, description: "Trimmed, of any length." }
+    settings:
+      type: object
+      description: >-
+        Left out for a provider type without settings, and in events stored before providers had settings.
+      properties:
+        projectId: { type: string }
+        region: { enum: [eu01] }
+        keyRingId: { type: string }
+        serviceAccountEmail: { type: string }
+      required: [projectId, region, keyRingId, serviceAccountEmail]
+      additionalProperties: false
+  required: [provider_type, name]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_kms::key_provider::event::KeyProviderEvent::KeyProviderAdded
+    unicore.event-type: KeyProviderAdded
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: removed
+scope:
+  domain: unicore
+  boundedContext: key-management
+  aggregate: key-providers
+description: A key provider was removed.
+data:
+  type: object
+  properties:
+    provider_type: { enum: [in_memory, aws_kms_ambient, stackit_kms] }
+  required: [provider_type]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_kms::key_provider::event::KeyProviderEvent::KeyProviderRemoved
+    unicore.event-type: KeyProviderRemoved
+    unicore.event-version: "1"

@@ -1,0 +1,347 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: authorization-code
+scope:
+  domain: unicore
+  boundedContext: authorization
+  aggregate: authorization-code
+description: >-
+  Behaviour of an authorization code. Expiries are Unix times: 4102444800 (2100-01-01) has not passed, 1767225600
+  (2026-01-01) has. The code verifier and its `S256` challenge are values of the test.
+scenarios:
+  - name: create-code
+    given: []
+    when:
+      command: create-authorization-code
+      actor: wallet
+      data:
+        authorization_code_id: example-authorization-code
+        client_id: unime
+        redirect_uri: unime://callback
+        code_challenge: <code challenge of the code verifier>
+        code_challenge_method: S256
+        issuer_state: offer-1
+        expires_in: 600
+    then:
+      events:
+        - event: created
+          data:
+            authorization_code_id: example-authorization-code
+            client_id: unime
+            redirect_uri: unime://callback
+            code_challenge: <code challenge of the code verifier>
+            code_challenge_method: S256
+            issuer_state: offer-1
+            expires_at: <600 seconds after the time of the command>
+
+  - name: create-code-without-pkce
+    given: []
+    when:
+      command: create-authorization-code
+      actor: wallet
+      data:
+        authorization_code_id: example-authorization-code
+        client_id: example-client
+        redirect_uri: null
+        code_challenge: null
+        code_challenge_method: null
+        issuer_state: null
+        expires_in: 600
+    then:
+      events:
+        - event: created
+          data:
+            authorization_code_id: example-authorization-code
+            client_id: example-client
+            redirect_uri: null
+            code_challenge: null
+            code_challenge_method: null
+            issuer_state: null
+            expires_at: <600 seconds after the time of the command>
+
+  - name: create-code-again
+    description: A redeemed code is created again under its ID; it stays redeemed (`redeem-code-created-again`).
+    given:
+      - event: created
+        data: &code
+          authorization_code_id: example-authorization-code
+          client_id: unime
+          redirect_uri: unime://callback
+          code_challenge: <code challenge of the code verifier>
+          code_challenge_method: S256
+          issuer_state: offer-1
+          expires_at: 4102444800
+      - event: redeemed
+        data: &redeemed
+          authorization_code_id: example-authorization-code
+          redeemed: true
+    when:
+      command: create-authorization-code
+      actor: wallet
+      data:
+        authorization_code_id: example-authorization-code
+        client_id: unime
+        redirect_uri: unime://callback
+        code_challenge: <code challenge of the code verifier>
+        code_challenge_method: S256
+        issuer_state: offer-1
+        expires_in: 600
+    then:
+      events:
+        - event: created
+          data:
+            authorization_code_id: example-authorization-code
+            client_id: unime
+            redirect_uri: unime://callback
+            code_challenge: <code challenge of the code verifier>
+            code_challenge_method: S256
+            issuer_state: offer-1
+            expires_at: <600 seconds after the time of the command>
+
+  - name: redeem-code-created-again
+    given:
+      - event: created
+        data: *code
+      - event: redeemed
+        data: *redeemed
+      - event: created
+        data: *code
+    when:
+      command: redeem-authorization-code
+      actor: wallet
+      data: &redemption
+        client_id: unime
+        redirect_uri: unime://callback
+        code_verifier: <code verifier>
+    then:
+      rejection:
+        invariant: redeemed-once
+
+  - name: redeem-code
+    given:
+      - event: created
+        data: *code
+    when:
+      command: redeem-authorization-code
+      actor: wallet
+      data: *redemption
+    then:
+      events:
+        - event: redeemed
+          data: *redeemed
+
+  - name: redeem-code-without-pkce
+    description: A code without challenge takes a code verifier without looking at it.
+    given:
+      - event: created
+        data: &code-without-pkce
+          authorization_code_id: example-authorization-code
+          client_id: example-client
+          redirect_uri: null
+          code_challenge: null
+          code_challenge_method: null
+          issuer_state: null
+          expires_at: 4102444800
+    when:
+      command: redeem-authorization-code
+      actor: wallet
+      data:
+        client_id: example-client
+        redirect_uri: null
+        code_verifier: example-unrelated-code-verifier
+    then:
+      events:
+        - event: redeemed
+          data: *redeemed
+
+  - name: redeem-code-without-pkce-or-code-verifier
+    given:
+      - event: created
+        data: *code-without-pkce
+    when:
+      command: redeem-authorization-code
+      actor: wallet
+      data:
+        client_id: example-client
+        redirect_uri: null
+        code_verifier: null
+    then:
+      events:
+        - event: redeemed
+          data: *redeemed
+
+  - name: redeem-code-twice
+    given:
+      - event: created
+        data: *code
+      - event: redeemed
+        data: *redeemed
+    when:
+      command: redeem-authorization-code
+      actor: wallet
+      data: *redemption
+    then:
+      rejection:
+        invariant: redeemed-once
+
+  - name: redeem-expired-code
+    given:
+      - event: created
+        data: &expired-code
+          authorization_code_id: example-authorization-code
+          client_id: unime
+          redirect_uri: unime://callback
+          code_challenge: <code challenge of the code verifier>
+          code_challenge_method: S256
+          issuer_state: offer-1
+          expires_at: 1767225600
+    when:
+      command: redeem-authorization-code
+      actor: wallet
+      data: *redemption
+    then:
+      rejection:
+        invariant: redeemed-before-expiry
+
+  - name: redeem-expired-code-twice
+    description: Whether the code is redeemed is checked before its expiry.
+    given:
+      - event: created
+        data: *expired-code
+      - event: redeemed
+        data: *redeemed
+    when:
+      command: redeem-authorization-code
+      actor: wallet
+      data: *redemption
+    then:
+      rejection:
+        invariant: redeemed-once
+
+  - name: redeem-code-of-other-client
+    given:
+      - event: created
+        data: *code
+    when:
+      command: redeem-authorization-code
+      actor: wallet
+      data:
+        client_id: example-client
+        redirect_uri: unime://callback
+        code_verifier: <code verifier>
+    then:
+      rejection:
+        invariant: redeemed-by-its-client
+
+  - name: redeem-code-with-other-redirect-uri
+    given:
+      - event: created
+        data: *code
+    when:
+      command: redeem-authorization-code
+      actor: wallet
+      data:
+        client_id: unime
+        redirect_uri: unime://other
+        code_verifier: <code verifier>
+    then:
+      rejection:
+        invariant: redeemed-with-its-redirect-uri
+
+  - name: redeem-code-without-redirect-uri
+    description: A code created with a redirect URI is not redeemed without one.
+    given:
+      - event: created
+        data: *code
+    when:
+      command: redeem-authorization-code
+      actor: wallet
+      data:
+        client_id: unime
+        redirect_uri: null
+        code_verifier: <code verifier>
+    then:
+      rejection:
+        invariant: redeemed-with-its-redirect-uri
+
+  - name: redeem-code-without-code-verifier
+    given:
+      - event: created
+        data: *code
+    when:
+      command: redeem-authorization-code
+      actor: wallet
+      data:
+        client_id: unime
+        redirect_uri: unime://callback
+        code_verifier: null
+    then:
+      rejection:
+        invariant: code-verifier-given
+
+  - name: redeem-code-with-other-code-verifier
+    given:
+      - event: created
+        data: *code
+    when:
+      command: redeem-authorization-code
+      actor: wallet
+      data:
+        client_id: unime
+        redirect_uri: unime://callback
+        code_verifier: example-unrelated-code-verifier
+    then:
+      rejection:
+        invariant: code-verifier-matches
+
+  - name: redeem-code-of-plain-code-challenge
+    description: >-
+      A code whose challenge method is `plain` and whose challenge is the code verifier itself is not redeemed with
+      that verifier: the verifier is always compared by its `S256` challenge.
+    given:
+      - event: created
+        data:
+          authorization_code_id: example-authorization-code
+          client_id: unime
+          redirect_uri: unime://callback
+          code_challenge: <code verifier>
+          code_challenge_method: plain
+          issuer_state: offer-1
+          expires_at: 4102444800
+    when:
+      command: redeem-authorization-code
+      actor: wallet
+      data: *redemption
+    then:
+      rejection:
+        invariant: code-verifier-matches
+
+  - name: redeem-unknown-code
+    description: A code never created has the empty client ID, so it is refused for the client.
+    given: []
+    when:
+      command: redeem-authorization-code
+      actor: wallet
+      data: *redemption
+    then:
+      rejection:
+        invariant: redeemed-by-its-client
+
+  - name: redeem-unknown-code-for-empty-client
+    description: >-
+      A code never created is redeemed for the empty client ID without redirect URI, and the event has the empty code.
+      The token endpoint refuses a client ID that names no registered client before it sends the command.
+    given: []
+    when:
+      command: redeem-authorization-code
+      actor: wallet
+      data:
+        client_id: ""
+        redirect_uri: null
+        code_verifier: null
+    then:
+      events:
+        - event: redeemed
+          data:
+            authorization_code_id: ""
+            redeemed: true

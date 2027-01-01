@@ -1,0 +1,433 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: catalog
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: catalog
+description: >-
+  Behaviour of a catalog. The `templates` read model holds the templates `template-1` (published), `template-2`
+  (draft) and `template-3` (archived), and `deleted-template`, which is deleted.
+scenarios:
+  - name: create-catalog
+    given: []
+    when:
+      command: create-catalog
+      actor: api-client
+      data:
+        catalog_id: catalog-1
+        display: { name: Diplomas, description: Diplomas of the faculty, icon: null }
+        visibility: Private
+    then:
+      events:
+        - event: created
+          data: &created
+            id: catalog-1
+            display: { name: Diplomas, description: Diplomas of the faculty, icon: null }
+            visibility: Private
+
+  - name: create-catalog-without-icon
+    description: The icon may be left out of the command; the event carries `null`.
+    given: []
+    when:
+      command: create-catalog
+      actor: api-client
+      data:
+        catalog_id: catalog-1
+        display: { name: Diplomas, description: Diplomas of the faculty }
+        visibility: Private
+    then:
+      events:
+        - event: created
+          data: *created
+
+  - name: create-catalog-with-blank-name
+    given: []
+    when:
+      command: create-catalog
+      actor: api-client
+      data:
+        catalog_id: catalog-1
+        display: { name: "  ", description: Diplomas of the faculty, icon: null }
+        visibility: Private
+    then:
+      rejection:
+        invariant: catalog-name-present
+
+  - name: create-catalog-again
+    description: A second creation under the same ID is not refused and replaces display and visibility.
+    given:
+      - event: created
+        data: *created
+    when:
+      command: create-catalog
+      actor: api-client
+      data:
+        catalog_id: catalog-1
+        display: { name: Badges, description: Badges of the faculty, icon: null }
+        visibility: Public
+    then:
+      events:
+        - event: created
+          data:
+            id: catalog-1
+            display: { name: Badges, description: Badges of the faculty, icon: null }
+            visibility: Public
+
+  - name: change-catalog-created-again-after-deletion
+    description: A catalog created again after its deletion stays deleted.
+    given:
+      - event: created
+        data: *created
+      - event: deleted
+        data: &deleted { id: catalog-1 }
+      - event: created
+        data: *created
+    when:
+      command: make-catalog-public
+      actor: api-client
+      data: { catalog_id: catalog-1 }
+    then:
+      rejection:
+        invariant: deleted-catalog-unchanged
+
+  - name: change-catalog-appearance
+    given:
+      - event: created
+        data: *created
+    when:
+      command: change-catalog-appearance
+      actor: api-client
+      data:
+        catalog_id: catalog-1
+        display: { name: Diplomas, description: Diplomas of the university, icon: "https://faculty.example/icon.png" }
+    then:
+      events:
+        - event: appearance-changed
+          data:
+            id: catalog-1
+            display: { name: Diplomas, description: Diplomas of the university, icon: "https://faculty.example/icon.png" }
+
+  - name: change-catalog-appearance-to-the-same
+    description: An unchanged display is published again.
+    given:
+      - event: created
+        data: *created
+    when:
+      command: change-catalog-appearance
+      actor: api-client
+      data:
+        catalog_id: catalog-1
+        display: { name: Diplomas, description: Diplomas of the faculty, icon: null }
+    then:
+      events:
+        - event: appearance-changed
+          data:
+            id: catalog-1
+            display: { name: Diplomas, description: Diplomas of the faculty, icon: null }
+
+  - name: change-appearance-of-unknown-catalog
+    description: The aggregate takes a catalog that was never created; the API handler reads the catalog first.
+    given: []
+    when:
+      command: change-catalog-appearance
+      actor: api-client
+      data:
+        catalog_id: catalog-1
+        display: { name: Diplomas, description: Diplomas of the faculty, icon: null }
+    then:
+      events:
+        - event: appearance-changed
+          data:
+            id: catalog-1
+            display: { name: Diplomas, description: Diplomas of the faculty, icon: null }
+
+  - name: change-catalog-appearance-to-blank-name
+    given:
+      - event: created
+        data: *created
+    when:
+      command: change-catalog-appearance
+      actor: api-client
+      data:
+        catalog_id: catalog-1
+        display: { name: "", description: Diplomas of the faculty, icon: null }
+    then:
+      rejection:
+        invariant: catalog-name-present
+
+  - name: change-appearance-of-deleted-catalog
+    given:
+      - event: created
+        data: *created
+      - event: deleted
+        data: *deleted
+    when:
+      command: change-catalog-appearance
+      actor: api-client
+      data:
+        catalog_id: catalog-1
+        display: { name: Diplomas, description: Diplomas of the faculty, icon: null }
+    then:
+      rejection:
+        invariant: deleted-catalog-unchanged
+
+  - name: make-catalog-public
+    given:
+      - event: created
+        data: *created
+    when:
+      command: make-catalog-public
+      actor: api-client
+      data: { catalog_id: catalog-1 }
+    then:
+      events:
+        - event: made-public
+          data: &made-public { id: catalog-1, visibility: Public }
+
+  - name: make-public-catalog-public
+    description: A catalog that is public already is made public again.
+    given:
+      - event: created
+        data: *created
+      - event: made-public
+        data: *made-public
+    when:
+      command: make-catalog-public
+      actor: api-client
+      data: { catalog_id: catalog-1 }
+    then:
+      events:
+        - event: made-public
+          data: *made-public
+
+  - name: make-deleted-catalog-public
+    given:
+      - event: created
+        data: *created
+      - event: deleted
+        data: *deleted
+    when:
+      command: make-catalog-public
+      actor: api-client
+      data: { catalog_id: catalog-1 }
+    then:
+      rejection:
+        invariant: deleted-catalog-unchanged
+
+  - name: make-catalog-private
+    given:
+      - event: created
+        data: *created
+      - event: made-public
+        data: *made-public
+    when:
+      command: make-catalog-private
+      actor: api-client
+      data: { catalog_id: catalog-1 }
+    then:
+      events:
+        - event: made-private
+          data: { id: catalog-1, visibility: Private }
+
+  - name: make-deleted-catalog-private
+    given:
+      - event: created
+        data: *created
+      - event: deleted
+        data: *deleted
+    when:
+      command: make-catalog-private
+      actor: api-client
+      data: { catalog_id: catalog-1 }
+    then:
+      rejection:
+        invariant: deleted-catalog-unchanged
+
+  - name: add-template-ids
+    description: Draft and archived templates are added like published ones.
+    given:
+      - event: created
+        data: *created
+    when:
+      command: add-template-ids
+      actor: api-client
+      data: { catalog_id: catalog-1, template_ids: [template-1, template-2, template-3] }
+    then:
+      events:
+        - event: template-ids-added
+          data: { id: catalog-1, template_ids: [template-1, template-2, template-3] }
+
+  - name: add-template-ids-partly-listed
+    given:
+      - event: created
+        data: *created
+      - event: template-ids-added
+        data: &added-1 { id: catalog-1, template_ids: [template-1] }
+    when:
+      command: add-template-ids
+      actor: api-client
+      data: { catalog_id: catalog-1, template_ids: [template-2, template-1] }
+    then:
+      events:
+        - event: template-ids-added
+          data: { id: catalog-1, template_ids: [template-2] }
+
+  - name: add-listed-template-ids
+    given:
+      - event: created
+        data: *created
+      - event: template-ids-added
+        data: *added-1
+    when:
+      command: add-template-ids
+      actor: api-client
+      data: { catalog_id: catalog-1, template_ids: [template-1] }
+    then:
+      events: []
+
+  - name: add-no-template-ids
+    given:
+      - event: created
+        data: *created
+    when:
+      command: add-template-ids
+      actor: api-client
+      data: { catalog_id: catalog-1, template_ids: [] }
+    then:
+      events: []
+
+  - name: add-template-id-twice
+    description: An ID given twice in one command is added twice.
+    given:
+      - event: created
+        data: *created
+    when:
+      command: add-template-ids
+      actor: api-client
+      data: { catalog_id: catalog-1, template_ids: [template-1, template-1] }
+    then:
+      events:
+        - event: template-ids-added
+          data: { id: catalog-1, template_ids: [template-1, template-1] }
+
+  - name: add-unknown-template-ids
+    given:
+      - event: created
+        data: *created
+    when:
+      command: add-template-ids
+      actor: api-client
+      data: { catalog_id: catalog-1, template_ids: [template-1, unknown-template] }
+    then:
+      rejection:
+        invariant: listed-templates-exist
+
+  - name: add-deleted-template-id
+    given:
+      - event: created
+        data: *created
+    when:
+      command: add-template-ids
+      actor: api-client
+      data: { catalog_id: catalog-1, template_ids: [deleted-template] }
+    then:
+      rejection:
+        invariant: listed-templates-exist
+
+  - name: add-template-ids-to-deleted-catalog
+    given:
+      - event: created
+        data: *created
+      - event: deleted
+        data: *deleted
+    when:
+      command: add-template-ids
+      actor: api-client
+      data: { catalog_id: catalog-1, template_ids: [template-1] }
+    then:
+      rejection:
+        invariant: deleted-catalog-unchanged
+
+  - name: remove-template-ids
+    given:
+      - event: created
+        data: *created
+      - event: template-ids-added
+        data: { id: catalog-1, template_ids: [template-1, template-2] }
+    when:
+      command: remove-template-ids
+      actor: api-client
+      data: { catalog_id: catalog-1, template_ids: [unknown-template, template-1] }
+    then:
+      events:
+        - event: template-ids-removed
+          data: { id: catalog-1, template_ids: [template-1] }
+
+  - name: remove-unlisted-template-ids
+    given:
+      - event: created
+        data: *created
+      - event: template-ids-added
+        data: *added-1
+    when:
+      command: remove-template-ids
+      actor: api-client
+      data: { catalog_id: catalog-1, template_ids: [template-2] }
+    then:
+      events: []
+
+  - name: remove-template-ids-from-deleted-catalog
+    given:
+      - event: created
+        data: *created
+      - event: template-ids-added
+        data: *added-1
+      - event: deleted
+        data: *deleted
+    when:
+      command: remove-template-ids
+      actor: api-client
+      data: { catalog_id: catalog-1, template_ids: [template-1] }
+    then:
+      rejection:
+        invariant: deleted-catalog-unchanged
+
+  - name: delete-catalog
+    given:
+      - event: created
+        data: *created
+    when:
+      command: delete-catalog
+      actor: api-client
+      data: { catalog_id: catalog-1 }
+    then:
+      events:
+        - event: deleted
+          data: *deleted
+
+  - name: delete-unknown-catalog
+    description: The aggregate deletes a catalog that was never created; the API handler reads the catalog first.
+    given: []
+    when:
+      command: delete-catalog
+      actor: api-client
+      data: { catalog_id: catalog-1 }
+    then:
+      events:
+        - event: deleted
+          data: *deleted
+
+  - name: delete-deleted-catalog
+    given:
+      - event: created
+        data: *created
+      - event: deleted
+        data: *deleted
+    when:
+      command: delete-catalog
+      actor: api-client
+      data: { catalog_id: catalog-1 }
+    then:
+      rejection:
+        invariant: deleted-catalog-unchanged

@@ -1,0 +1,37 @@
+apiVersion: schema.esdm.io/core/v1
+kind: entity
+name: credential-configuration
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  A credential configuration of the server config, identified by the ID of its template. It is derived from the
+  template and turned into the `credential_configurations_supported` object the metadata advertise. The server config
+  keeps it under its ID as that object, whether it was provisioned, and its holder authorization.
+identifiedBy:
+  source: schema
+  field: credential_configuration_id
+schema:
+  type: object
+  properties:
+    credential_configuration_id: { type: string, description: The template's ID. }
+    format: { type: string, description: "`jwt_vc_json`, `dc+sd-jwt` or `vc+sd-jwt`." }
+    type: { type: array, items: { type: string }, default: [] }
+    display: { type: array, items: { type: object } }
+    claims: { type: array, items: { type: object }, description: The OpenID4VCI claim descriptions. }
+    authorization: { type: object, description: The value object `holder-authorization`. }
+    signing_algorithm:
+      description: The only credential signing algorithm advertised; `null` for the preferred one.
+      enum: [ES256, EdDSA, ML-DSA-44, ML-DSA-65, ML-DSA-87, null]
+  required: [credential_configuration_id, format]
+invariants:
+  - name: format-checked-by-the-server-config
+    rule: >-
+      The type takes any string as format; the server config refuses one it does not know (its invariant
+      `known-credential-format`).
+  - name: type-ignored-for-dc-sd-jwt
+    rule: >-
+      The `type` values are used for `jwt_vc_json` and `vc+sd-jwt` only; `dc+sd-jwt` has a `vct` derived from the ID.
+metadata:
+  annotations:
+    unicore.rust-type: agent_shared::config::CredentialConfiguration

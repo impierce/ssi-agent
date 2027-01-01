@@ -1,0 +1,26 @@
+apiVersion: schema.esdm.io/core/v1
+kind: entity
+name: provider-key
+scope:
+  domain: unicore
+  boundedContext: key-management
+description: >-
+  A key that exists in a key provider, as the provider reports it, recorded by the instance or not. Its life is the
+  provider's; the instance keeps nothing of it until it is adopted.
+schema:
+  type: object
+  properties:
+    id: { type: string, description: "The provider's ID for the key: a key ID for AWS KMS and STACKIT KMS." }
+    resourceName: { type: string, description: The ARN for AWS KMS; left out for other providers. }
+    state:
+      enum: [enabled, disabled, pending_deletion, unavailable]
+      description: >-
+        Whether the provider lets the key be used. `unavailable` is any other state in which it does not, such as still
+        being created.
+  required: [id, state]
+identifiedBy:
+  source: schema
+  field: id
+metadata:
+  annotations:
+    unicore.rust-type: agent_kms::adapter::ProviderKey

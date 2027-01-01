@@ -1,0 +1,350 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: profile
+scope:
+  domain: unicore
+  boundedContext: identity
+  aggregate: profile
+description: >-
+  Behaviour of the profile. Only the source of the last change decides; the profile is not checked to exist, and an
+  update publishes its event even if nothing changes.
+scenarios:
+  - name: create-profile
+    given: []
+    when:
+      command: create-profile
+      actor: instance
+      data: &default-profile
+        profile_id: PROFILE-001
+        display_name: Example Organisation
+        description: null
+        logo: null
+        country: null
+        source: Default
+    then:
+      events:
+        - event: created
+          data: *default-profile
+
+  - name: create-provisioned-profile
+    given: []
+    when:
+      command: create-profile
+      actor: instance
+      data: &provisioned-profile
+        profile_id: PROFILE-001
+        display_name: Example Organisation
+        description: Issues diplomas.
+        logo: { uri: "https://example.org/logo.png", alt_text: Logo }
+        country: NL
+        source: Provisioned
+    then:
+      events:
+        - event: created
+          data: *provisioned-profile
+
+  - name: create-profile-without-display
+    description: Without a configured display, the profile is created with every field `null`.
+    given: []
+    when:
+      command: create-profile
+      actor: instance
+      data: &empty-profile
+        profile_id: PROFILE-001
+        display_name: null
+        description: null
+        logo: null
+        country: null
+        source: Default
+    then:
+      events:
+        - event: created
+          data: *empty-profile
+
+  - name: create-profile-again
+    description: The profile is not checked to be new; created again, it is replaced.
+    given:
+      - event: created
+        data: *default-profile
+    when:
+      command: create-profile
+      actor: instance
+      data: *provisioned-profile
+    then:
+      events:
+        - event: created
+          data: *provisioned-profile
+
+  - name: create-profile-at-runtime-over-provisioned-profile
+    given:
+      - event: created
+        data: *provisioned-profile
+    when:
+      command: create-profile
+      actor: instance
+      data:
+        profile_id: PROFILE-001
+        display_name: Other Organisation
+        description: null
+        logo: null
+        country: null
+        source: Runtime
+    then:
+      rejection:
+        invariant: provisioned-profile-unchanged-at-runtime
+
+  - name: update-display-name-at-runtime
+    given:
+      - event: created
+        data: *default-profile
+    when:
+      command: update-display-name
+      actor: api-client
+      data: { display_name: Other Organisation, source: Runtime }
+    then:
+      events:
+        - event: display-name-updated
+          data: { display_name: Other Organisation, source: Runtime }
+
+  - name: clear-display-name-at-runtime
+    description: The API clears the display name by setting it to the empty string.
+    given:
+      - event: created
+        data: *default-profile
+    when:
+      command: update-display-name
+      actor: api-client
+      data: { display_name: "", source: Runtime }
+    then:
+      events:
+        - event: display-name-updated
+          data: { display_name: "", source: Runtime }
+
+  - name: update-display-name-unchanged
+    given:
+      - event: created
+        data: *default-profile
+    when:
+      command: update-display-name
+      actor: api-client
+      data: { display_name: Example Organisation, source: Runtime }
+    then:
+      events:
+        - event: display-name-updated
+          data: { display_name: Example Organisation, source: Runtime }
+
+  - name: update-display-name-without-profile
+    description: The profile is not checked to exist.
+    given: []
+    when:
+      command: update-display-name
+      actor: api-client
+      data: { display_name: Other Organisation, source: Runtime }
+    then:
+      events:
+        - event: display-name-updated
+          data: { display_name: Other Organisation, source: Runtime }
+
+  - name: update-display-name-of-provisioned-profile-at-runtime
+    given:
+      - event: created
+        data: *provisioned-profile
+    when:
+      command: update-display-name
+      actor: api-client
+      data: { display_name: Other Organisation, source: Runtime }
+    then:
+      rejection:
+        invariant: provisioned-profile-unchanged-at-runtime
+
+  - name: update-display-name-of-provisioned-profile-by-configuration
+    given:
+      - event: created
+        data: *provisioned-profile
+    when:
+      command: update-display-name
+      actor: instance
+      data: { display_name: Other Organisation, source: Provisioned }
+    then:
+      events:
+        - event: display-name-updated
+          data: { display_name: Other Organisation, source: Provisioned }
+
+  - name: update-display-name-of-provisioned-profile-by-default-configuration
+    description: >-
+      At start, a configuration that is no longer provisioned replaces a provisioned profile with the source `Default`.
+    given:
+      - event: created
+        data: *provisioned-profile
+    when:
+      command: update-display-name
+      actor: instance
+      data: { display_name: Other Organisation, source: Default }
+    then:
+      events:
+        - event: display-name-updated
+          data: { display_name: Other Organisation, source: Default }
+
+  - name: update-display-name-after-runtime-change
+    given:
+      - event: created
+        data: *default-profile
+      - event: display-name-updated
+        data: { display_name: Other Organisation, source: Runtime }
+    when:
+      command: update-display-name
+      actor: api-client
+      data: { display_name: Third Organisation, source: Runtime }
+    then:
+      events:
+        - event: display-name-updated
+          data: { display_name: Third Organisation, source: Runtime }
+
+  - name: update-display-name-of-profile-provisioned-later
+    description: The source of the last event decides, not the one of creation.
+    given:
+      - event: created
+        data: *default-profile
+      - event: source-updated
+        data: { source: Provisioned }
+    when:
+      command: update-display-name
+      actor: api-client
+      data: { display_name: Other Organisation, source: Runtime }
+    then:
+      rejection:
+        invariant: provisioned-profile-unchanged-at-runtime
+
+  - name: update-description-at-runtime
+    given:
+      - event: created
+        data: *default-profile
+    when:
+      command: update-description
+      actor: api-client
+      data: { description: Issues badges., source: Runtime }
+    then:
+      events:
+        - event: description-updated
+          data: { description: Issues badges., source: Runtime }
+
+  - name: clear-description-at-runtime
+    given:
+      - event: created
+        data: *provisioned-profile
+      - event: source-updated
+        data: { source: Default }
+    when:
+      command: update-description
+      actor: api-client
+      data: { description: null, source: Runtime }
+    then:
+      events:
+        - event: description-updated
+          data: { description: null, source: Runtime }
+
+  - name: update-description-of-provisioned-profile-at-runtime
+    given:
+      - event: created
+        data: *provisioned-profile
+    when:
+      command: update-description
+      actor: api-client
+      data: { description: Issues badges., source: Runtime }
+    then:
+      rejection:
+        invariant: provisioned-profile-unchanged-at-runtime
+
+  - name: update-logo-at-runtime
+    given:
+      - event: created
+        data: *default-profile
+    when:
+      command: update-logo
+      actor: api-client
+      data:
+        logo: { uri: "data:image/png;base64,iVBORw0KGgo=" }
+        source: Runtime
+    then:
+      events:
+        - event: logo-updated
+          data:
+            logo: { uri: "data:image/png;base64,iVBORw0KGgo=" }
+            source: Runtime
+
+  - name: clear-logo-by-configuration
+    given:
+      - event: created
+        data: *provisioned-profile
+    when:
+      command: update-logo
+      actor: instance
+      data: { logo: null, source: Default }
+    then:
+      events:
+        - event: logo-updated
+          data: { logo: null, source: Default }
+
+  - name: update-logo-of-provisioned-profile-at-runtime
+    given:
+      - event: created
+        data: *provisioned-profile
+    when:
+      command: update-logo
+      actor: api-client
+      data: { logo: null, source: Runtime }
+    then:
+      rejection:
+        invariant: provisioned-profile-unchanged-at-runtime
+
+  - name: update-country-at-runtime
+    given:
+      - event: created
+        data: *default-profile
+    when:
+      command: update-country
+      actor: api-client
+      data: { country: DE, source: Runtime }
+    then:
+      events:
+        - event: country-updated
+          data: { country: DE, source: Runtime }
+
+  - name: update-country-of-provisioned-profile-at-runtime
+    given:
+      - event: created
+        data: *provisioned-profile
+    when:
+      command: update-country
+      actor: api-client
+      data: { country: null, source: Runtime }
+    then:
+      rejection:
+        invariant: provisioned-profile-unchanged-at-runtime
+
+  - name: update-source-of-provisioned-profile
+    given:
+      - event: created
+        data: *provisioned-profile
+    when:
+      command: update-source
+      actor: instance
+      data: { source: Default }
+    then:
+      events:
+        - event: source-updated
+          data: { source: Default }
+
+  - name: update-source-to-runtime
+    description: '`update-source` is never refused, whatever the source.'
+    given:
+      - event: created
+        data: *provisioned-profile
+    when:
+      command: update-source
+      actor: instance
+      data: { source: Runtime }
+    then:
+      events:
+        - event: source-updated
+          data: { source: Runtime }

@@ -1,0 +1,20 @@
+apiVersion: schema.esdm.io/core/v1
+kind: value-object
+name: consent-status
+scope:
+  domain: unicore
+  boundedContext: authorization
+description: >-
+  The state of the end-user consent on an OAuth2 authorization request: waiting for a decision, granted, rejected, or
+  expired. The authorization service reads it to decide what `GET /auth/authorize` answers.
+schema:
+  enum: [Pending, Granted, Rejected, Expired]
+  default: Pending
+invariants:
+  - name: code-only-when-granted
+    rule: >-
+      Only a `Granted` request mints an authorization code; `Pending` answers `require_interaction` or the consent
+      page, `Rejected` and `Expired` are errors.
+metadata:
+  annotations:
+    unicore.rust-type: agent_authorization::domain::oauth2_authorization_request::aggregate::ConsentStatus

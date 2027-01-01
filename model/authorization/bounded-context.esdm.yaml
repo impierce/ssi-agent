@@ -1,0 +1,47 @@
+apiVersion: schema.esdm.io/core/v1
+kind: bounded-context
+name: authorization
+scope:
+  domain: unicore
+description: >-
+  The OAuth 2.0 authorization server of the instance's credential issuer: it registers clients, takes pushed and
+  interactive authorization requests, records the end-user's consent or a verified OpenID4VP presentation, issues
+  authorization codes and redeems them, and issues the access tokens with which wallets request credentials, also for
+  the pre-authorized codes of the issuance context. Its routes are public, under `/auth`.
+language: en
+ubiquitousLanguage:
+  - term: Client
+    definition: >-
+      An OAuth 2.0 client registered with the authorization server, named by its client ID. The instance registers
+      one at start, the wallet UniMe, as `unime`; nothing registers others.
+  - term: OAuth2 Authorization Request
+    definition: >-
+      An authorization request a wallet pushed to `/auth/par`, either as a pushed authorization request (RFC 9126) or
+      as an interactive authorization request (OpenID4VCI 1.1), kept with its consent status until it expires. Its ID
+      is the `request_uri` of the pushed request and the `auth_session` of the interactive one.
+    avoid:
+      - term: Authorization Request
+        reason: Names the OpenID4VP request of the verification context as well.
+  - term: Consent Status
+    definition: >-
+      Where an OAuth2 authorization request stands: `Pending`, `Granted`, `Rejected` or `Expired`. Only `Granted` and
+      `Rejected` are decisions; an `Expired` request may be decided on again, and expires again.
+  - term: Interactive Authorization
+    definition: >-
+      The flow of OpenID4VCI 1.1 in which the authorization server asks the wallet for an OpenID4VP presentation
+      instead of the end-user's consent, and answers a verified presentation with an authorization code.
+  - term: Authorization Code
+    definition: >-
+      The code a client exchanges at `/auth/token` for an access token, once. Its ID is the code value.
+  - term: Access Token
+    definition: >-
+      A JWT the authorization server signs for a wallet, with the issuer state of the offer it is for; the issuance
+      context checks it when the wallet requests a credential. The context records each token it issues under its
+      `jti`.
+  - term: Issuer State
+    definition: >-
+      The ID of the credential offer an authorization is for, from the `issuer_state` of the request or the offer of a
+      pre-authorized code; it is carried from the request to the code and the access token.
+metadata:
+  annotations:
+    unicore.crate: agent_authorization

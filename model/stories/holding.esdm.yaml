@@ -1,0 +1,64 @@
+apiVersion: schema.esdm.io/domain-storytelling/v1
+kind: domain-story
+name: receive-credential-as-holder
+scope:
+  domain: unicore
+description: >-
+  How the instance itself obtains a credential from another credential issuer and presents it publicly.
+pointInTime: as-is
+granularity: fine-grained
+domainPurity: digitalized
+sentences:
+  - sequenceNumber: 1
+    edges:
+      - from: { actor: credential-issuer }
+        to: { workObject: credential-offer }
+        label: delivers
+      - from: { workObject: credential-offer }
+        to: { actor: holder }
+        label: to
+  - sequenceNumber: 2
+    edges:
+      - from: { actor: api-client }
+        to: { workObject: received-offer }
+        label: accepts
+      - from: { workObject: received-offer }
+        to: { actor: holder }
+        label: in
+  - sequenceNumber: 3
+    edges:
+      - from: { actor: holder }
+        to: { workObject: pre-authorized-code }
+        label: exchanges
+      - from: { workObject: pre-authorized-code }
+        to: { actor: credential-issuer }
+        label: at
+  - sequenceNumber: 4
+    edges:
+      - from: { actor: holder }
+        to: { workObject: credential-request }
+        label: sends with a key proof
+      - from: { workObject: credential-request }
+        to: { actor: credential-issuer }
+        label: to
+  - sequenceNumber: 5
+    edges:
+      - from: { actor: holder }
+        to: { workObject: holder-credential }
+        label: checks and keeps
+  - sequenceNumber: 6
+    edges:
+      - from: { actor: api-client }
+        to: { workObject: presentation }
+        label: creates from kept credentials
+      - from: { workObject: presentation }
+        to: { actor: holder }
+        label: in
+  - sequenceNumber: 7
+    edges:
+      - from: { actor: api-client }
+        to: { workObject: presentation }
+        label: publishes as a linked verifiable presentation
+      - from: { workObject: presentation }
+        to: { actor: identity }
+        label: in

@@ -1,0 +1,14 @@
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: api-client
+scope:
+  domain: unicore
+  boundedContext: key-management
+type: system
+description: >-
+  A caller of the management API under `/v0`. The context allows every caller (`AllowAllAuthorizationChecker`); the
+  application may replace the checker. The routes exist only with the `kms` feature flag.
+responsibilities:
+  - adds and removes key providers, tests their connection and lists the keys they hold
+  - creates, adopts and deletes keys
+  - lists the recorded keys and the added providers

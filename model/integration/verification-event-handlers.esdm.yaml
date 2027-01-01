@@ -1,0 +1,34 @@
+apiVersion: schema.esdm.io/core/v1
+kind: event-handler
+name: publish-verification-integration-events
+scope:
+  domain: unicore
+description: >-
+  Turns authorization request events into public integration events (`VerificationIntegrationEvent`, source
+  `/services/verification`) and publishes them on the in-process event bus, from which server-sent events and event
+  publishing read. `created` becomes `com.impierce.unicore.verification.presentation.requested`, with the request ID
+  as subject and the request's client ID; each verified event becomes
+  `com.impierce.unicore.verification.presentation.verified`, with the request ID, `validated`, the response's `state`,
+  and for OpenID4VP the decoded VP token as `presentations`. The request by reference and the signed request object
+  have no integration events. With a MongoDB event store, a change stream of the stored events feeds the same bus as
+  well.
+deliveryGuarantee: at-most-once
+handles:
+  - { boundedContext: verification, aggregate: authorization-request, event: created }
+  - { boundedContext: verification, aggregate: authorization-request, event: siopv2-authorization-response-verified }
+  - { boundedContext: verification, aggregate: authorization-request, event: oid4vp-authorization-response-verified }
+sideEffects:
+  - type: other
+    rule: >-
+      Publishes an integration event whose ID is `authorization_request:<request ID>:<sequence>`, with the time and
+      caller of the event's metadata. A verified event with `validated` `false` would become
+      `com.impierce.unicore.verification.presentation.failed` with the reason "Verification failed"; no command
+      publishes one. The ID token of a SIOPv2 response is not passed on.
+constraints:
+  - name: after-commit-in-process
+    rule: >-
+      Runs as a query of the `cqrs-es` framework after the events are committed, in the same process. Events
+      committed by a process that stops before the query runs are not published by it.
+metadata:
+  annotations:
+    unicore.rust-fn: shared_kernel::event_bus::EventBusHandle::dispatch, agent_verification::integration_events::VerificationIntegrationEvent

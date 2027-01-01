@@ -1,0 +1,68 @@
+apiVersion: schema.esdm.io/core/v1
+kind: subdomain
+name: credential-exchange
+scope:
+  domain: unicore
+type: core
+description: >-
+  Issuing, holding and verifying verifiable credentials: what the product is for.
+boundedContexts:
+  - issuance
+  - holder
+  - verification
+---
+apiVersion: schema.esdm.io/core/v1
+kind: subdomain
+name: organisational-identity
+scope:
+  domain: unicore
+type: core
+description: >-
+  The decentralised identity of the organisation: DIDs, linked domains, profile and connections. What others trust
+  when they accept its credentials.
+boundedContexts:
+  - identity
+---
+apiVersion: schema.esdm.io/core/v1
+kind: subdomain
+name: credential-design
+scope:
+  domain: unicore
+type: supporting
+description: >-
+  Templates and catalogs, from which issuance derives what it offers.
+boundedContexts:
+  - library
+---
+apiVersion: schema.esdm.io/core/v1
+kind: subdomain
+name: authorization
+scope:
+  domain: unicore
+type: generic
+description: >-
+  An OAuth 2.0 authorization server with the grants OpenID4VCI needs.
+boundedContexts:
+  - authorization
+---
+apiVersion: schema.esdm.io/core/v1
+kind: subdomain
+name: key-management
+scope:
+  domain: unicore
+type: generic
+description: >-
+  Keys in external key management systems.
+boundedContexts:
+  - key-management
+---
+apiVersion: schema.esdm.io/core/v1
+kind: subdomain
+name: event-delivery
+scope:
+  domain: unicore
+type: generic
+description: >-
+  Delivery of integration events to webhooks, NATS and server-sent event streams.
+boundedContexts:
+  - event-publishing

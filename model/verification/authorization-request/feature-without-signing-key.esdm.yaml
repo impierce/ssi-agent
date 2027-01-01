@@ -1,0 +1,33 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: authorization-request-without-signing-key
+scope:
+  domain: unicore
+  boundedContext: verification
+  aggregate: authorization-request
+description: >-
+  Behaviour of an authorization request when the instance's key for the signing algorithm cannot sign, for example a
+  key of the Key Management System that its provider cannot reach.
+scenarios:
+  - name: sign-request-without-signing-key
+    given:
+      - event: created
+        data:
+          authorization_request:
+            client_id: <DID of the verifier>
+            redirect_uri: https://my-domain.example.org/redirect
+            state: state-1
+            response_type: id_token
+            scope: openid
+            response_mode: direct_post
+            nonce: example-nonce
+            client_metadata:
+              client_name: UniCore
+              subject_syntax_types_supported: [did:jwk, did:key]
+    when:
+      command: sign-authorization-request-object
+      actor: instance
+      data: {}
+    then:
+      rejection:
+        invariant: request-object-signed

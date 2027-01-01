@@ -1,0 +1,137 @@
+apiVersion: schema.esdm.io/core/v1
+kind: value-object
+name: generic-authorization-request
+scope:
+  domain: unicore
+  boundedContext: verification
+description: >-
+  A SIOPv2 or an OpenID4VP authorization request, whichever its content is. The event `created`, the aggregate and the
+  read model hold it.
+schema:
+  oneOf:
+    - type: object
+      description: The SIOPv2 request.
+      properties:
+        client_id: { type: string }
+        redirect_uri: { type: string, format: uri }
+        state: { type: string }
+        response_type: { const: id_token }
+        scope: { type: string }
+        response_mode: { type: string }
+        nonce: { type: string }
+        client_metadata: { type: object }
+      required: [client_id, redirect_uri, state, response_type, scope, nonce, client_metadata]
+    - type: object
+      description: The OpenID4VP request.
+      properties:
+        client_id: { type: string }
+        response_uri: { type: string, format: uri }
+        state: { type: string }
+        response_type: { const: vp_token }
+        dcql_query: { type: object, description: The value object `dcql-query`. }
+        response_mode: { type: string }
+        scope: { type: string }
+        nonce: { type: string }
+        client_metadata: { type: object }
+      required: [client_id, response_uri, state, response_type, dcql_query, response_mode, nonce, client_metadata]
+invariants:
+  - name: told-apart-by-content
+    rule: >-
+      The value carries no tag; `response_type`, `id_token` or `vp_token`, tells the two kinds apart when it is read.
+metadata:
+  annotations:
+    unicore.rust-type: agent_verification::generic_oid4vc::GenericAuthorizationRequest
+---
+apiVersion: schema.esdm.io/core/v1
+kind: value-object
+name: generic-authorization-response
+scope:
+  domain: unicore
+  boundedContext: verification
+description: >-
+  The authorization response of a wallet, to a SIOPv2 or an OpenID4VP request, as posted to `/redirect` or passed on by
+  the authorization context.
+schema:
+  oneOf:
+    - type: object
+      properties:
+        id_token: { type: string }
+        state: { type: [string, "null"] }
+      required: [id_token]
+    - type: object
+      properties:
+        vp_token:
+          type: object
+          description: The presentations by the ID of the credential query they answer, at least one each.
+          additionalProperties: { type: array, minItems: 1, items: { type: [string, object] } }
+        state: { type: [string, "null"] }
+      required: [vp_token]
+      not: { required: [id_token] }
+invariants:
+  - name: told-apart-by-content
+    rule: >-
+      The value carries no tag; it is a SIOPv2 response if it has an `id_token`, whatever else it has, and an OpenID4VP
+      response otherwise.
+metadata:
+  annotations:
+    unicore.rust-type: agent_verification::generic_oid4vc::GenericAuthorizationResponse
+---
+apiVersion: schema.esdm.io/core/v1
+kind: value-object
+name: dcql-query
+scope:
+  domain: unicore
+  boundedContext: verification
+description: >-
+  What an OpenID4VP request asks for, in the Digital Credentials Query Language: credential queries, each for one
+  credential format with the claims wanted, and optionally the sets of them that suffice. An API client gives it, or
+  the authorization context with its fixed query.
+schema:
+  type: object
+  properties:
+    credentials:
+      type: array
+      items:
+        type: object
+        properties:
+          id: { type: string, minLength: 1, description: "Letters, digits, `_` and `-`." }
+          format: { enum: [jwt_vc_json, dc+sd-jwt, vc+sd-jwt, ldp_vc, mso_mdoc] }
+          multiple: { type: boolean }
+          meta: { type: object, description: "`type_values`, `vct_values` or `doctype_value`." }
+          trusted_authorities: { type: array, items: { type: object } }
+          require_cryptographic_holder_binding: { type: boolean, default: true }
+          claims: { type: array, items: { type: object } }
+          claim_sets: { type: array, items: { type: array, items: { type: string } } }
+        required: [id, format, meta]
+    credential_sets: { type: array, items: { type: object } }
+  required: [credentials]
+invariants:
+  - name: credential-query-id-characters
+    rule: The ID of a credential query is not empty and has only letters, digits, `_` and `-`.
+  - name: more-accepted-than-verified
+    rule: >-
+      A query for `ldp_vc` or `mso_mdoc`, or with `trusted_authorities`, is a valid value, but no presentation for it is
+      ever taken (domain service `presentation-validation`).
+metadata:
+  annotations:
+    unicore.rust-type: oid4vp::dcql::dcql_query::DcqlQuery
+---
+apiVersion: schema.esdm.io/core/v1
+kind: value-object
+name: decoded-vp-token
+scope:
+  domain: unicore
+  boundedContext: verification
+description: >-
+  The credentials of a verified VP token, decoded with all their claims, by the ID of the credential query they answer.
+  The event `oid4vp-authorization-response-verified`, the read model and the integration event `presentation.verified`
+  carry it.
+schema:
+  type: object
+  additionalProperties: { type: array, minItems: 1, items: { type: object } }
+invariants:
+  - name: credentials-per-query
+    rule: Each credential query in it has at least one credential; one the wallet left unanswered is not in it.
+metadata:
+  annotations:
+    unicore.rust-type: oid4vp::token::vp_token_validator::DecodedVpToken

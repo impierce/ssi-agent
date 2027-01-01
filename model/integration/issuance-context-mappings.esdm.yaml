@@ -1,0 +1,10 @@
+apiVersion: schema.esdm.io/core/v1
+kind: context-mapping
+name: issuance-conforms-to-library-templates
+type: conformist
+conformist: { domain: unicore, boundedContext: issuance }
+upstream: { domain: unicore, boundedContext: library }
+description: >-
+  The issuance context takes the library's templates as they are: it derives credential configurations from their
+  events, reads a template from the library's read model (`agent_library::queries::get_template`) to validate claims and
+  expiries, and names its credential configurations by the template's ID, which offers and credentials refer to.

@@ -1,0 +1,110 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: clients
+scope:
+  domain: unicore
+  boundedContext: authorization
+  readModel: clients
+description: What the services of the routes read of a client.
+scenarios:
+  - name: read-client
+    given:
+      - boundedContext: authorization
+        aggregate: client
+        event: registered
+        data:
+          client_id: unime
+          client_secret: null
+          client_name: UniMe
+          logo_uri: null
+          policy_uri: null
+          tos_uri: null
+          redirect_uris: ["unime://callback"]
+          grant_types: [authorization_code, "urn:ietf:params:oauth:grant-type:pre-authorized_code"]
+          response_types: [code]
+          token_endpoint_auth_method: none
+          require_pkce: true
+          code_challenge_methods_supported: [S256]
+          require_pushed_authorization_request: true
+    when:
+      query: get-client-by-id
+      parameters: { client_id: unime }
+    then:
+      result:
+        id: unime
+        client_secret: null
+        client_name: UniMe
+        logo_uri: null
+        policy_uri: null
+        tos_uri: null
+        redirect_uris: ["unime://callback"]
+        grant_types: [authorization_code, "urn:ietf:params:oauth:grant-type:pre-authorized_code"]
+        response_types: [code]
+        token_endpoint_auth_method: none
+        require_pkce: true
+        code_challenge_methods_supported: [S256]
+        require_pushed_authorization_request: true
+
+  - name: read-client-registered-again
+    description: The last registration replaces the earlier one.
+    given:
+      - boundedContext: authorization
+        aggregate: client
+        event: registered
+        data:
+          client_id: example-client
+          client_secret: example-client-secret
+          client_name: Example Client
+          logo_uri: https://client.example/logo.png
+          policy_uri: null
+          tos_uri: null
+          redirect_uris: ["https://client.example/cb"]
+          grant_types: [authorization_code]
+          response_types: [code]
+          token_endpoint_auth_method: client_secret_basic
+          require_pkce: false
+          code_challenge_methods_supported: [plain]
+          require_pushed_authorization_request: false
+      - boundedContext: authorization
+        aggregate: client
+        event: registered
+        data:
+          client_id: example-client
+          client_secret: null
+          client_name: null
+          logo_uri: null
+          policy_uri: null
+          tos_uri: null
+          redirect_uris: []
+          grant_types: []
+          response_types: []
+          token_endpoint_auth_method: none
+          require_pkce: true
+          code_challenge_methods_supported: [S256]
+          require_pushed_authorization_request: true
+    when:
+      query: get-client-by-id
+      parameters: { client_id: example-client }
+    then:
+      result:
+        id: example-client
+        client_secret: null
+        client_name: null
+        logo_uri: null
+        policy_uri: null
+        tos_uri: null
+        redirect_uris: []
+        grant_types: []
+        response_types: []
+        token_endpoint_auth_method: none
+        require_pkce: true
+        code_challenge_methods_supported: [S256]
+        require_pushed_authorization_request: true
+
+  - name: read-unknown-client
+    given: []
+    when:
+      query: get-client-by-id
+      parameters: { client_id: unime }
+    then:
+      result: null

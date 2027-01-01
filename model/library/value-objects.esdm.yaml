@@ -1,0 +1,122 @@
+apiVersion: schema.esdm.io/core/v1
+kind: value-object
+name: expiration
+scope:
+  domain: unicore
+  boundedContext: library
+description: >-
+  When the credentials of a template expire. A template carries it, and it is copied onto each credential unless the
+  request asks for an earlier one. No expiration defaults to a 90-day duration.
+schema:
+  oneOf:
+    - type: object
+      properties: { type: { const: never } }
+      required: [type]
+    - type: object
+      properties:
+        type: { const: duration }
+        value: { type: string, description: An ISO 8601 duration. }
+      required: [type, value]
+    - type: object
+      properties:
+        type: { const: date-time }
+        value: { type: string, description: An RFC 3339 date and time. }
+      required: [type, value]
+invariants:
+  - name: default-90-days
+    rule: No value given is `P90D`, a 90-day duration.
+  - name: parses-but-not-in-the-future
+    rule: >-
+      A duration must be an ISO 8601 duration, a date and time an RFC 3339 time
+      (`TemplateError::InvalidExpiration`); a time in the past is taken.
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::template::aggregate::Expiration
+---
+apiVersion: schema.esdm.io/core/v1
+kind: value-object
+name: template-origin
+scope:
+  domain: unicore
+  boundedContext: library
+description: >-
+  Where a template was imported from. Set by the importing caller, stored as given, and never fetched or verified.
+  The digest detects whether the source changed or the local copy was edited.
+schema:
+  type: object
+  properties:
+    publisherUri: { type: string, description: An absolute URI of the publisher, not of the template. }
+    sourceTemplateId: { type: string, description: The template's opaque ID at the publisher. }
+    digest: { type: string, description: The digest of the source's public content at import time. }
+    checkForUpdates: { type: boolean, description: "Whether to hear of changes at the source; absent means `true`." }
+  required: [publisherUri, sourceTemplateId, digest]
+invariants:
+  - name: format-checked-not-fetched
+    rule: >-
+      `publisherUri` is an absolute URI, `sourceTemplateId` not blank, and `digest` is `sha256-` and 64 lowercase
+      hexadecimal digits (`TemplateError::InvalidOrigin`). Nothing is fetched.
+  - name: check-for-updates-outside-the-digest
+    rule: '`checkForUpdates` is not part of the public content, so it never changes a digest.'
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::template::origin::TemplateOrigin
+---
+apiVersion: schema.esdm.io/core/v1
+kind: value-object
+name: property-attribute
+scope:
+  domain: unicore
+  boundedContext: library
+description: >-
+  Per-property metadata of a template schema, by JSON Pointer of the property: whether it is selectively disclosable,
+  whether it may be removed, and an optional rendering hint. Stored and returned verbatim, never validated against.
+schema:
+  type: object
+  properties:
+    selectivelyDisclosable: { type: boolean }
+    nonRemovable: { type: boolean, default: false, description: System-controlled; set by the data model. }
+    type: { enum: [country, skill], description: A rendering hint for frontends. }
+  required: [selectivelyDisclosable]
+invariants:
+  - name: non-removable-by-the-system
+    rule: >-
+      `nonRemovable` is set by the data model, not the caller: the required properties of an Open Badges 3.0 template
+      get it, and a caller's value is replaced by the kept one.
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::template::aggregate::PropertyAttribute
+---
+apiVersion: schema.esdm.io/core/v1
+kind: value-object
+name: public-template-content
+scope:
+  domain: unicore
+  boundedContext: library
+description: >-
+  The public content of a template: the fields of the public template projection without `id` and `modifiedAt`. It
+  carries no signing algorithm, so an importer never learns the source's one. `replace-content` replaces a template
+  from it.
+schema:
+  type: object
+  properties:
+    title: { type: string }
+    description: { type: [string, "null"] }
+    display: { type: object }
+    dataModel: { enum: [w3c_vc_data_model_v1-1, w3c_vc_data_model_v2-0, open_badges_3-0, european_learning_model_v3-3] }
+    holderType: { enum: [individual, organization] }
+    type: { type: array, items: { type: string } }
+    tags: { type: [array, "null"], items: { type: string } }
+    credentialExpiration: { type: object, description: The value object `expiration`. }
+    schema: { description: The JSON Schema of the claims, or `null`. }
+    schemaPropertiesAttributes: { type: [object, "null"], description: By JSON Pointer, the value object `property-attribute`. }
+  required: [title, display, dataModel, holderType, type, credentialExpiration]
+invariants:
+  - name: digest-of-the-content
+    rule: >-
+      The digest is `sha256-` and the lowercase hexadecimal SHA-256 of the RFC 8785 canonical JSON of the content,
+      top-level `null` members dropped, so an absent and a `null` optional field give the same digest.
+  - name: unknown-fields-ignored
+    rule: An entry of a source's public template projection, `id` and `modifiedAt` included, deserializes into it.
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::template::public_content::PublicTemplateContent

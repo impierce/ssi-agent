@@ -1,0 +1,213 @@
+apiVersion: schema.esdm.io/core/v1
+kind: domain-service
+name: linked-domains-verification
+scope:
+  domain: unicore
+  boundedContext: identity
+description: >-
+  Checks the linked domains as an external verifier would, without recording anything. Prose only: no conformance
+  test reads it; the tests of `agent_api_http` check it. Authorized as a query on `linked-domains-service`.
+functions:
+  - name: verify-linked-domains
+    description: >-
+      For each linked origin, fetches `<origin>/.well-known/did-configuration.json` over the network and validates
+      the DIDs the published resource links to that origin, and resolves the `CNAME` chain of the origin without a
+      cache.
+    arguments:
+      type: object
+      properties: {}
+    returns:
+      type: object
+      properties:
+        valid: { type: boolean }
+        message: { type: string, description: Why nothing could be verified; left out otherwise. }
+        origins:
+          type: array
+          items:
+            type: object
+            properties:
+              origin: { type: string }
+              valid: { type: boolean }
+              linkage_valid: { type: boolean }
+              dns: { type: object, description: "`points_here`, `chain` and an `error` if the lookup failed." }
+              message: { type: string }
+      required: [valid, origins]
+    rules:
+      - name: linkage-decides
+        rule: >-
+          An origin is valid if every DID the stored resource links to it is in the published resource with a valid
+          linkage; the `CNAME` check only explains a failure, since an apex domain has none. Without linked domains,
+          or without a credential in the stored resource, the answer is invalid with a message, and nothing is
+          fetched.
+      - name: outbound-policy
+        rule: >-
+          The fetch follows the outbound policy of the context: `https` only to public addresses, `http` also to the
+          local network with `allow-localhost`, no redirects, at most 1 MiB, DNS results pinned to the request.
+metadata:
+  annotations:
+    unicore.rust-fn: agent_identity::service::lifecycle::verify
+    unicore.operation: identity.services.linked_domains.verify
+    unicore.openapi-operation-id: verify_linked_domains
+---
+apiVersion: schema.esdm.io/core/v1
+kind: domain-service
+name: connected-organisation-discovery
+scope:
+  domain: unicore
+  boundedContext: identity
+description: >-
+  Reads and validates what another organisation publishes at its URL, for the commands `add-connection` and
+  `sync-connection`, without recording anything. Prose only; the scenarios of `connection` show its results.
+functions:
+  - name: fetch-credential-issuer-metadata
+    description: Reads the credential issuer metadata at `/.well-known/openid-credential-issuer<path>` of the URL.
+    arguments:
+      type: object
+      properties:
+        issuer_url: { type: string }
+      required: [issuer_url]
+    returns:
+      type: object
+      description: The credential issuer metadata of OpenID4VCI.
+    rules:
+      - name: success-only
+        rule: Redirects are not followed; anything but a successful answer that reads as metadata fails.
+  - name: fetch-linked-dids
+    description: Reads the DID configuration of the URL's origin and validates the linkage of each DID it names.
+    arguments:
+      type: object
+      properties:
+        url: { type: string }
+      required: [url]
+    returns:
+      type: array
+      items:
+        type: object
+        properties:
+          did: { type: string }
+          domain_linkage_valid: { type: boolean }
+          domain_linkage_error: { type: [string, "null"] }
+        required: [did, domain_linkage_valid, domain_linkage_error]
+    rules:
+      - name: missing-or-unavailable
+        rule: >-
+          A `404` or `410` means the domain links no DIDs (`DidConfigurationError::NotFound`). Any other failure, and a
+          configuration without entries, says nothing about them (`DidConfigurationError::Unavailable`).
+      - name: each-did-once
+        rule: >-
+          Each DID the credentials name as subject, else as issuer, is validated once, on its own; a failing one does
+          not fail the others. An entry without DID, such as a Linked Data Proof, is passed over.
+      - name: outbound-policy
+        rule: >-
+          Fetched with the outbound policy of the context: `https` only to public addresses, `http` also to the local
+          network with `allow-localhost`, no redirects, a timeout of 30 seconds, DNS results pinned to the request and
+          at most 1 MiB.
+  - name: validate-linked-presentations
+    description: Fetches and validates every presentation the documents of the linked DIDs advertise.
+    arguments:
+      type: object
+      properties:
+        linked_dids: { type: array, items: { type: object } }
+      required: [linked_dids]
+    returns:
+      type: array
+      items: { type: object, description: The value object `linked-vp-validation`. }
+    rules:
+      - name: also-without-linkage
+        rule: >-
+          Also for a DID whose linkage failed, flagged as such. A DID whose document does not resolve is passed over.
+      - name: each-credential-on-its-own
+        rule: >-
+          Every credential of a VCDM 1.1 or 2.0 presentation is reported with its own outcome, also if the
+          presentation itself does not verify. A credential status of an unsupported type is skipped. The holder need
+          not be the subject.
+      - name: outbound-policy
+        rule: >-
+          Fetched with the outbound policy of the context: `https` only to public addresses, `http` also to the local
+          network with `allow-localhost`, no redirects, a timeout of 30 seconds, DNS results pinned to the request and
+          at most 5 MiB.
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::services::IdentityServices
+    unicore.rust-fn: >-
+      agent_identity::services::IdentityServices::fetch_credential_issuer_metadata,
+      agent_identity::services::IdentityServices::fetch_linked_dids,
+      agent_identity::services::IdentityServices::fetch_linked_vp_validations
+---
+apiVersion: schema.esdm.io/core/v1
+kind: domain-service
+name: presentation-publication-check
+scope:
+  domain: unicore
+  boundedContext: identity
+description: >-
+  Whether a signed presentation may be published as a linked verifiable presentation, across the holder's presentation
+  and the DID documents of the organisation. The invariants `published-presentations-signed` and
+  `published-presentations-valid` of `service` rest on it, and their scenarios run it.
+functions:
+  - name: check-presentation
+    arguments:
+      type: object
+      properties:
+        presentation_id: { type: string }
+        presentation: { type: [string, "null"], description: "The signed presentation, a JWT." }
+        linkable_documents: { type: array, items: { type: object } }
+      required: [presentation_id, presentation, linkable_documents]
+    returns:
+      type: object
+      properties:
+        holder: { type: string, description: The DID that signed the presentation. }
+      required: [holder]
+    rules:
+      - name: holder-with-a-document
+        rule: The holder is the DID of a document that can publish services, whose key verifies the signature.
+      - name: holder-is-the-subject
+        rule: The presentation embeds at least one credential, and the holder is a subject of each.
+      - name: credentials-not-validated
+        rule: >-
+          The signatures, validity and status of the embedded credentials are not checked; only whether they decode.
+metadata:
+  annotations:
+    unicore.rust-fn: agent_identity::services::validate_linked_verifiable_presentation
+---
+apiVersion: schema.esdm.io/core/v1
+kind: domain-service
+name: signing-method-selection
+scope:
+  domain: unicore
+  boundedContext: identity
+description: >-
+  Which verification method signs for each algorithm of a document, from the document and the state of the keys the
+  secret manager holds. The result fills the signing cache of the secret manager at start, after every change of the
+  keys of a document and while unavailable keys are retried. The read-model scenarios of `get-signing-keys` show it.
+functions:
+  - name: signing-methods
+    arguments:
+      type: object
+      properties:
+        document: { type: object, description: The state of the aggregate `document`. }
+        keys:
+          type: object
+          description: The state of the key of each added verification method.
+          additionalProperties: { enum: [Available, Unavailable, Gone] }
+      required: [document, keys]
+    returns:
+      type: object
+      description: The verification method by algorithm.
+      additionalProperties: { type: string }
+    rules:
+      - name: selected-while-it-can-sign
+        rule: >-
+          An algorithm with a configured issuer key signs with its selected method while that is in the document and its
+          key, if an added one, is available; else with the method of the configured issuer key.
+      - name: no-substitute-without-configured-key
+        rule: >-
+          An algorithm without configured issuer key, such as ML-DSA, signs with its selected method whatever the state
+          of its key, and not at all without one.
+      - name: documents-of-a-did-method-together
+        rule: >-
+          The methods of every document of a DID method that is not `Disabled` are set at once, since `did:key` and
+          `did:jwk` have a document per algorithm.
+metadata:
+  annotations:
+    unicore.rust-fn: agent_identity::document::keys::signing_methods, agent_identity::document::keys::synchronize_subject

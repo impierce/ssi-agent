@@ -1,0 +1,110 @@
+apiVersion: schema.esdm.io/core/v1
+kind: value-object
+name: event-publisher-filter
+scope:
+  domain: unicore
+  boundedContext: event-publishing
+description: >-
+  The type patterns of the integration events a publisher forwards. Commands take it as given; events and the state
+  hold it normalized by the domain service `event-type-registry`.
+schema:
+  type: object
+  properties:
+    types: { type: array, items: { type: string } }
+  required: [types]
+  additionalProperties: false
+invariants:
+  - name: pattern-matching
+    rule: >-
+      An event matches if one pattern does: `*`; its type; its type without `com.impierce.unicore.`; or a prefix of
+      either that ends in `.*`. Case is ignored. Two filters are equal only with the same patterns in the same order.
+metadata:
+  annotations:
+    unicore.rust-type: bc_event_publishing::domain::event_publisher::config::EventPublisherFilter
+---
+apiVersion: schema.esdm.io/core/v1
+kind: value-object
+name: http-publisher-config
+scope:
+  domain: unicore
+  boundedContext: event-publishing
+description: >-
+  The configuration of an HTTP publisher, one of the two kinds of `EventPublisherConfig`, tagged by `type` `http`:
+  where CloudEvents are posted and the headers sent with them.
+schema:
+  type: object
+  properties:
+    targetUrl: { type: string }
+    headers:
+      type: object
+      description: Left out without headers.
+      maxProperties: 64
+      additionalProperties: { type: string }
+  required: [targetUrl]
+invariants:
+  - name: normalized
+    rule: >-
+      In the state, the target URL is trimmed but otherwise as given, header names are lowercase, and an empty header
+      map is none. The rules of `event-publisher` for target URL and headers hold (`http-target-url-permitted`,
+      `http-header-names-valid`, `http-header-values-valid`, `http-headers-at-most-64`).
+  - name: values-redacted-when-read
+    rule: Header values are `****` in answers and in debug output; the events and the views hold them as given.
+metadata:
+  annotations:
+    unicore.rust-type: bc_event_publishing::domain::event_publisher::config::HttpPublisherConfig
+---
+apiVersion: schema.esdm.io/core/v1
+kind: value-object
+name: nats-publisher-config
+scope:
+  domain: unicore
+  boundedContext: event-publishing
+description: >-
+  The configuration of a NATS publisher, the other kind of `EventPublisherConfig`, tagged by `type` `nats`: the server
+  and the subject CloudEvents are published on.
+schema:
+  type: object
+  properties:
+    natsUrl: { type: string }
+    subject: { type: string }
+  required: [natsUrl, subject]
+invariants:
+  - name: normalized
+    rule: >-
+      In the state, the URL has a scheme, `nats` or `tls`, and no trailing `/`, and the subject is trimmed. The rules of
+      `event-publisher` for both hold (`nats-url-valid`, `nats-subject-not-empty`, `nats-subject-valid`).
+metadata:
+  annotations:
+    unicore.rust-type: bc_event_publishing::domain::event_publisher::config::NatsPublisherConfig
+---
+apiVersion: schema.esdm.io/core/v1
+kind: value-object
+name: cloud-event
+scope:
+  domain: unicore
+  boundedContext: event-publishing
+description: >-
+  An integration event in its CloudEvents 1.0 envelope, as the event bus carries it and as webhooks, NATS subjects and
+  the streams of `GET /v0/events` get it. The contexts make it from their domain events.
+schema:
+  type: object
+  properties:
+    id: { type: string, description: "`<aggregate type>:<aggregate ID>:<sequence>` of the domain event." }
+    source: { type: string, description: "The service, for example `/services/verification`." }
+    specversion: { const: "1.0" }
+    type: { type: string, description: "`com.impierce.unicore.<...>`." }
+    datacontenttype: { const: application/json }
+    subject: { type: string, description: The ID of what the event is about. }
+    time: { type: string, format: date-time, description: The time in the metadata of the domain event. }
+    data: { type: object }
+    callerid: { type: string, description: The ID of the actor who caused the event; left out without one. }
+    callertype: { enum: [user, service-account, internal, anonymous] }
+  required: [id, source, specversion, type, data]
+invariants:
+  - name: same-id-for-the-same-event
+    rule: >-
+      The ID follows from the domain event, so an event that reaches the bus twice, from the command and from the MongoDB
+      change stream, has the same ID both times; the bus drops the second within 10 minutes.
+metadata:
+  annotations:
+    unicore.rust-type: shared_kernel::event_bus::CloudEvent

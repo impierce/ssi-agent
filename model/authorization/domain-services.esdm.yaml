@@ -1,0 +1,79 @@
+apiVersion: schema.esdm.io/core/v1
+kind: domain-service
+name: openid4vp-presentation
+scope:
+  domain: unicore
+  boundedContext: authorization
+description: >-
+  A port to the verification context for the interactive authorization flow: it creates an OpenID4VP presentation
+  request for a state and verifies a response. The application's adapter drives the verification context's
+  `authorization-request` aggregate.
+functions:
+  - name: create-openid4vp-presentation-request
+    description: Creates an OpenID4VP presentation request under the given state.
+    arguments:
+      type: object
+      properties:
+        state: { type: string, description: The request's issuer state, or the empty string without one. }
+      required: [state]
+    returns: { type: object, description: The OpenID4VP authorization request. }
+    rules:
+      - name: fixed-query
+        rule: >-
+          The adapter asks for a fixed DCQL query for two SD-JWT credentials and the response mode `iae_post`, under
+          the state as the verification request's ID. A failure refuses the command and answers `500`.
+  - name: verify-openid4vp-response
+    description: Verifies a presentation response.
+    arguments:
+      type: object
+      properties:
+        openid4vp_response: { type: object }
+      required: [openid4vp_response]
+    returns: { type: "null", description: Ok on success, an error otherwise. }
+    rules:
+      - name: verified-by-the-verification-context
+        rule: >-
+          The verification context verifies the response and reports success or failure.
+metadata:
+  annotations:
+    unicore.rust-type: agent_authorization::services::OpenId4VpPresentationService
+---
+apiVersion: schema.esdm.io/core/v1
+kind: domain-service
+name: token-issuance
+scope:
+  domain: unicore
+  boundedContext: authorization
+description: >-
+  Turns a token request into an access token. It reaches into the issuance context to redeem pre-authorized and
+  authorization codes and to check that the named offer is still redeemable, then issues the token.
+functions:
+  - name: issue-token
+    description: Issues an access token for a pre-authorized-code or authorization-code request.
+    arguments:
+      type: object
+      properties:
+        token_request: { type: object, description: A pre-authorized-code or authorization-code token request. }
+      required: [token_request]
+    returns: { type: object, description: The token response, with the access token and `3600` seconds of life. }
+    rules:
+      - name: pre-authorized-code
+        rule: >-
+          The pre-authorized code names an offer in `all_offers`; a transaction code is required when the offer sets
+          one and matched exactly. A placeholder `client_id` stands in. Expiry and single use of the code are marked as
+          future work (`TODO`, issue #240).
+      - name: authorization-code
+        rule: >-
+          The client is read from the `clients` read model, then the authorization code is redeemed against its
+          aggregate, which takes the client, redirect URI and code verifier; its issuer state carries the offer.
+      - name: offer-redeemable
+        rule: >-
+          A named offer must be active and not deleted; otherwise `InactivePublicOfferError`. Any failure of redeeming,
+          a storage failure included, answers `400` `invalid_grant`.
+      - name: token-signed-by-the-instance
+        rule: >-
+          The token is a JWT for the public URL, signed with the preferred DID method and signing algorithm; its claims
+          are the value object `access-token-claims` of the issuance context.
+metadata:
+  annotations:
+    unicore.rust-fn: agent_authorization::application::token_issuance_service::TokenIssuanceService::issue_token

@@ -1,0 +1,53 @@
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: created
+scope:
+  domain: unicore
+  boundedContext: authorization
+  aggregate: authorization-code
+description: An authorization code was created.
+data:
+  type: object
+  properties:
+    authorization_code_id: { type: string, description: The code. }
+    client_id: { type: string }
+    redirect_uri: { type: [string, "null"] }
+    code_challenge: { type: [string, "null"] }
+    code_challenge_method: { enum: [S256, plain, null] }
+    issuer_state: { type: [string, "null"] }
+    expires_at: { type: [integer, string], description: Unix time in seconds; a placeholder in scenarios. }
+  required:
+    - authorization_code_id
+    - client_id
+    - redirect_uri
+    - code_challenge
+    - code_challenge_method
+    - issuer_state
+    - expires_at
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_authorization::domain::authorization_code::event::AuthorizationCodeEvent::AuthorizationCodeCreated
+    unicore.event-type: AuthorizationCodeCreated
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: redeemed
+scope:
+  domain: unicore
+  boundedContext: authorization
+  aggregate: authorization-code
+description: The authorization code was redeemed at the token endpoint. `redeemed` is always `true`.
+data:
+  type: object
+  properties:
+    authorization_code_id: { type: string }
+    redeemed: { const: true }
+  required: [authorization_code_id, redeemed]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_authorization::domain::authorization_code::event::AuthorizationCodeEvent::AuthorizationCodeRedeemed
+    unicore.event-type: AuthorizationCodeRedeemed
+    unicore.event-version: "1"

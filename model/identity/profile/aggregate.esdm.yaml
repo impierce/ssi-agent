@@ -1,0 +1,32 @@
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: profile
+scope:
+  domain: unicore
+  boundedContext: identity
+description: >-
+  The display of the organisation, one per instance under the fixed ID `PROFILE-001`, with the source that set it
+  last.
+identifiedBy:
+  source: static
+  value: PROFILE-001
+state:
+  type: object
+  description: >-
+    What the decisions on the profile need: the source of the last change, `None` before the first event. The profile
+    is not checked to exist; the display fields are kept for the read model only.
+  properties:
+    source:
+      enum: [Provisioned, Default, Runtime, None]
+      default: None
+  required: [source]
+invariants:
+  - name: provisioned-profile-unchanged-at-runtime
+    rule: >-
+      A profile whose source is `Provisioned` is not created or changed by a command with the source `Runtime`
+      (`ProfileError::ConfigurationConflict`). Commands with another source change it; `update-source` is never
+      refused.
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::profile::aggregate::Profile
+    unicore.aggregate-type: profile

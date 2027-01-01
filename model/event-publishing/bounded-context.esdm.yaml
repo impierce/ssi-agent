@@ -1,0 +1,41 @@
+apiVersion: schema.esdm.io/core/v1
+kind: bounded-context
+name: event-publishing
+scope:
+  domain: unicore
+description: >-
+  Delivers the instance's integration events to the outside: event publishers the API client configures forward the
+  CloudEvents of the in-process event bus whose type they subscribe to, to an HTTP webhook or a NATS subject, and the
+  route `GET /v0/events` streams them as server-sent events.
+language: en
+ubiquitousLanguage:
+  - term: Event Publisher
+    definition: >-
+      A configured forwarder of integration events: a name, a filter of CloudEvent types, a transport (an HTTP webhook
+      or a NATS subject) and whether it is enabled. An enabled publisher has a worker that delivers what it matches.
+    avoid:
+      - term: Webhook
+        reason: An event publisher may publish to NATS as well.
+  - term: Integration Event
+    definition: >-
+      A CloudEvent of the Published Language (`com.impierce.unicore.*`) that a context projects from one of its
+      domain events and publishes on the event bus.
+    avoid:
+      - term: Domain Event
+        reason: Domain events stay inside their context; only their projections are published.
+  - term: Filter
+    definition: >-
+      The CloudEvent type patterns a publisher subscribes to: exact types, the part after `com.impierce.unicore.`,
+      prefixes ending in `.*`, or `*`. Each must match a type a context registers.
+  - term: Worker
+    definition: >-
+      The background task of an enabled publisher, in the process that handled its last command or started from the
+      read model, that subscribes to the event bus with the publisher's filter and delivers each event once, without
+      retry.
+  - term: Event Bus
+    definition: >-
+      The in-process broadcast channel of integration events, with a history for catch-up: the last 500 events in
+      memory, or the MongoDB event store when it is the event store.
+metadata:
+  annotations:
+    unicore.crate: bc-event-publishing

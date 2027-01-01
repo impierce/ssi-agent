@@ -1,0 +1,99 @@
+apiVersion: schema.esdm.io/core/v1
+kind: entity
+name: verification-method
+scope:
+  domain: unicore
+  boundedContext: identity
+description: >-
+  A public key of a DID document, by the DID URL under which signatures name it. A document has one for each configured
+  issuer key it signs with and, if it is `did:web`, one for each added key.
+identifiedBy:
+  source: schema
+  field: id
+schema:
+  type: object
+  properties:
+    id: { type: string, description: "The DID URL, the document's DID with a fragment." }
+    type: { type: string, description: "`JsonWebKey2020` for every method this context inserts." }
+    controller: { type: string, description: "The document's DID." }
+    publicKeyJwk: { type: object, description: The public key; its `alg` names the algorithm the method signs for. }
+  required: [id, type, controller]
+invariants:
+  - name: fragment-by-did-method
+    rule: >-
+      The fragment is the method-specific ID of the DID for `did:key`, `0` for `did:jwk` and the `kid` of the key for
+      `did:web`.
+  - name: added-key-named-by-thumbprint
+    rule: The `kid` of an added key, and so the fragment of its method, is the SHA-256 JWK thumbprint of the key.
+  - name: every-relationship
+    rule: A method is inserted with every verification relationship of DID Core, key agreement included.
+metadata:
+  annotations:
+    unicore.rust-type: identity_kit::did::VerificationMethod
+    unicore.rust-fn: agent_identity::document::aggregate::verification_method
+---
+apiVersion: schema.esdm.io/core/v1
+kind: entity
+name: service-entry
+scope:
+  domain: unicore
+  boundedContext: identity
+description: >-
+  A service as a DID document lists it: an entry of `linked-domains-service` or `linked-verifiable-presentation-service`
+  in a `did:web` document. An entry of the same ID is replaced as a whole.
+identifiedBy:
+  source: schema
+  field: id
+schema:
+  type: object
+  properties:
+    id: { type: string, description: "The document's DID with the service ID as fragment." }
+    type: { type: string, description: "`LinkedDomains` or `LinkedVerifiablePresentation`." }
+    serviceEndpoint:
+      type: [string, object, array]
+      description: The linked origins, or the URLs of the presentations.
+  required: [id, type, serviceEndpoint]
+invariants:
+  - name: placeholder-did-until-added
+    rule: >-
+      The entry of the linked domains is kept in the events of the service under `did:place:holder`; the DID of the
+      document takes its place when the entry is added to one.
+  - name: endpoint-of-linked-domains
+    rule: >-
+      A single origin is the endpoint itself, several are `{ origins: [...] }`.
+metadata:
+  annotations:
+    unicore.rust-type: identity_kit::did::Service
+    unicore.rust-fn: >-
+      agent_identity::service::aggregate::linked_domains_service,
+      agent_identity::service::aggregate::linked_verifiable_presentation_service
+---
+apiVersion: schema.esdm.io/core/v1
+kind: entity
+name: linked-verifiable-presentation
+scope:
+  domain: unicore
+  boundedContext: identity
+description: >-
+  A presentation of the holder context that is published, by the ID it has there. It exists from
+  `linked-verifiable-presentations-added` to `linked-verifiable-presentations-removed`; the signed presentation itself
+  stays with the holder.
+identifiedBy:
+  source: schema
+  field: presentation_id
+schema:
+  type: object
+  properties:
+    presentation_id: { type: string, description: The ID of the presentation in the holder context. }
+    holder: { type: string, description: The DID that signed it and is the subject of its credentials. }
+    url: { type: string, description: The absolute URL at which it was published when it was added. }
+  required: [presentation_id, holder, url]
+  additionalProperties: false
+invariants:
+  - name: url-of-the-time-of-publication
+    rule: >-
+      The URL is `<public URL>/linked-verifiable-presentations/<ID>`, with the public URL the instance had when the
+      presentation was published; neither a later public URL nor an overwritten `did:web` changes it or the holder.
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::service::aggregate::LinkedVerifiablePresentation
