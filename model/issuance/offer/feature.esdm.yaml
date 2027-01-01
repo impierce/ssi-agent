@@ -1,0 +1,1691 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: offer
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: offer
+description: 'Behaviour of a credential offer with the test configuration: the public URL `https://my-domain.example.org/`
+  and offers by value. The holders are keys of the test subject named by `did:key`.'
+scenarios:
+- name: create-pre-authorized-offer-with-transaction-code
+  description: A pre-authorized offer gets a random pre-authorized code; with transaction code constraints, a random transaction
+    code of them. With offers by value, the credential offer string carries the offer.
+  given: []
+  when:
+    command: create-credential-offer
+    actor: api-client
+    data:
+      offer_id: offer-1
+      template_ids:
+      - template-1
+      grant_types:
+      - urn:ietf:params:oauth:grant-type:pre-authorized_code
+      tx_code_constraints:
+        input_mode: numeric
+        length: 4
+      delivery_options:
+        recipient_email: holder@example.org
+  then:
+    events:
+    - event: credential-offer-created
+      data:
+        offer_id: offer-1
+        grant_types:
+        - urn:ietf:params:oauth:grant-type:pre-authorized_code
+        credential_offer:
+          credential_offer:
+            credential_issuer: https://my-domain.example.org/
+            credential_configuration_ids:
+            - template-1
+            grants:
+              urn:ietf:params:oauth:grant-type:pre-authorized_code:
+                pre-authorized_code: <random pre-authorized code>
+                tx_code:
+                  input_mode: numeric
+                  length: 4
+        credential_offer_uri:
+          credential_offer_uri: https://my-domain.example.org/openid4vci/credential-offer/offer-1
+        pre_authorized_code: <random pre-authorized code>
+        status: Created
+        tx_code: <random 4-digit transaction code>
+        delivery_options:
+          recipient_email: holder@example.org
+    - event: form-url-encoded-credential-offer-created
+      data:
+        offer_id: offer-1
+        form_url_encoded_credential_offer: '<credential offer of offer-1 by value: template-1, pre-authorized code with a
+          4-digit transaction code>'
+        status: Pending
+    - event: tx-code-generated
+      data:
+        offer_id: offer-1
+        tx_code: <random 4-digit transaction code>
+        delivery_options:
+          recipient_email: holder@example.org
+- name: create-pre-authorized-offer
+  given: []
+  when:
+    command: create-credential-offer
+    actor: api-client
+    data:
+      offer_id: offer-1
+      template_ids:
+      - template-1
+      grant_types:
+      - urn:ietf:params:oauth:grant-type:pre-authorized_code
+      tx_code_constraints: null
+      delivery_options: null
+  then:
+    events:
+    - event: credential-offer-created
+      data:
+        offer_id: offer-1
+        grant_types:
+        - urn:ietf:params:oauth:grant-type:pre-authorized_code
+        credential_offer:
+          credential_offer:
+            credential_issuer: https://my-domain.example.org/
+            credential_configuration_ids:
+            - template-1
+            grants:
+              urn:ietf:params:oauth:grant-type:pre-authorized_code:
+                pre-authorized_code: <random pre-authorized code>
+        credential_offer_uri:
+          credential_offer_uri: https://my-domain.example.org/openid4vci/credential-offer/offer-1
+        pre_authorized_code: <random pre-authorized code>
+        status: Created
+        tx_code: null
+        delivery_options: null
+    - event: form-url-encoded-credential-offer-created
+      data:
+        offer_id: offer-1
+        form_url_encoded_credential_offer: '<credential offer of offer-1 by value: template-1, pre-authorized code>'
+        status: Pending
+- name: create-authorization-code-offer
+  description: An offer for the authorization code flow names itself as issuer state; it gets and records a pre-authorized
+    code all the same, which it does not offer.
+  given: []
+  when:
+    command: create-credential-offer
+    actor: api-client
+    data:
+      offer_id: offer-1
+      template_ids:
+      - template-1
+      grant_types:
+      - authorization_code
+      tx_code_constraints: null
+      delivery_options: null
+  then:
+    events:
+    - event: credential-offer-created
+      data:
+        offer_id: offer-1
+        grant_types:
+        - authorization_code
+        credential_offer:
+          credential_offer:
+            credential_issuer: https://my-domain.example.org/
+            credential_configuration_ids:
+            - template-1
+            grants:
+              authorization_code:
+                issuer_state: offer-1
+        credential_offer_uri:
+          credential_offer_uri: https://my-domain.example.org/openid4vci/credential-offer/offer-1
+        pre_authorized_code: <random pre-authorized code>
+        status: Created
+        tx_code: null
+        delivery_options: null
+    - event: form-url-encoded-credential-offer-created
+      data:
+        offer_id: offer-1
+        form_url_encoded_credential_offer: openid-credential-offer://?credential_offer=%7B%22credential_issuer%22%3A%22https%3A%2F%2Fmy-domain.example.org%2F%22%2C%22credential_configuration_ids%22%3A%5B%22template-1%22%5D%2C%22grants%22%3A%7B%22authorization_code%22%3A%7B%22issuer_state%22%3A%22offer-1%22%7D%7D%7D
+        status: Pending
+- name: create-offer-without-templates
+  given: []
+  when:
+    command: create-credential-offer
+    actor: api-client
+    data:
+      offer_id: offer-1
+      template_ids: []
+      grant_types:
+      - urn:ietf:params:oauth:grant-type:pre-authorized_code
+      tx_code_constraints: null
+      delivery_options: null
+  then:
+    rejection:
+      invariant: templates-given
+- name: create-offer-again
+  description: 'The command is not checked to be new: the offer gets a new pre-authorized code and keeps its credentials and
+    holder.'
+  given:
+  - event: credential-offer-created
+    data:
+      offer_id: offer-1
+      grant_types:
+      - urn:ietf:params:oauth:grant-type:pre-authorized_code
+      credential_offer:
+        credential_offer:
+          credential_issuer: https://my-domain.example.org/
+          credential_configuration_ids:
+          - template-1
+          grants:
+            urn:ietf:params:oauth:grant-type:pre-authorized_code:
+              pre-authorized_code: example-pre-authorized-code
+      credential_offer_uri:
+        credential_offer_uri: https://my-domain.example.org/openid4vci/credential-offer/offer-1
+      pre_authorized_code: example-pre-authorized-code
+      status: Created
+      tx_code: null
+      delivery_options: null
+  - event: form-url-encoded-credential-offer-created
+    data:
+      offer_id: offer-1
+      form_url_encoded_credential_offer: openid-credential-offer://?credential_offer=%7B%22credential_issuer%22%3A%22https%3A%2F%2Fmy-domain.example.org%2F%22%2C%22credential_configuration_ids%22%3A%5B%22template-1%22%5D%2C%22grants%22%3A%7B%22urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Apre-authorized_code%22%3A%7B%22pre-authorized_code%22%3A%22example-pre-authorized-code%22%7D%7D%7D
+      status: Pending
+  - event: credentials-added
+    data:
+      offer_id: offer-1
+      credential_ids:
+      - credential-1
+      credential_offer:
+        credential_offer:
+          credential_issuer: https://my-domain.example.org/
+          credential_configuration_ids:
+          - template-1
+          grants:
+            urn:ietf:params:oauth:grant-type:pre-authorized_code:
+              pre-authorized_code: example-pre-authorized-code
+  when:
+    command: create-credential-offer
+    actor: api-client
+    data:
+      offer_id: offer-1
+      template_ids:
+      - template-1
+      grant_types:
+      - urn:ietf:params:oauth:grant-type:pre-authorized_code
+      tx_code_constraints: null
+      delivery_options: null
+  then:
+    events:
+    - event: credential-offer-created
+      data:
+        offer_id: offer-1
+        grant_types:
+        - urn:ietf:params:oauth:grant-type:pre-authorized_code
+        credential_offer:
+          credential_offer:
+            credential_issuer: https://my-domain.example.org/
+            credential_configuration_ids:
+            - template-1
+            grants:
+              urn:ietf:params:oauth:grant-type:pre-authorized_code:
+                pre-authorized_code: <random pre-authorized code>
+        credential_offer_uri:
+          credential_offer_uri: https://my-domain.example.org/openid4vci/credential-offer/offer-1
+        pre_authorized_code: <random pre-authorized code>
+        status: Created
+        tx_code: null
+        delivery_options: null
+    - event: form-url-encoded-credential-offer-created
+      data:
+        offer_id: offer-1
+        form_url_encoded_credential_offer: '<credential offer of offer-1 by value: template-1, pre-authorized code>'
+        status: Pending
+- name: add-credential
+  description: With offers by value, the credential offer string is written again.
+  given:
+  - event: credential-offer-created
+    data:
+      offer_id: offer-1
+      grant_types:
+      - urn:ietf:params:oauth:grant-type:pre-authorized_code
+      credential_offer:
+        credential_offer:
+          credential_issuer: https://my-domain.example.org/
+          credential_configuration_ids:
+          - template-1
+          grants:
+            urn:ietf:params:oauth:grant-type:pre-authorized_code:
+              pre-authorized_code: example-pre-authorized-code
+      credential_offer_uri:
+        credential_offer_uri: https://my-domain.example.org/openid4vci/credential-offer/offer-1
+      pre_authorized_code: example-pre-authorized-code
+      status: Created
+      tx_code: null
+      delivery_options: null
+  - event: form-url-encoded-credential-offer-created
+    data:
+      offer_id: offer-1
+      form_url_encoded_credential_offer: openid-credential-offer://?credential_offer=%7B%22credential_issuer%22%3A%22https%3A%2F%2Fmy-domain.example.org%2F%22%2C%22credential_configuration_ids%22%3A%5B%22template-1%22%5D%2C%22grants%22%3A%7B%22urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Apre-authorized_code%22%3A%7B%22pre-authorized_code%22%3A%22example-pre-authorized-code%22%7D%7D%7D
+      status: Pending
+  when:
+    command: add-credentials
+    actor: api-client
+    data:
+      offer_id: offer-1
+      credential_ids:
+      - credential-1
+      template_ids:
+      - template-1
+  then:
+    events:
+    - event: credentials-added
+      data:
+        offer_id: offer-1
+        credential_ids:
+        - credential-1
+        credential_offer:
+          credential_offer:
+            credential_issuer: https://my-domain.example.org/
+            credential_configuration_ids:
+            - template-1
+            grants:
+              urn:ietf:params:oauth:grant-type:pre-authorized_code:
+                pre-authorized_code: example-pre-authorized-code
+    - event: form-url-encoded-credential-offer-created
+      data:
+        offer_id: offer-1
+        form_url_encoded_credential_offer: openid-credential-offer://?credential_offer=%7B%22credential_issuer%22%3A%22https%3A%2F%2Fmy-domain.example.org%2F%22%2C%22credential_configuration_ids%22%3A%5B%22template-1%22%5D%2C%22grants%22%3A%7B%22urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Apre-authorized_code%22%3A%7B%22pre-authorized_code%22%3A%22example-pre-authorized-code%22%7D%7D%7D
+        status: Pending
+- name: add-credential-of-offered-template
+  description: The event carries the credentials of the command; a template offered already is offered once.
+  given:
+  - event: credential-offer-created
+    data:
+      offer_id: offer-1
+      grant_types:
+      - urn:ietf:params:oauth:grant-type:pre-authorized_code
+      credential_offer:
+        credential_offer:
+          credential_issuer: https://my-domain.example.org/
+          credential_configuration_ids:
+          - template-1
+          grants:
+            urn:ietf:params:oauth:grant-type:pre-authorized_code:
+              pre-authorized_code: example-pre-authorized-code
+      credential_offer_uri:
+        credential_offer_uri: https://my-domain.example.org/openid4vci/credential-offer/offer-1
+      pre_authorized_code: example-pre-authorized-code
+      status: Created
+      tx_code: null
+      delivery_options: null
+  - event: form-url-encoded-credential-offer-created
+    data:
+      offer_id: offer-1
+      form_url_encoded_credential_offer: openid-credential-offer://?credential_offer=%7B%22credential_issuer%22%3A%22https%3A%2F%2Fmy-domain.example.org%2F%22%2C%22credential_configuration_ids%22%3A%5B%22template-1%22%5D%2C%22grants%22%3A%7B%22urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Apre-authorized_code%22%3A%7B%22pre-authorized_code%22%3A%22example-pre-authorized-code%22%7D%7D%7D
+      status: Pending
+  - event: credentials-added
+    data:
+      offer_id: offer-1
+      credential_ids:
+      - credential-1
+      credential_offer:
+        credential_offer:
+          credential_issuer: https://my-domain.example.org/
+          credential_configuration_ids:
+          - template-1
+          grants:
+            urn:ietf:params:oauth:grant-type:pre-authorized_code:
+              pre-authorized_code: example-pre-authorized-code
+  when:
+    command: add-credentials
+    actor: api-client
+    data:
+      offer_id: offer-1
+      credential_ids:
+      - credential-2
+      template_ids:
+      - template-1
+  then:
+    events:
+    - event: credentials-added
+      data:
+        offer_id: offer-1
+        credential_ids:
+        - credential-2
+        credential_offer:
+          credential_offer:
+            credential_issuer: https://my-domain.example.org/
+            credential_configuration_ids:
+            - template-1
+            grants:
+              urn:ietf:params:oauth:grant-type:pre-authorized_code:
+                pre-authorized_code: example-pre-authorized-code
+    - event: form-url-encoded-credential-offer-created
+      data:
+        offer_id: offer-1
+        form_url_encoded_credential_offer: openid-credential-offer://?credential_offer=%7B%22credential_issuer%22%3A%22https%3A%2F%2Fmy-domain.example.org%2F%22%2C%22credential_configuration_ids%22%3A%5B%22template-1%22%5D%2C%22grants%22%3A%7B%22urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Apre-authorized_code%22%3A%7B%22pre-authorized_code%22%3A%22example-pre-authorized-code%22%7D%7D%7D
+        status: Pending
+- name: add-credential-to-unknown-offer
+  given: []
+  when:
+    command: add-credentials
+    actor: api-client
+    data:
+      offer_id: offer-1
+      credential_ids:
+      - credential-1
+      template_ids:
+      - template-1
+  then:
+    rejection:
+      invariant: offer-created
+- name: send-offer-by-email
+  description: 'Nothing is sent: the event asks for an email, which a subscriber to the integration event sends.'
+  given:
+  - event: credential-offer-created
+    data:
+      offer_id: offer-1
+      grant_types:
+      - urn:ietf:params:oauth:grant-type:pre-authorized_code
+      credential_offer:
+        credential_offer:
+          credential_issuer: https://my-domain.example.org/
+          credential_configuration_ids:
+          - template-1
+          grants:
+            urn:ietf:params:oauth:grant-type:pre-authorized_code:
+              pre-authorized_code: example-pre-authorized-code
+      credential_offer_uri:
+        credential_offer_uri: https://my-domain.example.org/openid4vci/credential-offer/offer-1
+      pre_authorized_code: example-pre-authorized-code
+      status: Created
+      tx_code: null
+      delivery_options: null
+  - event: form-url-encoded-credential-offer-created
+    data:
+      offer_id: offer-1
+      form_url_encoded_credential_offer: openid-credential-offer://?credential_offer=%7B%22credential_issuer%22%3A%22https%3A%2F%2Fmy-domain.example.org%2F%22%2C%22credential_configuration_ids%22%3A%5B%22template-1%22%5D%2C%22grants%22%3A%7B%22urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Apre-authorized_code%22%3A%7B%22pre-authorized_code%22%3A%22example-pre-authorized-code%22%7D%7D%7D
+      status: Pending
+  when:
+    command: send-credential-offer
+    actor: api-client
+    data:
+      offer_id: offer-1
+      delivery_method:
+        recipientEmail: holder@example.org
+  then:
+    events:
+    - event: credential-offer-email-sent
+      data:
+        offer_id: offer-1
+        recipient_email: holder@example.org
+        form_url_encoded_credential_offer: openid-credential-offer://?credential_offer=%7B%22credential_issuer%22%3A%22https%3A%2F%2Fmy-domain.example.org%2F%22%2C%22credential_configuration_ids%22%3A%5B%22template-1%22%5D%2C%22grants%22%3A%7B%22urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Apre-authorized_code%22%3A%7B%22pre-authorized_code%22%3A%22example-pre-authorized-code%22%7D%7D%7D
+        offer_link: https://my-domain.example.org/public/offers/offer-1
+        status: Pending
+- name: send-offer-to-wallet
+  description: The credential offer string is sent with `GET` to the wallet's URL joined with `credential_offer`.
+  given:
+  - event: credential-offer-created
+    data:
+      offer_id: offer-1
+      grant_types:
+      - urn:ietf:params:oauth:grant-type:pre-authorized_code
+      credential_offer:
+        credential_offer:
+          credential_issuer: https://my-domain.example.org/
+          credential_configuration_ids:
+          - template-1
+          grants:
+            urn:ietf:params:oauth:grant-type:pre-authorized_code:
+              pre-authorized_code: example-pre-authorized-code
+      credential_offer_uri:
+        credential_offer_uri: https://my-domain.example.org/openid4vci/credential-offer/offer-1
+      pre_authorized_code: example-pre-authorized-code
+      status: Created
+      tx_code: null
+      delivery_options: null
+  - event: form-url-encoded-credential-offer-created
+    data:
+      offer_id: offer-1
+      form_url_encoded_credential_offer: openid-credential-offer://?credential_offer=%7B%22credential_issuer%22%3A%22https%3A%2F%2Fmy-domain.example.org%2F%22%2C%22credential_configuration_ids%22%3A%5B%22template-1%22%5D%2C%22grants%22%3A%7B%22urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Apre-authorized_code%22%3A%7B%22pre-authorized_code%22%3A%22example-pre-authorized-code%22%7D%7D%7D
+      status: Pending
+  when:
+    command: send-credential-offer
+    actor: api-client
+    data:
+      offer_id: offer-1
+      delivery_method:
+        targetUrl: <URL of the wallet>
+  then:
+    events:
+    - event: credential-offer-sent
+      data:
+        offer_id: offer-1
+        target_url: <URL of the wallet>
+        status: Pending
+- name: send-offer-to-wallet-refusing-it
+  given:
+  - event: credential-offer-created
+    data:
+      offer_id: offer-1
+      grant_types:
+      - urn:ietf:params:oauth:grant-type:pre-authorized_code
+      credential_offer:
+        credential_offer:
+          credential_issuer: https://my-domain.example.org/
+          credential_configuration_ids:
+          - template-1
+          grants:
+            urn:ietf:params:oauth:grant-type:pre-authorized_code:
+              pre-authorized_code: example-pre-authorized-code
+      credential_offer_uri:
+        credential_offer_uri: https://my-domain.example.org/openid4vci/credential-offer/offer-1
+      pre_authorized_code: example-pre-authorized-code
+      status: Created
+      tx_code: null
+      delivery_options: null
+  - event: form-url-encoded-credential-offer-created
+    data:
+      offer_id: offer-1
+      form_url_encoded_credential_offer: openid-credential-offer://?credential_offer=%7B%22credential_issuer%22%3A%22https%3A%2F%2Fmy-domain.example.org%2F%22%2C%22credential_configuration_ids%22%3A%5B%22template-1%22%5D%2C%22grants%22%3A%7B%22urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Apre-authorized_code%22%3A%7B%22pre-authorized_code%22%3A%22example-pre-authorized-code%22%7D%7D%7D
+      status: Pending
+  when:
+    command: send-credential-offer
+    actor: api-client
+    data:
+      offer_id: offer-1
+      delivery_method:
+        targetUrl: <URL of a wallet answering 404>
+  then:
+    rejection:
+      invariant: offer-accepted
+- name: send-offer-to-unreachable-wallet
+  given:
+  - event: credential-offer-created
+    data:
+      offer_id: offer-1
+      grant_types:
+      - urn:ietf:params:oauth:grant-type:pre-authorized_code
+      credential_offer:
+        credential_offer:
+          credential_issuer: https://my-domain.example.org/
+          credential_configuration_ids:
+          - template-1
+          grants:
+            urn:ietf:params:oauth:grant-type:pre-authorized_code:
+              pre-authorized_code: example-pre-authorized-code
+      credential_offer_uri:
+        credential_offer_uri: https://my-domain.example.org/openid4vci/credential-offer/offer-1
+      pre_authorized_code: example-pre-authorized-code
+      status: Created
+      tx_code: null
+      delivery_options: null
+  - event: form-url-encoded-credential-offer-created
+    data:
+      offer_id: offer-1
+      form_url_encoded_credential_offer: openid-credential-offer://?credential_offer=%7B%22credential_issuer%22%3A%22https%3A%2F%2Fmy-domain.example.org%2F%22%2C%22credential_configuration_ids%22%3A%5B%22template-1%22%5D%2C%22grants%22%3A%7B%22urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Apre-authorized_code%22%3A%7B%22pre-authorized_code%22%3A%22example-pre-authorized-code%22%7D%7D%7D
+      status: Pending
+  when:
+    command: send-credential-offer
+    actor: api-client
+    data:
+      offer_id: offer-1
+      delivery_method:
+        targetUrl: <URL of an unreachable wallet>
+  then:
+    rejection:
+      invariant: offer-delivered
+- name: send-offer-to-url-without-path
+  description: A URL that cannot be a base, such as a URN, cannot take `credential_offer`.
+  given:
+  - event: credential-offer-created
+    data:
+      offer_id: offer-1
+      grant_types:
+      - urn:ietf:params:oauth:grant-type:pre-authorized_code
+      credential_offer:
+        credential_offer:
+          credential_issuer: https://my-domain.example.org/
+          credential_configuration_ids:
+          - template-1
+          grants:
+            urn:ietf:params:oauth:grant-type:pre-authorized_code:
+              pre-authorized_code: example-pre-authorized-code
+      credential_offer_uri:
+        credential_offer_uri: https://my-domain.example.org/openid4vci/credential-offer/offer-1
+      pre_authorized_code: example-pre-authorized-code
+      status: Created
+      tx_code: null
+      delivery_options: null
+  - event: form-url-encoded-credential-offer-created
+    data:
+      offer_id: offer-1
+      form_url_encoded_credential_offer: openid-credential-offer://?credential_offer=%7B%22credential_issuer%22%3A%22https%3A%2F%2Fmy-domain.example.org%2F%22%2C%22credential_configuration_ids%22%3A%5B%22template-1%22%5D%2C%22grants%22%3A%7B%22urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Apre-authorized_code%22%3A%7B%22pre-authorized_code%22%3A%22example-pre-authorized-code%22%7D%7D%7D
+      status: Pending
+  when:
+    command: send-credential-offer
+    actor: api-client
+    data:
+      offer_id: offer-1
+      delivery_method:
+        targetUrl: urn:example:wallet
+  then:
+    rejection:
+      invariant: target-url-joinable
+- name: send-unknown-offer
+  given: []
+  when:
+    command: send-credential-offer
+    actor: api-client
+    data:
+      offer_id: offer-1
+      delivery_method:
+        recipientEmail: holder@example.org
+  then:
+    rejection:
+      invariant: offer-created
+- name: verify-credential-request
+  description: The holder is the DID of the key that signed the key proof.
+  given:
+  - event: credential-offer-created
+    data:
+      offer_id: offer-1
+      grant_types:
+      - urn:ietf:params:oauth:grant-type:pre-authorized_code
+      credential_offer:
+        credential_offer:
+          credential_issuer: https://my-domain.example.org/
+          credential_configuration_ids:
+          - template-1
+          grants:
+            urn:ietf:params:oauth:grant-type:pre-authorized_code:
+              pre-authorized_code: example-pre-authorized-code
+      credential_offer_uri:
+        credential_offer_uri: https://my-domain.example.org/openid4vci/credential-offer/offer-1
+      pre_authorized_code: example-pre-authorized-code
+      status: Created
+      tx_code: null
+      delivery_options: null
+  - event: form-url-encoded-credential-offer-created
+    data:
+      offer_id: offer-1
+      form_url_encoded_credential_offer: openid-credential-offer://?credential_offer=%7B%22credential_issuer%22%3A%22https%3A%2F%2Fmy-domain.example.org%2F%22%2C%22credential_configuration_ids%22%3A%5B%22template-1%22%5D%2C%22grants%22%3A%7B%22urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Apre-authorized_code%22%3A%7B%22pre-authorized_code%22%3A%22example-pre-authorized-code%22%7D%7D%7D
+      status: Pending
+  - event: credentials-added
+    data:
+      offer_id: offer-1
+      credential_ids:
+      - credential-1
+      credential_offer:
+        credential_offer:
+          credential_issuer: https://my-domain.example.org/
+          credential_configuration_ids:
+          - template-1
+          grants:
+            urn:ietf:params:oauth:grant-type:pre-authorized_code:
+              pre-authorized_code: example-pre-authorized-code
+  when:
+    command: verify-credential-request
+    actor: wallet
+    data:
+      offer_id: offer-1
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        credential_configurations_supported:
+          template-1:
+            format: vc+sd-jwt
+            credential_definition:
+              type:
+              - VerifiableCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+      credential_request:
+        credential_configuration_id: template-1
+        proofs:
+          jwt:
+          - <key proof of the holder>
+      is_public_offer: false
+  then:
+    events:
+    - event: credential-request-verified
+      data:
+        offer_id: offer-1
+        subject_id: <DID of the holder>
+- name: verify-credential-request-of-the-holder-again
+  given:
+  - event: credential-offer-created
+    data:
+      offer_id: offer-1
+      grant_types:
+      - urn:ietf:params:oauth:grant-type:pre-authorized_code
+      credential_offer:
+        credential_offer:
+          credential_issuer: https://my-domain.example.org/
+          credential_configuration_ids:
+          - template-1
+          grants:
+            urn:ietf:params:oauth:grant-type:pre-authorized_code:
+              pre-authorized_code: example-pre-authorized-code
+      credential_offer_uri:
+        credential_offer_uri: https://my-domain.example.org/openid4vci/credential-offer/offer-1
+      pre_authorized_code: example-pre-authorized-code
+      status: Created
+      tx_code: null
+      delivery_options: null
+  - event: form-url-encoded-credential-offer-created
+    data:
+      offer_id: offer-1
+      form_url_encoded_credential_offer: openid-credential-offer://?credential_offer=%7B%22credential_issuer%22%3A%22https%3A%2F%2Fmy-domain.example.org%2F%22%2C%22credential_configuration_ids%22%3A%5B%22template-1%22%5D%2C%22grants%22%3A%7B%22urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Apre-authorized_code%22%3A%7B%22pre-authorized_code%22%3A%22example-pre-authorized-code%22%7D%7D%7D
+      status: Pending
+  - event: credentials-added
+    data:
+      offer_id: offer-1
+      credential_ids:
+      - credential-1
+      credential_offer:
+        credential_offer:
+          credential_issuer: https://my-domain.example.org/
+          credential_configuration_ids:
+          - template-1
+          grants:
+            urn:ietf:params:oauth:grant-type:pre-authorized_code:
+              pre-authorized_code: example-pre-authorized-code
+  - event: credential-request-verified
+    data:
+      offer_id: offer-1
+      subject_id: <DID of the holder>
+  when:
+    command: verify-credential-request
+    actor: wallet
+    data:
+      offer_id: offer-1
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        credential_configurations_supported:
+          template-1:
+            format: vc+sd-jwt
+            credential_definition:
+              type:
+              - VerifiableCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+      credential_request:
+        credential_configuration_id: template-1
+        proofs:
+          jwt:
+          - <key proof of the holder>
+      is_public_offer: false
+  then:
+    events:
+    - event: credential-request-verified
+      data:
+        offer_id: offer-1
+        subject_id: <DID of the holder>
+- name: verify-credential-request-of-another-holder
+  description: An offer belongs to the holder of its first verified credential request.
+  given:
+  - event: credential-offer-created
+    data:
+      offer_id: offer-1
+      grant_types:
+      - urn:ietf:params:oauth:grant-type:pre-authorized_code
+      credential_offer:
+        credential_offer:
+          credential_issuer: https://my-domain.example.org/
+          credential_configuration_ids:
+          - template-1
+          grants:
+            urn:ietf:params:oauth:grant-type:pre-authorized_code:
+              pre-authorized_code: example-pre-authorized-code
+      credential_offer_uri:
+        credential_offer_uri: https://my-domain.example.org/openid4vci/credential-offer/offer-1
+      pre_authorized_code: example-pre-authorized-code
+      status: Created
+      tx_code: null
+      delivery_options: null
+  - event: form-url-encoded-credential-offer-created
+    data:
+      offer_id: offer-1
+      form_url_encoded_credential_offer: openid-credential-offer://?credential_offer=%7B%22credential_issuer%22%3A%22https%3A%2F%2Fmy-domain.example.org%2F%22%2C%22credential_configuration_ids%22%3A%5B%22template-1%22%5D%2C%22grants%22%3A%7B%22urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Apre-authorized_code%22%3A%7B%22pre-authorized_code%22%3A%22example-pre-authorized-code%22%7D%7D%7D
+      status: Pending
+  - event: credentials-added
+    data:
+      offer_id: offer-1
+      credential_ids:
+      - credential-1
+      credential_offer:
+        credential_offer:
+          credential_issuer: https://my-domain.example.org/
+          credential_configuration_ids:
+          - template-1
+          grants:
+            urn:ietf:params:oauth:grant-type:pre-authorized_code:
+              pre-authorized_code: example-pre-authorized-code
+  - event: credential-request-verified
+    data:
+      offer_id: offer-1
+      subject_id: <DID of the holder>
+  when:
+    command: verify-credential-request
+    actor: wallet
+    data:
+      offer_id: offer-1
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        credential_configurations_supported:
+          template-1:
+            format: vc+sd-jwt
+            credential_definition:
+              type:
+              - VerifiableCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+      credential_request:
+        credential_configuration_id: template-1
+        proofs:
+          jwt:
+          - <key proof of another holder>
+      is_public_offer: false
+  then:
+    rejection:
+      invariant: holder-unchanged
+- name: verify-credential-request-of-another-holder-for-public-offer
+  description: A public offer is redeemed by any holder; the offer records the last one.
+  given:
+  - event: credential-offer-created
+    data:
+      offer_id: offer-1
+      grant_types:
+      - urn:ietf:params:oauth:grant-type:pre-authorized_code
+      credential_offer:
+        credential_offer:
+          credential_issuer: https://my-domain.example.org/
+          credential_configuration_ids:
+          - template-1
+          grants:
+            urn:ietf:params:oauth:grant-type:pre-authorized_code:
+              pre-authorized_code: example-pre-authorized-code
+      credential_offer_uri:
+        credential_offer_uri: https://my-domain.example.org/openid4vci/credential-offer/offer-1
+      pre_authorized_code: example-pre-authorized-code
+      status: Created
+      tx_code: null
+      delivery_options: null
+  - event: form-url-encoded-credential-offer-created
+    data:
+      offer_id: offer-1
+      form_url_encoded_credential_offer: openid-credential-offer://?credential_offer=%7B%22credential_issuer%22%3A%22https%3A%2F%2Fmy-domain.example.org%2F%22%2C%22credential_configuration_ids%22%3A%5B%22template-1%22%5D%2C%22grants%22%3A%7B%22urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Apre-authorized_code%22%3A%7B%22pre-authorized_code%22%3A%22example-pre-authorized-code%22%7D%7D%7D
+      status: Pending
+  - event: credentials-added
+    data:
+      offer_id: offer-1
+      credential_ids:
+      - credential-1
+      credential_offer:
+        credential_offer:
+          credential_issuer: https://my-domain.example.org/
+          credential_configuration_ids:
+          - template-1
+          grants:
+            urn:ietf:params:oauth:grant-type:pre-authorized_code:
+              pre-authorized_code: example-pre-authorized-code
+  - event: credential-request-verified
+    data:
+      offer_id: offer-1
+      subject_id: <DID of the holder>
+  when:
+    command: verify-credential-request
+    actor: wallet
+    data:
+      offer_id: offer-1
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        credential_configurations_supported:
+          template-1:
+            format: vc+sd-jwt
+            credential_definition:
+              type:
+              - VerifiableCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+      credential_request:
+        credential_configuration_id: template-1
+        proofs:
+          jwt:
+          - <key proof of another holder>
+      is_public_offer: true
+  then:
+    events:
+    - event: credential-request-verified
+      data:
+        offer_id: offer-1
+        subject_id: <DID of another holder>
+- name: verify-credential-request-without-proofs
+  given:
+  - event: credential-offer-created
+    data:
+      offer_id: offer-1
+      grant_types:
+      - urn:ietf:params:oauth:grant-type:pre-authorized_code
+      credential_offer:
+        credential_offer:
+          credential_issuer: https://my-domain.example.org/
+          credential_configuration_ids:
+          - template-1
+          grants:
+            urn:ietf:params:oauth:grant-type:pre-authorized_code:
+              pre-authorized_code: example-pre-authorized-code
+      credential_offer_uri:
+        credential_offer_uri: https://my-domain.example.org/openid4vci/credential-offer/offer-1
+      pre_authorized_code: example-pre-authorized-code
+      status: Created
+      tx_code: null
+      delivery_options: null
+  - event: form-url-encoded-credential-offer-created
+    data:
+      offer_id: offer-1
+      form_url_encoded_credential_offer: openid-credential-offer://?credential_offer=%7B%22credential_issuer%22%3A%22https%3A%2F%2Fmy-domain.example.org%2F%22%2C%22credential_configuration_ids%22%3A%5B%22template-1%22%5D%2C%22grants%22%3A%7B%22urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Apre-authorized_code%22%3A%7B%22pre-authorized_code%22%3A%22example-pre-authorized-code%22%7D%7D%7D
+      status: Pending
+  - event: credentials-added
+    data:
+      offer_id: offer-1
+      credential_ids:
+      - credential-1
+      credential_offer:
+        credential_offer:
+          credential_issuer: https://my-domain.example.org/
+          credential_configuration_ids:
+          - template-1
+          grants:
+            urn:ietf:params:oauth:grant-type:pre-authorized_code:
+              pre-authorized_code: example-pre-authorized-code
+  when:
+    command: verify-credential-request
+    actor: wallet
+    data:
+      offer_id: offer-1
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        credential_configurations_supported:
+          template-1:
+            format: vc+sd-jwt
+            credential_definition:
+              type:
+              - VerifiableCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+      credential_request:
+        credential_configuration_id: template-1
+      is_public_offer: false
+  then:
+    rejection:
+      invariant: proof-given
+- name: verify-credential-request-with-proof-for-another-issuer
+  description: A key proof's `aud` must be the credential issuer.
+  given:
+  - event: credential-offer-created
+    data:
+      offer_id: offer-1
+      grant_types:
+      - urn:ietf:params:oauth:grant-type:pre-authorized_code
+      credential_offer:
+        credential_offer:
+          credential_issuer: https://my-domain.example.org/
+          credential_configuration_ids:
+          - template-1
+          grants:
+            urn:ietf:params:oauth:grant-type:pre-authorized_code:
+              pre-authorized_code: example-pre-authorized-code
+      credential_offer_uri:
+        credential_offer_uri: https://my-domain.example.org/openid4vci/credential-offer/offer-1
+      pre_authorized_code: example-pre-authorized-code
+      status: Created
+      tx_code: null
+      delivery_options: null
+  - event: form-url-encoded-credential-offer-created
+    data:
+      offer_id: offer-1
+      form_url_encoded_credential_offer: openid-credential-offer://?credential_offer=%7B%22credential_issuer%22%3A%22https%3A%2F%2Fmy-domain.example.org%2F%22%2C%22credential_configuration_ids%22%3A%5B%22template-1%22%5D%2C%22grants%22%3A%7B%22urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Apre-authorized_code%22%3A%7B%22pre-authorized_code%22%3A%22example-pre-authorized-code%22%7D%7D%7D
+      status: Pending
+  - event: credentials-added
+    data:
+      offer_id: offer-1
+      credential_ids:
+      - credential-1
+      credential_offer:
+        credential_offer:
+          credential_issuer: https://my-domain.example.org/
+          credential_configuration_ids:
+          - template-1
+          grants:
+            urn:ietf:params:oauth:grant-type:pre-authorized_code:
+              pre-authorized_code: example-pre-authorized-code
+  when:
+    command: verify-credential-request
+    actor: wallet
+    data:
+      offer_id: offer-1
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        credential_configurations_supported:
+          template-1:
+            format: vc+sd-jwt
+            credential_definition:
+              type:
+              - VerifiableCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+      credential_request:
+        credential_configuration_id: template-1
+        proofs:
+          jwt:
+          - <key proof of the holder for another issuer>
+      is_public_offer: false
+  then:
+    rejection:
+      invariant: proof-valid
+- name: verify-credential-request-with-proof-naming-its-key-by-jwk
+  description: The configurations bind to DIDs, so a key proof must name its key by `kid`.
+  given:
+  - event: credential-offer-created
+    data:
+      offer_id: offer-1
+      grant_types:
+      - urn:ietf:params:oauth:grant-type:pre-authorized_code
+      credential_offer:
+        credential_offer:
+          credential_issuer: https://my-domain.example.org/
+          credential_configuration_ids:
+          - template-1
+          grants:
+            urn:ietf:params:oauth:grant-type:pre-authorized_code:
+              pre-authorized_code: example-pre-authorized-code
+      credential_offer_uri:
+        credential_offer_uri: https://my-domain.example.org/openid4vci/credential-offer/offer-1
+      pre_authorized_code: example-pre-authorized-code
+      status: Created
+      tx_code: null
+      delivery_options: null
+  - event: form-url-encoded-credential-offer-created
+    data:
+      offer_id: offer-1
+      form_url_encoded_credential_offer: openid-credential-offer://?credential_offer=%7B%22credential_issuer%22%3A%22https%3A%2F%2Fmy-domain.example.org%2F%22%2C%22credential_configuration_ids%22%3A%5B%22template-1%22%5D%2C%22grants%22%3A%7B%22urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Apre-authorized_code%22%3A%7B%22pre-authorized_code%22%3A%22example-pre-authorized-code%22%7D%7D%7D
+      status: Pending
+  - event: credentials-added
+    data:
+      offer_id: offer-1
+      credential_ids:
+      - credential-1
+      credential_offer:
+        credential_offer:
+          credential_issuer: https://my-domain.example.org/
+          credential_configuration_ids:
+          - template-1
+          grants:
+            urn:ietf:params:oauth:grant-type:pre-authorized_code:
+              pre-authorized_code: example-pre-authorized-code
+  when:
+    command: verify-credential-request
+    actor: wallet
+    data:
+      offer_id: offer-1
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        credential_configurations_supported:
+          template-1:
+            format: vc+sd-jwt
+            credential_definition:
+              type:
+              - VerifiableCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+      credential_request:
+        credential_configuration_id: template-1
+        proofs:
+          jwt:
+          - <key proof of the holder naming its key by jwk>
+      is_public_offer: false
+  then:
+    rejection:
+      invariant: proof-valid
+- name: verify-credential-request-for-template-without-configuration
+  description: A template of the offer whose configuration the metadata no longer have fails the proof check.
+  given:
+  - event: credential-offer-created
+    data:
+      offer_id: offer-1
+      grant_types:
+      - urn:ietf:params:oauth:grant-type:pre-authorized_code
+      credential_offer:
+        credential_offer:
+          credential_issuer: https://my-domain.example.org/
+          credential_configuration_ids:
+          - template-1
+          grants:
+            urn:ietf:params:oauth:grant-type:pre-authorized_code:
+              pre-authorized_code: example-pre-authorized-code
+      credential_offer_uri:
+        credential_offer_uri: https://my-domain.example.org/openid4vci/credential-offer/offer-1
+      pre_authorized_code: example-pre-authorized-code
+      status: Created
+      tx_code: null
+      delivery_options: null
+  - event: form-url-encoded-credential-offer-created
+    data:
+      offer_id: offer-1
+      form_url_encoded_credential_offer: openid-credential-offer://?credential_offer=%7B%22credential_issuer%22%3A%22https%3A%2F%2Fmy-domain.example.org%2F%22%2C%22credential_configuration_ids%22%3A%5B%22template-1%22%5D%2C%22grants%22%3A%7B%22urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Apre-authorized_code%22%3A%7B%22pre-authorized_code%22%3A%22example-pre-authorized-code%22%7D%7D%7D
+      status: Pending
+  - event: credentials-added
+    data:
+      offer_id: offer-1
+      credential_ids:
+      - credential-1
+      credential_offer:
+        credential_offer:
+          credential_issuer: https://my-domain.example.org/
+          credential_configuration_ids:
+          - template-1
+          grants:
+            urn:ietf:params:oauth:grant-type:pre-authorized_code:
+              pre-authorized_code: example-pre-authorized-code
+  when:
+    command: verify-credential-request
+    actor: wallet
+    data:
+      offer_id: offer-1
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        credential_configurations_supported: {}
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+      credential_request:
+        credential_configuration_id: template-1
+        proofs:
+          jwt:
+          - <key proof of the holder>
+      is_public_offer: false
+  then:
+    rejection:
+      invariant: proof-valid
+- name: verify-credential-request-for-template-not-offered
+  given:
+  - event: credential-offer-created
+    data:
+      offer_id: offer-1
+      grant_types:
+      - urn:ietf:params:oauth:grant-type:pre-authorized_code
+      credential_offer:
+        credential_offer:
+          credential_issuer: https://my-domain.example.org/
+          credential_configuration_ids:
+          - template-1
+          grants:
+            urn:ietf:params:oauth:grant-type:pre-authorized_code:
+              pre-authorized_code: example-pre-authorized-code
+      credential_offer_uri:
+        credential_offer_uri: https://my-domain.example.org/openid4vci/credential-offer/offer-1
+      pre_authorized_code: example-pre-authorized-code
+      status: Created
+      tx_code: null
+      delivery_options: null
+  - event: form-url-encoded-credential-offer-created
+    data:
+      offer_id: offer-1
+      form_url_encoded_credential_offer: openid-credential-offer://?credential_offer=%7B%22credential_issuer%22%3A%22https%3A%2F%2Fmy-domain.example.org%2F%22%2C%22credential_configuration_ids%22%3A%5B%22template-1%22%5D%2C%22grants%22%3A%7B%22urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Apre-authorized_code%22%3A%7B%22pre-authorized_code%22%3A%22example-pre-authorized-code%22%7D%7D%7D
+      status: Pending
+  - event: credentials-added
+    data:
+      offer_id: offer-1
+      credential_ids:
+      - credential-1
+      credential_offer:
+        credential_offer:
+          credential_issuer: https://my-domain.example.org/
+          credential_configuration_ids:
+          - template-1
+          grants:
+            urn:ietf:params:oauth:grant-type:pre-authorized_code:
+              pre-authorized_code: example-pre-authorized-code
+  when:
+    command: verify-credential-request
+    actor: wallet
+    data:
+      offer_id: offer-1
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        credential_configurations_supported:
+          template-1:
+            format: vc+sd-jwt
+            credential_definition:
+              type:
+              - VerifiableCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+          template-2:
+            format: vc+sd-jwt
+            credential_definition:
+              type:
+              - VerifiableCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+      credential_request:
+        credential_configuration_id: template-2
+        proofs:
+          jwt:
+          - <key proof of the holder>
+      is_public_offer: false
+  then:
+    rejection:
+      invariant: configuration-offered
+- name: verify-credential-request-by-credential-identifier
+  given:
+  - event: credential-offer-created
+    data:
+      offer_id: offer-1
+      grant_types:
+      - urn:ietf:params:oauth:grant-type:pre-authorized_code
+      credential_offer:
+        credential_offer:
+          credential_issuer: https://my-domain.example.org/
+          credential_configuration_ids:
+          - template-1
+          grants:
+            urn:ietf:params:oauth:grant-type:pre-authorized_code:
+              pre-authorized_code: example-pre-authorized-code
+      credential_offer_uri:
+        credential_offer_uri: https://my-domain.example.org/openid4vci/credential-offer/offer-1
+      pre_authorized_code: example-pre-authorized-code
+      status: Created
+      tx_code: null
+      delivery_options: null
+  - event: form-url-encoded-credential-offer-created
+    data:
+      offer_id: offer-1
+      form_url_encoded_credential_offer: openid-credential-offer://?credential_offer=%7B%22credential_issuer%22%3A%22https%3A%2F%2Fmy-domain.example.org%2F%22%2C%22credential_configuration_ids%22%3A%5B%22template-1%22%5D%2C%22grants%22%3A%7B%22urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Apre-authorized_code%22%3A%7B%22pre-authorized_code%22%3A%22example-pre-authorized-code%22%7D%7D%7D
+      status: Pending
+  - event: credentials-added
+    data:
+      offer_id: offer-1
+      credential_ids:
+      - credential-1
+      credential_offer:
+        credential_offer:
+          credential_issuer: https://my-domain.example.org/
+          credential_configuration_ids:
+          - template-1
+          grants:
+            urn:ietf:params:oauth:grant-type:pre-authorized_code:
+              pre-authorized_code: example-pre-authorized-code
+  when:
+    command: verify-credential-request
+    actor: wallet
+    data:
+      offer_id: offer-1
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        credential_configurations_supported:
+          template-1:
+            format: vc+sd-jwt
+            credential_definition:
+              type:
+              - VerifiableCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+      credential_request:
+        credential_identifier: template-1
+        proofs:
+          jwt:
+          - <key proof of the holder>
+      is_public_offer: false
+  then:
+    rejection:
+      invariant: credential-configuration-id-requested
+- name: verify-credential-request-for-unknown-offer
+  given: []
+  when:
+    command: verify-credential-request
+    actor: wallet
+    data:
+      offer_id: offer-1
+      credential_issuer_metadata:
+        credential_issuer: https://my-domain.example.org/
+        credential_endpoint: https://my-domain.example.org/openid4vci/credential
+        credential_configurations_supported:
+          template-1:
+            format: vc+sd-jwt
+            credential_definition:
+              type:
+              - VerifiableCredential
+            cryptographic_binding_methods_supported:
+            - did:jwk
+            - did:key
+            credential_signing_alg_values_supported:
+            - EdDSA
+            proof_types_supported:
+              jwt:
+                proof_signing_alg_values_supported:
+                - EdDSA
+                - ES256
+      authorization_server_metadata:
+        issuer: https://my-domain.example.org/
+      credential_request:
+        credential_configuration_id: template-1
+        proofs:
+          jwt:
+          - <key proof of the holder>
+      is_public_offer: false
+  then:
+    rejection:
+      invariant: offer-created
+- name: create-credential-response
+  given:
+  - event: credential-offer-created
+    data:
+      offer_id: offer-1
+      grant_types:
+      - urn:ietf:params:oauth:grant-type:pre-authorized_code
+      credential_offer:
+        credential_offer:
+          credential_issuer: https://my-domain.example.org/
+          credential_configuration_ids:
+          - template-1
+          grants:
+            urn:ietf:params:oauth:grant-type:pre-authorized_code:
+              pre-authorized_code: example-pre-authorized-code
+      credential_offer_uri:
+        credential_offer_uri: https://my-domain.example.org/openid4vci/credential-offer/offer-1
+      pre_authorized_code: example-pre-authorized-code
+      status: Created
+      tx_code: null
+      delivery_options: null
+  - event: form-url-encoded-credential-offer-created
+    data:
+      offer_id: offer-1
+      form_url_encoded_credential_offer: openid-credential-offer://?credential_offer=%7B%22credential_issuer%22%3A%22https%3A%2F%2Fmy-domain.example.org%2F%22%2C%22credential_configuration_ids%22%3A%5B%22template-1%22%5D%2C%22grants%22%3A%7B%22urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Apre-authorized_code%22%3A%7B%22pre-authorized_code%22%3A%22example-pre-authorized-code%22%7D%7D%7D
+      status: Pending
+  - event: credentials-added
+    data:
+      offer_id: offer-1
+      credential_ids:
+      - credential-1
+      credential_offer:
+        credential_offer:
+          credential_issuer: https://my-domain.example.org/
+          credential_configuration_ids:
+          - template-1
+          grants:
+            urn:ietf:params:oauth:grant-type:pre-authorized_code:
+              pre-authorized_code: example-pre-authorized-code
+  - event: credential-request-verified
+    data:
+      offer_id: offer-1
+      subject_id: <DID of the holder>
+  when:
+    command: create-credential-response
+    actor: wallet
+    data:
+      offer_id: offer-1
+      signed_credentials:
+      - - example-signed-credential-1
+        - notification-1
+  then:
+    events:
+    - event: credential-response-created
+      data:
+        offer_id: offer-1
+        credential_response:
+          credentials:
+          - credential: example-signed-credential-1
+          notification_id: notification-1
+        status: Issued
+- name: create-credential-response-of-two-credentials
+  description: Of several credentials, only the last one is in the response.
+  given:
+  - event: credential-offer-created
+    data:
+      offer_id: offer-1
+      grant_types:
+      - urn:ietf:params:oauth:grant-type:pre-authorized_code
+      credential_offer:
+        credential_offer:
+          credential_issuer: https://my-domain.example.org/
+          credential_configuration_ids:
+          - template-1
+          grants:
+            urn:ietf:params:oauth:grant-type:pre-authorized_code:
+              pre-authorized_code: example-pre-authorized-code
+      credential_offer_uri:
+        credential_offer_uri: https://my-domain.example.org/openid4vci/credential-offer/offer-1
+      pre_authorized_code: example-pre-authorized-code
+      status: Created
+      tx_code: null
+      delivery_options: null
+  - event: form-url-encoded-credential-offer-created
+    data:
+      offer_id: offer-1
+      form_url_encoded_credential_offer: openid-credential-offer://?credential_offer=%7B%22credential_issuer%22%3A%22https%3A%2F%2Fmy-domain.example.org%2F%22%2C%22credential_configuration_ids%22%3A%5B%22template-1%22%5D%2C%22grants%22%3A%7B%22urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Apre-authorized_code%22%3A%7B%22pre-authorized_code%22%3A%22example-pre-authorized-code%22%7D%7D%7D
+      status: Pending
+  - event: credentials-added
+    data:
+      offer_id: offer-1
+      credential_ids:
+      - credential-1
+      credential_offer:
+        credential_offer:
+          credential_issuer: https://my-domain.example.org/
+          credential_configuration_ids:
+          - template-1
+          grants:
+            urn:ietf:params:oauth:grant-type:pre-authorized_code:
+              pre-authorized_code: example-pre-authorized-code
+  - event: credential-request-verified
+    data:
+      offer_id: offer-1
+      subject_id: <DID of the holder>
+  when:
+    command: create-credential-response
+    actor: wallet
+    data:
+      offer_id: offer-1
+      signed_credentials:
+      - - example-signed-credential-1
+        - notification-1
+      - - example-signed-credential-2
+        - notification-2
+  then:
+    events:
+    - event: credential-response-created
+      data:
+        offer_id: offer-1
+        credential_response:
+          credentials:
+          - credential: example-signed-credential-2
+          notification_id: notification-2
+        status: Issued
+- name: create-credential-response-of-non-string-credential
+  description: A credential that is no string is answered as the empty string.
+  given:
+  - event: credential-offer-created
+    data:
+      offer_id: offer-1
+      grant_types:
+      - urn:ietf:params:oauth:grant-type:pre-authorized_code
+      credential_offer:
+        credential_offer:
+          credential_issuer: https://my-domain.example.org/
+          credential_configuration_ids:
+          - template-1
+          grants:
+            urn:ietf:params:oauth:grant-type:pre-authorized_code:
+              pre-authorized_code: example-pre-authorized-code
+      credential_offer_uri:
+        credential_offer_uri: https://my-domain.example.org/openid4vci/credential-offer/offer-1
+      pre_authorized_code: example-pre-authorized-code
+      status: Created
+      tx_code: null
+      delivery_options: null
+  - event: form-url-encoded-credential-offer-created
+    data:
+      offer_id: offer-1
+      form_url_encoded_credential_offer: openid-credential-offer://?credential_offer=%7B%22credential_issuer%22%3A%22https%3A%2F%2Fmy-domain.example.org%2F%22%2C%22credential_configuration_ids%22%3A%5B%22template-1%22%5D%2C%22grants%22%3A%7B%22urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Apre-authorized_code%22%3A%7B%22pre-authorized_code%22%3A%22example-pre-authorized-code%22%7D%7D%7D
+      status: Pending
+  - event: credentials-added
+    data:
+      offer_id: offer-1
+      credential_ids:
+      - credential-1
+      credential_offer:
+        credential_offer:
+          credential_issuer: https://my-domain.example.org/
+          credential_configuration_ids:
+          - template-1
+          grants:
+            urn:ietf:params:oauth:grant-type:pre-authorized_code:
+              pre-authorized_code: example-pre-authorized-code
+  - event: credential-request-verified
+    data:
+      offer_id: offer-1
+      subject_id: <DID of the holder>
+  when:
+    command: create-credential-response
+    actor: wallet
+    data:
+      offer_id: offer-1
+      signed_credentials:
+      - - credential: example
+        - null
+  then:
+    events:
+    - event: credential-response-created
+      data:
+        offer_id: offer-1
+        credential_response:
+          credentials:
+          - credential: ''
+        status: Issued
+- name: create-credential-response-again
+  description: The command is not checked against an earlier response.
+  given:
+  - event: credential-offer-created
+    data:
+      offer_id: offer-1
+      grant_types:
+      - urn:ietf:params:oauth:grant-type:pre-authorized_code
+      credential_offer:
+        credential_offer:
+          credential_issuer: https://my-domain.example.org/
+          credential_configuration_ids:
+          - template-1
+          grants:
+            urn:ietf:params:oauth:grant-type:pre-authorized_code:
+              pre-authorized_code: example-pre-authorized-code
+      credential_offer_uri:
+        credential_offer_uri: https://my-domain.example.org/openid4vci/credential-offer/offer-1
+      pre_authorized_code: example-pre-authorized-code
+      status: Created
+      tx_code: null
+      delivery_options: null
+  - event: form-url-encoded-credential-offer-created
+    data:
+      offer_id: offer-1
+      form_url_encoded_credential_offer: openid-credential-offer://?credential_offer=%7B%22credential_issuer%22%3A%22https%3A%2F%2Fmy-domain.example.org%2F%22%2C%22credential_configuration_ids%22%3A%5B%22template-1%22%5D%2C%22grants%22%3A%7B%22urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Apre-authorized_code%22%3A%7B%22pre-authorized_code%22%3A%22example-pre-authorized-code%22%7D%7D%7D
+      status: Pending
+  - event: credentials-added
+    data:
+      offer_id: offer-1
+      credential_ids:
+      - credential-1
+      credential_offer:
+        credential_offer:
+          credential_issuer: https://my-domain.example.org/
+          credential_configuration_ids:
+          - template-1
+          grants:
+            urn:ietf:params:oauth:grant-type:pre-authorized_code:
+              pre-authorized_code: example-pre-authorized-code
+  - event: credential-request-verified
+    data:
+      offer_id: offer-1
+      subject_id: <DID of the holder>
+  - event: credential-response-created
+    data:
+      offer_id: offer-1
+      credential_response:
+        credentials:
+        - credential: example-signed-credential-1
+        notification_id: notification-1
+      status: Issued
+  when:
+    command: create-credential-response
+    actor: wallet
+    data:
+      offer_id: offer-1
+      signed_credentials:
+      - - example-signed-credential-1
+        - notification-1
+  then:
+    events:
+    - event: credential-response-created
+      data:
+        offer_id: offer-1
+        credential_response:
+          credentials:
+          - credential: example-signed-credential-1
+          notification_id: notification-1
+        status: Issued
+- name: create-credential-response-without-credentials
+  given:
+  - event: credential-offer-created
+    data:
+      offer_id: offer-1
+      grant_types:
+      - urn:ietf:params:oauth:grant-type:pre-authorized_code
+      credential_offer:
+        credential_offer:
+          credential_issuer: https://my-domain.example.org/
+          credential_configuration_ids:
+          - template-1
+          grants:
+            urn:ietf:params:oauth:grant-type:pre-authorized_code:
+              pre-authorized_code: example-pre-authorized-code
+      credential_offer_uri:
+        credential_offer_uri: https://my-domain.example.org/openid4vci/credential-offer/offer-1
+      pre_authorized_code: example-pre-authorized-code
+      status: Created
+      tx_code: null
+      delivery_options: null
+  - event: form-url-encoded-credential-offer-created
+    data:
+      offer_id: offer-1
+      form_url_encoded_credential_offer: openid-credential-offer://?credential_offer=%7B%22credential_issuer%22%3A%22https%3A%2F%2Fmy-domain.example.org%2F%22%2C%22credential_configuration_ids%22%3A%5B%22template-1%22%5D%2C%22grants%22%3A%7B%22urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Apre-authorized_code%22%3A%7B%22pre-authorized_code%22%3A%22example-pre-authorized-code%22%7D%7D%7D
+      status: Pending
+  - event: credentials-added
+    data:
+      offer_id: offer-1
+      credential_ids:
+      - credential-1
+      credential_offer:
+        credential_offer:
+          credential_issuer: https://my-domain.example.org/
+          credential_configuration_ids:
+          - template-1
+          grants:
+            urn:ietf:params:oauth:grant-type:pre-authorized_code:
+              pre-authorized_code: example-pre-authorized-code
+  - event: credential-request-verified
+    data:
+      offer_id: offer-1
+      subject_id: <DID of the holder>
+  when:
+    command: create-credential-response
+    actor: wallet
+    data:
+      offer_id: offer-1
+      signed_credentials: []
+  then:
+    rejection:
+      invariant: credential-given

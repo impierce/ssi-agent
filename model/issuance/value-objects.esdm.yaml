@@ -1,0 +1,138 @@
+apiVersion: schema.esdm.io/core/v1
+kind: value-object
+name: holder-authorization
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  How a holder is authorized to get credentials of a template: with a pre-authorized code, and a transaction code if
+  constrained, or by the authorization code flow. The type is shared with the library, whose templates carry it.
+schema:
+  type: object
+  properties:
+    pre_authorized: { type: boolean, default: true }
+    tx_code_constraints:
+      type: object
+      properties:
+        input_mode: { enum: [numeric, text] }
+        length: { type: integer, minimum: 0, maximum: 255 }
+        description: { type: string }
+  required: [pre_authorized]
+invariants:
+  - name: constraints-only-pre-authorized
+    rule: >-
+      Transaction code constraints without `pre_authorized` are kept, but no offer is created with them.
+metadata:
+  annotations:
+    unicore.rust-type: agent_shared::config::Authorization
+---
+apiVersion: schema.esdm.io/core/v1
+kind: value-object
+name: credential-expiry
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: When a credential expires, a time or `never`. An API client gives it, or it follows from the template.
+schema:
+  type: string
+  description: An RFC 3339 time or `never`.
+invariants:
+  - name: time-or-never
+    rule: Any string but `never` must be an RFC 3339 time; a time in the past is taken.
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::credential::aggregate::CredentialExpiry
+---
+apiVersion: schema.esdm.io/core/v1
+kind: value-object
+name: credential-status-entry
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  The status list entry of a credential and its status there, in the events `signed` and `status-updated`. A credential
+  the instance did not sign has the default: index 0, `VALID`, no status list URL.
+schema:
+  type: object
+  properties:
+    index: { type: integer, minimum: 0, default: 0 }
+    status:
+      description: "`VALID`, `INVALID` or `SUSPENDED`, or the number of the status otherwise."
+      type: [string, integer]
+      default: VALID
+    status_list_url: { type: string, default: "", description: The ID of the status list is its last path segment. }
+  required: [index, status, status_list_url]
+invariants:
+  - name: empty-url-is-no-entry
+    rule: An entry with an empty URL stands for no entry, whatever its index and status.
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::credential::aggregate::CredentialStatus
+---
+apiVersion: schema.esdm.io/core/v1
+kind: value-object
+name: delivery-method
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: How a credential offer is sent, to the URL of a wallet or by a request to email it.
+schema:
+  oneOf:
+    - type: object
+      properties: { targetUrl: { type: string, format: uri } }
+      required: [targetUrl]
+    - type: object
+      properties: { recipientEmail: { type: string } }
+      required: [recipientEmail]
+invariants:
+  - name: email-not-checked
+    rule: The URL must parse; the email address is any string.
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::offer::aggregate::DeliveryMethod
+---
+apiVersion: schema.esdm.io/core/v1
+kind: value-object
+name: delivery-options
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  What an offer is created with for a later delivery. It is recorded and passed on in the integration events; sending
+  the offer does not read it.
+schema:
+  type: object
+  properties:
+    recipient_email: { type: [string, "null"] }
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::offer::aggregate::DeliveryOptions
+---
+apiVersion: schema.esdm.io/core/v1
+kind: value-object
+name: access-token-claims
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  The claims of an access token for the credential and notification endpoints. The token endpoint of the authorization
+  context builds the tokens with this type.
+schema:
+  type: object
+  properties:
+    iss: { type: string }
+    sub: { type: string }
+    aud: { type: string }
+    exp: { type: integer }
+    iat: { type: integer }
+    jti: { type: string }
+    scope: { type: string }
+    client_id: { type: string }
+    issuer_state: { type: string, description: The ID of the offer the token is for. }
+  required: [iss, sub, aud, exp, iat, jti, client_id]
+invariants:
+  - name: offer-named-for-credentials
+    rule: The credential endpoint refuses a token without `issuer_state`; the notification endpoint takes it.
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::application::access_token_validation_service::AccessTokenClaims

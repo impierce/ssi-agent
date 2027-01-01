@@ -1,0 +1,42 @@
+apiVersion: schema.esdm.io/core/v1
+kind: domain-service
+name: event-type-registry
+scope:
+  domain: unicore
+  boundedContext: event-publishing
+description: >-
+  The integration event types of the running deployment, and the check of a filter against them. The aggregate calls it
+  to handle `create-event-publisher` and `update-event-publisher`.
+functions:
+  - name: validate-and-normalize-filter
+    arguments:
+      type: object
+      properties:
+        filter: { type: object, description: The value object `event-publisher-filter` as given. }
+      required: [filter]
+    returns: { type: object, description: The value object `event-publisher-filter` with trimmed patterns. }
+    rules:
+      - name: patterns-known
+        rule: >-
+          Patterns are checked in order and trimmed; the first that is blank or matches no registered type refuses the
+          filter, as does a filter without patterns (the invariants `filter-not-empty`, `filter-patterns-not-blank` and
+          `filter-patterns-known` of `event-publisher`). Without registered types, every filter is refused.
+      - name: duplicates-dropped
+        rule: A pattern equal to an earlier one is dropped; patterns that differ only in case are kept.
+  - name: extend-from-projectors
+    description: Registers the event types of projectors of integration events.
+    arguments:
+      type: object
+      properties:
+        projectors: { type: array, items: { type: object } }
+      required: [projectors]
+    returns: { type: "null" }
+    rules:
+      - name: registered-by-the-application
+        rule: >-
+          The application registers the types of issuance, verification, identity and the library at start; an extension
+          of it may add its own (`ApplicationState::register_event_projectors`). Types are never removed, and filters
+          already configured are not checked again.
+metadata:
+  annotations:
+    unicore.rust-type: bc_event_publishing::domain::event_publisher::services::KnownEventTypes

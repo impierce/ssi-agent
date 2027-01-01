@@ -1,0 +1,25 @@
+apiVersion: schema.esdm.io/core/v1
+kind: context-mapping
+name: key-management-translates-aws-kms
+type: anti-corruption-layer
+downstream: { domain: unicore, boundedContext: key-management }
+upstream: { domain: unicore, externalSystem: aws-kms }
+description: >-
+  The adapter translates AWS KMS to the port `KeyProviderAdapter`: a label becomes an alias, a key pending deletion
+  counts as missing, and DER signatures become those of JWS.
+metadata:
+  annotations:
+    unicore.rust-type: kms_aws::AwsKmsAmbientKeyProvider
+---
+apiVersion: schema.esdm.io/core/v1
+kind: context-mapping
+name: key-management-translates-stackit-kms
+type: anti-corruption-layer
+downstream: { domain: unicore, boundedContext: key-management }
+upstream: { domain: unicore, externalSystem: stackit-kms }
+description: >-
+  The adapter translates STACKIT KMS to the port `KeyProviderAdapter`: a label becomes a display name it keeps unique
+  itself, a key and its version become one ID, and a deleted key counts as missing.
+metadata:
+  annotations:
+    unicore.rust-type: kms_stackit::StackitKmsKeyProvider

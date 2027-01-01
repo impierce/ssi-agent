@@ -1,0 +1,107 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: authorization-codes
+scope:
+  domain: unicore
+  boundedContext: authorization
+  readModel: authorization-codes
+description: What the token endpoint reads of an authorization code.
+scenarios:
+  - name: read-code
+    given:
+      - boundedContext: authorization
+        aggregate: authorization-code
+        event: created
+        data: &code
+          authorization_code_id: example-authorization-code
+          client_id: unime
+          redirect_uri: unime://callback
+          code_challenge: example-code-challenge
+          code_challenge_method: S256
+          issuer_state: offer-1
+          expires_at: 4102444800
+    when:
+      query: get-authorization-code-by-id
+      parameters: { authorization_code_id: example-authorization-code }
+    then:
+      result:
+        id: example-authorization-code
+        client_id: unime
+        redirect_uri: unime://callback
+        code_challenge: example-code-challenge
+        code_challenge_method: S256
+        issuer_state: offer-1
+        expires_at: 4102444800
+        is_redeemed: false
+
+  - name: read-redeemed-code
+    given:
+      - boundedContext: authorization
+        aggregate: authorization-code
+        event: created
+        data: *code
+      - boundedContext: authorization
+        aggregate: authorization-code
+        event: redeemed
+        data:
+          authorization_code_id: example-authorization-code
+          redeemed: true
+    when:
+      query: get-authorization-code-by-id
+      parameters: { authorization_code_id: example-authorization-code }
+    then:
+      result:
+        id: example-authorization-code
+        client_id: unime
+        redirect_uri: unime://callback
+        code_challenge: example-code-challenge
+        code_challenge_method: S256
+        issuer_state: offer-1
+        expires_at: 4102444800
+        is_redeemed: true
+
+  - name: read-code-created-again-after-redemption
+    description: A code created again stays redeemed.
+    given:
+      - boundedContext: authorization
+        aggregate: authorization-code
+        event: created
+        data: *code
+      - boundedContext: authorization
+        aggregate: authorization-code
+        event: redeemed
+        data:
+          authorization_code_id: example-authorization-code
+          redeemed: true
+      - boundedContext: authorization
+        aggregate: authorization-code
+        event: created
+        data:
+          authorization_code_id: example-authorization-code
+          client_id: example-client
+          redirect_uri: null
+          code_challenge: null
+          code_challenge_method: null
+          issuer_state: null
+          expires_at: 4102444800
+    when:
+      query: get-authorization-code-by-id
+      parameters: { authorization_code_id: example-authorization-code }
+    then:
+      result:
+        id: example-authorization-code
+        client_id: example-client
+        redirect_uri: null
+        code_challenge: null
+        code_challenge_method: null
+        issuer_state: null
+        expires_at: 4102444800
+        is_redeemed: true
+
+  - name: read-unknown-code
+    given: []
+    when:
+      query: get-authorization-code-by-id
+      parameters: { authorization_code_id: example-authorization-code }
+    then:
+      result: null

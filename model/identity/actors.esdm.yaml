@@ -1,0 +1,59 @@
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: api-client
+scope:
+  domain: unicore
+  boundedContext: identity
+type: system
+description: >-
+  A caller of the management API under `/v0`. The context allows every caller (`AllowAllAuthorizationChecker`); the
+  application may replace the checker. The routes that add, remove and select keys of the documents exist only with
+  the Key Management System.
+responsibilities:
+  - adds, syncs and removes connections and accepts their pending changes
+  - updates the profile
+  - links and unlinks domains and publishes and withdraws linked verifiable presentations
+  - adds keys of the Key Management System to the `did:web` document, removes them and selects the signing key
+  - reads connections, documents, the profile, the services and the signing keys
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: instance
+scope:
+  domain: unicore
+  boundedContext: identity
+type: system
+description: >-
+  The instance itself, as `Caller::Internal`: at start it creates or updates the profile and the documents from the
+  configuration, overwrites a drifted `did:web` and renews linked domains; after each service command and every hour
+  it brings the services of the documents in line with the identity services.
+responsibilities:
+  - creates and updates the profile from the configuration
+  - creates the documents of the enabled DID methods, sets their keys and status, overwrites a drifted `did:web`
+  - renews the credentials of linked domains
+  - adds and removes the services of the documents
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: public-resolver
+scope:
+  domain: unicore
+  boundedContext: identity
+type: system
+description: >-
+  Whoever resolves the organisation's `did:web` without authentication: `/.well-known/did.json`,
+  `/.well-known/did-configuration.json` and `/linked-verifiable-presentations/<id>`.
+responsibilities:
+  - reads the `did:web` document, the DID configuration resource and published presentations
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: key-management
+scope:
+  domain: unicore
+  boundedContext: identity
+type: system
+description: >-
+  The key-management context, which asks before it deletes a key whether a document has it as a verification method.
+responsibilities:
+  - reads the verification method of a key

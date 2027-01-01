@@ -1,0 +1,117 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: profiles
+scope:
+  domain: unicore
+  boundedContext: identity
+  readModel: profiles
+description: >-
+  What `get-profile` answers, as the HTTP API answers it. Without a profile it answers `null`, which the HTTP API
+  answers with `404`.
+scenarios:
+  - name: read-profile
+    given:
+      - boundedContext: identity
+        aggregate: profile
+        event: created
+        data:
+          profile_id: PROFILE-001
+          display_name: Example Organisation
+          description: Issues diplomas.
+          logo: { uri: "https://example.org/logo.png", alt_text: Logo }
+          country: NL
+          source: Provisioned
+    when:
+      query: get-profile
+      parameters: {}
+    then:
+      result:
+        displayName: Example Organisation
+        description: Issues diplomas.
+        logo: { uri: "https://example.org/logo.png", alt_text: Logo }
+        country: NL
+        source: Provisioned
+
+  - name: read-profile-without-display
+    description: Fields without a value are left out.
+    given:
+      - boundedContext: identity
+        aggregate: profile
+        event: created
+        data:
+          profile_id: PROFILE-001
+          display_name: null
+          description: null
+          logo: null
+          country: null
+          source: Default
+    when:
+      query: get-profile
+      parameters: {}
+    then:
+      result:
+        source: Default
+
+  - name: read-profile-after-updates
+    given:
+      - boundedContext: identity
+        aggregate: profile
+        event: created
+        data:
+          profile_id: PROFILE-001
+          display_name: Example Organisation
+          description: Issues diplomas.
+          logo: { uri: "https://example.org/logo.png", alt_text: Logo }
+          country: NL
+          source: Default
+      - boundedContext: identity
+        aggregate: profile
+        event: display-name-updated
+        data: { display_name: "", source: Runtime }
+      - boundedContext: identity
+        aggregate: profile
+        event: description-updated
+        data: { description: null, source: Runtime }
+      - boundedContext: identity
+        aggregate: profile
+        event: logo-updated
+        data: { logo: null, source: Runtime }
+      - boundedContext: identity
+        aggregate: profile
+        event: country-updated
+        data: { country: DE, source: Runtime }
+      - boundedContext: identity
+        aggregate: profile
+        event: source-updated
+        data: { source: Provisioned }
+    when:
+      query: get-profile
+      parameters: {}
+    then:
+      result:
+        displayName: ""
+        country: DE
+        source: Provisioned
+
+  - name: read-profile-updated-without-creation
+    description: An update before creation makes a profile with the updated field and `None` for what it does not set.
+    given:
+      - boundedContext: identity
+        aggregate: profile
+        event: country-updated
+        data: { country: NL, source: Runtime }
+    when:
+      query: get-profile
+      parameters: {}
+    then:
+      result:
+        country: NL
+        source: Runtime
+
+  - name: read-missing-profile
+    given: []
+    when:
+      query: get-profile
+      parameters: {}
+    then:
+      result: null

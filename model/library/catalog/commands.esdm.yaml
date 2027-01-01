@@ -1,0 +1,237 @@
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: create-catalog
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: catalog
+description: Creates a catalog with a display and a visibility, without templates.
+data:
+  type: object
+  properties:
+    catalog_id: { type: string }
+    display:
+      type: object
+      properties:
+        name: { type: string }
+        description: { type: string }
+        icon: { type: [string, "null"] }
+      required: [name, description]
+    visibility: { enum: [Public, Private] }
+  required: [catalog_id, display, visibility]
+publishes:
+  - created
+actors:
+  - api-client
+constraints:
+  - name: not-checked-for-existence
+    rule: >-
+      The catalog is not checked to be new. Created again under its ID, it gets the new display and visibility and
+      keeps its templates; created again after its deletion, it stays deleted. Not reachable through the API, whose
+      handler generates the ID.
+  - name: visibility-private-by-default
+    rule: The API takes `Private` when the request has no visibility.
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::catalog::command::CatalogCommand::CreateCatalog
+    unicore.operation: library.catalogs.create
+    unicore.openapi-operation-id: create_new_catalog
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: change-catalog-appearance
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: catalog
+description: Replaces the display of a catalog.
+data:
+  type: object
+  properties:
+    catalog_id: { type: string }
+    display:
+      type: object
+      properties:
+        name: { type: string }
+        description: { type: string }
+        icon: { type: [string, "null"] }
+      required: [name, description]
+  required: [catalog_id, display]
+publishes:
+  - appearance-changed
+actors:
+  - api-client
+constraints:
+  - name: catalog-read-first
+    rule: >-
+      The API handler reads the catalog from the `catalogs` read model first and answers `404` if there is none or it
+      is deleted. The aggregate itself takes a catalog that was never created.
+  - name: published-unchanged-too
+    rule: The event is published even if the display does not change.
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::catalog::command::CatalogCommand::ChangeCatalogAppearance
+    unicore.operation: library.catalogs.appearance.update
+    unicore.openapi-operation-id: change_catalog_appearance
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: make-catalog-public
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: catalog
+description: Makes a catalog public.
+data:
+  type: object
+  properties:
+    catalog_id: { type: string }
+  required: [catalog_id]
+publishes:
+  - made-public
+actors:
+  - api-client
+constraints:
+  - name: catalog-read-first
+    rule: >-
+      The API handler reads the catalog from the `catalogs` read model first and answers `404` if there is none or it
+      is deleted. The aggregate itself takes a catalog that was never created.
+  - name: published-unchanged-too
+    rule: The event is published even if the catalog is public already.
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::catalog::command::CatalogCommand::MakeCatalogPublic
+    unicore.operation: library.catalogs.visibility.make_public
+    unicore.openapi-operation-id: make_catalog_public
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: make-catalog-private
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: catalog
+description: Makes a catalog private.
+data:
+  type: object
+  properties:
+    catalog_id: { type: string }
+  required: [catalog_id]
+publishes:
+  - made-private
+actors:
+  - api-client
+constraints:
+  - name: catalog-read-first
+    rule: >-
+      The API handler reads the catalog from the `catalogs` read model first and answers `404` if there is none or it
+      is deleted. The aggregate itself takes a catalog that was never created.
+  - name: published-unchanged-too
+    rule: The event is published even if the catalog is private already.
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::catalog::command::CatalogCommand::MakeCatalogPrivate
+    unicore.operation: library.catalogs.visibility.make_private
+    unicore.openapi-operation-id: make_catalog_private
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: add-template-ids
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: catalog
+description: Adds templates to a catalog, by their IDs.
+data:
+  type: object
+  properties:
+    catalog_id: { type: string }
+    template_ids:
+      type: array
+      items: { type: string }
+  required: [catalog_id, template_ids]
+publishes:
+  - template-ids-added
+actors:
+  - api-client
+constraints:
+  - name: catalog-read-first
+    rule: >-
+      The API handler reads the catalog from the `catalogs` read model first and answers `404` if there is none or it
+      is deleted. The aggregate itself takes a catalog that was never created.
+  - name: only-new-ids
+    rule: >-
+      The event carries the given IDs the catalog does not list yet, in the given order. An ID given twice is
+      carried twice. If no ID is new, nothing is published and the command succeeds.
+  - name: templates-read-from-read-model
+    rule: >-
+      Whether a template exists is read from the `templates` read model of this context
+      (`CatalogServices::check_all_templates_exist`), which may lag behind the template's events.
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::catalog::command::CatalogCommand::AddTemplateIds
+    unicore.operation: library.catalogs.templates.add
+    unicore.openapi-operation-id: add_templates_to_catalog
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: remove-template-ids
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: catalog
+description: Removes templates from a catalog, by their IDs.
+data:
+  type: object
+  properties:
+    catalog_id: { type: string }
+    template_ids:
+      type: array
+      items: { type: string }
+  required: [catalog_id, template_ids]
+publishes:
+  - template-ids-removed
+actors:
+  - api-client
+constraints:
+  - name: catalog-read-first
+    rule: >-
+      The API handler reads the catalog from the `catalogs` read model first and answers `404` if there is none or it
+      is deleted. The aggregate itself takes a catalog that was never created.
+  - name: only-listed-ids
+    rule: >-
+      The event carries the given IDs the catalog lists, in the given order. If it lists none of them, nothing is
+      published and the command succeeds. Whether a template exists is not checked.
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::catalog::command::CatalogCommand::RemoveTemplateIds
+    unicore.operation: library.catalogs.templates.remove
+    unicore.openapi-operation-id: remove_templates_from_catalog
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: delete-catalog
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: catalog
+description: Deletes a catalog. Its events are kept; the read model no longer shows it.
+data:
+  type: object
+  properties:
+    catalog_id: { type: string }
+  required: [catalog_id]
+publishes:
+  - deleted
+actors:
+  - api-client
+constraints:
+  - name: catalog-read-first
+    rule: >-
+      The API handler reads the catalog from the `catalogs` read model first and answers `404` if there is none or it
+      is deleted. The aggregate itself takes a catalog that was never created.
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::catalog::command::CatalogCommand::DeleteCatalog
+    unicore.operation: library.catalogs.delete
+    unicore.openapi-operation-id: delete_catalog

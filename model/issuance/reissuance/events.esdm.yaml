@@ -1,0 +1,40 @@
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: created
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: reissuance
+description: A reissuance was recorded, before its credential and offer are created.
+data:
+  type: object
+  properties:
+    reissuance_id: { type: string }
+    original_credential_id: { type: string }
+    new_credential_id: { type: string }
+    offer_id: { type: string }
+    credential_configuration_id: { type: string, description: The ID of the template of the new credential. }
+    reason: { type: [string, "null"] }
+    trigger_type: { type: [string, "null"] }
+    triggered_by: { type: [string, "null"] }
+    created_at:
+      type: string
+      description: >-
+        RFC 3339, the time of the command; `2010-01-01T00:00:00Z` under the feature `test_utils`. A placeholder in
+        scenarios.
+  required:
+    - reissuance_id
+    - original_credential_id
+    - new_credential_id
+    - offer_id
+    - credential_configuration_id
+    - reason
+    - trigger_type
+    - triggered_by
+    - created_at
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::reissuance::event::ReissuanceEvent::ReissuanceCreated
+    unicore.event-type: ReissuanceCreated
+    unicore.event-version: "1"

@@ -1,0 +1,226 @@
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: create-event-publisher
+scope:
+  domain: unicore
+  boundedContext: event-publishing
+  aggregate: event-publisher
+description: >-
+  Creates an event publisher; the name, description, filter patterns and configuration are trimmed and normalized.
+data:
+  type: object
+  properties:
+    id: { type: string }
+    name: { type: string }
+    description: { type: [string, "null"], description: Whitespace alone is no description. }
+    enabled: { type: boolean }
+    filter:
+      type: object
+      properties:
+        types: { type: array, items: { type: string } }
+      required: [types]
+      additionalProperties: false
+    config:
+      oneOf:
+        - type: object
+          properties:
+            type: { const: http }
+            targetUrl: { type: string }
+            headers: { type: [object, "null"], additionalProperties: { type: string } }
+          required: [type, targetUrl]
+          additionalProperties: false
+        - type: object
+          properties:
+            type: { const: nats }
+            natsUrl: { type: string }
+            subject: { type: string }
+          required: [type, natsUrl, subject]
+          additionalProperties: false
+  required: [id, name, description, enabled, filter, config]
+  additionalProperties: false
+publishes:
+  - created
+actors:
+  - api-client
+constraints:
+  - name: created-by-the-route
+    rule: >-
+      `POST /v0/create-event-publisher` takes the name, an optional description, `enabled` (default `true`), the filter
+      and the configuration with `publisherType` for its type; it generates the ID, a UUID, and rejects a body with an
+      `id`. A refusal for a name, filter or configuration is a `422`, for an existing ID a `409`. The route answers
+      `200` with the publisher read back from the `event-publishers` read model, header values redacted, or `500`
+      if it is not there.
+  - name: normalized
+    rule: >-
+      The target URL, the NATS subject, the name, the description and each filter pattern are trimmed; repeated
+      patterns are dropped; header names are lowercased, an empty header map is none; a NATS URL without scheme gets
+      `nats://`, and a trailing `/` is dropped.
+  - name: local-network-targets
+    rule: >-
+      Local network targets are allowed when the crate is built with the feature `allow-localhost`; a deployment
+      does not choose it at run time.
+  - name: worker-started
+    rule: >-
+      In the process that handles the command, an enabled publisher's worker starts right after the event is
+      committed (event handler `supervise-event-publisher-workers`). Commands of all publishers are handled one at a
+      time in a process.
+metadata:
+  annotations:
+    unicore.rust-type: bc_event_publishing::domain::event_publisher::command::EventPublisherCommand::CreateEventPublisher
+    unicore.operation: event_publishing.publishers.create
+    unicore.openapi-operation-id: create_event_publisher
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: update-event-publisher
+scope:
+  domain: unicore
+  boundedContext: event-publishing
+  aggregate: event-publisher
+description: >-
+  Changes the name, description, filter or configuration of an event publisher; a member left out keeps its value.
+  Nothing is published if nothing changes.
+data:
+  type: object
+  properties:
+    name: { type: string }
+    description:
+      type: [string, "null"]
+      description: "`null` or whitespace alone removes the description; left out, it is kept."
+    filter:
+      type: object
+      properties:
+        types: { type: array, items: { type: string } }
+      required: [types]
+      additionalProperties: false
+    config:
+      description: >-
+        A new configuration. For an HTTP publisher whose target keeps its origin, `headers` left out keeps the
+        existing headers, `{}` removes them, and the value `****` keeps the existing value of that header.
+      oneOf:
+        - type: object
+          properties:
+            type: { const: http }
+            targetUrl: { type: string }
+            headers: { type: [object, "null"], additionalProperties: { type: string } }
+          required: [type, targetUrl]
+          additionalProperties: false
+        - type: object
+          properties:
+            type: { const: nats }
+            natsUrl: { type: string }
+            subject: { type: string }
+          required: [type, natsUrl, subject]
+          additionalProperties: false
+  additionalProperties: false
+publishes:
+  - updated
+actors:
+  - api-client
+constraints:
+  - name: updated-by-the-route
+    rule: >-
+      `POST /v0/update-event-publisher` takes the ID, which must not be empty or contain NUL, and the members to change.
+      The route answers as for creation, and `404` for a publisher that does not exist. The command enum itself cannot
+      be deserialized with a description to remove: `null` reads as left out; the route builds the command instead.
+  - name: enabled-kept
+    rule: The event carries the publisher's `enabled` as it is; an update neither enables nor disables.
+  - name: worker-replaced
+    rule: >-
+      In the process that handles the command, the worker of an enabled publisher is replaced if its filter or
+      configuration changed, and kept otherwise.
+metadata:
+  annotations:
+    unicore.rust-type: bc_event_publishing::domain::event_publisher::command::EventPublisherCommand::UpdateEventPublisher
+    unicore.operation: event_publishing.publishers.update
+    unicore.openapi-operation-id: update_event_publisher
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: activate-event-publisher
+scope:
+  domain: unicore
+  boundedContext: event-publishing
+  aggregate: event-publisher
+description: Enables a disabled event publisher; an enabled one stays as it is and nothing is published.
+data:
+  type: object
+  additionalProperties: false
+publishes:
+  - activated
+actors:
+  - api-client
+constraints:
+  - name: activated-by-the-route
+    rule: >-
+      `POST /v0/activate-event-publisher` takes the ID and answers `200` with the ID, or `404` for a publisher that
+      does not exist.
+  - name: worker-started
+    rule: >-
+      In the process that handles the command, the publisher's worker is started from the filter and configuration of
+      the event.
+metadata:
+  annotations:
+    unicore.rust-type: bc_event_publishing::domain::event_publisher::command::EventPublisherCommand::ActivateEventPublisher
+    unicore.operation: event_publishing.publishers.activate
+    unicore.openapi-operation-id: activate_event_publisher
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: deactivate-event-publisher
+scope:
+  domain: unicore
+  boundedContext: event-publishing
+  aggregate: event-publisher
+description: Disables an enabled event publisher; a disabled one stays as it is and nothing is published.
+data:
+  type: object
+  additionalProperties: false
+publishes:
+  - deactivated
+actors:
+  - api-client
+constraints:
+  - name: deactivated-by-the-route
+    rule: >-
+      `POST /v0/deactivate-event-publisher` takes the ID and answers `200` with the ID, or `404` for a publisher that
+      does not exist.
+  - name: worker-stopped
+    rule: >-
+      In the process that handles the command, the publisher's worker is stopped after the command succeeded, also
+      when nothing was published.
+metadata:
+  annotations:
+    unicore.rust-type: bc_event_publishing::domain::event_publisher::command::EventPublisherCommand::DeactivateEventPublisher
+    unicore.operation: event_publishing.publishers.deactivate
+    unicore.openapi-operation-id: deactivate_event_publisher
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: delete-event-publisher
+scope:
+  domain: unicore
+  boundedContext: event-publishing
+  aggregate: event-publisher
+description: Deletes an event publisher.
+data:
+  type: object
+  additionalProperties: false
+publishes:
+  - deleted
+actors:
+  - api-client
+constraints:
+  - name: deleted-by-the-route
+    rule: >-
+      `POST /v0/delete-event-publisher` takes the ID and answers `200` with the ID, or `404` for a publisher that does
+      not exist.
+  - name: worker-stopped
+    rule: >-
+      In the process that handles the command, the publisher's worker is stopped, also when the command is refused
+      because the publisher does not exist.
+metadata:
+  annotations:
+    unicore.rust-type: bc_event_publishing::domain::event_publisher::command::EventPublisherCommand::DeleteEventPublisher
+    unicore.operation: event_publishing.publishers.delete
+    unicore.openapi-operation-id: delete_event_publisher

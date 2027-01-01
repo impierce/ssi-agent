@@ -1,0 +1,40 @@
+apiVersion: schema.esdm.io/core/v1
+kind: external-system
+name: aws-kms
+scope:
+  domain: unicore
+direction: outbound
+category: key-management
+description: >-
+  AWS KMS, reached with the AWS credentials and region of the environment the instance runs in. Keys are ES256 or
+  ML-DSA keys, named by ARN and labelled by aliases, under a deployment alias if one is configured.
+capabilities:
+  - generate a signing key and name it by an alias
+  - give the public key of a key
+  - sign with a key
+  - list and describe keys
+  - schedule the deletion of a key
+metadata:
+  annotations:
+    unicore.crate: kms_aws
+---
+apiVersion: schema.esdm.io/core/v1
+kind: external-system
+name: stackit-kms
+scope:
+  domain: unicore
+direction: outbound
+category: key-management
+description: >-
+  STACKIT KMS, with STACKIT's sign-in, which takes the workload identity token of the environment the instance runs in
+  for an access token of the service account in the provider's settings. Keys are ES256 keys of one key ring.
+capabilities:
+  - exchange a workload identity token for an access token
+  - generate a signing key with a display name
+  - give the versions of a key with their public keys
+  - sign with a version of a key
+  - list the keys of a key ring
+  - schedule the deletion of a key
+metadata:
+  annotations:
+    unicore.crate: kms_stackit

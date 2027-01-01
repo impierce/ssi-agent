@@ -1,0 +1,81 @@
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-authorization-request
+scope:
+  domain: unicore
+  boundedContext: verification
+description: >-
+  Reads one authorization request: `GET /v0/authorization_requests/<authorization_request_id>`. The redirect route and
+  the authorization context read the same view directly: the former to answer `404` for an unknown `state`, the latter
+  to pass on the OpenID4VP request it created.
+readModel: authorization-requests
+parameters:
+  type: object
+  properties:
+    authorization_request_id: { type: string }
+  required: [authorization_request_id]
+result:
+  type: [object, "null"]
+  description: >-
+    The fields of the read model, without the request's ID; `null` for a request never created, which the route
+    answers with `404`.
+actors:
+  - api-client
+  - instance
+  - authorization-server
+metadata:
+  annotations:
+    unicore.operation: verification.authorization_requests.get
+    unicore.openapi-operation-id: get_authorization_request
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-authorization-requests
+scope:
+  domain: unicore
+  boundedContext: verification
+description: "Reads every authorization request: `GET /v0/authorization_requests`."
+readModel: authorization-requests
+parameters:
+  type: object
+  additionalProperties: false
+result:
+  type: array
+  description: >-
+    The requests, newest first by their first event, each with the fields of the read model and without its ID; empty
+    without requests.
+  items: { type: object }
+actors:
+  - api-client
+metadata:
+  annotations:
+    unicore.operation: verification.authorization_requests.list
+    unicore.openapi-operation-id: list_authorization_requests
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: get-request-object
+scope:
+  domain: unicore
+  boundedContext: verification
+description: >-
+  Serves the signed request object of an authorization request by reference (RFC 9101): `GET /request/<request_id>`,
+  as `application/oauth-authz-req+jwt`. Public and not authorized.
+readModel: authorization-requests
+parameters:
+  type: object
+  properties:
+    request_id: { type: string }
+  required: [request_id]
+result:
+  type: [string, "null"]
+  description: >-
+    The signed request object; `null` for a request never created or not signed, which the route answers with `404`.
+constraints:
+  - name: any-state
+    rule: The request object is served whether or not a response was verified, any number of times.
+actors:
+  - wallet
+metadata:
+  annotations:
+    unicore.openapi-operation-id: request_object

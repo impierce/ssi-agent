@@ -1,0 +1,230 @@
+apiVersion: schema.esdm.io/core/v1
+kind: domain-service
+name: template-issuance
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  What a template of the library demands of a credential: that it may issue, that the claims satisfy its schema, and
+  when the credential expires. The routes that create credentials and the reissuance service use it before their
+  commands.
+functions:
+  - name: published-template
+    description: Reads the template a credential is created from.
+    arguments:
+      type: object
+      properties:
+        template_id: { type: string }
+      required: [template_id]
+    returns: { type: object, description: The template. }
+    rules:
+      - name: may-issue
+        rule: >-
+          An empty ID is `MissingTemplateId` (`400`), one the library does not hold `TemplateNotFound` (`404`), a
+          template that is not published `TemplateNotPublished` (`422`).
+  - name: validate-claims
+    description: Validates the claims of a credential against the schema of its template.
+    arguments:
+      type: object
+      properties:
+        credential: { type: object }
+        template: { type: object }
+      required: [credential, template]
+    returns: { type: array, description: "The violations, each with `path` and `message`; empty if the claims fit." }
+    rules:
+      - name: claims-of-the-credential
+        rule: The claims are `credentialSubject`, or the credential itself without one. Without schema, any claims fit.
+      - name: refusals
+        rule: >-
+          Violations are `SchemaValidation` (`422`) with all of them; a schema that is none, or that refers to another
+          document, is `InvalidSchema` (`500`).
+  - name: credential-expiry
+    description: The expiry of a credential, the one asked for or that of the template.
+    arguments:
+      type: object
+      properties:
+        credential_expiration: { type: object, description: "The template's: never, a time or an ISO 8601 duration." }
+        expires_at: { type: [string, "null"], description: The value object `credential-expiry`, if asked for. }
+      required: [credential_expiration, expires_at]
+    returns: { type: string, description: The value object `credential-expiry`. }
+    rules:
+      - name: duration
+        rule: >-
+          A duration counts from the time of the call, a year as 365 and a month as 30 days. A time or duration that
+          does not parse is `InvalidExpiration` (`500`).
+      - name: not-beyond-the-template
+        rule: >-
+          An expiry asked for replaces the template's only if it is not later, `never` being later than any time
+          (`ExpirationExceedsTemplateLimit`, `400`); one in the past is taken.
+metadata:
+  annotations:
+    unicore.rust-fn: >-
+      agent_issuance::application::template_issuance::published_template,
+      agent_issuance::application::template_issuance::validate_credential_against_template,
+      agent_issuance::application::template_issuance::template_credential_expiry
+---
+apiVersion: schema.esdm.io/core/v1
+kind: domain-service
+name: credential-configuration-derivation
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  Derives the credential configuration of a template. The policy `derive-credential-configurations-from-templates`
+  sends the result to the server config.
+functions:
+  - name: derive-credential-configuration
+    arguments:
+      type: object
+      properties:
+        template: { type: object }
+      required: [template]
+    returns: { type: object, description: The entity `credential-configuration`. }
+    rules:
+      - name: format
+        rule: >-
+          `jwt_vc_json` for a template of the VC data model 1.1 or for organizations, else `vc+sd-jwt`; never
+          `dc+sd-jwt`.
+      - name: type-values
+        rule: >-
+          The `type` values of the template. Without any, `VerifiableCredential` for the VC data models, and
+          `OpenBadgeCredential` with it for Open Badges; the European Learning Model stays without.
+      - name: display
+        rule: >-
+          One display, without `locale`: the display name of the template, or its title if that is blank, and its
+          logo if the URI parses.
+      - name: taken-over
+        rule: The template's ID, holder authorization and signing algorithm.
+  - name: derive-claim-descriptions
+    description: The claim descriptions of a `vc+sd-jwt` configuration, from the schema of the template.
+    arguments:
+      type: object
+      properties:
+        template: { type: object }
+      required: [template]
+    returns: { type: [array, "null"], description: "OpenID4VCI claim descriptions; `null` without any." }
+    rules:
+      - name: paths
+        rule: >-
+          One per property, under `credentialSubject`, in the order of the schema, an object before its properties; the
+          properties of array items have `null` at the position of the array. Items that are values are described only
+          if they have a display format.
+      - name: names
+        rule: >-
+          The display name is the property's `title`; the standard properties of Open Badges templates have none.
+      - name: display-formats
+        rule: >-
+          The display has the `format` `table` for an array of that format, and `country`, `date`, `date-time` or `uri`
+          for a value of that format; `country` also for a property the template marks as a country.
+      - name: mandatory
+        rule: >-
+          A claim is mandatory if the schema requires it and every object above it, which must be objects only; below
+          an array, if the array is required, an array only, and has at least one item.
+metadata:
+  annotations:
+    unicore.rust-fn: >-
+      agent_issuance::application::credential_configuration_projection::credential_configuration_from_template,
+      agent_issuance::application::credential_configuration_projection::build_claims_from_schema
+---
+apiVersion: schema.esdm.io/core/v1
+kind: domain-service
+name: access-token-validation
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: Checks the access token of a request to the credential or notification endpoint.
+functions:
+  - name: validate-access-token
+    arguments:
+      type: object
+      properties:
+        access_token: { type: string, description: A JWT. }
+      required: [access_token]
+    returns: { type: object, description: The value object `access-token-claims`. }
+    rules:
+      - name: signed-by-the-instance
+        rule: >-
+          The `kid` of the header is the instance's verification method for the preferred DID method and signing
+          algorithm of the time of the request, else `InvalidToken`; its key is resolved (`KidResolutionError` when
+          it cannot be, or when there is no such method) and verifies the signature with the algorithm of the header.
+      - name: for-this-instance
+        rule: >-
+          `iss` and `aud` are the public URL and `exp` is not passed, with a leeway of 60 seconds; else `InvalidToken`.
+      - name: refusal
+        rule: Every error is a `401` with `invalid_token`.
+metadata:
+  annotations:
+    unicore.rust-fn: agent_issuance::application::access_token_validation_service::AccessTokenValidationService::validate
+---
+apiVersion: schema.esdm.io/core/v1
+kind: domain-service
+name: transaction-code-generation
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: Draws the transaction code of an offer, which `create-credential-offer` records.
+functions:
+  - name: generate-transaction-code
+    arguments:
+      type: object
+      properties:
+        input_mode: { enum: [numeric, text, null] }
+        length: { type: [integer, "null"], minimum: 0, maximum: 255 }
+    returns: { type: string }
+    rules:
+      - name: characters
+        rule: >-
+          Random digits, or for `text` random letters of both cases, as many as `length`; six digits without
+          constraints on them. A length of 0 gives the empty string.
+metadata:
+  annotations:
+    unicore.rust-fn: agent_issuance::utils::generate_tx_code::generate_tx_code
+---
+apiVersion: schema.esdm.io/core/v1
+kind: domain-service
+name: reissuance-policy
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: Decides whether a credential may be reissued; the reissuance service asks it before `create-reissuance`.
+functions:
+  - name: authorize
+    arguments:
+      type: object
+      properties:
+        original_credential_id: { type: string }
+        credential_configuration_id: { type: string }
+        triggered_by: { type: [string, "null"] }
+        trigger_type: { type: [string, "null"] }
+      required: [original_credential_id, credential_configuration_id, triggered_by, trigger_type]
+    returns: { type: boolean, description: Whether it may; otherwise `ReissuancePolicyError::NotAllowed` (`403`). }
+    rules:
+      - name: everything-by-default
+        rule: The only implementation, `NoOpReissuancePolicy`, which the route uses, allows every reissuance.
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::reissuance::policy::ReissuancePolicy
+---
+apiVersion: schema.esdm.io/core/v1
+kind: domain-service
+name: signing-at-creation-policy
+scope:
+  domain: unicore
+  boundedContext: issuance
+description: >-
+  Decides whether the credentials of a template are signed when they are created, without holder binding, instead of
+  when a wallet redeems their offer. An application can replace it in the state of the context.
+functions:
+  - name: signs-at-creation
+    arguments:
+      type: object
+      properties:
+        template_id: { type: string }
+      required: [template_id]
+    returns: { type: boolean }
+    rules:
+      - name: none-by-default
+        rule: The implementation of this application, `SignOnRedemption`, answers `false` for every template.
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::application::signing_at_creation::SigningAtCreationPolicy

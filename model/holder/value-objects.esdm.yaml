@@ -1,0 +1,35 @@
+apiVersion: schema.esdm.io/core/v1
+kind: value-object
+name: signed-credential
+scope:
+  domain: unicore
+  boundedContext: holder
+description: >-
+  A credential in the compact serialization an issuer sent it in: a JWT or an SD-JWT. It is written as that string.
+schema:
+  type: string
+invariants:
+  - name: jwt-or-sd-jwt
+    rule: >-
+      The string is a compact JWS with a readable header or an SD-JWT; any other is no signed credential
+      (`UnsupportedCredentialFormat`, or `422` in a request body). Neither its `typ` nor its signature is checked here:
+      an SD-JWT VC (`dc+sd-jwt`) is a signed credential too, which `holder-credential` refuses.
+metadata:
+  annotations:
+    unicore.rust-type: agent_holder::credential::signed::SignedCredential
+---
+apiVersion: schema.esdm.io/core/v1
+kind: value-object
+name: received-offer-status
+scope:
+  domain: unicore
+  boundedContext: holder
+description: >-
+  How far the holder got with a received offer. An offer never received counts as `Pending`.
+schema:
+  type: string
+  enum: [Pending, Accepted, CredentialsReceived, Rejected]
+  default: Pending
+metadata:
+  annotations:
+    unicore.rust-type: agent_holder::offer::aggregate::Status

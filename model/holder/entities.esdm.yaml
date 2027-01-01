@@ -1,0 +1,20 @@
+apiVersion: schema.esdm.io/core/v1
+kind: entity
+name: received-credential
+scope:
+  domain: unicore
+  boundedContext: holder
+description: >-
+  A credential obtained for a received offer. The offer keeps it under the ID the holder credential made from it gets.
+schema:
+  type: object
+  properties:
+    holder_credential_id: { type: string, description: A UUID the command that requested the credential generated. }
+    credential: { type: string, description: The `signed-credential` as the issuer sent it. }
+  required: [holder_credential_id, credential]
+identifiedBy:
+  source: schema
+  field: holder_credential_id
+metadata:
+  annotations:
+    unicore.rust-type: agent_holder::offer::aggregate::OfferCredential

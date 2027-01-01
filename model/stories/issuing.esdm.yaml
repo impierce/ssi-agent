@@ -1,0 +1,234 @@
+apiVersion: schema.esdm.io/domain-storytelling/v1
+kind: domain-story
+name: publish-template-for-issuance
+scope:
+  domain: unicore
+description: >-
+  How a template becomes a credential wallets can request.
+pointInTime: as-is
+granularity: fine-grained
+domainPurity: digitalized
+sentences:
+  - sequenceNumber: 1
+    edges:
+      - from: { actor: api-client }
+        to: { workObject: template }
+        label: creates as a draft
+      - from: { workObject: template }
+        to: { actor: library }
+        label: in
+  - sequenceNumber: 2
+    edges:
+      - from: { actor: api-client }
+        to: { workObject: template }
+        label: publishes
+      - from: { workObject: template }
+        to: { actor: library }
+        label: in
+  - sequenceNumber: 3
+    edges:
+      - from: { actor: issuance }
+        to: { workObject: credential-configuration }
+        label: derives from the published template
+  - sequenceNumber: 4
+    edges:
+      - from: { actor: wallet }
+        to: { workObject: issuer-metadata }
+        label: reads
+      - from: { workObject: issuer-metadata }
+        to: { actor: issuance }
+        label: from
+---
+apiVersion: schema.esdm.io/domain-storytelling/v1
+kind: domain-story
+name: issue-credential-with-pre-authorized-code
+scope:
+  domain: unicore
+description: >-
+  How an organisation issues a credential to a wallet through an offer with a pre-authorized code. The transaction
+  code is used only if the template asks for one.
+pointInTime: as-is
+granularity: fine-grained
+domainPurity: digitalized
+sentences:
+  - sequenceNumber: 1
+    edges:
+      - from: { actor: api-client }
+        to: { workObject: credential }
+        label: creates from the claims of one holder
+      - from: { workObject: credential }
+        to: { actor: issuance }
+        label: in
+  - sequenceNumber: 2
+    edges:
+      - from: { actor: issuance }
+        to: { workObject: credential-offer }
+        label: creates and adds the credential to
+      - from: { workObject: credential-offer }
+        to: { actor: api-client }
+        label: for
+  - sequenceNumber: 3
+    edges:
+      - from: { actor: api-client }
+        to: { workObject: credential-offer }
+        label: hands over by link or QR code
+      - from: { workObject: credential-offer }
+        to: { actor: wallet }
+        label: to
+  - sequenceNumber: 4
+    edges:
+      - from: { actor: wallet }
+        to: { workObject: pre-authorized-code }
+        label: exchanges, with the transaction code if the offer has one,
+      - from: { workObject: pre-authorized-code }
+        to: { actor: authorization-server }
+        label: at
+  - sequenceNumber: 5
+    edges:
+      - from: { actor: authorization-server }
+        to: { workObject: access-token }
+        label: signs
+      - from: { workObject: access-token }
+        to: { actor: wallet }
+        label: for
+  - sequenceNumber: 6
+    edges:
+      - from: { actor: wallet }
+        to: { workObject: nonce }
+        label: asks for
+      - from: { workObject: nonce }
+        to: { actor: issuance }
+        label: from
+  - sequenceNumber: 7
+    edges:
+      - from: { actor: wallet }
+        to: { workObject: credential-request }
+        label: sends with the access token and a key proof
+      - from: { workObject: credential-request }
+        to: { actor: issuance }
+        label: to
+  - sequenceNumber: 8
+    edges:
+      - from: { actor: issuance }
+        to: { workObject: credential }
+        label: signs for the key of the holder
+      - from: { workObject: credential }
+        to: { actor: wallet }
+        label: and returns it to
+  - sequenceNumber: 9
+    edges:
+      - from: { actor: wallet }
+        to: { workObject: notification }
+        label: may report
+      - from: { workObject: notification }
+        to: { actor: issuance }
+        label: to
+---
+apiVersion: schema.esdm.io/domain-storytelling/v1
+kind: domain-story
+name: issue-credential-with-consent
+scope:
+  domain: unicore
+description: >-
+  How a wallet obtains a credential through the authorization code flow with the consent page.
+pointInTime: as-is
+granularity: fine-grained
+domainPurity: digitalized
+sentences:
+  - sequenceNumber: 1
+    edges:
+      - from: { actor: wallet }
+        to: { workObject: authorization-request }
+        label: pushes
+      - from: { workObject: authorization-request }
+        to: { actor: authorization-server }
+        label: to
+  - sequenceNumber: 2
+    edges:
+      - from: { actor: wallet }
+        to: { workObject: consent-page }
+        label: opens in the browser
+      - from: { workObject: consent-page }
+        to: { actor: end-user }
+        label: for
+  - sequenceNumber: 3
+    edges:
+      - from: { actor: end-user }
+        to: { workObject: consent }
+        label: grants
+      - from: { workObject: consent }
+        to: { actor: authorization-server }
+        label: to
+  - sequenceNumber: 4
+    edges:
+      - from: { actor: authorization-server }
+        to: { workObject: authorization-code }
+        label: creates
+      - from: { workObject: authorization-code }
+        to: { actor: wallet }
+        label: for
+  - sequenceNumber: 5
+    edges:
+      - from: { actor: wallet }
+        to: { workObject: authorization-code }
+        label: exchanges, with the code verifier,
+      - from: { workObject: authorization-code }
+        to: { actor: authorization-server }
+        label: at
+  - sequenceNumber: 6
+    edges:
+      - from: { actor: authorization-server }
+        to: { workObject: access-token }
+        label: signs
+      - from: { workObject: access-token }
+        to: { actor: wallet }
+        label: for
+  - sequenceNumber: 7
+    edges:
+      - from: { actor: wallet }
+        to: { workObject: credential-request }
+        label: sends with the access token and a key proof
+      - from: { workObject: credential-request }
+        to: { actor: issuance }
+        label: to
+  - sequenceNumber: 8
+    edges:
+      - from: { actor: issuance }
+        to: { workObject: credential }
+        label: signs for the key of the holder
+      - from: { workObject: credential }
+        to: { actor: wallet }
+        label: and returns it to
+---
+apiVersion: schema.esdm.io/domain-storytelling/v1
+kind: domain-story
+name: revoke-credential
+scope:
+  domain: unicore
+description: >-
+  How an issued credential is revoked and a verifier learns of it.
+pointInTime: as-is
+granularity: fine-grained
+domainPurity: digitalized
+sentences:
+  - sequenceNumber: 1
+    edges:
+      - from: { actor: api-client }
+        to: { workObject: credential }
+        label: changes the status of
+      - from: { workObject: credential }
+        to: { actor: issuance }
+        label: in
+  - sequenceNumber: 2
+    edges:
+      - from: { actor: issuance }
+        to: { workObject: status-list }
+        label: updates the entry of the credential in
+  - sequenceNumber: 3
+    edges:
+      - from: { actor: verifier }
+        to: { workObject: status-list-token }
+        label: fetches
+      - from: { workObject: status-list-token }
+        to: { actor: issuance }
+        label: from

@@ -1,0 +1,81 @@
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: wallet
+scope:
+  domain: unicore
+  boundedContext: issuance
+type: system
+description: >-
+  A wallet calling the public OpenID4VCI routes: the metadata, a credential offer by reference, the nonce, credential
+  and notification endpoints. The routes are not authorized; the credential and notification endpoints take an access
+  token of the authorization context. Commands are sent as `Caller::Anonymous`.
+responsibilities:
+  - reads the credential issuer and authorization server metadata
+  - fetches a credential offer by reference
+  - fetches nonces
+  - requests credentials with key proofs
+  - notifies the outcome of an issuance
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: instance
+scope:
+  domain: unicore
+  boundedContext: issuance
+type: system
+description: >-
+  The instance itself, as `Caller::Internal` or through the services of the routes: the start initializes the server
+  config, the credential configuration projection follows the library's templates, the index allocation creates
+  status lists and adds indices, the services read the read models before they send commands.
+responsibilities:
+  - initializes and updates the server config at start
+  - keeps the credential configurations in line with published templates
+  - creates status lists and adds and updates their indices
+  - redeems nonces and signs credentials for the credential endpoint
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: verifier
+scope:
+  domain: unicore
+  boundedContext: issuance
+type: system
+description: >-
+  Any party checking a credential the instance signed: it fetches the status list token at
+  `GET /ietf-oauth-token-status-list/<id>` and the SD-JWT VC type metadata at `GET /vct/<id>/<version>`. The routes
+  are public.
+responsibilities:
+  - fetches status list tokens
+  - fetches SD-JWT VC type metadata
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: api-client
+scope:
+  domain: unicore
+  boundedContext: issuance
+type: system
+description: >-
+  A caller of the management API under `/v0`. The context allows every caller (`AllowAllAuthorizationChecker`); the
+  application may replace the checker.
+responsibilities:
+  - creates credentials, batches of credentials and credential offers
+  - sends credential offers to a URL or requests an email
+  - changes the status of credentials
+  - reissues credentials
+  - creates public offers and takes them offline, online or deletes them
+  - reads credentials, offers, public offers and reissuances
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: authorization-server
+scope:
+  domain: unicore
+  boundedContext: issuance
+type: system
+description: >-
+  The authorization context, whose token endpoint reads the views of this context directly: the offer of a
+  pre-authorized code and its transaction code, and whether a public offer may be redeemed.
+responsibilities:
+  - reads every offer to find the one of a pre-authorized code
+  - reads a public offer by its ID

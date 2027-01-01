@@ -1,0 +1,90 @@
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: created
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: status-list
+description: A status list was created with every entry `VALID` and no index in use.
+data:
+  type: object
+  properties:
+    id: { type: string }
+    status_list:
+      description: >-
+        The whole list: `bits` and the ZLIB-compressed entries, base64url-encoded, as `lst`; a placeholder in
+        scenarios.
+      type: [object, string]
+      properties:
+        bits: { const: 2 }
+        lst: { type: string }
+      required: [bits, lst]
+    used_indices: { type: array, items: { type: integer }, maxItems: 0 }
+  required: [id, status_list, used_indices]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::status_list::event::StatusListEvent::StatusListCreated
+    unicore.event-type: StatusListCreated
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: index-added
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: status-list
+description: >-
+  An index was taken into use with a status; every entry not in use was given a random value again.
+data:
+  type: object
+  properties:
+    id: { type: string }
+    status_list:
+      description: The whole list after the change; a placeholder in scenarios.
+      type: [object, string]
+    used_indices:
+      type: array
+      items: { type: integer }
+      description: Every index in use, in the order they were added, this one last.
+    index: { type: integer }
+    status:
+      description: "`VALID`, `INVALID` or `SUSPENDED`, or the number of the status otherwise."
+      type: [string, integer]
+  required: [id, status_list, used_indices, index, status]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::status_list::event::StatusListEvent::IndexAdded
+    unicore.event-type: IndexAdded
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: index-updated
+scope:
+  domain: unicore
+  boundedContext: issuance
+  aggregate: status-list
+description: >-
+  The status of an index was changed; every entry not in use was given a random value again, the index included if it
+  is not in use.
+data:
+  type: object
+  properties:
+    id: { type: string }
+    status_list:
+      description: The whole list after the change; a placeholder in scenarios.
+      type: [object, string]
+    index: { type: integer }
+    status:
+      description: "`VALID`, `INVALID` or `SUSPENDED`, or the number of the status otherwise."
+      type: [string, integer]
+  required: [id, status_list, index, status]
+  additionalProperties: false
+metadata:
+  annotations:
+    unicore.rust-type: agent_issuance::status_list::event::StatusListEvent::IndexUpdated
+    unicore.event-type: IndexUpdated
+    unicore.event-version: "1"

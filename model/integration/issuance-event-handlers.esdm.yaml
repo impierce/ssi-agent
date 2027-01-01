@@ -1,0 +1,47 @@
+apiVersion: schema.esdm.io/core/v1
+kind: event-handler
+name: publish-issuance-integration-events
+scope:
+  domain: unicore
+description: >-
+  Turns offer, credential and reissuance events into public integration events (`IssuanceIntegrationEvent`, source
+  `/services/issuance`) and publishes them on the in-process event bus, from which server-sent events and event
+  publishing read. `credential-offer-created` becomes `com.impierce.unicore.issuance.credential.offered`, with the
+  offer ID as subject, the credential configuration IDs, the pre-authorized code, the transaction code and the
+  delivery options; `tx-code-generated` `com.impierce.unicore.issuance.offer.tx_code_generated`, with the transaction
+  code and the delivery options; `credential-offer-email-sent` `com.impierce.unicore.issuance.offer.email_sent`, with
+  the email address, the credential offer string and the link; `credential-request-verified`
+  `com.impierce.unicore.issuance.credential.request_verified`, with the holder. `signed-credential-created` and
+  `signed` become `com.impierce.unicore.issuance.credential.issued`, with the credential ID as subject and the status
+  `issued`; `status-updated` to `INVALID` becomes `com.impierce.unicore.issuance.credential.revoked`. The reissuance's
+  `created` becomes `com.impierce.unicore.issuance.credential.reissued`, with the reissuance ID as subject and the IDs
+  of both credentials and the offer. With a MongoDB event store, a change stream of the stored events feeds the same
+  bus as well.
+deliveryGuarantee: at-most-once
+handles:
+  - { boundedContext: issuance, aggregate: offer, event: credential-offer-created }
+  - { boundedContext: issuance, aggregate: offer, event: tx-code-generated }
+  - { boundedContext: issuance, aggregate: offer, event: credential-offer-email-sent }
+  - { boundedContext: issuance, aggregate: offer, event: credential-request-verified }
+  - { boundedContext: issuance, aggregate: credential, event: signed-credential-created }
+  - { boundedContext: issuance, aggregate: credential, event: signed }
+  - { boundedContext: issuance, aggregate: credential, event: status-updated }
+  - { boundedContext: issuance, aggregate: reissuance, event: created }
+sideEffects:
+  - type: other
+    rule: >-
+      Publishes an integration event with the time and caller of the event's metadata. Sending the email of
+      `email_sent` is left to a subscriber; the instance sends no email. A status changed to `SUSPENDED` or back to
+      `VALID` publishes nothing.
+constraints:
+  - name: after-commit-in-process
+    rule: >-
+      Runs as a query of the `cqrs-es` framework after the events are committed, in the same process. Events
+      committed by a process that stops before the query runs are not published by it.
+  - name: other-events
+    rule: >-
+      The other events of offers and credentials, and the events of nonces, status lists, public offers and the server
+      config, have no integration events.
+metadata:
+  annotations:
+    unicore.rust-fn: shared_kernel::event_bus::EventBusHandle::dispatch, agent_issuance::integration_events::IssuanceIntegrationEvent

@@ -1,0 +1,51 @@
+apiVersion: schema.esdm.io/core/v1
+kind: policy
+name: request-credential-after-acceptance
+scope:
+  domain: unicore
+description: >-
+  As is: not a subscriber to the event. The handler of `POST /holder/offers/{offer_id}/accept` sends the command
+  right after `accept-credential-offer` succeeded, within the same request.
+deliveryGuarantee: at-most-once
+handles:
+  - boundedContext: holder
+    aggregate: received-offer
+    event: credential-offer-accepted
+emits:
+  - boundedContext: holder
+    aggregate: received-offer
+    command: send-credential-request
+constraints:
+  - name: no-retry
+    rule: >-
+      A failed or interrupted request is not resumed. The offer stays `Accepted` until it is accepted again.
+metadata:
+  annotations:
+    unicore.rust-fn: agent_api_http::v0::holder::holder::offers::accept::accept
+---
+apiVersion: schema.esdm.io/core/v1
+kind: policy
+name: keep-received-credentials
+scope:
+  domain: unicore
+description: >-
+  As is: not a subscriber to the event. The handler of `POST /holder/offers/{offer_id}/accept` reads the
+  credentials of the offer from the `received-offers` read model after `send-credential-request` succeeded, and
+  sends one `add-credential` per credential, within the same request.
+deliveryGuarantee: at-most-once
+handles:
+  - boundedContext: holder
+    aggregate: received-offer
+    event: credential-response-received
+emits:
+  - boundedContext: holder
+    aggregate: holder-credential
+    command: add-credential
+constraints:
+  - name: no-retry
+    rule: >-
+      A failed or interrupted request is not resumed. The offer stays `CredentialsReceived` without a holder
+      credential until it is accepted again, which obtains a new credential under a new ID.
+metadata:
+  annotations:
+    unicore.rust-fn: agent_api_http::v0::holder::holder::offers::accept::accept

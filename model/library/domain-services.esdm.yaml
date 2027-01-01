@@ -1,0 +1,29 @@
+apiVersion: schema.esdm.io/core/v1
+kind: domain-service
+name: template-schema-validation
+scope:
+  domain: unicore
+  boundedContext: library
+description: >-
+  Builds a validator from a template schema and refuses any document it refers to. The aggregate uses it to check a
+  schema on creation and on `update-schema`, before it stores the schema as given.
+functions:
+  - name: template-schema-validator
+    description: Compiles a template schema into a validator, or reports why it cannot.
+    arguments:
+      type: object
+      properties:
+        schema: { description: A candidate JSON Schema of the claims. }
+      required: [schema]
+    returns: { type: object, description: A validator, or an error string. }
+    rules:
+      - name: no-external-references
+        rule: >-
+          Every document the schema refers to is refused and never fetched; no request reaches an address it names.
+      - name: well-formed
+        rule: >-
+          A schema that does not compile is refused. The aggregate maps a failure to `TemplateError::InvalidSchema`
+          and also refuses an array schema and, for Open Badges 3.0, a schema holding an array at any depth.
+metadata:
+  annotations:
+    unicore.rust-fn: agent_library::json_schema_validation::template_schema_validator

@@ -1,0 +1,151 @@
+apiVersion: schema.esdm.io/given-when-then/v1
+kind: feature
+name: public-offers
+scope:
+  domain: unicore
+  boundedContext: issuance
+  readModel: public-offers
+description: >-
+  What the routes and the token endpoint read of public offers. The events of a scenario belong to the public offer
+  `public_offer:<offer_id>` their `offer_id` names.
+scenarios:
+  - name: read-public-offer
+    given:
+      - boundedContext: issuance
+        aggregate: public-offer
+        event: created
+        data: { offer_id: offer-1, template_id: template-1, created_at: "2026-01-01T00:00:00Z" }
+    when:
+      query: get-public-offer
+      parameters: { offer_id: offer-1 }
+    then:
+      result:
+        id: offer-1
+        template_id: template-1
+        active: true
+        deleted: false
+        created_at: "2026-01-01T00:00:00Z"
+
+  - name: read-deleted-public-offer
+    description: A deleted public offer is still read, so the offer stays a public offer that cannot be resolved.
+    given:
+      - boundedContext: issuance
+        aggregate: public-offer
+        event: created
+        data: { offer_id: offer-1, template_id: template-1, created_at: "2026-01-01T00:00:00Z" }
+      - boundedContext: issuance
+        aggregate: public-offer
+        event: taken-offline
+        data: { offer_id: offer-1 }
+      - boundedContext: issuance
+        aggregate: public-offer
+        event: deleted
+        data: { offer_id: offer-1 }
+    when:
+      query: get-public-offer
+      parameters: { offer_id: offer-1 }
+    then:
+      result:
+        id: offer-1
+        template_id: template-1
+        active: false
+        deleted: true
+        created_at: "2026-01-01T00:00:00Z"
+
+  - name: read-offer-without-public-offer
+    given: []
+    when:
+      query: get-public-offer
+      parameters: { offer_id: offer-1 }
+    then:
+      result: null
+
+  - name: list-public-offers
+    given:
+      - boundedContext: issuance
+        aggregate: public-offer
+        event: created
+        data: { offer_id: offer-1, template_id: template-1, created_at: "2026-01-01T00:00:00Z" }
+      - boundedContext: issuance
+        aggregate: public-offer
+        event: created
+        data: { offer_id: offer-2, template_id: template-2, created_at: "2026-01-02T00:00:00Z" }
+      - boundedContext: issuance
+        aggregate: public-offer
+        event: taken-offline
+        data: { offer_id: offer-2 }
+      - boundedContext: issuance
+        aggregate: public-offer
+        event: created
+        data: { offer_id: offer-3, template_id: template-1, created_at: "2026-01-03T00:00:00Z" }
+      - boundedContext: issuance
+        aggregate: public-offer
+        event: deleted
+        data: { offer_id: offer-3 }
+    when:
+      query: list-public-offers
+      parameters: {}
+    then:
+      result:
+        - { id: offer-2, templateId: template-2, amountIssued: 0, status: Inactive }
+        - { id: offer-1, templateId: template-1, amountIssued: 0, status: Active }
+
+  - name: list-deleted-public-offer-taken-offline
+    description: >-
+      A deleted public offer taken offline is listed again, with an empty ID and template, since the view of all
+      keeps only what `taken-offline` sets.
+    given:
+      - boundedContext: issuance
+        aggregate: public-offer
+        event: created
+        data: { offer_id: offer-1, template_id: template-1, created_at: "2026-01-01T00:00:00Z" }
+      - boundedContext: issuance
+        aggregate: public-offer
+        event: deleted
+        data: { offer_id: offer-1 }
+      - boundedContext: issuance
+        aggregate: public-offer
+        event: taken-offline
+        data: { offer_id: offer-1 }
+    when:
+      query: list-public-offers
+      parameters: {}
+    then:
+      result:
+        - { id: "", templateId: "", amountIssued: 0, status: Inactive }
+
+  - name: list-no-public-offers
+    given: []
+    when:
+      query: list-public-offers
+      parameters: {}
+    then:
+      result: []
+
+  - name: list-public-offer-with-issuances
+    description: The number of issuances is the number of credential responses of the offer.
+    given:
+      - boundedContext: issuance
+        aggregate: public-offer
+        event: created
+        data: { offer_id: offer-1, template_id: template-1, created_at: "2026-01-01T00:00:00Z" }
+      - boundedContext: issuance
+        aggregate: offer
+        event: credential-response-created
+        data:
+          offer_id: offer-1
+          credential_response: { credentials: [{ credential: example-signed-credential-1 }] }
+          status: Issued
+      - boundedContext: issuance
+        aggregate: offer
+        event: credential-response-created
+        data:
+          offer_id: offer-1
+          credential_response: { credentials: [{ credential: example-signed-credential-2 }] }
+          status: Issued
+    when:
+      query: list-public-offers
+      parameters: {}
+    then:
+      result:
+        - { id: offer-1, templateId: template-1, amountIssued: 2, status: Active }

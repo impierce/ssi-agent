@@ -1,0 +1,311 @@
+apiVersion: schema.esdm.io/core/v1
+kind: value-object
+name: did-web-identifier
+scope:
+  domain: unicore
+  boundedContext: identity
+description: >-
+  The `did:web` of the instance: the public origin it is served from, independent of the path.
+schema:
+  type: string
+  pattern: "^did:web:"
+invariants:
+  - name: domain-name-only
+    rule: >-
+      The host is a domain name; an IP address is refused (`DocumentError::HostError`), as is a URL without host
+      (`DocumentError::OpaqueOriginError`).
+  - name: port-encoded
+    rule: A port other than the default of the URL's scheme follows the host as `%3A<port>`.
+metadata:
+  annotations:
+    unicore.rust-type: identity_kit::did::Did
+    unicore.rust-fn: agent_identity::document::web::did_web
+---
+apiVersion: schema.esdm.io/core/v1
+kind: value-object
+name: linked-origin
+scope:
+  domain: unicore
+  boundedContext: identity
+description: >-
+  An origin the organisation links to its DIDs: scheme, host and non-default port.
+schema:
+  type: string
+  description: "Serialized as a URL, so with the path `/`, such as `https://a.example/`."
+invariants:
+  - name: origin-of-a-url
+    rule: >-
+      Any URL is reduced to its origin, so a path, query or fragment does not make another origin; a URL without host
+      has none (`ServiceError::InvalidUrlError`).
+  - name: normalized-from-a-request
+    rule: >-
+      In a request, a host without scheme counts as `https`; the scheme must be `http` or `https` and the host a domain
+      name (`DocumentError::InvalidOriginError`, `HostError`, `OpaqueOriginError`).
+  - name: sorted-and-unique
+    rule: A set of linked origins is sorted and without duplicates.
+metadata:
+  annotations:
+    unicore.rust-type: url::Url
+    unicore.rust-fn: >-
+      agent_identity::service::aggregate::canonical_origin, agent_identity::service::aggregate::normalized,
+      agent_identity::document::web::normalize_origin
+---
+apiVersion: schema.esdm.io/core/v1
+kind: value-object
+name: domain-linkage-configuration
+scope:
+  domain: unicore
+  boundedContext: identity
+description: >-
+  The DID configuration resource: the Domain Linkage Credentials that link the organisation's DIDs to its origins, as
+  served at `/.well-known/did-configuration.json`.
+schema:
+  type: object
+  properties:
+    "@context": { type: string }
+    linked_dids: { type: array, items: { type: string, description: "A Domain Linkage Credential, a JWT." } }
+  required: ["@context", linked_dids]
+invariants:
+  - name: one-credential-per-origin-and-method
+    rule: >-
+      Each credential claims one origin and is signed by one verification method, in the order of the origins, then of
+      the methods.
+  - name: valid-for-a-year
+    rule: >-
+      A credential expires 365 days after it was issued. The configuration needs renewal once one expires within 30
+      days, has no expiry or cannot be read, or once it has none.
+metadata:
+  annotations:
+    unicore.rust-type: >-
+      agent_identity::service::aggregate::ServiceResource, identity_kit::domain_linkage::DomainLinkageConfiguration
+    unicore.rust-fn: agent_identity::service::aggregate::Service::needs_renewal
+---
+apiVersion: schema.esdm.io/core/v1
+kind: value-object
+name: document-status
+scope:
+  domain: unicore
+  boundedContext: identity
+description: >-
+  Whether a DID document is in use: `SignAndValidate` while its DID method is enabled, `Disabled` once it is not. A
+  disabled document signs nothing, is not served and publishes no services. It is `Disabled` before its first event.
+schema:
+  enum: [SignAndValidate, Disabled]
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::document::aggregate::Status
+---
+apiVersion: schema.esdm.io/core/v1
+kind: value-object
+name: profile-source
+scope:
+  domain: unicore
+  boundedContext: identity
+description: >-
+  Who set the profile last. A `Provisioned` profile belongs to the configuration and refuses changes with the source
+  `Runtime`; `Default` is the configuration where the display is not provisioned; `None` is the source before the first
+  event.
+schema:
+  enum: [Provisioned, Default, Runtime, None]
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::profile::aggregate::Source
+---
+apiVersion: schema.esdm.io/core/v1
+kind: value-object
+name: connection-display
+scope:
+  domain: unicore
+  boundedContext: identity
+description: >-
+  How another organisation presents itself: the first display of its credential issuer metadata.
+schema:
+  type: object
+  properties:
+    name: { type: [string, "null"] }
+    locale: { type: [string, "null"] }
+    logo:
+      type: [object, "null"]
+      properties:
+        uri: { type: [string, "null"] }
+        alt_text: { type: [string, "null"] }
+      required: [uri, alt_text]
+  required: [name, locale, logo]
+invariants:
+  - name: only-with-a-name-member
+    rule: >-
+      There is a display only if the first display of the metadata has a `name`; the `name` is `null` if that is no
+      string. A logo `uri` that is no URL becomes `null`.
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::connection::aggregate::ConnectionDisplayProperties
+    unicore.rust-fn: agent_identity::connection::aggregate::get_display_from_metadata
+---
+apiVersion: schema.esdm.io/core/v1
+kind: value-object
+name: pending-changes
+scope:
+  domain: unicore
+  boundedContext: identity
+description: >-
+  The display and DIDs a sync found, when they differ from those of the connection, until they are accepted or the next
+  sync replaces them.
+schema:
+  type: object
+  properties:
+    dids: { type: [array, "null"], items: { type: string } }
+    display: { type: [object, "null"], description: The value object `connection-display`. }
+  required: [dids, display]
+invariants:
+  - name: complete-proposal
+    rule: >-
+      Both display and DIDs are the ones proposed, also where only one of them differs, so accepting replaces both. A
+      sync always sets the DIDs.
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::connection::aggregate::PendingChanges
+---
+apiVersion: schema.esdm.io/core/v1
+kind: value-object
+name: validation-result
+scope:
+  domain: unicore
+  boundedContext: identity
+description: The outcome of one validation of something another organisation published.
+schema:
+  type: object
+  properties:
+    valid: { type: boolean }
+    error: { type: [string, "null"], description: Why it is invalid. }
+    last_validated_at: { type: string, description: An RFC 3339 date and time. }
+  required: [valid, error, last_validated_at]
+invariants:
+  - name: error-if-invalid
+    rule: An invalid outcome names its error, a valid one has none.
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::connection::aggregate::ValidationResult
+---
+apiVersion: schema.esdm.io/core/v1
+kind: value-object
+name: domain-linkage-validation
+scope:
+  domain: unicore
+  boundedContext: identity
+description: >-
+  Whether the domain of a connection links a DID, or, without DID, why no linked DID could be read from the domain.
+schema:
+  type: object
+  properties:
+    domain: { type: string, description: The URL of the connection. }
+    did: { type: [string, "null"] }
+    result:
+      type: object
+      description: The value object `validation-result`.
+      properties:
+        valid: { type: boolean }
+        error: { type: [string, "null"] }
+        last_validated_at: { type: string }
+      required: [valid, error, last_validated_at]
+  required: [domain, did, result]
+invariants:
+  - name: without-did-never-valid
+    rule: An outcome without DID stands for the whole domain and is invalid.
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::connection::aggregate::DomainLinkageValidation
+---
+apiVersion: schema.esdm.io/core/v1
+kind: value-object
+name: linked-vp-validation
+scope:
+  domain: unicore
+  boundedContext: identity
+description: >-
+  The outcome of validating a presentation that the document of a linked DID advertises, with each credential it embeds.
+schema:
+  type: object
+  properties:
+    url: { type: string }
+    did: { type: string, description: The linked DID whose document advertises the presentation. }
+    domain_linkage_valid: { type: boolean, description: Whether that DID is validly linked to the domain. }
+    result:
+      type: object
+      description: The value object `validation-result`.
+      properties:
+        valid: { type: boolean }
+        error: { type: [string, "null"] }
+        last_validated_at: { type: string }
+      required: [valid, error, last_validated_at]
+    credentials: { type: array, items: { type: object, description: The value object `linked-credential-validation`. } }
+  required: [url, did, domain_linkage_valid, result, credentials]
+invariants:
+  - name: valid-with-every-credential
+    rule: >-
+      The presentation is valid only if its signature verifies, it embeds at least one credential and each of them is
+      valid. The domain linkage does not count.
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::connection::aggregate::LinkedVpValidation
+---
+apiVersion: schema.esdm.io/core/v1
+kind: value-object
+name: linked-credential-validation
+scope:
+  domain: unicore
+  boundedContext: identity
+description: >-
+  A credential embedded in a linked presentation, as it was presented, decoded, and validated on its own against the DID
+  of its issuer.
+schema:
+  type: object
+  properties:
+    credential:
+      type: object
+      description: The decoded credential of a VCDM 1.1 presentation; left out if it cannot be read.
+    credential_v2:
+      type: object
+      description: The decoded credential of a VCDM 2.0 presentation; left out if it cannot be read.
+    jwt: { type: string, description: "The credential as presented, a JWT or an SD-JWT with its disclosures." }
+    result:
+      type: object
+      description: The value object `validation-result`.
+      properties:
+        valid: { type: boolean }
+        error: { type: [string, "null"] }
+        last_validated_at: { type: string }
+      required: [valid, error, last_validated_at]
+  required: [jwt, result]
+invariants:
+  - name: kept-if-invalid
+    rule: A credential that fails validation is kept with its error; its decoded form is then unverified.
+  - name: says-nothing-about-trust
+    rule: A valid credential is one its issuer signed; whether the issuer is trusted is not checked.
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::connection::aggregate::LinkedCredentialValidation
+---
+apiVersion: schema.esdm.io/core/v1
+kind: value-object
+name: signing-key
+scope:
+  domain: unicore
+  boundedContext: identity
+description: >-
+  What signs for an algorithm of the `did:web` document now, as the instance last saw it: the item of the query
+  `get-signing-keys`.
+schema:
+  type: object
+  properties:
+    algorithm: { enum: [ES256, EdDSA, ML-DSA-44, ML-DSA-65, ML-DSA-87] }
+    verification_method_id: { type: string }
+    selected_verification_method_id: { type: [string, "null"] }
+    problem: { type: [string, "null"] }
+  required: [algorithm, verification_method_id, selected_verification_method_id, problem]
+invariants:
+  - name: selected-key-cannot-sign-if-another-does
+    rule: >-
+      Where the selected method differs from the one that signs, the selected one cannot sign and `problem` says why.
+metadata:
+  annotations:
+    unicore.rust-type: agent_identity::document::keys::SigningKey

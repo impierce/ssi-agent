@@ -1,0 +1,88 @@
+apiVersion: schema.esdm.io/core/v1
+kind: value-object
+name: key-provider-type
+scope:
+  domain: unicore
+  boundedContext: key-management
+description: >-
+  The kind of a key provider. An instance connects to at most one provider of each type, so the type identifies the
+  provider. `aws_kms_ambient` is reached with the AWS credentials and region of the environment, `stackit_kms` with its
+  workload identity; `in_memory` loses its keys on restart.
+schema:
+  type: string
+  enum: [in_memory, aws_kms_ambient, stackit_kms]
+invariants:
+  - name: development-only-type
+    rule: >-
+      `in_memory` is the only development type: a provider of it may be added, and is visible, only under the
+      `development` profile.
+  - name: type-with-settings
+    rule: "`stackit_kms` is the only type whose providers are added with settings; the others take none."
+metadata:
+  annotations:
+    unicore.rust-type: agent_kms::key_provider::aggregate::KeyProviderType
+---
+apiVersion: schema.esdm.io/core/v1
+kind: value-object
+name: key-provider-settings
+scope:
+  domain: unicore
+  boundedContext: key-management
+description: >-
+  Where a provider keeps its keys and whom the instance signs in as there. None of it is secret. Only `stackit_kms` has
+  settings: a key ring of a STACKIT project and the service account with access to it. A change of any member names
+  another place, so keys are compared by their settings too.
+schema:
+  type: object
+  properties:
+    projectId: { type: string, description: The ID of the STACKIT project. }
+    region: { enum: [eu01], description: The STACKIT region; the only one offering KMS. }
+    keyRingId: { type: string, description: The ID of the key ring in the project. }
+    serviceAccountEmail: { type: string, description: The service account the instance signs in as. }
+  required: [projectId, region, keyRingId, serviceAccountEmail]
+  additionalProperties: false
+invariants:
+  - name: untagged
+    rule: >-
+      The settings do not say which provider type they are for; the type travels next to them. They are always read as
+      those of `stackit_kms`.
+metadata:
+  annotations:
+    unicore.rust-type: >-
+      agent_kms::key_provider::settings::KeyProviderSettings, agent_kms::key_provider::settings::StackitKmsSettings
+---
+apiVersion: schema.esdm.io/core/v1
+kind: value-object
+name: key-reference
+scope:
+  domain: unicore
+  boundedContext: key-management
+description: >-
+  What the instance records about a key in one of its providers, enough to reach the key and sign with it whether or
+  not the provider is still added. The private key is never part of it.
+schema:
+  type: object
+  properties:
+    provider_type: { enum: [in_memory, aws_kms_ambient, stackit_kms] }
+    settings:
+      type: object
+      description: The `key-provider-settings` the provider had when the key was recorded. Left out without settings.
+    provider_key_id:
+      type: string
+      description: >-
+        The provider's ID that names the key for good: an ARN for AWS KMS, `<key id>/<version>` for STACKIT KMS, the
+        label or the key's thumbprint for the in-memory provider.
+    label: { type: [string, "null"], description: The label that named the key when it was recorded. }
+    algorithm: { enum: [ES256, EdDSA, ML-DSA-44, ML-DSA-65, ML-DSA-87] }
+    public_key: { type: object, description: The public key as a JWK. }
+  required: [provider_type, provider_key_id, label, algorithm, public_key]
+  additionalProperties: false
+invariants:
+  - name: algorithm-of-the-public-key
+    rule: >-
+      The algorithm is the one the public key signs with: `ES256` for P-256, `EdDSA` for Ed25519, and for an `AKP` key
+      the ML-DSA algorithm its `alg` names. `create_key` and `adopt_key` build references so; the type does not check
+      it, and `signing_key` refuses a key whose algorithm and public key do not fit.
+metadata:
+  annotations:
+    unicore.rust-type: agent_kms::key::aggregate::KeyReference

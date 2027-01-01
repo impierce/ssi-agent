@@ -1,0 +1,80 @@
+apiVersion: schema.esdm.io/core/v1
+kind: domain-service
+name: presentation-validation
+scope:
+  domain: unicore
+  boundedContext: verification
+description: >-
+  Validates a VP token against the DCQL query of its request. The aggregate calls it to handle an OpenID4VP response;
+  a refusal is the invariant `verified-once-and-vp-token-valid`.
+functions:
+  - name: validate-vp-token
+    arguments:
+      type: object
+      properties:
+        dcql_query: { type: object, description: The value object `dcql-query` of the request. }
+        vp_token: { type: object }
+        client_id: { type: string, description: The client ID of the request. }
+        nonce: { type: string, description: The nonce of the request. }
+      required: [dcql_query, vp_token, client_id, nonce]
+    returns: { type: object, description: The value object `decoded-vp-token`. }
+    rules:
+      - name: answers-the-query
+        rule: >-
+          Without credential sets every credential query is answered, with them every required set; no presentation is
+          for another query, and there is one per query unless it allows `multiple`. The decoded credentials match the
+          format's `meta` and the claims of their query.
+      - name: supported-formats
+        rule: >-
+          Presentations are validated for `jwt_vc_json`, `dc+sd-jwt` and `vc+sd-jwt`; one for another format, or for a
+          query with `trusted_authorities`, is refused.
+      - name: holder-binding
+        rule: >-
+          Unless the query waives it, the holder signs the presentation, or the key binding JWT, for the client ID and
+          the nonce, and holds the credentials in it.
+      - name: credentials-valid
+        rule: >-
+          The signature of each credential verifies with the key its issuer's DID resolves to, the credential is within
+          its validity period, with 60 seconds of leeway, and its status passes `credential-status-check`.
+metadata:
+  annotations:
+    unicore.rust-fn: oid4vp::token::vp_token_validator::VpTokenValidator::validate_vp_token
+---
+apiVersion: schema.esdm.io/core/v1
+kind: domain-service
+name: credential-status-check
+scope:
+  domain: unicore
+  boundedContext: verification
+description: >-
+  Checks the status of a presented credential with the OAuth Token Status List its `status` claim refers to. The
+  service is shared code, which the holder context uses as well.
+functions:
+  - name: check-credential-status
+    arguments:
+      type: object
+      properties:
+        status_claim: { type: object, description: The `status` claim of the credential. }
+        now: { type: string, format: date-time, description: The validation time. }
+      required: [status_claim, now]
+    returns: { type: "null", description: Nothing if the credential passes. }
+    rules:
+      - name: refused-unless-valid
+        rule: A status other than `VALID`, suspended included, refuses the credential.
+      - name: lenient-on-operational-errors
+        rule: >-
+          A status list token that cannot be fetched, decoded or verified is logged as a warning, and the credential
+          passes; so does one whose `status` claim names no status list. A status entry other than a `status` claim is
+          skipped.
+      - name: status-list-token
+        rule: >-
+          The token is a JWT signed by the key its `kid`, a DID URL, resolves to; its `sub` is the URI it was fetched
+          from, it was issued by `now` and has not expired, each with 60 seconds of leeway, and the index is in its list.
+      - name: fetch-limits
+        rule: >-
+          Fetching takes at most 10 seconds and 1 MiB, compressed or not; the token is fetched again for every
+          credential, nothing is cached.
+metadata:
+  annotations:
+    unicore.rust-fn: >-
+      agent_shared::credential_status_checker::CredentialStatusChecker::check_credential_status_at

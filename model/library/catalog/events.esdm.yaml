@@ -1,0 +1,157 @@
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: created
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: catalog
+description: A catalog was created.
+data:
+  type: object
+  properties:
+    id: { type: string }
+    display:
+      type: object
+      properties:
+        name: { type: string }
+        description: { type: string }
+        icon: { type: [string, "null"], description: Stored as given; any string, a `data:` URI included. }
+      required: [name, description, icon]
+    visibility: { enum: [Public, Private] }
+  required: [id, display, visibility]
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::catalog::event::CatalogEvent::CatalogCreated
+    unicore.event-type: CatalogCreated
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: appearance-changed
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: catalog
+description: The display of a catalog was replaced.
+data:
+  type: object
+  properties:
+    id: { type: string }
+    display:
+      type: object
+      properties:
+        name: { type: string }
+        description: { type: string }
+        icon: { type: [string, "null"] }
+      required: [name, description, icon]
+  required: [id, display]
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::catalog::event::CatalogEvent::CatalogAppearanceChanged
+    unicore.event-type: CatalogAppearanceChanged
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: made-public
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: catalog
+description: A catalog was made public.
+data:
+  type: object
+  properties:
+    id: { type: string }
+    visibility: { const: Public }
+  required: [id, visibility]
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::catalog::event::CatalogEvent::CatalogMadePublic
+    unicore.event-type: CatalogMadePublic
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: made-private
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: catalog
+description: A catalog was made private.
+data:
+  type: object
+  properties:
+    id: { type: string }
+    visibility: { const: Private }
+  required: [id, visibility]
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::catalog::event::CatalogEvent::CatalogMadePrivate
+    unicore.event-type: CatalogMadePrivate
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: template-ids-added
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: catalog
+description: Templates were added to a catalog.
+data:
+  type: object
+  properties:
+    id: { type: string }
+    template_ids:
+      type: array
+      items: { type: string }
+      minItems: 1
+  required: [id, template_ids]
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::catalog::event::CatalogEvent::TemplateIdsAdded
+    unicore.event-type: TemplateIdsAdded
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: template-ids-removed
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: catalog
+description: Templates were removed from a catalog.
+data:
+  type: object
+  properties:
+    id: { type: string }
+    template_ids:
+      type: array
+      items: { type: string }
+      minItems: 1
+  required: [id, template_ids]
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::catalog::event::CatalogEvent::TemplateIdsRemoved
+    unicore.event-type: TemplateIdsRemoved
+    unicore.event-version: "1"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: deleted
+scope:
+  domain: unicore
+  boundedContext: library
+  aggregate: catalog
+description: A catalog was deleted.
+data:
+  type: object
+  properties:
+    id: { type: string }
+  required: [id]
+metadata:
+  annotations:
+    unicore.rust-type: agent_library::catalog::event::CatalogEvent::CatalogDeleted
+    unicore.event-type: CatalogDeleted
+    unicore.event-version: "1"

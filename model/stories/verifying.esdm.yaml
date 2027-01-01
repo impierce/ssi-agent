@@ -1,0 +1,61 @@
+apiVersion: schema.esdm.io/domain-storytelling/v1
+kind: domain-story
+name: verify-presentation
+scope:
+  domain: unicore
+description: >-
+  How an organisation asks a wallet for credentials and learns the result.
+pointInTime: as-is
+granularity: fine-grained
+domainPurity: digitalized
+sentences:
+  - sequenceNumber: 1
+    edges:
+      - from: { actor: api-client }
+        to: { workObject: authorization-request }
+        label: creates with a DCQL query
+      - from: { workObject: authorization-request }
+        to: { actor: verification }
+        label: in
+  - sequenceNumber: 2
+    edges:
+      - from: { actor: verification }
+        to: { workObject: request-object }
+        label: signs
+  - sequenceNumber: 3
+    edges:
+      - from: { actor: api-client }
+        to: { workObject: authorization-request }
+        label: shows by link or QR code
+      - from: { workObject: authorization-request }
+        to: { actor: wallet }
+        label: to
+  - sequenceNumber: 4
+    edges:
+      - from: { actor: wallet }
+        to: { workObject: request-object }
+        label: fetches by reference
+      - from: { workObject: request-object }
+        to: { actor: verification }
+        label: from
+  - sequenceNumber: 5
+    edges:
+      - from: { actor: wallet }
+        to: { workObject: authorization-response }
+        label: posts with a VP token
+      - from: { workObject: authorization-response }
+        to: { actor: verification }
+        label: to
+  - sequenceNumber: 6
+    edges:
+      - from: { actor: verification }
+        to: { workObject: vp-token }
+        label: checks against the query and the credential status
+  - sequenceNumber: 7
+    edges:
+      - from: { actor: verification }
+        to: { workObject: presentation-verified }
+        label: publishes as an integration event
+      - from: { workObject: presentation-verified }
+        to: { actor: event-subscriber }
+        label: to

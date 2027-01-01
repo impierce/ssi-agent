@@ -1,0 +1,73 @@
+apiVersion: schema.esdm.io/core/v1
+kind: domain-service
+name: sd-jwt-credential-verification
+scope:
+  domain: unicore
+  boundedContext: holder
+description: >-
+  Decides whether an SD-JWT is a credential the holder keeps. Used by `send-credential-request` for a credential an
+  issuer sent, before the offer counts as completed, and again by `add-credential`.
+functions:
+  - name: verify-sd-jwt-credential
+    description: >-
+      Verifies an SD-JWT as a VCDM 2.0 credential secured with SD-JWT (`vc+sd-jwt`), with the disclosures it carries
+      applied.
+    arguments:
+      type: object
+      properties:
+        sd_jwt: { type: string }
+      required: [sd_jwt]
+    returns:
+      type: object
+      description: The credential with its disclosures applied, and its `status` claim.
+    rules:
+      - name: vcdm-2-0-credential
+        rule: >-
+          Anything but a `vc+sd-jwt` credential, such as an SD-JWT VC (`dc+sd-jwt`), is refused
+          (`SdJwtCredentialError::UnsupportedFormat`).
+      - name: issuer-signature-and-validity-period
+        rule: >-
+          The signature must verify with the key its issuer's DID resolves to, and the validity period must hold now
+          (`SdJwtCredentialError::Invalid`).
+      - name: status-left-out
+        rule: The status is not checked; `credential-status-check` does that.
+metadata:
+  annotations:
+    unicore.rust-fn: agent_holder::credential::signed::verify_sd_jwt_credential
+---
+apiVersion: schema.esdm.io/core/v1
+kind: domain-service
+name: credential-status-check
+scope:
+  domain: unicore
+  boundedContext: holder
+description: >-
+  Checks the status of a credential against the status list its `status` claim names, as the OAuth Token Status List
+  specification describes. Shared with the verification context through `agent_shared`.
+functions:
+  - name: check-credential-status
+    description: Whether a credential with the `status` claim may be kept now.
+    arguments:
+      type: object
+      properties:
+        status_claim:
+          description: The `status` claim of the credential.
+      required: [status_claim]
+    returns:
+      type: object
+      description: Nothing if the credential may be kept, an error otherwise.
+    rules:
+      - name: only-valid-passes
+        rule: >-
+          A status other than `VALID` fails (`CredentialStatusCheckerError::CredentialStatusInvalid`).
+      - name: unchecked-status-passes
+        rule: >-
+          A claim that names no status list passes. So does one whose status list token cannot be fetched, is larger
+          than 1 MiB, does not verify, is not for this list, has expired or has no such index; a warning is logged.
+      - name: fetched-from-the-claim
+        rule: >-
+          The status list token is fetched from the URI of the claim within 10 seconds. Its signature is checked with
+          the key its `kid` resolves to.
+metadata:
+  annotations:
+    unicore.rust-fn: agent_shared::credential_status_checker::CredentialStatusChecker::check_credential_status

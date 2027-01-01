@@ -1,0 +1,105 @@
+apiVersion: schema.esdm.io/domain-storytelling/v1
+kind: domain-story
+name: link-domain
+scope:
+  domain: unicore
+description: >-
+  How an organisation proves that a domain and its DID belong together.
+pointInTime: as-is
+granularity: fine-grained
+domainPurity: digitalized
+sentences:
+  - sequenceNumber: 1
+    edges:
+      - from: { actor: api-client }
+        to: { workObject: domain }
+        label: links
+      - from: { workObject: domain }
+        to: { actor: identity }
+        label: in
+  - sequenceNumber: 2
+    edges:
+      - from: { actor: identity }
+        to: { workObject: domain-linkage-credential }
+        label: signs with each verification method of its DIDs
+  - sequenceNumber: 3
+    edges:
+      - from: { actor: identity }
+        to: { workObject: did-document }
+        label: adds as a service to
+  - sequenceNumber: 4
+    edges:
+      - from: { actor: public-resolver }
+        to: { workObject: did-configuration }
+        label: reads
+      - from: { workObject: did-configuration }
+        to: { actor: identity }
+        label: from
+  - sequenceNumber: 5
+    edges:
+      - from: { actor: public-resolver }
+        to: { workObject: did-document }
+        label: resolves
+      - from: { workObject: did-document }
+        to: { actor: identity }
+        label: from
+---
+apiVersion: schema.esdm.io/domain-storytelling/v1
+kind: domain-story
+name: add-connection
+scope:
+  domain: unicore
+description: >-
+  How an organisation records another organisation it deals with.
+pointInTime: as-is
+granularity: fine-grained
+domainPurity: digitalized
+sentences:
+  - sequenceNumber: 1
+    edges:
+      - from: { actor: api-client }
+        to: { workObject: connection }
+        label: adds by URL
+      - from: { workObject: connection }
+        to: { actor: identity }
+        label: in
+  - sequenceNumber: 2
+    edges:
+      - from: { actor: identity }
+        to: { workObject: issuer-metadata }
+        label: fetches
+      - from: { workObject: issuer-metadata }
+        to: { actor: credential-issuer }
+        label: from
+  - sequenceNumber: 3
+    edges:
+      - from: { actor: identity }
+        to: { workObject: did-configuration }
+        label: fetches and verifies
+      - from: { workObject: did-configuration }
+        to: { actor: credential-issuer }
+        label: from
+  - sequenceNumber: 4
+    edges:
+      - from: { actor: api-client }
+        to: { workObject: connection }
+        label: asks for a sync of
+      - from: { workObject: connection }
+        to: { actor: identity }
+        label: in
+  - sequenceNumber: 5
+    edges:
+      - from: { actor: identity }
+        to: { workObject: linked-dids }
+        label: proposes as pending changes
+      - from: { workObject: linked-dids }
+        to: { actor: api-client }
+        label: to
+  - sequenceNumber: 6
+    edges:
+      - from: { actor: api-client }
+        to: { workObject: pending-changes }
+        label: accepts or rejects
+      - from: { workObject: pending-changes }
+        to: { actor: identity }
+        label: in
