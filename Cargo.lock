@@ -150,6 +150,7 @@ dependencies = [
  "serde_with",
  "serial_test",
  "shared-kernel",
+ "syn 2.0.119",
  "testcontainers-modules",
  "tikv-jemallocator",
  "tokio",

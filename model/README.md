@@ -40,5 +40,22 @@ esdm lint -d model
 esdm view -d model
 ```
 
-The linter prints nothing when the model is valid. It does not compare the model with the code. No test in this
-repository does either, so a change to a command or event needs a change here by hand.
+The linter prints nothing when the model is valid. `.github/workflows/lint-model.yaml` runs it on every pull request and
+fails on warnings too.
+
+## In step with the code
+
+`agent_application/tests/model.rs` compares the model with the code:
+
+- Every aggregate, command and event in the code is in the model, and the other way round, by its Rust path. The names
+  aggregates and events are persisted under match as well.
+- Every HTTP operation is named by an `openapi-operation-id` in the model, and each of those exists in
+  `openapi-full.yaml`.
+
+So a new command, event or operation fails the test until it is added here, or to the list of exceptions in the test with
+a reason. Not checked: queries without an HTTP operation, the fields of commands and events, and whether descriptions,
+rules and scenarios are right.
+
+```sh
+cargo test -p agent_application --test model
+```

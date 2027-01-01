@@ -64,7 +64,7 @@ and the model describes the behaviour with its flaws.
 6. Validate the DCQL query when a request is created.
 7. Publish `presentation.failed` or drop it from the documentation.
 8. Bring `CONTEXT.md` in line with the code.
-9. Add the scenario harness as a test, so that the model and the code cannot drift apart.
+9. Add the scenario harness as a test. `agent_application/tests/model.rs` checks names only, not behaviour.
 
 ## 6. Choices made for the model
 
