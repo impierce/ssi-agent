@@ -47,6 +47,7 @@ data:
       required: [provider_type, provider_key_id, label, algorithm, public_key]
       additionalProperties: false
   required: [reference]
+  additionalProperties: false
 publishes:
   - created
 actors:
@@ -143,6 +144,7 @@ data:
       required: [provider_type, provider_key_id, label, algorithm, public_key]
       additionalProperties: false
   required: [reference]
+  additionalProperties: false
 publishes:
   - adopted
 actors:

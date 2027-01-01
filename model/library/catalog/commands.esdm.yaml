@@ -19,6 +19,7 @@ data:
       required: [name, description]
     visibility: { enum: [Public, Private] }
   required: [catalog_id, display, visibility]
+  additionalProperties: false
 publishes:
   - created
 actors:
@@ -57,6 +58,7 @@ data:
         icon: { type: [string, "null"] }
       required: [name, description]
   required: [catalog_id, display]
+  additionalProperties: false
 publishes:
   - appearance-changed
 actors:
@@ -87,6 +89,7 @@ data:
   properties:
     catalog_id: { type: string }
   required: [catalog_id]
+  additionalProperties: false
 publishes:
   - made-public
 actors:
@@ -117,6 +120,7 @@ data:
   properties:
     catalog_id: { type: string }
   required: [catalog_id]
+  additionalProperties: false
 publishes:
   - made-private
 actors:
@@ -150,6 +154,7 @@ data:
       type: array
       items: { type: string }
   required: [catalog_id, template_ids]
+  additionalProperties: false
 publishes:
   - template-ids-added
 actors:
@@ -189,6 +194,7 @@ data:
       type: array
       items: { type: string }
   required: [catalog_id, template_ids]
+  additionalProperties: false
 publishes:
   - template-ids-removed
 actors:
@@ -221,6 +227,7 @@ data:
   properties:
     catalog_id: { type: string }
   required: [catalog_id]
+  additionalProperties: false
 publishes:
   - deleted
 actors:

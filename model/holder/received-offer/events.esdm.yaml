@@ -27,6 +27,7 @@ data:
       additionalProperties:
         type: object
   required: [received_offer_id, credential_offer, credential_configurations]
+  additionalProperties: false
 metadata:
   annotations:
     unicore.rust-type: agent_holder::offer::event::OfferEvent::CredentialOfferReceived
@@ -47,6 +48,7 @@ data:
     received_offer_id: { type: string }
     status: { const: Accepted }
   required: [received_offer_id, status]
+  additionalProperties: false
 metadata:
   annotations:
     unicore.rust-type: agent_holder::offer::event::OfferEvent::CredentialOfferAccepted
@@ -73,6 +75,7 @@ data:
         token_type: { type: string }
       required: [access_token, token_type]
   required: [received_offer_id, token_response]
+  additionalProperties: false
 metadata:
   annotations:
     unicore.rust-type: agent_holder::offer::event::OfferEvent::TokenResponseReceived
@@ -101,6 +104,7 @@ data:
           credential: { type: string, description: A credential JWT or a `vc+sd-jwt` credential. }
         required: [holder_credential_id, credential]
   required: [received_offer_id, status, credentials]
+  additionalProperties: false
 metadata:
   annotations:
     unicore.rust-type: agent_holder::offer::event::OfferEvent::CredentialResponseReceived
@@ -121,6 +125,7 @@ data:
     received_offer_id: { type: string }
     status: { const: Rejected }
   required: [received_offer_id, status]
+  additionalProperties: false
 metadata:
   annotations:
     unicore.rust-type: agent_holder::offer::event::OfferEvent::CredentialOfferRejected

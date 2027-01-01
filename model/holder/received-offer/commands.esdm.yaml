@@ -24,6 +24,7 @@ data:
             credential_offer_uri: { type: string, format: uri }
           required: [credential_offer_uri]
   required: [received_offer_id, credential_offer]
+  additionalProperties: false
 publishes:
   - credential-offer-received
 actors:
@@ -70,6 +71,7 @@ data:
   properties:
     received_offer_id: { type: string }
   required: [received_offer_id]
+  additionalProperties: false
 publishes:
   - credential-offer-accepted
   - token-response-received
@@ -119,6 +121,7 @@ data:
   properties:
     received_offer_id: { type: string }
   required: [received_offer_id]
+  additionalProperties: false
 publishes:
   - credential-response-received
 constraints:
@@ -164,6 +167,7 @@ data:
   properties:
     received_offer_id: { type: string }
   required: [received_offer_id]
+  additionalProperties: false
 publishes:
   - credential-offer-rejected
 actors:

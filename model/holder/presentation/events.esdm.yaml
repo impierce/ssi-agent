@@ -12,6 +12,7 @@ data:
     presentation_id: { type: string }
     signed_presentation: { type: string, description: The signed presentation JWT. }
   required: [presentation_id, signed_presentation]
+  additionalProperties: false
 metadata:
   annotations:
     unicore.rust-type: agent_holder::presentation::event::PresentationEvent::PresentationCreated

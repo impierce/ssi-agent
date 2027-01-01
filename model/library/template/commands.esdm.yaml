@@ -87,6 +87,7 @@ data:
           checkForUpdates: {type: boolean, description: Absent means `true`.}
         required: [publisherUri, sourceTemplateId, digest]
   required: [template_id, title, display, data_model, holder_type, status, visibility, type, schema, holder_authorization]
+  additionalProperties: false
 publishes: [created]
 actors: [api-client]
 constraints:
@@ -129,6 +130,7 @@ data:
     template_id: {type: string}
     title: {type: string}
   required: [template_id, title]
+  additionalProperties: false
 publishes: [title-updated]
 actors: [api-client]
 constraints:
@@ -174,6 +176,7 @@ data:
           required: [uri]
       required: [name]
   required: [template_id, display]
+  additionalProperties: false
 publishes: [display-updated]
 actors: [api-client]
 constraints:
@@ -213,6 +216,7 @@ data:
       type: array
       items: {type: string}
   required: [template_id, tags]
+  additionalProperties: false
 publishes: [tags-updated]
 actors: [api-client]
 constraints:
@@ -250,6 +254,7 @@ data:
     template_id: {type: string}
     status: {enum: [draft, published, archived, deleted]}
   required: [template_id, status]
+  additionalProperties: false
 publishes: [status-updated]
 actors: [api-client]
 constraints:
@@ -287,6 +292,7 @@ data:
     template_id: {type: string}
     visibility: {enum: [private, public]}
   required: [template_id, visibility]
+  additionalProperties: false
 publishes: [visibility-updated]
 actors: [api-client]
 constraints:
@@ -322,6 +328,7 @@ data:
     template_id: {type: string}
     description: {type: string}
   required: [template_id, description]
+  additionalProperties: false
 publishes: [description-updated]
 actors: [api-client]
 constraints:
@@ -361,6 +368,7 @@ data:
       type: array
       items: {type: string}
   required: [template_id, type]
+  additionalProperties: false
 publishes: [type-updated]
 actors: [api-client]
 constraints:
@@ -398,6 +406,7 @@ data:
     template_id: {type: string}
     schema: {description: 'A JSON Schema of the claims, stored as given but for the normalization of Open Badges 3.0.'}
   required: [template_id, schema]
+  additionalProperties: false
 publishes: [schema-updated, schema-properties-attributes-updated]
 actors: [api-client]
 constraints:
@@ -449,6 +458,7 @@ data:
           type: {enum: [country, skill], description: 'A rendering hint, stored as given.'}
         required: [selectivelyDisclosable]
   required: [template_id, schema_properties_attributes]
+  additionalProperties: false
 publishes: [schema-properties-attributes-updated]
 actors: [api-client]
 constraints:
@@ -503,6 +513,7 @@ data:
           value: {type: string, description: An RFC 3339 date and time.}
         required: [type, value]
   required: [template_id, credential_expiration]
+  additionalProperties: false
 publishes: [credential-expiration-updated]
 actors: [api-client]
 constraints:
@@ -543,6 +554,7 @@ data:
         tx_code_constraints: {type: object}
       required: [pre_authorized]
   required: [template_id, holder_authorization]
+  additionalProperties: false
 publishes: [holder-authorization-updated]
 actors: [api-client]
 constraints:
@@ -645,6 +657,7 @@ data:
           checkForUpdates: {type: boolean, description: Absent means `true`.}
         required: [publisherUri, sourceTemplateId, digest]
   required: [template_id, content, origin]
+  additionalProperties: false
 publishes: [title-updated, display-updated, tags-updated, credential-expiration-updated, description-updated, type-updated,
   schema-updated, schema-properties-attributes-updated, origin-updated]
 constraints:
@@ -692,6 +705,7 @@ data:
           checkForUpdates: {type: boolean, description: Absent means `true`.}
         required: [publisherUri, sourceTemplateId, digest]
   required: [template_id, origin]
+  additionalProperties: false
 publishes: [origin-updated]
 actors: [api-client]
 constraints:
@@ -728,6 +742,7 @@ data:
   properties:
     template_id: {type: string}
   required: [template_id]
+  additionalProperties: false
 publishes: [deleted]
 actors: [api-client]
 constraints:
@@ -759,6 +774,7 @@ data:
       enum: [EdDSA, ES256, ES256K, ES384, RS256, PS256, ML-DSA-44, ML-DSA-65, ML-DSA-87, null]
       description: '`null` clears the signing algorithm to the preferred one.'
   required: [template_id, signing_algorithm]
+  additionalProperties: false
 publishes: [signing-algorithm-updated]
 actors: [api-client]
 constraints:

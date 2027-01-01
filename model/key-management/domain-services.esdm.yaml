@@ -86,3 +86,4 @@ metadata:
     unicore.rust-fn: >-
       agent_kms::state::test_key_provider_connection, agent_kms::state::list_key_provider_keys,
       agent_kms::key::service::signing_key
+    unicore.openapi-operation-id: test_key_provider_connection, get_key_provider_keys

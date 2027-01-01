@@ -86,6 +86,7 @@ data:
       required: [publisherUri, sourceTemplateId, digest, checkForUpdates]
   required: [template_id, source_template_id, title, display, data_model, holder_type, modified_at, tags, status, visibility,
     credential_expiration, description, type, schema, schema_properties_attributes, holder_authorization]
+  additionalProperties: false
 metadata:
   annotations:
     unicore.rust-type: agent_library::template::event::TemplateEvent::TemplateCreated
@@ -107,6 +108,7 @@ data:
     title: {type: string}
     modified_at: {type: string}
   required: [template_id, title, modified_at]
+  additionalProperties: false
 metadata:
   annotations:
     unicore.rust-type: agent_library::template::event::TemplateEvent::TitleUpdated
@@ -138,6 +140,7 @@ data:
       required: [name]
     modified_at: {type: string}
   required: [template_id, display, modified_at]
+  additionalProperties: false
 metadata:
   annotations:
     unicore.rust-type: agent_library::template::event::TemplateEvent::DisplayUpdated
@@ -161,6 +164,7 @@ data:
       items: {type: string}
     modified_at: {type: string}
   required: [template_id, tags, modified_at]
+  additionalProperties: false
 metadata:
   annotations:
     unicore.rust-type: agent_library::template::event::TemplateEvent::TagsUpdated
@@ -182,6 +186,7 @@ data:
     status: {enum: [draft, published, archived, deleted]}
     modified_at: {type: string}
   required: [template_id, status, modified_at]
+  additionalProperties: false
 metadata:
   annotations:
     unicore.rust-type: agent_library::template::event::TemplateEvent::StatusUpdated
@@ -203,6 +208,7 @@ data:
     visibility: {enum: [private, public]}
     modified_at: {type: string}
   required: [template_id, visibility, modified_at]
+  additionalProperties: false
 metadata:
   annotations:
     unicore.rust-type: agent_library::template::event::TemplateEvent::VisibilityUpdated
@@ -224,6 +230,7 @@ data:
     description: {type: string}
     modified_at: {type: string}
   required: [template_id, description, modified_at]
+  additionalProperties: false
 metadata:
   annotations:
     unicore.rust-type: agent_library::template::event::TemplateEvent::DescriptionUpdated
@@ -247,6 +254,7 @@ data:
       items: {type: string}
     modified_at: {type: string}
   required: [template_id, type, modified_at]
+  additionalProperties: false
 metadata:
   annotations:
     unicore.rust-type: agent_library::template::event::TemplateEvent::TypeUpdated
@@ -268,6 +276,7 @@ data:
     schema: {description: 'A JSON Schema of the claims, stored as given but for the normalization of Open Badges 3.0.'}
     modified_at: {type: string}
   required: [template_id, schema, modified_at]
+  additionalProperties: false
 metadata:
   annotations:
     unicore.rust-type: agent_library::template::event::TemplateEvent::SchemaUpdated
@@ -298,6 +307,7 @@ data:
         required: [selectivelyDisclosable, nonRemovable]
     modified_at: {type: string}
   required: [template_id, schema_properties_attributes, modified_at]
+  additionalProperties: false
 metadata:
   annotations:
     unicore.rust-type: agent_library::template::event::TemplateEvent::SchemaPropertiesAttributesUpdated
@@ -334,6 +344,7 @@ data:
         required: [type, value]
     modified_at: {type: string}
   required: [template_id, credential_expiration, modified_at]
+  additionalProperties: false
 metadata:
   annotations:
     unicore.rust-type: agent_library::template::event::TemplateEvent::CredentialExpirationUpdated
@@ -360,6 +371,7 @@ data:
       required: [pre_authorized]
     modified_at: {type: string}
   required: [template_id, holder_authorization, modified_at]
+  additionalProperties: false
 metadata:
   annotations:
     unicore.rust-type: agent_library::template::event::TemplateEvent::HolderAuthorizationUpdated
@@ -390,6 +402,7 @@ data:
         required: [publisherUri, sourceTemplateId, digest, checkForUpdates]
     modified_at: {type: string}
   required: [template_id, origin, modified_at]
+  additionalProperties: false
 metadata:
   annotations:
     unicore.rust-type: agent_library::template::event::TemplateEvent::OriginUpdated
@@ -409,6 +422,7 @@ data:
   properties:
     template_id: {type: string}
   required: [template_id]
+  additionalProperties: false
 metadata:
   annotations:
     unicore.rust-type: agent_library::template::event::TemplateEvent::TemplateDeleted
@@ -431,6 +445,7 @@ data:
       enum: [ES256, EdDSA, ML-DSA-44, ML-DSA-65, ML-DSA-87, null]
     modified_at: {type: string}
   required: [template_id, signing_algorithm, modified_at]
+  additionalProperties: false
 metadata:
   annotations:
     unicore.rust-type: agent_library::template::event::TemplateEvent::SigningAlgorithmUpdated

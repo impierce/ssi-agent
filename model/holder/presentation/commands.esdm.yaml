@@ -14,6 +14,7 @@ data:
       type: array
       items: { type: string, description: A credential JWT or a `vc+sd-jwt` credential. }
   required: [presentation_id, signed_credentials]
+  additionalProperties: false
 publishes:
   - created
 actors:

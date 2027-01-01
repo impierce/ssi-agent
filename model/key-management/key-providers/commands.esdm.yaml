@@ -22,6 +22,7 @@ data:
       required: [projectId, region, keyRingId, serviceAccountEmail]
       additionalProperties: false
   required: [provider_type, name]
+  additionalProperties: false
 publishes:
   - added
 actors:
@@ -56,6 +57,7 @@ data:
   properties:
     provider_type: { enum: [in_memory, aws_kms_ambient, stackit_kms] }
   required: [provider_type]
+  additionalProperties: false
 publishes:
   - removed
 actors:

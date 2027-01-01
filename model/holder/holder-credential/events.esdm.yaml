@@ -21,6 +21,7 @@ data:
             disclosures it carries applied.
       required: [raw]
   required: [holder_credential_id, received_offer_id, credential, data]
+  additionalProperties: false
 metadata:
   annotations:
     unicore.rust-type: agent_holder::credential::event::CredentialEvent::CredentialAdded
